@@ -6,7 +6,7 @@ The [specification](../Agent-Harness.md) defines the full product target. This p
 
 ## 1. Delivery boundaries
 
-Preparation is authorized on `main`: consolidate requirements, document decisions and open gates, establish development instructions, and initialize Git. Implementation starts later in topic-branch worktrees based on `develop`, integrates into `develop`, and reaches `main` only through user-selected promotion. No current preparation task authorizes implementation, a live model probe, deployment, or a remote push.
+Preparation is authorized on `main`: consolidate requirements, document decisions and open gates, establish development instructions, maintain the README entry point, and initialize Git. Implementation starts later in topic-branch worktrees based on `develop`, integrates into `develop`, and reaches `main` only through user-selected promotion. Preparation does not itself authorize implementation, a live model probe, or deployment. Remote pushes require explicit user authorization.
 
 Every batch has one outcome, explicit dependencies, an owner, affected interfaces, and evidence. Independent batches can run in parallel with disjoint ownership. A dependency is not satisfied by a stub presented as production behavior. Keep a milestone open until its acceptance evidence exists.
 
@@ -28,7 +28,7 @@ Advanced profile allocation, a second provider, delegated agents, integration ca
 
 ## 3. Work-item contract
 
-Before starting an implementation item, record its ID, objective, dependencies, owned files/worktree, acceptance criteria, and relevant failure scenarios. At completion, record the commit, actual checks/results, limitations, and review outcome. Keep evidence beside the relevant work item or in a linked report; do not create an undocumented alternative requirements source.
+Before starting an implementation item, record its ID, objective, dependencies, owned files/worktree, acceptance criteria, and relevant failure scenarios. At completion, record the commit, actual checks/results, limitations, and review outcome. Update [README.md](../README.md) in the same change when the result affects its current status, essential constraints, setup, operation, or verification information. Keep evidence beside the relevant work item or in a linked report; do not create an undocumented alternative requirements source.
 
 The tables below are a backlog, not a record of completed implementation. M0 experiments are separately scoped activities. Product-role design and visual review require the user's participation; safe infrastructure work may continue while their decisions are pending.
 

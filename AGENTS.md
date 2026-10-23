@@ -2,11 +2,19 @@
 
 ## Read before work
 
+- Read [README.md](README.md) first for current status, the documentation map, essential constraints, and supported setup/run/check commands when available.
 - Read [Agent-Harness.md](Agent-Harness.md) for product requirements, [docs/MASTER_PLAN.md](docs/MASTER_PLAN.md) for sequencing, [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) for decision status, and [docs/UI_DESIGN_BRIEF.md](docs/UI_DESIGN_BRIEF.md) before UI work.
 - This repository is currently in preparation. There is no application, dependency manifest, test suite, supported launch command, or validated provider integration yet. Never present planned behavior as implemented.
 - Update the preparation status and document real setup/check commands when the first implementation lands.
 - Current user instructions govern scope. These instructions govern contributor behavior; the specification governs product behavior. Resolve contradictions explicitly and update the affected documents together.
 - Resolve answerable questions through source, project documentation, and relevant connected knowledge before asking the user. Ask for genuinely user-owned product decisions or required authorization.
+
+## README maintenance
+
+- Keep [README.md](README.md) useful as the primary entry point for both people and development agents.
+- Update it in the same change when status, supported tooling/providers, setup/run/check commands, configuration, architecture, accepted workflow, release scope, or essential UI behavior changes.
+- Keep current facts, planned behavior, accepted requirements, and unverified proposals distinct. Link to detailed source documents and keep their summaries consistent.
+- Do not mark a change complete while its material README information is stale. Do not invent launch commands, dependency versions, integrations, or successful checks.
 
 ## Language and attribution
 
