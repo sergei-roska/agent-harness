@@ -4,8 +4,8 @@
 
 - Read [README.md](README.md) first for current status, the documentation map, essential constraints, and supported setup/run/check commands when available.
 - Read [Agent-Harness.md](Agent-Harness.md) for product requirements, [docs/MASTER_PLAN.md](docs/MASTER_PLAN.md) for sequencing, [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) for decision status, and [docs/UI_DESIGN_BRIEF.md](docs/UI_DESIGN_BRIEF.md) before UI work.
-- This repository is currently in preparation. There is no application, dependency manifest, test suite, supported launch command, or validated provider integration yet. Never present planned behavior as implemented.
-- Update the preparation status and document real setup/check commands when the first implementation lands.
+- The repository has a minimal installable package, locked Python toolchain, and focused dependency compatibility tests. It does not yet contain a product application, runnable server, product Runtime, UI, accepted product Role, or validated provider integration. Never present planned behavior as implemented.
+- Keep repository status and reproducible setup/check commands current as each implementation slice lands.
 - Current user instructions govern scope. These instructions govern contributor behavior; the specification governs product behavior. Resolve contradictions explicitly and update the affected documents together.
 - Resolve answerable questions through source, project documentation, and relevant connected knowledge before asking the user. Ask for genuinely user-owned product decisions or required authorization.
 
@@ -25,8 +25,8 @@
 
 ## Git and worktrees
 
-- `main` is the clean release branch. The current documentation and Git preparation is explicitly authorized on `main`.
-- After preparation, develop each change on a dedicated topic branch in a separate Git worktree based on `develop`. This includes implementation, fixes, and routine documentation changes.
+- `main` is the clean release branch; preparation on `main` is complete.
+- Develop each change on a dedicated topic branch in a separate Git worktree based on `develop`. This includes implementation, fixes, and routine documentation changes.
 - `develop` is the main development and integration branch. Merge a reviewed and verified topic branch into `develop` according to the authorized task.
 - Only the user, or an agent acting on the user's explicit instruction, promotes selected components into `main`. Never automatically merge `develop` into `main`, cherry-pick into `main`, publish a release, or push `main`.
 - The complete target architecture is not the first-release scope. Do not promote optional platform features simply because they exist on `develop`.
@@ -80,8 +80,9 @@
 
 ## Implementation and verification
 
-- Follow the logical package boundaries in the specification. Choose and lock the Python/dependency toolchain in M0; the host interpreter is not automatically the supported runtime.
-- Add dependencies only for the current slice, pin compatible versions, and document reproducible commands when the toolchain exists. Do not invent successful install/test/launch commands.
+- Follow the logical package boundaries in the specification. The supported Python minor and lock are `.python-version` and `uv.lock`; the host interpreter is not automatically the supported runtime. The current tested setup uses Python 3.13.12 and uv 0.11.3.
+- For the current compatibility foundation, run `uv sync --locked`, `uv run --locked ruff check .`, `uv run --locked ruff format --check .`, `uv run --locked mypy src tests`, and `uv run --locked pytest -q`. Build distributions with `uv build --wheel --sdist --out-dir dist`. Update these commands when the toolchain changes; never invent successful launch commands.
+- Add dependencies only for the current slice and keep constraints and lock in sync. M0-01 compatibility fixtures do not prove product behavior.
 - Begin with a fake provider and disposable local state. No live provider, model turn, external write, or real account mutation belongs in default tests.
 - For behavioral changes, run the focused checks that establish acceptance. Security, durable formats, migrations, concurrency, cancellation, and recovery need relevant failure-path evidence.
 - Use independent review for shared contracts and risk areas. Use a challenger only for a concrete failure hypothesis; do not add agents or repeated suites without a decision they inform.
