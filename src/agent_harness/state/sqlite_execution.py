@@ -410,6 +410,11 @@ class SQLiteExecutionStore(ExecutionStore):
     @staticmethod
     def _raise_database_error(error: sqlite3.OperationalError) -> None:
         message = str(error).lower()
+        error_code = getattr(error, "sqlite_errorcode", None)
+        if (error_code is not None and error_code & 0xFF == sqlite3.SQLITE_FULL) or (
+            message.strip() == "database or disk is full"
+        ):
+            raise StorageUnavailable("execution database is busy or unavailable") from error
         if "not a database" in message:
             raise UnsupportedStorageFormat("file is not a supported SQLite database") from error
         if any(
