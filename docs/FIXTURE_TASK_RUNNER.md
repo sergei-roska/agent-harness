@@ -1,6 +1,6 @@
 # Fixture Task graph runner
 
-Status: M1-04l implemented; pending independent acceptance. The accepted design is
+Status: M1-04l passed independent acceptance; source commit `d880e19`. The accepted design is
 [FIXTURE_TASK_RUNNER_DESIGN.md](FIXTURE_TASK_RUNNER_DESIGN.md); this document records what the code
 does. It composes the accepted offline steps into one re-entrant LangGraph task graph for a
 complete fake Task path: configure, create, prepare the Run, attach, execute through the offline
@@ -185,6 +185,8 @@ Commands: `uv sync --locked`, `uv run --locked pytest -q`, `uv run --locked ruff
 roughly 50 seconds of wall-clock time (about 8 CPU minutes, children run twelve at a time).
 
 ## Limits
+
+A task-graph saver write failure can surface only after later nodes have run, so a failed call may already have closed the Task; this is safe because every node is idempotent and re-invocation returns the same observation (acceptance note).
 
 Cross-store atomicity is not claimed; the fixed order of ordered idempotent nodes over
 authoritative stores is the recovery mechanism, and SQLite transaction tests do not establish

@@ -2,7 +2,7 @@
 
 Status: lead design, revised after rounds 1 and 2 of independent decision review
 (round-1 F1-F8 and round-2 single-writer and tracing findings resolved below).
-Not implemented.
+Implemented and accepted as M1-04l (`d880e19`); see [Fixture Task Runner](FIXTURE_TASK_RUNNER.md).
 This slice composes the accepted offline steps into one re-entrant,
 fixture-gated LangGraph task graph for a complete fake Task path, so the
 M1-04 exit evidence (create, validate, execute, persist, evaluate, finish,
