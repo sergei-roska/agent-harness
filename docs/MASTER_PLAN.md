@@ -1,0 +1,126 @@
+# Agent Harness - Master Plan
+
+Status: preparation; no application implementation has started.
+
+The [specification](../Agent-Harness.md) defines the full product target. This plan defines delivery order and evidence. [Architecture Decisions](ARCHITECTURE_DECISIONS.md) distinguishes accepted constraints from proposed mechanisms. [UI Design Brief](UI_DESIGN_BRIEF.md) defines the required visual direction. [AGENTS.md](../AGENTS.md) governs contributor behavior.
+
+## 1. Delivery boundaries
+
+Preparation is authorized on `main`: consolidate requirements, document decisions and open gates, establish development instructions, and initialize Git. Implementation starts later in topic-branch worktrees based on `develop`, integrates into `develop`, and reaches `main` only through user-selected promotion. No current preparation task authorizes implementation, a live model probe, deployment, or a remote push.
+
+Every batch has one outcome, explicit dependencies, an owner, affected interfaces, and evidence. Independent batches can run in parallel with disjoint ownership. A dependency is not satisfied by a stub presented as production behavior. Keep a milestone open until its acceptance evidence exists.
+
+Each product Role has its own collaborative development cycle with the user. Role names in the specification are examples. No bulk Role implementation is scheduled.
+
+## 2. First-release candidate
+
+The proposed first-release cut is the safe one-provider milestone, M2. Exact feature selection remains the user's decision. The rest of the platform roadmap does not automatically enter the first release or `main`.
+
+The candidate includes:
+
+- One configured project using the first individually developed and accepted product Role and one verified provider/profile.
+- A considered neumorphic interface, light/dark themes, convenient navigation, project configuration, and an effective-context preview.
+- Separate Control Plane and Runtime lifecycle; task submission, status, validated results, cancellation, and a visible reason for waiting or failure.
+- SQLite configuration/task persistence, restart reconciliation, bounded execution, provider isolation, action authorization, secret handling, and Spending Guard.
+- Honest handling of unsupported capability, unknown billing, stale quota data, and ambiguous external outcomes.
+
+Advanced profile allocation, a second provider, delegated agents, integration catalogs, dynamic skills, extension factories, and distributed workers are subsequent increments. They must not be bundled into a release promotion merely because they are present on `develop`. Safety and recovery are part of the baseline.
+
+## 3. Work-item contract
+
+Before starting an implementation item, record its ID, objective, dependencies, owned files/worktree, acceptance criteria, and relevant failure scenarios. At completion, record the commit, actual checks/results, limitations, and review outcome. Keep evidence beside the relevant work item or in a linked report; do not create an undocumented alternative requirements source.
+
+The tables below are a backlog, not a record of completed implementation. M0 experiments are separately scoped activities. Product-role design and visual review require the user's participation; safe infrastructure work may continue while their decisions are pending.
+
+## 4. M0 - Contracts and feasibility
+
+| ID | Outcome | Dependency | Required evidence |
+| --- | --- | --- | --- |
+| M0-01 | Select supported Python/library versions, package/lock tooling, formatter, lint and type checks | None | Compatible pinned toolchain, reproducible setup/check commands; do not inherit the host interpreter by accident |
+| M0-02 | Define Project, Role, Agent, Profile, Task, Run, Step, Attempt, Action, Approval, Artifact and snapshot schemas | None | Versioned schemas, IDs, ownership and lifecycle invariants, invalid-input examples |
+| M0-03 | Define provider capability, result, event and error contracts | M0-02 | Distinct auth/quota/transient/timeout/cancel/unknown-outcome cases and unsupported-capability handling |
+| M0-04 | Independently verify the first provider's execution/auth/isolation/billing controls | M0-03; scoped experiment authorization | Versioned capability matrix, sanitized fixtures, exact supported invocation, poisoned-native-config and billing evidence |
+| M0-05 | Prototype TaskStore/checkpointer ordering and action receipts using fake execution | M0-02 | Crash matrix demonstrating reconciliation at every write boundary |
+| M0-06 | Define deployment/start-stop, process ownership, limits and workspace policy | M0-02 | Initial local-development baseline, single-owner design, stop/restart/cancel contract; remote exposure remains gated |
+| M0-07 | Agree the first UI visual direction and navigation with the user | Design brief | Representative light/dark screens, semantic tokens, navigation flow and interaction states |
+
+Do not block safe schemas or fake-provider experiments on provider availability. Do not treat read-only protocol inspection as permission to run a model. An actual model probe requires explicit authorization and billing classification. The prior prototype is reference evidence only; see [quota research](research/QUOTA_REFERENCE.md).
+
+M0 exit: contracts needed by M1 are reviewable and coherent. A live-provider capability may remain unsupported without preventing M1.
+
+## 5. M1 - Fake-provider end-to-end slice
+
+Build the smallest useful task path across storage, Runtime and UI. Use a test-only Role fixture; do not manufacture a production Role to complete this milestone.
+
+| ID | Outcome | Dependency | Required evidence |
+| --- | --- | --- | --- |
+| M1-01 | Package skeleton, configuration schemas and repository/storage interfaces | M0-01/02 | Import/setup checks and focused validation tests |
+| M1-02 | SQLite migrations, versioned project configuration and snapshots | M1-01 | Isolated project fixtures; rollback creates a new effective version without mutating running snapshots |
+| M1-03 | Fake provider, typed outcomes and safe action-policy boundary | M0-03, M1-01 | Success, quota, auth error, timeout, cancellation and unknown-outcome fixtures; unsafe fake action denied |
+| M1-04 | LangGraph task path and TaskStore/checkpointer reconciliation | M0-05, M1-02/03 | Create -> validate -> execute -> persist -> evaluate -> finish; restart and crash-gap cases |
+| M1-05 | Minimal Control Plane and separately controlled Runtime | M0-06, M1-04 | Configuration remains usable while execution is stopped; duplicate starts do not create duplicate owners |
+| M1-06 | Themed application shell, project/instruction forms, preview and task/result flow | M0-07, M1-02/05 | Light/dark screenshots, working navigation, keyboard states, actual fake-task result and clear empty/error states |
+
+M1 exit: a fake task can be submitted, inspected, cancelled and recovered. Project settings do not leak, unsafe simulated actions are denied, and the UI reflects actual state. This is an offline development milestone, not a live first release.
+
+## 6. R0 - Develop the first product Role with the user
+
+This is a per-Role lane, not a bulk catalog milestone. Start with the user's selected Role and use the same lifecycle for every later Role.
+
+1. Discuss purpose, intended projects, boundaries, and what the Role must ask the user.
+2. Draft one Role specification, including inputs/outputs, base instructions, tools/permissions, skill requirements, delegation rules if any, and resource limits.
+3. Agree representative tasks, evaluation criteria, failure cases and prohibited behavior with the user.
+4. Implement only that Role on its own topic branch/worktree using existing contracts.
+5. Review behavior and evidence with the user, revise, and record acceptance before activation.
+
+Suggested artifact: `docs/roles/<role-id>.md` linked to its source-defined version. The Role implementation, examples, and acceptance evidence must remain independently reviewable. Development-session worker/critic instructions are not a starting product Role definition.
+
+The first accepted Role gates the first real user task in M2. Future Roles do not gate unrelated infrastructure work.
+
+## 7. M2 - One real provider and the basic release candidate
+
+| ID | Outcome | Dependency | Required evidence |
+| --- | --- | --- | --- |
+| M2-01 | First adapter with explicit Harness-owned profile/config and structured execution | M0-04, M1-03 | No ambient CLI-home/repository instructions, hooks, MCP, skills, sessions, credentials or billing configuration are loaded |
+| M2-02 | Enforceable action authorization, Spending Guard and scoped approvals | M2-01, approved boundary contract | Denied tools/writes cannot bypass the boundary; unknown billing is blocked; revocation and changed action arguments invalidate permission |
+| M2-03 | Real task path, bounded process execution, cancellation and diagnostics | M1-04/05, M2-01/02, R0 | Accepted Role completes one representative task with independently validated artifacts; process-tree cancellation and timeout work |
+| M2-04 | Crash/quota/auth/partial-effect handling with real adapter fixtures and scoped integration evidence | M0-05, M2-03 | No blind replay after an ambiguous effect; process identity checked before cleanup; observed quota exhaustion records a safe wait |
+| M2-05 | Finish first-release UI workflows and operating documentation | M1-06, M2-03/04 | Both themes, readable states, working navigation, known limitations, startup/stop/recovery instructions |
+| M2-06 | User review of the minimal release candidate | M2-01 through M2-05 | Explicit component list, baseline commit, acceptance evidence and remaining limitations |
+
+M2 exit: a working one-provider Harness can be demonstrated without unverified isolation or spending claims. Quota waiting at this point does not require automatic switching or automatic resume. A provider that cannot satisfy isolation is unsupported; do not silently substitute a paid API or import native CLI configuration to pass the milestone.
+
+No milestone exit automatically merges or pushes into `main`. Keep the selected candidate commit identifiable on `develop`; prepare a promotion only when the user requests it.
+
+## 8. Later increments on develop
+
+| Milestone | Ordered work | Exit evidence |
+| --- | --- | --- |
+| M3 | Independently verify second adapter/profile isolation; add shared-profile/bucket accounting; then agent assignment/delegation and bounded quota switch/wait/resume | Atomic capacity claims, stale/unknown observation behavior, cancelled descendants, portable handoff, no session/config inheritance |
+| M4 | Freeze extension manifests; implement validated Plugin/MCP registration and activation; apply project/tool allowlists and connection preflight | Disabled tool unreachable; required connection failure blocks affected configuration; optional failure is visible; immutable artifact identities pinned from activation |
+| M5 | Implement skill metadata/matrix, compatibility, required/forbidden rules, dependency/conflict resolution and context-budgeted selection | Deterministic boundary cases, explained inclusion/exclusion, visible overflow, accounted selection cost |
+| M6 | Use normal Projects for skill/MCP/plugin factories; extend tested activation, artifact history and rollback | Generated code is not auto-activated; rollback preserves existing run artifacts and live revocation |
+| M7 | Reassess PostgreSQL and distributed workers only when measured operation requires them | Migration/rollback plan, ownership and crash evidence across the changed deployment boundary |
+
+Each additional product Role goes through R0 independently. Full catalogs, remote multi-user deployment and automatic top-up are not implied first-release requirements.
+
+## 9. Verification strategy
+
+- Pure contracts and policy: focused tests of invalid configuration, permissions, instruction assembly and status transitions.
+- Durable execution: disposable SQLite stores, restart at each journal/checkpoint gap, duplicate submission, stale ownership and ambiguous effect handling.
+- Providers: recorded sanitized event fixtures and fake-process tests first; independently scoped live checks only after authorization and safety gates.
+- Isolation: poisoned native homes/repository files, ambient credentials, hooks and MCP/skill discovery must not affect Harness execution. Test both launch and resumed runs.
+- Concurrency: shared-profile slots, two simultaneous task claims, workspace ownership, lease expiry and cancellation before increasing throughput.
+- UI: representative browser flows and visual review in both themes, keyboard navigation, responsive layout, real empty/stale/wait/error/approval states.
+- Role behavior: user-agreed evaluation tasks for each Role, with separate acceptance evidence and no automatic approval of the next Role.
+
+Risky contracts need independent review. Add adversarial probes when a concrete failure hypothesis remains. Do not add a broad test suite for a reversible text edit or repeat passing checks without a changed risk.
+
+## 10. Current preparation exit
+
+- One consolidated specification and an explicit first-release boundary.
+- Development instructions, UI brief, master plan, and decision/evidence register agree with current user instructions.
+- Local `main` and `develop` established from the preparation baseline; no application code or unapproved remote writes.
+- Next implementation item can be selected from M0 without guessing the whole future platform.
+
+External evidence behind the small-batch policy: [DORA: Working in small batches](https://dora.dev/capabilities/working-in-small-batches/). The user explicitly accepted small cohesive batches, parallel independent work, and separate collaborative Role development.

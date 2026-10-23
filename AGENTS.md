@@ -1,0 +1,87 @@
+# Repository instructions
+
+## Read before work
+
+- Read [Agent-Harness.md](Agent-Harness.md) for product requirements, [docs/MASTER_PLAN.md](docs/MASTER_PLAN.md) for sequencing, [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) for decision status, and [docs/UI_DESIGN_BRIEF.md](docs/UI_DESIGN_BRIEF.md) before UI work.
+- This repository is currently in preparation. There is no application, dependency manifest, test suite, supported launch command, or validated provider integration yet. Never present planned behavior as implemented.
+- Update the preparation status and document real setup/check commands when the first implementation lands.
+- Current user instructions govern scope. These instructions govern contributor behavior; the specification governs product behavior. Resolve contradictions explicitly and update the affected documents together.
+- Resolve answerable questions through source, project documentation, and relevant connected knowledge before asking the user. Ask for genuinely user-owned product decisions or required authorization.
+
+## Language and attribution
+
+- Address the user informally in Russian. Write code, identifiers, comments, documents, artifacts, commits, PRs, and agent briefs in English.
+- Use ASCII punctuation everywhere. All authored repository text must be ASCII English. Preserve an exact external quote only when necessary and clearly identified.
+- Never add AI attribution, co-author trailers, generation notices, watermarks, resource attribution labels, or attribution metric environment variables.
+- Keep work updates short and meaningful. Report outcomes, actual verification, remaining limitations, and the next material decision.
+
+## Git and worktrees
+
+- `main` is the clean release branch. The current documentation and Git preparation is explicitly authorized on `main`.
+- After preparation, develop each change on a dedicated topic branch in a separate Git worktree based on `develop`. This includes implementation, fixes, and routine documentation changes.
+- `develop` is the main development and integration branch. Merge a reviewed and verified topic branch into `develop` according to the authorized task.
+- Only the user, or an agent acting on the user's explicit instruction, promotes selected components into `main`. Never automatically merge `develop` into `main`, cherry-pick into `main`, publish a release, or push `main`.
+- The complete target architecture is not the first-release scope. Do not promote optional platform features simply because they exist on `develop`.
+- Before editing, inspect the current branch, worktree, status, and applicable instructions. Assign one Git owner per checkout; concurrent agents must have disjoint ownership or isolated worktrees.
+- Stage named task files only. Preserve unrelated changes. Never reset, clean, force-push, rewrite history, switch another agent's branch, or remove another agent's worktree without appropriate authorization.
+- Local commits and remote writes are separate actions. Do not infer permission to push from permission to initialize Git or create a local commit.
+
+## Small, verifiable changes
+
+- Deliver one cohesive outcome per batch with explicit boundaries, agreed interfaces, and a checkable result. Avoid bundling unrelated components into a large generated change.
+- Parallelize only independent tasks with clear file/worktree ownership. Sequence overlapping work and changes that depend on unresolved contracts.
+- Verify security, recovery, and shared contracts before expanding dependent functionality. Do not defer these foundations to a final hardening phase.
+- Use the available delegation policy when delegating. In the owner's Codex profile, read `/home/sr/codex-work/lead-policy.md` and `/home/sr/codex-work/skills/delegate/SKILL.md` before dispatch.
+- Give agents self-contained English briefs with scope, ownership, dependencies, acceptance criteria, evidence, and expected output. Reuse valid evidence; two failed attempts require reassessment.
+- Before every Astra/superintelligence invocation or follow-up, verify current five-hour and weekly remaining limits. Both at least 50 percent permit medium effort; either below 50 percent permits low only. Exhausted or unverifiable limits prohibit invocation. Do not use screenshots, pasted UI values, stale cache, or elapsed time as a current check.
+
+## Product Roles require individual collaboration
+
+- Develop every product Role separately with the user. Never bulk-design, bulk-implement, or automatically activate a Role catalog.
+- Agree the Role's purpose, boundaries, inputs, outputs, instructions, tools, permissions, skills, quality criteria, and representative evaluation cases with the user before implementation.
+- Implement and review that Role as its own change. Validate it with the user before activation; record the accepted version and evidence.
+- Role names in the architecture are examples, not approved implementations. Minimal fake-provider Role fixtures are test-only and must not be used for real user tasks.
+- Codex development-session roles such as worker or critic are not product Roles and must not be copied into the product catalog.
+
+## Architectural boundaries
+
+- Keep the core provider-neutral. LangGraph coordinates workflow; Harness code owns business rules, scheduling, authorization, Spending Guard, and task lifecycle.
+- Keep TaskStore records and graph checkpoints conceptually separate. Define and test their reconciliation before claiming restart safety. Never assume separate writes are atomic.
+- Distinguish registered Role/Agent/Profile definitions from Task/Run/Step/Attempt/Action records. Agents sharing an account do not receive independent quota.
+- Pin configuration and extension identities per run. Reproducibility does not preserve revoked permission; recheck live restrictions at action boundaries and resume.
+- Use atomic capacity/ownership controls before concurrent execution. Developer worktrees do not by themselves solve product Runtime workspace isolation.
+- Persist action intent/outcome and reconcile ambiguous side effects. Never blindly retry an external write after a crash or claim exactly-once effects without evidence.
+
+## Runtime isolation
+
+- Harness owns its configuration, instruction hierarchy, Role definitions, plugins, MCP catalog, skills, profile references, and task/session state.
+- Do not inherit or automatically import Codex/Claude user homes, repository/home instructions, hooks, MCP, skills, plugins, history, sessions, billing fallback settings, or ambient credentials.
+- Pass provider processes only explicitly allowlisted inputs from Harness-owned configuration and supported, explicitly provisioned authentication.
+- Do not clone or link developer CLI homes into product profiles. An adapter that cannot suppress unapproved native configuration discovery is unsupported and must fail closed.
+- Instructions used by agents to develop this repository, including this file, are not automatically Runtime instructions. Provider-internal behavior is opaque; do not claim a prompt or hook proves isolation.
+- The sibling `../codex-agent-control-plane` project may be inspected as a reference for a specific uncertainty. Do not copy its code, configuration, architecture, or runtime data into this repository. Record observations and independently verify any provider assumption.
+
+## Spending, secrets, and external actions
+
+- No unapproved paid API use, purchased-credit spending, automatic top-up, or paid fallback. Any permitted paid action requires explicit scope and limits; unknown billing fails closed.
+- A check before starting a CLI does not authorize or intercept every action inside it. Verify the actual tool/process enforcement boundary before enabling live execution.
+- Keep secrets out of source, normal configuration, snapshots, logs, test fixtures, reports, and commits. Persist secret references and use the separately chosen secret-storage mechanism.
+- Do not print environment dumps, token files, CLI auth stores, or credential-bearing commands. Do not request plaintext credentials in chat.
+- Separate read-only quota observation from a model turn. A handshake/model probe can consume quota and needs its own authorization; never trigger one as an ordinary refresh or timer.
+- Treat reset timestamps and cached quota values as observations with provenance/freshness. A reset time alone does not prove renewed availability.
+
+## Implementation and verification
+
+- Follow the logical package boundaries in the specification. Choose and lock the Python/dependency toolchain in M0; the host interpreter is not automatically the supported runtime.
+- Add dependencies only for the current slice, pin compatible versions, and document reproducible commands when the toolchain exists. Do not invent successful install/test/launch commands.
+- Begin with a fake provider and disposable local state. No live provider, model turn, external write, or real account mutation belongs in default tests.
+- For behavioral changes, run the focused checks that establish acceptance. Security, durable formats, migrations, concurrency, cancellation, and recovery need relevant failure-path evidence.
+- Use independent review for shared contracts and risk areas. Use a challenger only for a concrete failure hypothesis; do not add agents or repeated suites without a decision they inform.
+- Documentation-only changes need structural and consistency checks, not a fabricated application test run. Report unrun or blocked verification honestly.
+
+## UI quality
+
+- Neumorphic design, both light/dark themes, and convenient navigation are required in the basic release. Do not substitute an unstyled temporary admin interface.
+- Establish shared tokens and user-reviewable representative screens before substantial frontend implementation. Use consistent surfaces, shadows, spacing, type, focus, and interaction states across themes.
+- Preserve readable contrast, visible keyboard focus, clear active/disabled states, and responsive navigation. Never rely on shadows or color alone to communicate state.
+- Display unknown/stale quota and unsupported controls honestly. Do not imply exact remaining quota, a confirmed reset, or safe execution from a decorative status badge.

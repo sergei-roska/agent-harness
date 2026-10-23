@@ -1,0 +1,103 @@
+# Agent Harness - Architecture Decisions
+
+Status: preparation. This register does not assert that an implementation or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+
+## 1. Accepted constraints
+
+| ID | Decision | Consequence |
+| --- | --- | --- |
+| A01 | Python, LangGraph from the first version, FastAPI Control Plane, initial SQLite | Provider behavior and business policy remain outside LangGraph; exact compatible dependency versions require M0 evidence |
+| A02 | One provider-neutral Harness for multiple independently configured projects | Project-specific roles/extensions/instructions do not require another orchestration core |
+| A03 | Harness owns all Runtime configuration, instructions, roles, tools and state | No automatic inheritance from Codex/Claude homes, native repository instructions, hooks, MCP, skills, credentials, histories or billing fallback; unsupported isolation blocks the adapter |
+| A04 | Registered Agent, Role, Provider and Account Profile are distinct | Agent count does not multiply account quota; delegation assigns registered capabilities |
+| A05 | No unapproved spending; unknown billing fails closed | Explicit scoped paid opt-in is separate from ordinary profile selection or read-only refresh |
+| A06 | Develop each product Role separately with the user | Example role names and development-session agent roles cannot become product defaults |
+| A07 | Small cohesive batches; independent work can be parallel | One owner per checkout; shared interfaces and risk areas reviewed before dependent work expands |
+| A08 | Topic branches/worktrees from develop, integration into develop, user-owned main promotion | Current preparation alone is allowed on main; the full platform is not automatically the first release |
+| A09 | Neumorphism, light/dark themes and convenient navigation are first-release requirements | Visual direction and representative states reviewed before substantial frontend implementation |
+| A10 | Prior prototype is reference-only; no copying its code or architecture | Learn specific observations and verify them independently; do not import its native-home links or global switching model |
+
+## 2. Proposed implementation mechanisms
+
+These are concrete starting designs, not additional accepted product scope. Each proposal maps to Section 15 of the specification, whose numbered gates are referenced below as G1 through G10.
+
+### P01 - Local Control Plane and one Runtime owner
+
+Status: proposed. Gates: G1, G6. Evaluate in M0-06.
+
+Start development with a local-only Control Plane and a separately controlled Runtime process. Keep the UI reachable while Runtime is stopped. Persist task commands/requests rather than relying on an in-memory queue as the only record. Runtime owns execution-state transitions; Control Plane owns configuration editing and submission/control requests. A unique owner identity prevents duplicate Runtime starts from executing the same task.
+
+Validate clean shutdown, interrupted startup, duplicate start requests, and restart with an orphaned child process. Binding address, launch/supervision details and supported OS must be selected before shipping; this proposal does not authorize remote exposure. Avoid coupling the scheduler to the number of web server workers.
+
+### P02 - Typed boundaries and explicit compatibility
+
+Status: proposed. Gates: G2, G9, G10. Evaluate in M0-02/03.
+
+Use versioned typed records for adapter capabilities, execution requests, normalized events/results and failure categories. Keep raw diagnostic output outside authoritative state and redact it. Required capability missing means preflight failure, not silent approximation. Freeze concrete IDs, schemas and error semantics in the first contract change; do not invent provider flags before checking the selected version.
+
+Separate task acceptance from a provider's exit code or final message. A result references the task-specific validation evidence and artifacts. Native CLI sessions cannot be the portable cross-provider context format.
+
+### P03 - Journal-first recovery across two persistence responsibilities
+
+Status: proposed; requires a fake-provider crash prototype. Gates: G5, G6. Evaluate in M0-05 before relying on recovery.
+
+Use durable step/attempt/action identities that survive graph replay. Persist intent and authorization context before dispatch; persist the operation result/receipt before accepting its graph checkpoint; then reconcile the task status and checkpoint reference. Do not assume the checkpointer and TaskStore share one transaction merely because both use SQLite.
+
+Recovery cases to prove:
+
+| Observed state after restart | Proposed response |
+| --- | --- |
+| Durable success receipt, graph behind | Reuse the validated recorded result under the stable operation identity; do not execute the effect again |
+| Dispatched intent, no trustworthy outcome | Reconcile through the external system or stop for a decision; never blindly retry |
+| Checkpoint points to unavailable/inconsistent action record | Stop and diagnose the inconsistency before dispatching more work |
+| Business task status is behind a consistent receipt/checkpoint pair | Repair the projection using the defined recovery protocol |
+
+A CLI turn may make partial filesystem changes before failing. Preserve the workspace/artifact evidence and classify the outcome before switching providers. A new attempt ID must not be used to conceal a replay of the same unknown operation.
+
+### P04 - Snapshot context, live authorization
+
+Status: proposed mechanism for accepted safety behavior. Gates: G3, G4, G9.
+
+Pin instruction/configuration and immutable extension identities for reproducibility. At every applicable action and on resume, intersect the planned permissions with current restrictions and valid approval scope. Bind approvals to normalized action arguments and execution identity; changing the action, expiry or revocation invalidates the grant. Do not auto-expand old runs when a new configuration grants broader access.
+
+Select the actual sandbox/tool mediation and secret-storage mechanism only after tracing every execution route. Untrusted code in the same privileged interpreter cannot be assumed isolated by a manifest. Provider launch permission is not blanket permission for nested shell, plugin, MCP or model actions.
+
+### P05 - Capacity claims and workspace ownership
+
+Status: proposed. Gates: G6, G7, G8.
+
+Use durable atomic claims for tasks and shared profile/bucket capacity, with owner identity and an explicit expiry/recovery protocol. Begin at bounded concurrency; a semaphore local to one request is not a cross-task ownership protocol. Validate process identity before killing an apparently orphaned PID.
+
+Serialize conflicting Runtime workspace writes until a separately verified isolation/integration design exists. Distinct developer worktrees are mandatory for developing this repository; the product's own worktree/serialization policy is a separate contract. Keep database transactions short and avoid assuming SQLite provides concurrent writers. If WAL is selected, verify local-filesystem placement and the actual SQLite version before enabling it. [SQLite WAL documentation](https://sqlite.org/wal.html).
+
+### P06 - Evidence-based quota observations
+
+Status: proposed. Gates: G2, G8. Prior source evidence: [Quota Reference](research/QUOTA_REFERENCE.md).
+
+Record observation time, source, freshness, provider/version, shared quota identity, allowance state and optional usage/reset hints. Distinguish measured values from estimates and unknown values. A read-only refresh must never secretly start a model turn. An explicit diagnostic/model probe has separate authorization and may consume quota.
+
+Treat a reset timestamp as a candidate wake-up time, followed by a fresh supported availability check. Do not equate a display countdown with proof of recovery. Preserve `UNKNOWN` when fields are absent; avoid treating every provider error as quota exhaustion. Numeric reserve policies apply only to sufficiently reliable data and remain best effort.
+
+Polling cadence, jitter/backoff, fairness and exact unknown-state behavior require a versioned scheduler contract and fake-clock tests. Do not lock in the prior prototype's cache durations, profile order or field interpretation as provider guarantees.
+
+### P07 - Context assembly and extension activation
+
+Status: proposed. Gates: G9, G10.
+
+Resolve only Harness-owned instruction sources, with an explicit ordinary-instruction conflict rule and a preview of the resulting context. Package the smallest relevant skills within the configured budget; reject contradictory required/forbidden settings and explain dependency or overflow failures. A learned/LLM-assisted selector, if later chosen, must expose its resource and spending implications.
+
+Validate an extension's manifest, dependency/permission requirements and immutable artifact identity before activation. Activation is explicit per project. Introduce this boundary with the first real extension, not later with factories. Changing a catalog entry cannot replace bytes pinned by an existing run.
+
+## 3. Decision acceptance protocol
+
+For a proposal, capture the bounded question, alternatives and tradeoff, chosen mechanism, affected contracts, experiment/check results, failure handling and migration consequences. Record acceptance explicitly; do not rename an untested proposal as a proven guarantee.
+
+Routine reversible technical choices can be resolved by the development team with evidence. Product Role definition, first-release selection, visual direction, scope changes and promotion into main require the user's participation as specified. Unrelated safe work may proceed while a decision is pending.
+
+## 4. External technical evidence
+
+Reviewed during preparation on 2026-10-23. These sources inform the experiments; they do not establish compatibility of an unselected dependency version.
+
+- [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence): graph checkpoints and application stores have different responsibilities. Harness TaskStore is a separate business contract, not an automatic guarantee of the library.
+- [SQLite WAL](https://sqlite.org/wal.html): assess writer serialization, local shared-memory requirements and operational constraints before choosing journaling configuration.
+- [DORA: Working in small batches](https://dora.dev/capabilities/working-in-small-batches/): supports early feedback and independently checkable change boundaries.
