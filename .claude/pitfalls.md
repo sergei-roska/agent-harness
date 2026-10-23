@@ -1,0 +1,6 @@
+# Development pitfalls
+
+- Multi-store coordinators: evaluate every eligibility rule on the exact head whose revision becomes the CAS expected revision; a pre-check on an earlier read is only advisory.
+- Before adding a step that closes a store or record to further writes, confirm every earlier multi-commit writer can still finish by re-invocation, or gate the closing step on its completion.
+- Never rely on a model validator for chronology of a value the code itself just raised with max(); compare the source timestamps directly.
+- Settlement checks that use Run-level fields (such as checkpoint_ref) assume the one-Attempt offline bridge; revisit them when the Attempt model changes.
