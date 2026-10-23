@@ -10,7 +10,8 @@ fixture invocation. It is not the product Runtime, Task lifecycle/evaluator,
 Control Plane, accepted product Role, or live-provider path. A confirmed response
 is never Task acceptance. Task/Run/Step/Attempt business states and action records
 remain unchanged in this slice; only the Run checkpoint reference is projected.
-The complete invocation journal is authoritative for dispatched/received provider
+The bridge accepts one stored Attempt in a Run; multi-Attempt sequencing is
+unsupported and rejected before dispatch. The complete invocation journal is authoritative for dispatched/received provider
 facts. The Run bundle pins configuration and referenced execution identities;
 LangGraph stores workflow progress. Separate writes are not atomic together.
 
@@ -23,9 +24,11 @@ directory, exposes the first three stores for explicit fixture preparation, and
 discovers no native configuration, credentials, instructions or provider homes.
 The existing launcher creates none of this state and gains no route or command.
 
-`run(plan, adapter, authorizer=None, cancellation=None)` is asynchronous. The
-adapter must declare support for every required capability using test-only TEST
-evidence; non-test or absent evidence rejects dispatch. This checks fixture
+`run(plan, adapter, authorizer=None, cancellation=None)` is asynchronous. Before a new call, the
+adapter must declare at least one supported test-only capability and support
+every required capability using test-only TEST evidence. A supported non-test
+capability or absent fixture evidence rejects dispatch. Receipt-only recovery
+needs no adapter or renewed eligibility. This checks fixture
 eligibility, not Python isolation or real-provider enforcement. Only the existing
 opted-in fake adapter is validated. Core code depends on the provider protocol,
 not a provider family, account or model. Caller callbacks are trusted fixture code.
@@ -70,7 +73,8 @@ identities returned by the saver; never invent a checkpoint reference.
 5. Await synchronous graph durability, then validate the effective result, pending
    writes, latest completed checkpoint and retained journal receipt again.
 6. Project only the actual checkpoint reference into the existing Run bundle with
-   CAS and an idempotent stable write identity. Keep all other bundle data intact.
+   CAS and an idempotent stable write identity. Keep all other bundle data intact,
+   including business timestamps; the storage receipt records this metadata write.
 
 A DISPATCHED invocation without a response returns NEEDS_RECONCILIATION. There is
 no supported durable effect lookup in the current fake adapter, so absence is
