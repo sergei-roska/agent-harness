@@ -569,12 +569,10 @@ class SQLiteTaskStore(TaskStore):
             ),
             None,
         )
-        if (
-            record is None
-            or record.content_sha256 != evaluation.report_sha256
-            or record.byte_count > _MAX_REPORT_BYTES
-        ):
+        if record is None or record.content_sha256 != evaluation.report_sha256:
             _closure_failure(stored, "closure report is not in the pinned Run revision")
+        if record.byte_count > _MAX_REPORT_BYTES:
+            _closure_failure(stored, "closure report exceeds the 1 MiB report bound")
         try:
             content = read_verified_artifact(reference, self._execution_store, content_store)
         except ArtifactHistoryError as error:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import (
@@ -183,11 +185,13 @@ def reference_key(reference: ArtifactReference) -> tuple[str, str, str, str]:
 
 
 _TERMINAL_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
-RUN_STATE_ATTEMPT_OUTCOME: dict[str, str] = {
-    "COMPLETED": "SUCCEEDED",
-    "FAILED": "FAILED",
-    "CANCELLED": "CANCELLED",
-}
+RUN_STATE_ATTEMPT_OUTCOME: Mapping[str, str] = MappingProxyType(
+    {
+        "COMPLETED": "SUCCEEDED",
+        "FAILED": "FAILED",
+        "CANCELLED": "CANCELLED",
+    }
+)
 
 
 def validate_closure_outcome(state: TaskState, closure: TaskClosureEvidence) -> None:

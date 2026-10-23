@@ -53,6 +53,8 @@ from agent_harness.contracts import (
     TaskRecord,
 )
 from agent_harness.core import (
+    encode_evaluation_report,
+    evaluate_fixture_task,
     publish_evaluation_report,
     publish_result_artifact,
 )
@@ -75,7 +77,7 @@ from agent_harness.state import (
     artifact_locator,
 )
 from agent_harness.state.invocations import ProviderInvocationRecord
-from agent_harness.state.tasks import validate_task_shape
+from agent_harness.state.tasks import RUN_STATE_ATTEMPT_OUTCOME, validate_task_shape
 
 # ---------------------------------------------------------------------------
 # A1: behavior-neutral contracts move
@@ -857,6 +859,12 @@ def _report_record_digest_differs(data: dict[str, Any]) -> None:
             item["locator"] = artifact_locator("0" * 64)
 
 
+def _report_record_oversized(data: dict[str, Any]) -> None:
+    for item in data["artifacts"]:
+        if item["artifact_id"] == "artifact.report":
+            item["byte_count"] = 1_048_577
+
+
 def _invocation_dispatched(data: dict[str, Any]) -> None:
     data["phase"] = "DISPATCHED"
     data["receipt"] = None
@@ -1013,6 +1021,11 @@ VIOLATIONS: dict[str, Violation] = {
     ),
     "b5-report-missing-from-run-revision": Violation(
         "passed", "closure report is not in the pinned Run revision", **_exec(_drop_report)
+    ),
+    "b5-report-record-oversized": Violation(
+        "passed",
+        "exceeds the 1 MiB report bound",
+        **_exec(_report_record_oversized),
     ),
     "b5-report-record-digest-differs": Violation(
         "passed",
@@ -1321,3 +1334,84 @@ def test_closure_free_chains_need_no_closure_ports(tmp_path: Path) -> None:
         )
     )
     assert receipt.stored.closure is None
+
+
+# ---------------------------------------------------------------------------
+# A bound report whose decoded plan differs from the claimed (and pinned) plan
+# ---------------------------------------------------------------------------
+
+
+def _other_plan_report_fixture(chain: Chain) -> tuple[TaskClosureEvidence, Any]:
+    """Publish a decodable report made from another plan and claim the Task's pinned plan."""
+    env = chain.env
+    head = chain.tasks.get_task(KEY)
+    assert head is not None
+    first = env.evaluation_plan.expectations[0]
+    other_plan = env.evaluation_plan.model_copy(
+        update={
+            "expectations": (
+                first.model_copy(update={"expected_byte_count": first.expected_byte_count + 1}),
+            )
+        }
+    )
+    assert other_plan.plan_sha256 != env.evaluation_plan.plan_sha256
+    report = evaluate_fixture_task(
+        head.task,
+        other_plan,
+        env.execution_store,
+        env.content_store,
+        evaluated_at=REPORT_AT + timedelta(minutes=1),
+        fixture_test_only=True,
+    )
+    assert report.outcome == "FAILED"
+    content = encode_evaluation_report(report)
+    record = add_artifact(chain, "artifact.otherplan", content, "validation")
+    evidence = make_evidence(
+        chain,
+        evaluation=TaskClosureEvaluation(
+            report_ref=ArtifactReference(artifact_id="artifact.otherplan", scope=env.scope),
+            report_sha256=record.content_sha256,
+            plan_sha256=env.evaluation_plan.plan_sha256,
+            outcome="FAILED",
+        ),
+    )
+    return evidence, report
+
+
+def test_report_decoded_plan_differing_from_the_claimed_plan_is_rejected_on_write(
+    tmp_path: Path,
+) -> None:
+    chain = build_chain(tmp_path, "passed")
+    evidence, report = _other_plan_report_fixture(chain)
+    assert evidence.evaluation is not None
+    assert report.plan_sha256 != evidence.evaluation.plan_sha256
+    before = snapshot_task_journal(chain)
+    with pytest.raises(TaskStoreConflict, match="plan does not match the report"):
+        chain.tasks.write_task(closing_request(chain, "FAILED", evidence))
+    assert snapshot_task_journal(chain) == before
+
+
+def test_stored_report_decoded_plan_differing_from_the_claimed_plan_is_corruption(
+    tmp_path: Path,
+) -> None:
+    chain = build_chain(tmp_path, "passed")
+    evidence, _ = _other_plan_report_fixture(chain)
+    clean = closing_request(chain)
+    receipt = chain.tasks.write_task(clean)
+    forged = closing_request(chain, "FAILED", evidence).model_copy(
+        update={"expected_revision": clean.expected_revision}
+    )
+    replace_closing_revision(chain, receipt, forged)
+    assert_corrupt_everywhere(
+        chain.tasks, clean, receipt.stored.storage_revision, "plan does not match the report"
+    )
+
+
+def test_run_state_attempt_outcome_mapping_is_read_only() -> None:
+    assert dict(RUN_STATE_ATTEMPT_OUTCOME) == {
+        "COMPLETED": "SUCCEEDED",
+        "FAILED": "FAILED",
+        "CANCELLED": "CANCELLED",
+    }
+    with pytest.raises(TypeError):
+        RUN_STATE_ATTEMPT_OUTCOME["COMPLETED"] = "FAILED"  # type: ignore[index]
