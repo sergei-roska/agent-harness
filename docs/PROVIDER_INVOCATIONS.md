@@ -59,3 +59,8 @@ receipt is ambiguous and this storage API provides no retry or execution method.
 It performs no credential or native configuration discovery and adds no raw
 native logs or environment data. Callers supply normalized sanitized values
 and remain responsible for excluding credentials and secret values.
+
+Storage failures remain distinct from data corruption. SQLite FULL uses the
+base error code or the exact full-disk message fallback and raises a sanitized
+`StorageUnavailable`. A backward clock observation also rejects a transition
+without changing the previous record; it does not fabricate a later timestamp.
