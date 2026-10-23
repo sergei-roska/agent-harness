@@ -23,8 +23,18 @@ from agent_harness.state.interfaces import (
     StorageUnavailable,
     UnsupportedStorageFormat,
 )
+from agent_harness.state.invocations import (
+    InvocationPhase,
+    InvocationStoreConflict,
+    ProviderInvocationKey,
+    ProviderInvocationPlan,
+    ProviderInvocationReceipt,
+    ProviderInvocationRecord,
+    ProviderInvocationStore,
+)
 from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
 from agent_harness.state.sqlite_execution import SQLiteExecutionStore
+from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
 
 __all__ = [
     "ConfigurationStore",
@@ -34,6 +44,8 @@ __all__ = [
     "ExecutionStoreConflict",
     "ExecutionWriteReceipt",
     "ExecutionWriteRequest",
+    "InvocationPhase",
+    "InvocationStoreConflict",
     "ProjectRevisionConflict",
     "ProjectRevisionMissing",
     "SaveResult",
@@ -42,6 +54,12 @@ __all__ = [
     "StoredExecutionBundle",
     "SQLiteConfigurationStore",
     "SQLiteExecutionStore",
+    "SQLiteProviderInvocationStore",
+    "ProviderInvocationKey",
+    "ProviderInvocationPlan",
+    "ProviderInvocationReceipt",
+    "ProviderInvocationRecord",
+    "ProviderInvocationStore",
     "StorageCorruptionError",
     "StorageError",
     "StorageUnavailable",

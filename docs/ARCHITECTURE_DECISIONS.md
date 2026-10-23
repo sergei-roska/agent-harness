@@ -1,6 +1,6 @@
 # Agent Harness - Architecture Decisions
 
-Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design. M1-01a/M1-02 standalone configuration persistence passed acceptance; M1-01b execution interfaces are accepted; the bounded M1-04a SQLite per-Run journal/history backend is independently accepted; full TaskStore and graph reconciliation remain open. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design. M1-01a/M1-02 standalone configuration persistence passed acceptance; M1-01b execution interfaces are accepted; the bounded M1-04a SQLite per-Run journal/history backend is independently accepted; M1-04b provider invocation persistence is independently accepted; full TaskStore and graph reconciliation remain open. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
@@ -111,6 +111,14 @@ Status: complete after independent persistence-risk acceptance; source commit `e
 Decision: persist per-Run bundle revisions and original write receipts in a separate owned SQLite schema-v1 database. Scoped write IDs and expected storage revisions use one immediate transaction for receipt/head writes. Exact retries preserve the original receipt after newer revisions. Pinned snapshots are checked against configuration history; recorded action intents, dispatch/finish facts, terminal outcomes and artifact identities cannot be silently erased. Prior-Run artifact metadata resolves only by exact Project/Task/Run/artifact identity.
 
 Evidence: 21 focused backend tests and 194 full-suite tests, locked sync, Ruff lint/format, strict mypy, wheel/sdist and a source-external installed-wheel save/reopen/replay/artifact lookup passed. Tests cover concurrent first opens/writers, CAS conflicts, corruption/reference rejection and abrupt child exit on both sides of the actual commit. This does not establish power-loss durability, graph recovery, global Task authority, live permission, artifact truth or exactly-once effects. See [Execution Storage](EXECUTION_STORAGE.md).
+
+### PROVIDER INVOCATION JOURNAL - M1-04b
+
+Status: complete after independent persistence-risk acceptance; source commit `935a24f`. Full M1-04 remains open.
+
+Decision: retain one immutable complete provider request/action plan per scoped Attempt, monotonic registration/dispatch/response facts and the full normalized adapter response in a separate owned SQLite schema-v1 database. Exact response retries return the original receipt and digest; changed plans/responses conflict. Reads and replay recheck exact existing Run/Attempt/action lineage. The journal precedes execution-bearing graph integration so provider uncertainty, event prefixes, diagnostics and quota/billing evidence are not lost through a status-only projection.
+
+Evidence: 24 focused tests and 218 full-suite tests, locked sync, Ruff lint/format, strict typing, distributions and a source-external installed-wheel register/dispatch/UNKNOWN-response/reopen/replay passed. Concurrent first opens and conflicting registrations/responses, reference/digest/key corruption and abrupt exits before/after registration, dispatch and response commits have evidence. This is response retention, without provider execution, graph reconciliation, Task acceptance, artifact-byte truth, live authorization or cross-database atomicity. See [Provider Invocations](PROVIDER_INVOCATIONS.md).
 
 ### OFFLINE PROVIDER BOUNDARY - M1-03
 
