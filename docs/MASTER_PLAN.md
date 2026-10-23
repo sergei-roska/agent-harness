@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status: M0-01 through M0-03 are complete after independent acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design; M0-04 and M0-07 remain open. M1-01a/M1-02 standalone SQLite configuration persistence passed acceptance; M1-01b TaskStore/history remains open. The local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete. Development resumed after a fresh supported quota observation; M0-03 provider contracts and the M0-05 recovery experiment passed acceptance.
+Status: M0-01 through M0-03 are complete after independent acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design; M0-04 and M0-07 remain open. M1-01 interfaces and M1-02 standalone SQLite configuration persistence passed acceptance; durable execution-store implementation remains open. The local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete. Development resumed after a fresh supported quota observation; M0-03 provider contracts and the M0-05 recovery experiment passed acceptance.
 
 The [specification](../Agent-Harness.md) defines the full product target. This plan defines delivery order and evidence. [Architecture Decisions](ARCHITECTURE_DECISIONS.md) distinguishes accepted constraints from proposed mechanisms. [UI Design Brief](UI_DESIGN_BRIEF.md) defines the required visual direction. [AGENTS.md](../AGENTS.md) governs contributor behavior.
 
@@ -58,6 +58,8 @@ M0-06 is complete as a reviewed local-development lifecycle design, source commi
 
 M1-01a/M1-02 is complete in `feat/sqlite-configuration-store`, source commit `1af7b4f`: a synchronous ConfigurationStore boundary and owned schema-v1 SQLite adapter preserve immutable Project revisions and scoped snapshots. Atomic expected-head writes, idempotent replay, rollback-as-new-revision, payload/reference validation, concurrent initialization and transaction crash gaps passed independent acceptance. Fifteen focused tests, 137 full-suite tests, locked sync, Ruff lint/format, strict typing, build and a source-external installed-wheel save/reopen check passed. TaskStore/history remains M1-01b; this store is not wired to HTTP/UI or Runtime. See [Configuration Storage](STORAGE.md).
 
+M1-01b is complete as an interface/validation slice, source commit `3aaf7d3`: immutable per-Run storage request/record/receipt contracts, complete write-receipt matching and exact scoped artifact resolution through a history port. Prior-Run artifacts of the same Task are supported without reading locators or asserting byte truth. Eleven focused tests, 148 full tests and tooling/build/installed-wheel checks passed independent acceptance. CAS/idempotency/atomicity remain future backend obligations; no TaskStore/history persistence or global current-Task authority is implemented. See [Execution Storage Boundary](EXECUTION_STORAGE.md).
+
 A separately requested local launcher slice provides `./launcher.sh`, loopback health, and FastAPI technical docs. It is bootstrap functionality only and does not complete M1-05 or M1-06; it creates no tasks, Runtime owner, product Role, provider connection, or UI workflow.
 
 Do not block safe schemas or fake-provider experiments on provider availability. Do not treat read-only protocol inspection as permission to run a model. An actual model probe requires explicit authorization and billing classification. The prior prototype is reference evidence only; see [quota research](research/QUOTA_REFERENCE.md).
@@ -70,7 +72,7 @@ Build the smallest useful task path across storage, Runtime and UI. Use a test-o
 
 | ID | Outcome | Dependency | Required evidence |
 | --- | --- | --- | --- |
-| M1-01 | M1-01a configuration storage boundary complete; M1-01b TaskStore/history interfaces remain open | M0-02 | Import/setup checks and focused validation tests |
+| M1-01 | Configuration and per-Run execution-store/history interfaces complete; actual execution persistence remains M1-04 | M0-02 | Import/setup checks and focused validation tests |
 | M1-02 | Owned SQLite schema, versioned project configuration and snapshots | M1-01a configuration storage boundary | Isolated project fixtures; rollback creates a new effective version without mutating running snapshots |
 | M1-03 | Fake provider, typed outcomes and safe action-policy boundary | M0-03, M1-01 | Success, quota, auth error, timeout, cancellation and unknown-outcome fixtures; unsafe fake action denied |
 | M1-04 | LangGraph task path and TaskStore/checkpointer reconciliation | M0-05, M1-02/03 | Create -> validate -> execute -> persist -> evaluate -> finish; restart and crash-gap cases |
@@ -137,7 +139,7 @@ Risky contracts need independent review. Add adversarial probes when a concrete 
 - M0-01 package/toolchain, both M0-02 contract slices, M0-03 provider exchange contracts the M0-05 test-only recovery experiment and M0-06 local lifecycle design passed acceptance. M0-04 and M0-07 remain open.
 - The local launcher/bootstrap is not a product application, Runtime, provider adapter, accepted Role, or UI; M1-05 remains partial.
 - `develop` is the active integration branch; implementation stays in dedicated topic worktrees and `main` remains a user-promoted release branch.
-- M1-01a/M1-02 SQLite configuration persistence passed acceptance. TaskStore/history interfaces and the offline provider boundary remain active/next, followed by scoped M0-04 feasibility and M0-07 visual review. M0 remains open until that evidence exists.
+- M1-01a/M1-02 SQLite configuration persistence passed acceptance. The offline provider boundary and durable execution-store backend remain active/next, followed by scoped M0-04 feasibility and M0-07 visual review. M0 remains open until that evidence exists.
 
 External evidence behind the small-batch policy: [DORA: Working in small batches](https://dora.dev/capabilities/working-in-small-batches/). The user explicitly accepted small cohesive batches, parallel independent work, and separate collaborative Role development.
 
@@ -145,9 +147,9 @@ External evidence behind the small-batch policy: [DORA: Working in small batches
 
 - Pause source: the user reported 5 percent remaining in the five-hour window on 2026-10-23. This is a development-session policy, not a product Runtime quota setting.
 - Resume evidence: Codex CLI 0.164.0 `account/rateLimits/read` at `2026-10-23T14:17:50Z` returned 98 percent remaining for the 300-minute window and 84 percent for the 10080-minute window. No thread or model turn was started. The previous pause is lifted; later dispatches still require current quota checks.
-- Accepted work: M0-01 toolchain, M0-02 configuration/execution data contracts, M0-03 provider exchange contracts (`ea4fcab`), M0-05 recovery research (`e4c142f`), M0-06 local lifecycle design (`9cc5335`), M1-01a/M1-02 configuration storage (`1af7b4f`), and the separately requested local launcher/bootstrap. Current validation: 137 tests, lint/format, strict typing, lock/build/isolated wheel checks. M0-02 also passed 50 targeted adversarial probes; that count applies only to M0-02.
+- Accepted work: M0-01 toolchain, M0-02 configuration/execution data contracts, M0-03 provider exchange contracts (`ea4fcab`), M0-05 recovery research (`e4c142f`), M0-06 local lifecycle design (`9cc5335`), M1-01a/M1-02 configuration storage (`1af7b4f`), M1-01b execution interfaces (`3aaf7d3`), and the separately requested local launcher/bootstrap. Current validation: 148 tests, lint/format, strict typing, lock/build/isolated wheel checks. M0-02 also passed 50 targeted adversarial probes; that count applies only to M0-02.
 - Local start: `./launcher.sh`, with API docs at `http://127.0.0.1:8000/docs`; it does not start product Runtime or execute tasks. Ctrl-C stops the server.
-- Next/active work: the M1-03 offline provider boundary and M1-01b TaskStore/history interfaces. Configuration persistence is accepted. M0-04 provider feasibility requires scoped experiment authorization; M0-07 visual review and individually developed product Roles require user collaboration. Production persistence/recovery remains M1 work.
+- Next/active work: the M1-03 offline provider boundary and M1-04 execution-store implementation. Configuration persistence and execution interfaces are accepted. M0-04 provider feasibility requires scoped experiment authorization; M0-07 visual review and individually developed product Roles require user collaboration. Production persistence/recovery remains M1 work.
 - Resume work from `develop` using a new topic branch/worktree. Preserve `main` as the user-promoted release branch and keep README status current.
 
 ## 12. M0-03 delivery record
@@ -194,3 +196,13 @@ External evidence behind the small-batch policy: [DORA: Working in small batches
 - Status: complete after independent risk acceptance; source commit `1af7b4f`. Fifteen focused tests, 137 full tests, locked sync, Ruff lint/format, strict typing, wheel/sdist and installed-wheel save/reopen checks passed. Initialization now takes its write transaction before all format/schema reads, preventing mixed-state observations between first constructors.
 
 Session direction: the user requested continuous authorized work while development quota remains available. Continue between reviewed batches without a new prompt, checking fresh supported quota before new assignments. At 10 percent five-hour remaining or less, finish active work, preserve evidence/handoff and pause new batches. This does not authorize live model probes, paid use, remote writes, product Role activation or release promotion.
+
+## 17. M1-01b execution storage delivery record
+
+- Objective: versioned per-Run bundle write/read/history interfaces and exact scoped artifact-reference resolution, without a TaskStore backend or lifecycle engine.
+- Baseline: `develop` at `8ca07ea`; M0-02/03 models and M1-01a configuration boundary are accepted.
+- Ownership: worker owns new `state/execution.py`, its state exports, focused tests and EXECUTION_STORAGE documentation in `../agent-harness-worktrees/execution-store-contracts`, branch `feat/execution-store-contracts`; lead owns Git and existing status docs.
+- Acceptance: strict immutable request/record/receipt schemas, complete receipt matching, documented atomic CAS/idempotency backend obligations, and actual artifact lookup validation that preserves Project/Task/Run identity while permitting prior-Run references. Metadata lookup must not claim artifact-byte truth or Task acceptance.
+- Verification: focused schema/reference failure cases, full suite, locked sync, Ruff, strict typing, build/installed-wheel and independent shared-contract review.
+- Exclusions: actual TaskStore/history persistence, graph reconciliation, current-Task indexing/transition authority, authorization, provider execution and artifact filesystem/network access.
+- Status: complete after independent shared-contract acceptance; source commit `3aaf7d3`. Eleven focused tests, 148 full tests, lock/style/typing/build/diff checks and source-external wheel import/schema/prior-Run lookup passed. Real execution-store implementation remains M1-04.
