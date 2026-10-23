@@ -1,7 +1,9 @@
 # M1-04i terminal Run projection design
 
 Status: lead design, approved in round 2 of independent decision review (B1,
-B2 and non-blocking N1-N5 resolved below). Not implemented.
+B2 and non-blocking N1-N5 resolved below). Implemented and independently
+accepted in source commits `a07a547` and `bbbe916`; see
+[Terminal Run Projection](RUN_TERMINAL_PROJECTION.md).
 This slice projects already-retained provider outcomes into Run business
 records. It does not change the Task journal, complete or accept a Task, call
 a provider, own a process, or expose HTTP/UI behavior. No accepted product
@@ -104,7 +106,8 @@ the remaining rules.
 - Response actions (N1): each response record's `action_id` exists in the
   bundle with an identical intent; its `dispatched_at` and `finished_at`,
   when present, are not before the bundle record's `created_at`, not before
-  `result.started_at` when present, and not after `result.observed_at`.
+  `result.started_at` when present, not after `result.finished_at` when
+  present, and not after `result.observed_at`.
   Violations are the typed inconsistent-evidence error, raised before any
   model construction could fail with a raw validation error.
 - Published evidence: every `result.artifacts` reference and every response
@@ -188,14 +191,16 @@ invocation and Task stores and the offline bridge with the fake adapter:
 - inconsistent evidence without writes: NONE effects with a SUCCEEDED
   action, COMPLETE effects with a missing or non-SUCCEEDED planned action, a
   response action timestamp before the bundle action `created_at` (typed
-  error, not a raw validation error), a response action absent from the
-  bundle, and a RUNNING Attempt whose `started_at` differs;
+  error, not a raw validation error), a response action dispatched or
+  finished after `result.finished_at` (implementation review), a response
+  action absent from the bundle, a RUNNING Attempt whose `started_at`
+  differs, terminal states that differ from the target, and chronology
+  violations;
 - ineligibility without writes (database bytes and row counts unchanged):
   missing Run, multi-Step, multi-Attempt, PLANNED or missing invocation,
   missing checkpoint projection, missing Task head or other `current_run`,
   a Run artifact not declared by the Task, unpublished provider-declared or
-  action-result artifacts, terminal states that differ from the target,
-  chronology violations;
+  action-result artifacts;
 - B1 recovery: a publisher child exits after its Run commit; projection is
   ineligible; publication re-invocation completes; projection then
   succeeds;

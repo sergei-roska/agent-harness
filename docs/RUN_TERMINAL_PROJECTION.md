@@ -1,7 +1,7 @@
 # Terminal Run projection
 
-Status: M1-04i implemented on branch `feat/run-terminal-projection`; pending
-independent acceptance. The reviewed design is
+Status: M1-04i passed independent acceptance; source commits `a07a547` and
+`bbbe916`. The reviewed design is
 [RUN_TERMINAL_PROJECTION_DESIGN.md](RUN_TERMINAL_PROJECTION_DESIGN.md); this
 document records what the code does. It is local, provider-neutral coordination
 of three existing stores through their read ports plus one execution-store
