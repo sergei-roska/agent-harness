@@ -103,3 +103,5 @@ revocation, approved internal simulation, malformed and failing policy,
 pre-start and in-flight cancellation, request-bounded gate and policy timeouts,
 caller task cancellation, and helper-task cleanup. These checks are offline
 fixture evidence only.
+
+Accepted verification: 25 focused tests and the combined 173-test suite passed after merging configuration storage and execution interfaces. Locked sync, Ruff lint/format, strict typing, wheel/sdist, diff and installed-wheel offline execution checks passed. Independent review confirmed the repaired cancellation cases and immutable scenario selection.
