@@ -1,12 +1,12 @@
 # Agent Harness - Master Plan
 
-Status: preparation; no application implementation has started.
+Status: M0-01 toolchain and dependency-compatibility slice complete. M0 remains open; product application work has not started.
 
 The [specification](../Agent-Harness.md) defines the full product target. This plan defines delivery order and evidence. [Architecture Decisions](ARCHITECTURE_DECISIONS.md) distinguishes accepted constraints from proposed mechanisms. [UI Design Brief](UI_DESIGN_BRIEF.md) defines the required visual direction. [AGENTS.md](../AGENTS.md) governs contributor behavior.
 
 ## 1. Delivery boundaries
 
-Preparation is authorized on `main`: consolidate requirements, document decisions and open gates, establish development instructions, maintain the README entry point, and initialize Git. Implementation starts later in topic-branch worktrees based on `develop`, integrates into `develop`, and reaches `main` only through user-selected promotion. Preparation does not itself authorize implementation, a live model probe, or deployment. Remote pushes require explicit user authorization.
+Preparation on `main` is complete. Implementation proceeds in topic-branch worktrees based on `develop`, integrates into `develop`, and reaches `main` only through user-selected promotion. Remote pushes require explicit user authorization.
 
 Every batch has one outcome, explicit dependencies, an owner, affected interfaces, and evidence. Independent batches can run in parallel with disjoint ownership. A dependency is not satisfied by a stub presented as production behavior. Keep a milestone open until its acceptance evidence exists.
 
@@ -44,6 +44,8 @@ The tables below are a backlog, not a record of completed implementation. M0 exp
 | M0-06 | Define deployment/start-stop, process ownership, limits and workspace policy | M0-02 | Initial local-development baseline, single-owner design, stop/restart/cancel contract; remote exposure remains gated |
 | M0-07 | Agree the first UI visual direction and navigation with the user | Design brief | Representative light/dark screens, semantic tokens, navigation flow and interaction states |
 
+M0-01 is complete in `chore/m0-01-toolchain`: Python 3.13.12 is pinned in `.python-version`, and uv 0.11.3 was tested and documented; the lock resolves FastAPI 0.161.1, Pydantic 2.14.1, LangGraph 1.2.16 and SQLite checkpoint support 3.1.2. `uv sync --locked`, Ruff lint/format checks, strict mypy, two compatibility tests, wheel/sdist build, and an isolated wheel import passed. Full versions and exact commands are in [Architecture Decisions](ARCHITECTURE_DECISIONS.md) and [README.md](../README.md). This does not complete M0 or claim product behavior.
+
 Do not block safe schemas or fake-provider experiments on provider availability. Do not treat read-only protocol inspection as permission to run a model. An actual model probe requires explicit authorization and billing classification. The prior prototype is reference evidence only; see [quota research](research/QUOTA_REFERENCE.md).
 
 M0 exit: contracts needed by M1 are reviewable and coherent. A live-provider capability may remain unsupported without preventing M1.
@@ -54,7 +56,7 @@ Build the smallest useful task path across storage, Runtime and UI. Use a test-o
 
 | ID | Outcome | Dependency | Required evidence |
 | --- | --- | --- | --- |
-| M1-01 | Package skeleton, configuration schemas and repository/storage interfaces | M0-01/02 | Import/setup checks and focused validation tests |
+| M1-01 | Add configuration schemas and repository/storage interfaces to the package skeleton established in M0-01 | M0-02 | Import/setup checks and focused validation tests |
 | M1-02 | SQLite migrations, versioned project configuration and snapshots | M1-01 | Isolated project fixtures; rollback creates a new effective version without mutating running snapshots |
 | M1-03 | Fake provider, typed outcomes and safe action-policy boundary | M0-03, M1-01 | Success, quota, auth error, timeout, cancellation and unknown-outcome fixtures; unsafe fake action denied |
 | M1-04 | LangGraph task path and TaskStore/checkpointer reconciliation | M0-05, M1-02/03 | Create -> validate -> execute -> persist -> evaluate -> finish; restart and crash-gap cases |
@@ -116,11 +118,11 @@ Each additional product Role goes through R0 independently. Full catalogs, remot
 
 Risky contracts need independent review. Add adversarial probes when a concrete failure hypothesis remains. Do not add a broad test suite for a reversible text edit or repeat passing checks without a changed risk.
 
-## 10. Current preparation exit
+## 10. Current delivery status
 
-- One consolidated specification and an explicit first-release boundary.
-- Development instructions, UI brief, master plan, and decision/evidence register agree with current user instructions.
-- Local `main` and `develop` established from the preparation baseline; no application code or unapproved remote writes.
-- Next implementation item can be selected from M0 without guessing the whole future platform.
+- M0-01 package/toolchain compatibility foundation is complete; M0-02 through M0-07 remain open.
+- No product application, Runtime, provider adapter, accepted Role, or UI has been implemented by M0-01.
+- `develop` is the active integration branch; implementation stays in dedicated topic worktrees and `main` remains a user-promoted release branch.
+- The next independent contracts item is M0-02; M0 remains open until the remaining evidence exists.
 
 External evidence behind the small-batch policy: [DORA: Working in small batches](https://dora.dev/capabilities/working-in-small-batches/). The user explicitly accepted small cohesive batches, parallel independent work, and separate collaborative Role development.

@@ -4,9 +4,9 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-This repository contains the preparation baseline: architecture, delivery plan, development rules, UI requirements, and reference research. Application implementation has not started. There is no dependency manifest, runnable server, test suite, accepted product Role, implemented UI, or validated provider integration yet.
+M0-01 has established an installable `src/` package, a locked Python toolchain, and two dependency-compatibility integration tests. The rest of M0 remains open. There is no product application, runnable server, product Runtime, product test suite, accepted product Role, implemented UI, or validated provider integration yet.
 
-The next implementation work is M0: select and pin the toolchain, define contracts, verify provider feasibility, prototype recovery with a fake provider, and review the visual direction. Preparation is not a claim that provider isolation, authentication, quota handling, or spending controls already work.
+Next work is to define contracts, verify provider feasibility under scoped gates, prototype recovery with fake execution, and review the visual direction. These dependency checks do not claim provider isolation, authentication, quota handling, or spending controls work.
 
 ## Start here
 
@@ -41,7 +41,7 @@ The Control Plane remains available while Runtime is stopped. It manages configu
 
 | Area | Planned choice or boundary |
 | --- | --- |
-| Core language | Python; supported version and dependency tooling selected and pinned in M0 |
+| Core language | Python 3.13.12 (`>=3.13,<3.14`), selected through `.python-version`; tested with uv 0.11.3 |
 | Workflow | LangGraph from the first version; Harness code owns business policy |
 | Control Plane | FastAPI and a web interface; frontend framework remains open |
 | Validation and concurrency | Pydantic and `asyncio` |
@@ -50,7 +50,7 @@ The Control Plane remains available while Runtime is stopped. It manages configu
 | Verification | `pytest`, fake-provider/process fixtures, relevant failure-path and UI checks |
 | Later scaling | PostgreSQL or multiple workers only when justified by operational needs |
 
-Exact schemas, versions, invocation contracts, isolation mechanisms, and provider support remain subject to the decision gates. The host interpreter or an earlier prototype is not a validated toolchain.
+The lock currently resolves FastAPI 0.161.1, Pydantic 2.14.1, LangGraph 1.2.16, and `langgraph-checkpoint-sqlite` 3.1.2. HTTPX 0.28.1, langchain-core 1.7.0, Ruff 0.17.2, mypy 1.20.2, pytest 8.4.2, and pytest-asyncio 1.4.0 are in the development group. `uv.lock` fixes transitive versions. These versions have compatibility evidence only for the focused checks below; provider support and product behavior remain unverified. The host Python 3.14 interpreter is not used by this project.
 
 ## First release and later work
 
@@ -62,13 +62,12 @@ Delivery proceeds through contracts/feasibility (M0), an offline fake-provider s
 
 ## Development and release workflow
 
-- Current documentation and Git preparation is explicitly allowed on `main`.
-- After preparation, work on a dedicated topic branch in a separate Git worktree based on `develop`.
+- Main preparation is complete. Work on a dedicated topic branch in a separate Git worktree based on `develop`.
 - `develop` is the development and integration branch. Deliver small cohesive changes, verify them, review the relevant risks, then integrate into `develop`.
 - Only the user or an agent acting on an explicit user request promotes selected components into `main`. Never automatically merge the full development branch into a release.
 - Remote writes require authorization. Permission for the initial `main` push is not standing permission to push or release future changes.
 
-Example for a future authorized implementation task, run from an up-to-date local checkout:
+Example for a new implementation task, run from an up-to-date local checkout:
 
 ```sh
 git worktree add -b feat/task-contracts ../agent-harness-worktrees/task-contracts develop
@@ -79,9 +78,31 @@ The example creates a development worktree; it does not start implementation or 
 
 ## Setup, running, and verification
 
-There are no supported application installation, launch, or test commands yet. M0 must establish compatible pinned dependencies and reproducible commands before they are documented as working. Default tests will use fake providers and disposable local state; live model calls and account mutations are not default test operations.
+The package can be installed and checked reproducibly with the following commands (using uv 0.11.3 and Python 3.13.12):
 
-Preparation checks cover ASCII English text, internal Markdown links, document consistency, and Git whitespace. No application test results are claimed. Current unknowns and required live-provider evidence are listed in the specification and architecture decisions.
+```sh
+uv sync --locked
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked mypy src tests
+uv run --locked pytest -q
+uv build --wheel --sdist --out-dir dist
+```
+
+The two tests verify an asynchronous LangGraph state persisted to and recovered from a reopened SQLite checkpointer, and in-process FastAPI/Pydantic request/response validation including invalid input. LangSmith tracing is disabled in the test environment. These are library compatibility fixtures, not product Runtime, TaskStore, recovery, provider isolation, or external-action tests. No network listener, provider call, or model call is opened by the tests.
+
+The built wheel can be smoke-checked outside the checkout with:
+
+```sh
+source_root=$(pwd)
+wheel_venv=$(mktemp -d /tmp/agent-harness-wheel-venv.XXXXXX)
+uv venv --python 3.13.12 "$wheel_venv"
+uv pip install --python "$wheel_venv/bin/python" --no-deps dist/agent_harness-0.1.0.dev0-py3-none-any.whl
+cd /tmp
+env -u PYTHONPATH -u PYTHONHOME "$wheel_venv/bin/python" -I -c 'import sys; from pathlib import Path; import agent_harness; p = Path(agent_harness.__file__).resolve(); source = Path(sys.argv[1]).resolve(); prefix = Path(sys.prefix).resolve(); assert "site-packages" in str(p), p; assert prefix in p.parents, p; assert source not in p.parents, p; print(p)' "$source_root"
+```
+
+This verifies source-independent package discovery, not production behavior. Current open gates and required live-provider evidence are listed in the specification and architecture decisions.
 
 Never commit credentials, CLI homes, Runtime databases, logs, or private account data. Store secret references in configuration. An ordinary quota refresh must not secretly start a model turn, and a reset timestamp alone does not prove renewed availability.
 

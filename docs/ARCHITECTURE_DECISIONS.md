@@ -1,21 +1,42 @@
 # Agent Harness - Architecture Decisions
 
-Status: preparation. This register does not assert that an implementation or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01 toolchain foundation implemented and verified. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
 | ID | Decision | Consequence |
 | --- | --- | --- |
-| A01 | Python, LangGraph from the first version, FastAPI Control Plane, initial SQLite | Provider behavior and business policy remain outside LangGraph; exact compatible dependency versions require M0 evidence |
+| A01 | Python, LangGraph from the first version, FastAPI Control Plane, initial SQLite | Provider behavior and business policy remain outside LangGraph; M0-01 versions are recorded below, while future compatibility remains subject to evidence |
 | A02 | One provider-neutral Harness for multiple independently configured projects | Project-specific roles/extensions/instructions do not require another orchestration core |
 | A03 | Harness owns all Runtime configuration, instructions, roles, tools and state | No automatic inheritance from Codex/Claude homes, native repository instructions, hooks, MCP, skills, credentials, histories or billing fallback; unsupported isolation blocks the adapter |
 | A04 | Registered Agent, Role, Provider and Account Profile are distinct | Agent count does not multiply account quota; delegation assigns registered capabilities |
 | A05 | No unapproved spending; unknown billing fails closed | Explicit scoped paid opt-in is separate from ordinary profile selection or read-only refresh |
 | A06 | Develop each product Role separately with the user | Example role names and development-session agent roles cannot become product defaults |
 | A07 | Small cohesive batches; independent work can be parallel | One owner per checkout; shared interfaces and risk areas reviewed before dependent work expands |
-| A08 | Topic branches/worktrees from develop, integration into develop, user-owned main promotion | Current preparation alone is allowed on main; the full platform is not automatically the first release |
+| A08 | Topic branches/worktrees from develop, integration into develop, user-owned main promotion | Main preparation is complete; the full platform is not automatically the first release |
 | A09 | Neumorphism, light/dark themes and convenient navigation are first-release requirements | Visual direction and representative states reviewed before substantial frontend implementation |
 | A10 | Prior prototype is reference-only; no copying its code or architecture | Learn specific observations and verify them independently; do not import its native-home links or global switching model |
+
+### TOOLCHAIN - M0-01
+
+Status: selected and verified as the development foundation on 2026-10-23. This pins the compatibility slice, not a final production deployment or provider contract.
+
+| Component | Resolved version or constraint |
+| --- | --- |
+| Python | 3.13.12; project constraint `>=3.13,<3.14`; pinned by `.python-version` |
+| uv | 0.11.3 tested; tool version is not repository-pinned |
+| FastAPI | 0.161.1 |
+| Pydantic | 2.14.1 |
+| LangGraph | 1.2.16 |
+| langgraph-checkpoint-sqlite | 3.1.2 |
+| hatchling build backend | 1.27.0, exact build-system pin |
+| Development tools | HTTPX 0.28.1, pytest 8.4.2, pytest-asyncio 1.4.0, Ruff 0.17.2, mypy 1.20.2, langchain-core 1.7.0 |
+
+Rationale: Python 3.13.12 is the newest 3.13 patch offered by uv in the environment; the host has Python 3.14.4, which is outside the selected range. A narrow minor range prevents silent interpreter drift. `uv.lock` resolves the complete application and development dependency graph; build isolation uses the exact Hatchling pin in `pyproject.toml`.
+
+Evidence: `uv sync --locked` passed. `uv run --locked ruff check .`, `uv run --locked ruff format --check .`, and `uv run --locked mypy src tests` passed. `uv run --locked pytest -q` passed 2 dependency-compatibility tests: asynchronous LangGraph execution with a disk-backed SQLite checkpointer recovered after close/reopen, and in-process FastAPI/Pydantic validation for valid and invalid requests. LangSmith tracing was disabled and credentials removed from the test process environment. `uv build --wheel --sdist --out-dir dist` passed; the wheel imported from site-packages in an isolated Python 3.13 environment outside the checkout. These checks do not implement or validate TaskStore, product Runtime recovery, provider isolation, spending enforcement, UI, or a product Role.
+
+Reproducible commands are documented in [README.md](../README.md). No model or provider request was made. The lock uses constraints, with exact transitive selections in `uv.lock`; future upgrades require rerunning these checks.
 
 ## 2. Proposed implementation mechanisms
 
