@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status: M0-01 toolchain and dependency-compatibility slice complete. M0 remains open; product application work has not started.
+Status: M0-01 toolchain and dependency-compatibility slice plus M0-02a configuration contracts complete. M0-02 remains partial until execution record contracts land; the rest of M0 remains open. Product application work has not started.
 
 The [specification](../Agent-Harness.md) defines the full product target. This plan defines delivery order and evidence. [Architecture Decisions](ARCHITECTURE_DECISIONS.md) distinguishes accepted constraints from proposed mechanisms. [UI Design Brief](UI_DESIGN_BRIEF.md) defines the required visual direction. [AGENTS.md](../AGENTS.md) governs contributor behavior.
 
@@ -46,6 +46,8 @@ The tables below are a backlog, not a record of completed implementation. M0 exp
 
 M0-01 is complete in `chore/m0-01-toolchain`: Python 3.13.12 is pinned in `.python-version`, and uv 0.11.3 was tested and documented; the lock resolves FastAPI 0.161.1, Pydantic 2.14.1, LangGraph 1.2.16 and SQLite checkpoint support 3.1.2. `uv sync --locked`, Ruff lint/format checks, strict mypy, two compatibility tests, wheel/sdist build, and an isolated wheel import passed. Full versions and exact commands are in [Architecture Decisions](ARCHITECTURE_DECISIONS.md) and [README.md](../README.md). This does not complete M0 or claim product behavior.
 
+M0-02a is complete in `feat/m0-02-config-contracts`: immutable versioned Pydantic configuration definitions and an effective snapshot, including explicitly embedded Harness-owned global instructions, are implemented and tested. See [Configuration Contracts](CONTRACTS.md). M0-02 remains partial until Task/Run/Step/Attempt/Action/Approval/Artifact execution-record schemas land. The current contracts do not implement persistence, runtime authorization, or a product Role.
+
 Do not block safe schemas or fake-provider experiments on provider availability. Do not treat read-only protocol inspection as permission to run a model. An actual model probe requires explicit authorization and billing classification. The prior prototype is reference evidence only; see [quota research](research/QUOTA_REFERENCE.md).
 
 M0 exit: contracts needed by M1 are reviewable and coherent. A live-provider capability may remain unsupported without preventing M1.
@@ -56,7 +58,7 @@ Build the smallest useful task path across storage, Runtime and UI. Use a test-o
 
 | ID | Outcome | Dependency | Required evidence |
 | --- | --- | --- | --- |
-| M1-01 | Add configuration schemas and repository/storage interfaces to the package skeleton established in M0-01 | M0-02 | Import/setup checks and focused validation tests |
+| M1-01 | Consume completed M0-02 configuration and execution-record schemas; add repository/storage interfaces to the package skeleton established in M0-01 | M0-02 | Import/setup checks and focused validation tests |
 | M1-02 | SQLite migrations, versioned project configuration and snapshots | M1-01 | Isolated project fixtures; rollback creates a new effective version without mutating running snapshots |
 | M1-03 | Fake provider, typed outcomes and safe action-policy boundary | M0-03, M1-01 | Success, quota, auth error, timeout, cancellation and unknown-outcome fixtures; unsafe fake action denied |
 | M1-04 | LangGraph task path and TaskStore/checkpointer reconciliation | M0-05, M1-02/03 | Create -> validate -> execute -> persist -> evaluate -> finish; restart and crash-gap cases |
@@ -120,7 +122,7 @@ Risky contracts need independent review. Add adversarial probes when a concrete 
 
 ## 10. Current delivery status
 
-- M0-01 package/toolchain compatibility foundation is complete; M0-02 through M0-07 remain open.
+- M0-01 package/toolchain foundation and M0-02a configuration contracts are complete; M0-02 remains partial and M0-03 through M0-07 remain open.
 - No product application, Runtime, provider adapter, accepted Role, or UI has been implemented by M0-01.
 - `develop` is the active integration branch; implementation stays in dedicated topic worktrees and `main` remains a user-promoted release branch.
 - The next independent contracts item is M0-02; M0 remains open until the remaining evidence exists.

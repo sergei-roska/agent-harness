@@ -1,6 +1,6 @@
 # Agent Harness - Architecture Decisions
 
-Status: M0-01 toolchain foundation implemented and verified. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01 toolchain foundation and M0-02a configuration contracts implemented and verified. M0-02 remains partial; this register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
@@ -16,6 +16,7 @@ Status: M0-01 toolchain foundation implemented and verified. This register does 
 | A08 | Topic branches/worktrees from develop, integration into develop, user-owned main promotion | Main preparation is complete; the full platform is not automatically the first release |
 | A09 | Neumorphism, light/dark themes and convenient navigation are first-release requirements | Visual direction and representative states reviewed before substantial frontend implementation |
 | A10 | Prior prototype is reference-only; no copying its code or architecture | Learn specific observations and verify them independently; do not import its native-home links or global switching model |
+| A11 | M0-02a uses immutable, versioned Pydantic configuration contracts and embeds Harness-owned global instructions in each configuration snapshot | JSON ingestion validates exact selected definitions and extension pins; M0-02 remains partial until execution records are defined |
 
 ### TOOLCHAIN - M0-01
 
@@ -37,6 +38,16 @@ Rationale: Python 3.13.12 is the newest 3.13 patch offered by uv in the environm
 Evidence: `uv sync --locked` passed. `uv run --locked ruff check .`, `uv run --locked ruff format --check .`, and `uv run --locked mypy src tests` passed. `uv run --locked pytest -q` passed 2 dependency-compatibility tests: asynchronous LangGraph execution with a disk-backed SQLite checkpointer recovered after close/reopen, and in-process FastAPI/Pydantic validation for valid and invalid requests. LangSmith tracing was disabled and credentials removed from the test process environment. `uv build --wheel --sdist --out-dir dist` passed; the wheel imported from site-packages in an isolated Python 3.13 environment outside the checkout. These checks do not implement or validate TaskStore, product Runtime recovery, provider isolation, spending enforcement, UI, or a product Role.
 
 Reproducible commands are documented in [README.md](../README.md). No model or provider request was made. The lock uses constraints, with exact transitive selections in `uv.lock`; future upgrades require rerunning these checks.
+
+### CONFIGURATION CONTRACTS - M0-02a
+
+Status: implemented on the assigned topic branch; pending independent review and integration. M0-02 remains partial until per-execution record contracts land.
+
+Decision: represent registered configuration and effective snapshots as frozen Pydantic v2 models, with schema version 1, forbidden extra fields, strict identifier/revision/limit fields, and immutable tuples. Reject bool/float/string coercion for schema versions and numeric/naive timestamps before Pydantic can coerce them. The effective snapshot embeds an explicitly supplied Harness-owned global instruction bundle with identity, revision, and text, along with exact selected definitions and extension pins. The bundle is not looked up from mutable ambient/global state on resume. Fixed machine policy remains live authority.
+
+Rationale: typed, JSON-friendly contracts make configuration relationships checkable and keep the entire ordinary pre-task context reproducible without adding persistence or runtime policy. All input values and override text remain data; user instruction text preserves Unicode. This decision does not turn secret references, permissions, workspace references, or content hashes into verified authority.
+
+Evidence: `uv run --locked pytest -q` passed 37 tests, including JSON/schema behavior, UTC normalization and range overflow rejection, strict invalid scalar rejection, exact Role/Agent/Profile/extension references, empty drafts, shared Profiles, list detachment, nested immutability, and Unicode. Ruff, strict mypy, format check, wheel/sdist build, and isolated wheel import passed. No provider, database, filesystem discovery, or authorization behavior was tested.
 
 ## 2. Proposed implementation mechanisms
 

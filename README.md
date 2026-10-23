@@ -4,9 +4,9 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-M0-01 has established an installable `src/` package, a locked Python toolchain, and two dependency-compatibility integration tests. The rest of M0 remains open. There is no product application, runnable server, product Runtime, product test suite, accepted product Role, implemented UI, or validated provider integration yet.
+M0-01 has established an installable `src/` package, a locked Python toolchain, and dependency-compatibility tests. M0-02a has added pure, versioned configuration contracts and focused schema tests; M0-02 remains partial until execution record contracts land. The rest of M0 remains open. There is no product application, runnable server, product Runtime, accepted product Role, implemented UI, or validated provider integration yet.
 
-Next work is to define contracts, verify provider feasibility under scoped gates, prototype recovery with fake execution, and review the visual direction. These dependency checks do not claim provider isolation, authentication, quota handling, or spending controls work.
+Next work is to finish M0-02 execution-record contracts, verify provider feasibility under scoped gates, prototype recovery with fake execution, and review the visual direction. These dependency checks do not claim provider isolation, authentication, quota handling, or spending controls work.
 
 ## Start here
 
@@ -20,6 +20,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Architecture decisions](docs/ARCHITECTURE_DECISIONS.md) | Accepted constraints and proposed mechanisms that still need validation |
 | [UI design brief](docs/UI_DESIGN_BRIEF.md) | Neumorphic visual direction, light/dark themes, navigation and design-review requirements |
 | [Quota reference research](docs/research/QUOTA_REFERENCE.md) | Read-only observations from the earlier prototype and the limits of that evidence |
+| [Configuration contracts](docs/CONTRACTS.md) | Versioned configuration schemas, field rules, relationships, and limitations |
 
 This README is the entry point and current overview. The linked documents carry detailed requirements and decision status; proposed mechanisms must not be described as implemented or accepted without evidence.
 
@@ -60,6 +61,8 @@ The full roadmap is broader: additional profiles/providers, delegation, adaptive
 
 Delivery proceeds through contracts/feasibility (M0), an offline fake-provider slice (M1), and the first live-provider candidate (M2), followed by individually verified later increments. See the [master plan](docs/MASTER_PLAN.md) for dependencies and acceptance evidence.
 
+Developer-work quota pausing is governed by [AGENTS.md](AGENTS.md) and applies to repository development sessions only: at a fresh five-hour reading of 10 percent or less, finish the current task, leave a handoff, then pause new work. Unknown quota stays unknown and must not trigger a hidden model probe. This is not a product Runtime feature.
+
 ## Development and release workflow
 
 - Main preparation is complete. Work on a dedicated topic branch in a separate Git worktree based on `develop`.
@@ -89,7 +92,7 @@ uv run --locked pytest -q
 uv build --wheel --sdist --out-dir dist
 ```
 
-The two tests verify an asynchronous LangGraph state persisted to and recovered from a reopened SQLite checkpointer, and in-process FastAPI/Pydantic request/response validation including invalid input. LangSmith tracing is disabled in the test environment. These are library compatibility fixtures, not product Runtime, TaskStore, recovery, provider isolation, or external-action tests. No network listener, provider call, or model call is opened by the tests.
+The suite includes two compatibility tests: asynchronous LangGraph state persisted to and recovered from a reopened SQLite checkpointer, and in-process FastAPI/Pydantic request/response validation including invalid input. Focused M0-02a tests validate immutable configuration schemas, references, timestamps, versions, and JSON behavior. LangSmith tracing is disabled in the test environment. These tests do not implement product Runtime, TaskStore, recovery, provider isolation, or external-action behavior. No network listener, provider call, or model call is opened by the tests.
 
 The built wheel can be smoke-checked outside the checkout with:
 

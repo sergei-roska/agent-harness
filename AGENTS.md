@@ -3,8 +3,9 @@
 ## Read before work
 
 - Read [README.md](README.md) first for current status, the documentation map, essential constraints, and supported setup/run/check commands when available.
-- Read [Agent-Harness.md](Agent-Harness.md) for product requirements, [docs/MASTER_PLAN.md](docs/MASTER_PLAN.md) for sequencing, [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) for decision status, and [docs/UI_DESIGN_BRIEF.md](docs/UI_DESIGN_BRIEF.md) before UI work.
-- The repository has a minimal installable package, locked Python toolchain, and focused dependency compatibility tests. It does not yet contain a product application, runnable server, product Runtime, UI, accepted product Role, or validated provider integration. Never present planned behavior as implemented.
+- Read [Agent-Harness.md](Agent-Harness.md) for product requirements, [docs/MASTER_PLAN.md](docs/MASTER_PLAN.md) for sequencing, [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) for decision status, and [docs/CONTRACTS.md](docs/CONTRACTS.md) for implemented configuration schemas.
+- Read [docs/UI_DESIGN_BRIEF.md](docs/UI_DESIGN_BRIEF.md) before UI work.
+- The repository has a minimal installable package, locked Python toolchain, dependency compatibility tests, and M0-02a pure configuration contracts. M0-02 remains partial until execution record contracts land. There is no product application, runnable server, product Runtime, UI, accepted product Role, or validated provider integration. Never present planned behavior as implemented.
 - Keep repository status and reproducible setup/check commands current as each implementation slice lands.
 - Current user instructions govern scope. These instructions govern contributor behavior; the specification governs product behavior. Resolve contradictions explicitly and update the affected documents together.
 - Resolve answerable questions through source, project documentation, and relevant connected knowledge before asking the user. Ask for genuinely user-owned product decisions or required authorization.
@@ -42,6 +43,13 @@
 - Use the available delegation policy when delegating. In the owner's Codex profile, read `/home/sr/codex-work/lead-policy.md` and `/home/sr/codex-work/skills/delegate/SKILL.md` before dispatch.
 - Give agents self-contained English briefs with scope, ownership, dependencies, acceptance criteria, evidence, and expected output. Reuse valid evidence; two failed attempts require reassessment.
 - Before every Astra/superintelligence invocation or follow-up, verify current five-hour and weekly remaining limits. Both at least 50 percent permit medium effort; either below 50 percent permits low only. Exhausted or unverifiable limits prohibit invocation. Do not use screenshots, pasted UI values, stale cache, or elapsed time as a current check.
+
+## Developer-work quota pause
+
+- This rule applies only to agents developing this repository. It does not configure or constrain product Harness Runtime.
+- When a fresh supported five-hour quota reading is at or below 10 percent remaining, do not start another development task, work batch, or agent assignment. Finish the active task, leave a concise handoff with checks, then pause. If safe completion is not possible, preserve a recoverable checkpoint and do not claim completion.
+- Resume new work only after a fresh reading is above 10 percent, or an explicit user instruction changes this policy. Do not infer quota from old HTML, elapsed time, token counts, or cache. If the reading is unknown, report it as unknown; do not make a hidden model turn to refresh it.
+- Any stricter Astra/superintelligence quota rules remain in force.
 
 ## Product Roles require individual collaboration
 
