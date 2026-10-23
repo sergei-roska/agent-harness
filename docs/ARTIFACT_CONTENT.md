@@ -1,6 +1,7 @@
 # Artifact content storage
 
-Status: M1-04d adds a standalone provider-neutral byte store. Artifact records
+Status: M1-04d passed independent persistence-risk acceptance; source commit
+`ed2978c`. It adds a standalone provider-neutral byte store. Artifact records
 remain owned by execution history; this store does not publish records into that
 history or decide whether a Task result is accepted.
 
