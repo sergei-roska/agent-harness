@@ -1,7 +1,8 @@
 # M1-04j/k Task closure design
 
-Status: lead design, approved in round 2 of independent decision review
-(blocking B1-B3 and non-blocking N1-N5 resolved below). Not implemented.
+Status: lead design, approved in round 2 of independent decision review; Part A
+implemented and accepted as M1-04j (`ea86c26`, `1210133`, `ee4a0df`)
+(blocking B1-B3 and non-blocking N1-N5 resolved below). Part B is not implemented.
 Delivery is split (N5): M1-04j is the state-layer journal change in this
 document's Part A; M1-04k is the core coordinator in Part B and starts only
 after M1-04j is accepted. Neither calls a provider, owns a process,

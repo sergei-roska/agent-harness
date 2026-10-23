@@ -1,6 +1,7 @@
 # Task journal closure evidence (M1-04j)
 
-Status: implemented, pending independent acceptance. The accepted design is
+Status: M1-04j passed independent acceptance; source commits `ea86c26`,
+`1210133` and `ee4a0df`. The accepted design is
 [TASK_CLOSURE_DESIGN.md](TASK_CLOSURE_DESIGN.md) Part A; this document records
 what the code does. It extends the [Task journal](TASK_STORAGE.md) so that
 COMPLETED, FAILED and CANCELLED are accepted after Run attachment, but only
