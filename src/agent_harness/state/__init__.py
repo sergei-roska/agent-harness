@@ -24,6 +24,7 @@ from agent_harness.state.interfaces import (
     UnsupportedStorageFormat,
 )
 from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
+from agent_harness.state.sqlite_execution import SQLiteExecutionStore
 
 __all__ = [
     "ConfigurationStore",
@@ -40,6 +41,7 @@ __all__ = [
     "ResolvedTaskArtifacts",
     "StoredExecutionBundle",
     "SQLiteConfigurationStore",
+    "SQLiteExecutionStore",
     "StorageCorruptionError",
     "StorageError",
     "StorageUnavailable",
