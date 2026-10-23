@@ -1,6 +1,6 @@
 # Offline Run graph bridge
 
-Status: proposed M1-04c design; not implemented or accepted yet.
+Status: independently accepted M1-04c design; implementation is pending.
 
 ## Scope and authority
 
