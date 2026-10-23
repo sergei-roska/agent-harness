@@ -10,12 +10,14 @@ from agent_harness.contracts import ArtifactRecord, RunScope
 from agent_harness.core import OfflineRunDriver
 from agent_harness.state import (
     SQLiteArtifactContentStore,
+    SQLiteTaskStore,
     UnsupportedStorageFormat,
     artifact_locator,
 )
 
 _FORMER_ARTIFACT_APPLICATION_ID = 1096111175
 _CURRENT_ARTIFACT_APPLICATION_ID = 1096111176
+_TASK_APPLICATION_ID = 1096111177
 
 
 def artifact(content: bytes = b"format identity") -> ArtifactRecord:
@@ -44,9 +46,11 @@ def application_id(path: Path) -> int:
 def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: Path) -> None:
     root = tmp_path / "offline-state"
     root.mkdir()
-    OfflineRunDriver(root, fixture_test_only=True)
+    driver = OfflineRunDriver(root, fixture_test_only=True)
     artifact_store_path = tmp_path / "artifact-content.sqlite"
     SQLiteArtifactContentStore(artifact_store_path)
+    task_store_path = root / "tasks.sqlite"
+    SQLiteTaskStore(task_store_path, driver.configuration_store, driver.execution_store)
 
     paths = {
         "configuration": root / "configuration.sqlite",
@@ -54,11 +58,13 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
         "invocation": root / "invocations.sqlite",
         "graph": root / "graph.sqlite",
         "artifact": artifact_store_path,
+        "task": task_store_path,
     }
     headers = {name: application_id(path) for name, path in paths.items()}
 
     assert headers["artifact"] == _CURRENT_ARTIFACT_APPLICATION_ID
-    assert len(set(headers.values())) == 5
+    assert headers["task"] == _TASK_APPLICATION_ID
+    assert len(set(headers.values())) == 6
 
 
 def test_graph_database_is_rejected_as_artifact_without_mutation(tmp_path: Path) -> None:

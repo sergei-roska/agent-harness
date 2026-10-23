@@ -27,6 +27,8 @@ Open, permission, read-only write, disk-I/O, full-disk capacity, busy and timeou
 
 ## Remaining boundaries
 
+The separate [Task journal](TASK_STORAGE.md) now provides bounded current-Task authority for its callers. A per-Run Task copy in this backend remains historical projection; it is not automatically synchronized with that journal. Selected Run binding checks immutable Task/configuration identity, while post-Run terminalization and cross-store reconciliation remain unsupported.
+
 Portable `ExecutionStoreConflict` and `ArtifactHistoryError` failures describe conflict and missing/mismatched history cases. There is no automatic retry, lock or ownership mechanism, artifact file/URL access, byte/digest check, live permission check, acceptance validator, Task transition authority, or current-Task index here. Snapshot pinning does not preserve revoked live permission.
 
 The backend persists a per-Run Task projection only. It does not select a global current Task across Runs. The backend itself defines no graph protocol, startup ownership, scheduler or lease. A separate [offline graph bridge](OFFLINE_RUN_GRAPH.md) composes its exact checkpoint-reference writes with the invocation journal and a real checkpointer; full Task lifecycle and Runtime restart ownership remain open. Cross-database writes are not atomic. SQLite coordination/durability is not guaranteed across network filesystems, machines, or hardware/power loss. Artifact locator data is metadata only: files and URLs are not read, bytes/digests are not checked, and no artifact is declared truthful or accepted. Full M1-04 remains open.

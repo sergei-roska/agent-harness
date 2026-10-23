@@ -45,6 +45,17 @@ from agent_harness.state.sqlite_artifacts import (
 from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
 from agent_harness.state.sqlite_execution import SQLiteExecutionStore
 from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
+from agent_harness.state.sqlite_tasks import SQLiteTaskStore
+from agent_harness.state.tasks import (
+    StoredTaskRecord,
+    TaskKey,
+    TaskReferenceError,
+    TaskStore,
+    TaskStoreConflict,
+    TaskWriteReceipt,
+    TaskWriteRequest,
+    validate_task_write_receipt,
+)
 
 __all__ = [
     "ConfigurationStore",
@@ -69,6 +80,14 @@ __all__ = [
     "SQLiteArtifactContentStore",
     "SQLiteExecutionStore",
     "SQLiteProviderInvocationStore",
+    "SQLiteTaskStore",
+    "StoredTaskRecord",
+    "TaskKey",
+    "TaskReferenceError",
+    "TaskStore",
+    "TaskStoreConflict",
+    "TaskWriteReceipt",
+    "TaskWriteRequest",
     "ProviderInvocationKey",
     "ProviderInvocationPlan",
     "ProviderInvocationReceipt",
@@ -82,4 +101,5 @@ __all__ = [
     "artifact_locator",
     "read_verified_artifact",
     "validate_execution_write_receipt",
+    "validate_task_write_receipt",
 ]
