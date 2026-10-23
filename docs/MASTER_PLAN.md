@@ -256,3 +256,12 @@ Session direction: the user requested continuous authorized work while developme
 - Acceptance: actual SQLite FULL error-code evidence and message-only fallback in all three stores, bounded sanitized errors, no real disk filling or user-data mutation; required focused/full/tooling checks and independent review. No persistence format or execution behavior changes.
 - Status: complete after independent review; source commit `872fc3a`. Six focused capacity-error tests, 66 combined store tests and 224 full-suite tests passed with Ruff lint/format, strict typing, wheel/sdist, diff/ASCII and installed-wheel save/reopen/response-replay checks. No schema or data migration was needed.
 - Development observation: supported read-only development quota at `2026-10-23T18:08:02Z` reported 70 percent five-hour and 95 percent weekly remaining; no model probe.
+
+## 21. Active batch - M1-04c offline Run graph bridge
+
+- Objective: connect one explicitly opted-in fake invocation to durable invocation receipts, real LangGraph checkpoints and the Run checkpoint-reference projection, without claiming Task acceptance or product Runtime.
+- Baseline: develop at `110a7b5`; M1-04a/b and F01 are accepted. Worktree `../agent-harness-worktrees/offline-run-graph`, branch `feat/offline-run-graph`.
+- Ownership: lead owns design/status docs and Git before implementation; one worker will own new provider-neutral core modules, focused graph/recovery tests and OFFLINE_RUN_GRAPH documentation after a self-contained brief. Independent critic reviews recovery/concurrency semantics.
+- Acceptance: explicit fixture gate and state root, one local kernel-lock owner, complete plan/receipt/checkpoint identity, journal-before-checkpoint ordering, actual pending-write recovery, no replay without a retained response, bounded cancellation/cleanup, idempotent CAS checkpoint-only projection, real crash/concurrency/format evidence.
+- Exclusions: Task/Run/Step/Attempt lifecycle changes, artifact-byte or result validation, full M1-04 exit, product Runtime/commands, real providers, Roles, HTTP/UI and cross-store atomicity.
+- Status: design proposed in [Offline Run Graph](OFFLINE_RUN_GRAPH.md); independent decision review pending before implementation.
