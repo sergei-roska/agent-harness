@@ -121,7 +121,8 @@ Execution-record failures include cross-scope references, duplicate per-Step att
 - Frozen models and validators protect supported validation paths, not hostile Python code. Pydantic `model_construct` and `model_copy(update=...)` are trusted escape hatches and must not be treated as external-data validation or authorization checks.
 - Task/Run/Step status values do not implement a transition engine. There is no persistence, history lookup, database referential integrity, provider adapter or verified provider support, secret backend, execution preflight, live grant check, or runtime safety guarantee.
 - Artifact locators and content digests are declarations; no file or URL is read and no artifact bytes are hashed. Completion evidence does not prove acceptance, safe filesystem access, or actual result truth. Unknown external outcomes are not permission to retry, and exactly-once effects are not claimed.
-- M0-04 provider feasibility evidence, M0-05 recovery behavior, real product Roles, and UI remain open.
+- M0-05 has an accepted [test-only recovery experiment](research/RECOVERY_PROTOTYPE.md); it does not add a production storage format or Runtime recovery to these schemas.
+- M0-04 provider feasibility evidence, production recovery integration, real product Roles, and UI remain open.
 
 ## Provider exchange models (M0-03)
 

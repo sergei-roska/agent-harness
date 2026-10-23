@@ -4,11 +4,11 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-M0-01 through M0-03 are complete: the package has a locked Python toolchain, versioned configuration/execution/provider exchange data contracts, and focused tests. The contract slices passed independent review; M0-02 execution contracts also passed 50 targeted adversarial probes. The local Control Plane bootstrap serves health and technical API docs, but M1-05 remains partial. There is no product Runtime, accepted product Role, implemented UI, or validated provider integration yet.
+M0-01 through M0-03 are complete: the package has a locked Python toolchain, versioned configuration/execution/provider exchange data contracts, and focused tests. The contract slices passed independent review; M0-02 execution contracts also passed 50 targeted adversarial probes. M0-05 has an independently accepted test-only recovery experiment. The local Control Plane bootstrap serves health and technical API docs, but M1-05 remains partial. There is no product Runtime, accepted product Role, implemented UI, or validated provider integration yet.
 
-Development resumed on 2026-10-23 after a fresh supported read-only quota check. M0-03 provider contracts passed acceptance. See the [development handoff](docs/MASTER_PLAN.md#11-development-handoff).
+Development resumed on 2026-10-23 after a fresh supported read-only quota check. M0-03 provider contracts and the M0-05 recovery experiment passed acceptance. See the [development handoff](docs/MASTER_PLAN.md#11-development-handoff).
 
-Next work is scoped provider feasibility (M0-04), fake recovery prototypes (M0-05), deployment ownership, and visual review. These schema checks do not claim provider isolation, authentication, quota handling, or spending controls work.
+Scoped provider feasibility (M0-04), deployment ownership/lifecycle (M0-06), and visual review (M0-07) remain open. Production persistence and recovery still require the M1 integration work. These schema checks do not claim provider isolation, authentication, quota handling, or spending controls work.
 
 ## Start here
 
@@ -22,6 +22,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Architecture decisions](docs/ARCHITECTURE_DECISIONS.md) | Accepted constraints and proposed mechanisms that still need validation |
 | [UI design brief](docs/UI_DESIGN_BRIEF.md) | Neumorphic visual direction, light/dark themes, navigation and design-review requirements |
 | [Quota reference research](docs/research/QUOTA_REFERENCE.md) | Read-only observations from the earlier prototype and the limits of that evidence |
+| [Recovery prototype](docs/research/RECOVERY_PROTOTYPE.md) | Test-only journal/checkpointer ordering, fake-effect crash matrix, and evidence limits |
 | [Configuration, execution and provider contracts](docs/CONTRACTS.md) | Versioned schemas, field rules, relationships, and limitations |
 
 This README is the entry point and current overview. The linked documents carry detailed requirements and decision status; proposed mechanisms must not be described as implemented or accepted without evidence.
@@ -106,7 +107,9 @@ uv run --locked pytest -q
 uv build --wheel --sdist --out-dir dist
 ```
 
-The suite passes 115 tests, including two dependency-compatibility tests, M0-02 configuration/execution invariant tests, 43 M0-03 provider-contract tests, and launcher/bootstrap checks. Provider tests cover pinned identity/lineage, unsupported or unknown capabilities, distinct error causes, uncertain process/effect outcomes, independent quota/billing evidence, and incomplete or delayed event delivery. Execution tests cover scoped lineage, immutable records, chronology, approval expiry/binding/revocation, artifact references, and bounded canonical JSON validation including precision-loss rejection. The launcher integration test uses offline uv after locked sync, starts the real server on loopback, and checks SIGTERM shutdown. LangSmith tracing is disabled in tests. Schemas record facts; they do not implement TaskStore, state transitions, authorization, result truth, content verification, history lookup, recovery, provider isolation, or external-action enforcement. No external listener, provider call, or model call is opened by tests.
+The suite passes 122 tests, including two dependency-compatibility tests, M0-02 configuration/execution invariant tests, 43 M0-03 provider-contract tests, seven M0-05 recovery tests, and launcher/bootstrap checks. Provider tests cover pinned identity/lineage, unsupported or unknown capabilities, distinct error causes, uncertain process/effect outcomes, independent quota/billing evidence, and incomplete or delayed event delivery. Execution tests cover scoped lineage, immutable records, chronology, approval expiry/binding/revocation, artifact references, and bounded canonical JSON validation including precision-loss rejection. The launcher integration test uses offline uv after locked sync, starts the real server on loopback, and checks SIGTERM shutdown. LangSmith tracing is disabled in tests. Schemas record facts; they do not implement TaskStore, state transitions, authorization, result truth, content verification, history lookup, recovery, provider isolation, or external-action enforcement. No external listener, provider call, or model call is opened by tests.
+
+The [test-only recovery experiment](docs/research/RECOVERY_PROTOTYPE.md) uses three separate disposable SQLite stores and a real LangGraph graph. It covers 12 before/after protocol commit points plus a committed pending-node-output crash, receipt reuse without another fake invocation, unresolved-effect waiting, conflicting-state rejection and current fake permission checks. It is excluded from the installed wheel and does not implement product TaskStore, Runtime, live authorization, concurrency or real-provider recovery.
 
 The built wheel can be smoke-checked outside the checkout with:
 

@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status: M0-01 through M0-03 are complete after independent acceptance. The rest of M0 remains open. The local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete. Development resumed after a fresh supported quota observation; M0-03 provider contracts passed acceptance.
+Status: M0-01 through M0-03 are complete after independent acceptance. M0-05 has an accepted test-only recovery experiment; M0-04, M0-06 and M0-07 remain open. The local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete. Development resumed after a fresh supported quota observation; M0-03 provider contracts and the M0-05 recovery experiment passed acceptance.
 
 The [specification](../Agent-Harness.md) defines the full product target. This plan defines delivery order and evidence. [Architecture Decisions](ARCHITECTURE_DECISIONS.md) distinguishes accepted constraints from proposed mechanisms. [UI Design Brief](UI_DESIGN_BRIEF.md) defines the required visual direction. [AGENTS.md](../AGENTS.md) governs contributor behavior.
 
@@ -51,6 +51,8 @@ M0-02a is complete in `feat/m0-02-config-contracts`: immutable versioned Pydanti
 M0-02b adds the pure execution-record models and one-run reference validation. Independent review passed all 72 tests and tooling/build checks; a separate challenger passed 50 targeted probes. M0-02 is complete. The implementation records data and claimed evidence only; it does not provide persistence, history lookup, dispatch, state-transition authority, or runtime enforcement.
 
 M0-03 is complete in `feat/m0-03-provider-contracts`, source commit `ea4fcab`: immutable provider/adapter identity, capability/evidence, bounded request, typed event/result/error and independent quota/billing observation data contracts. Pure validators check request lineage and required support. Independent acceptance passed after regression checks for unresolved timeout/cancellation causes, delayed terminal events, and missing terminal receipts. Verification: 43 provider tests, 115 full-suite tests, locked sync, Ruff lint/format, strict typing, wheel/sdist, and isolated installed-wheel import with all 37 public model schemas. No live adapter, model execution, authorization, scheduler or recovery behavior is implemented.
+
+M0-05 is complete as a bounded test-only experiment in `test/m0-05-recovery-prototype`, source commit `e4c142f`. Separate SQLite journal, real LangGraph checkpointer and fake-effect stores demonstrate 12 before/after protocol commit faults plus a committed pending-node-output crash. Receipt reuse, explicit ambiguity waiting, current fake permission checks and cross-store validation before projection passed independent acceptance. Seven focused tests and the full 122-test suite passed with locked sync, Ruff lint/format, strict typing and distribution build. Production TaskStore, migrations, Runtime ownership, live enforcement and real-provider recovery remain unimplemented. See [Recovery Prototype](research/RECOVERY_PROTOTYPE.md).
 
 A separately requested local launcher slice provides `./launcher.sh`, loopback health, and FastAPI technical docs. It is bootstrap functionality only and does not complete M1-05 or M1-06; it creates no tasks, Runtime owner, product Role, provider connection, or UI workflow.
 
@@ -128,10 +130,10 @@ Risky contracts need independent review. Add adversarial probes when a concrete 
 
 ## 10. Current delivery status
 
-- M0-01 package/toolchain, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-04 through M0-07 remain open.
+- M0-01 package/toolchain, both M0-02 contract slices, M0-03 provider exchange contracts and the M0-05 test-only recovery experiment passed acceptance. M0-04, M0-06 and M0-07 remain open.
 - The local launcher/bootstrap is not a product application, Runtime, provider adapter, accepted Role, or UI; M1-05 remains partial.
 - `develop` is the active integration branch; implementation stays in dedicated topic worktrees and `main` remains a user-promoted release branch.
-- Next work is scoped M0-04 feasibility and safe M0-05 fake recovery prototypes, followed by the remaining M0 lifecycle/design gates. M0 remains open until that evidence exists.
+- Next work is the M0-06 local lifecycle/process/workspace contract, scoped M0-04 feasibility and M0-07 visual review. M0 remains open until that evidence exists.
 
 External evidence behind the small-batch policy: [DORA: Working in small batches](https://dora.dev/capabilities/working-in-small-batches/). The user explicitly accepted small cohesive batches, parallel independent work, and separate collaborative Role development.
 
@@ -139,9 +141,9 @@ External evidence behind the small-batch policy: [DORA: Working in small batches
 
 - Pause source: the user reported 5 percent remaining in the five-hour window on 2026-10-23. This is a development-session policy, not a product Runtime quota setting.
 - Resume evidence: Codex CLI 0.164.0 `account/rateLimits/read` at `2026-10-23T14:17:50Z` returned 98 percent remaining for the 300-minute window and 84 percent for the 10080-minute window. No thread or model turn was started. The previous pause is lifted; later dispatches still require current quota checks.
-- Accepted work: M0-01 toolchain, M0-02 configuration/execution data contracts, M0-03 provider exchange contracts (`ea4fcab`), and the separately requested local launcher/bootstrap. Current validation: 115 tests, lint/format, strict typing, lock/build/isolated wheel checks. M0-02 also passed 50 targeted adversarial probes; that count does not apply to M0-03.
+- Accepted work: M0-01 toolchain, M0-02 configuration/execution data contracts, M0-03 provider exchange contracts (`ea4fcab`), M0-05 recovery research (`e4c142f`), and the separately requested local launcher/bootstrap. Current validation: 122 tests, lint/format, strict typing, lock/build/isolated wheel checks. M0-02 also passed 50 targeted adversarial probes; that count applies only to M0-02.
 - Local start: `./launcher.sh`, with API docs at `http://127.0.0.1:8000/docs`; it does not start product Runtime or execute tasks. Ctrl-C stops the server.
-- Next work: M0-04 provider feasibility requires scoped experiment authorization; M0-05 fake recovery/storage prototypes can proceed offline. Deployment ownership, visual review and individually developed product Roles remain open.
+- Next work: M0-06 local lifecycle/process/workspace contract. M0-04 provider feasibility requires scoped experiment authorization; M0-07 visual review and individually developed product Roles require user collaboration. Production persistence/recovery remains M1 work.
 - Resume work from `develop` using a new topic branch/worktree. Preserve `main` as the user-promoted release branch and keep README status current.
 
 ## 12. M0-03 delivery record
@@ -154,3 +156,15 @@ External evidence behind the small-batch policy: [DORA: Working in small batches
 - Verification: locked sync, focused and full pytest, Ruff lint/format, strict mypy, wheel/sdist and isolated import; independent acceptance of the shared contracts.
 - Exclusions: live adapters or model calls, process execution, preflight authorization, Spending Guard, quota scheduler, persistence/recovery, product Roles and UI.
 - Status: complete after independent acceptance. Source commit: `ea4fcab`. Checks: locked sync, Ruff lint/format, strict mypy, 43 focused provider tests, 115 full-suite tests, wheel/sdist and isolated installed-wheel import/schema checks passed. Review confirmed uncertain timeout/cancellation causes, delayed terminal events and result-only/progress-prefix streams without weakening identity, ordering or outcome validation. Provider feasibility remains unverified.
+
+## 13. M0-05 delivery record
+
+- Objective: demonstrate journal-first recovery across separate business records, a real LangGraph SQLite checkpointer, and a disposable fake external-effect ledger.
+- Baseline/dependency: `develop` at `d261a3e`; accepted M0-02 ActionIntent/fingerprints and M0-03 exchange semantics. No live provider prerequisite.
+- Ownership/worktree: lead owns Git, README, AGENTS, MASTER_PLAN, ARCHITECTURE_DECISIONS and CONTRACTS status; one worker owns `tests/test_recovery_prototype.py` and `docs/research/RECOVERY_PROTOTYPE.md`. Branch `test/m0-05-recovery-prototype`, worktree `../agent-harness-worktrees/m0-05-recovery-prototype`.
+- Acceptance: real close/reopen and abrupt child-process exit evidence at each logical intent/dispatch/fake-effect/receipt/checkpoint/projection commit boundary; stable action identity; replay of a receipt without another effect invocation; lookup-based reconciliation or explicit wait for dispatched/ambiguous actions; inconsistent graph/journal state blocked; current fake restrictions checked before resumed dispatch.
+- Verification: focused crash matrix, appropriate negative cases, full existing suite, locked sync, Ruff, strict typing, build, independent risk review. SQLite databases and fake effects stay in pytest temporary directories.
+- Exclusions: production TaskStore/schema migrations, Runtime, scheduling/concurrency ownership, live providers, real external effects, product Roles, UI, hardware/power-loss durability and exactly-once claims.
+- Status: complete after independent acceptance; source commit `e4c142f`. Seven focused tests and 122 full-suite tests passed, with locked sync, Ruff lint/format, strict typing, wheel/sdist and diff checks. The installed wheel excludes the prototype, while the sdist includes its source and research document.
+- Additional failure evidence: a real `aput_writes` success commit can survive while the raw checkpoint still contains only input. Recovery validates pending success against the journal before resume and rechecks the effective result, final durable checkpoint and current journal receipt before projection. The missing/conflicting-receipt reproductions now block without another fake invocation.
+- Development quota at batch start: fresh supported observation at `2026-10-23T15:39:35Z` showed 84 percent remaining for five hours and 82 percent weekly; no model probe. This is historical development evidence, not a current quota or product Runtime setting.
