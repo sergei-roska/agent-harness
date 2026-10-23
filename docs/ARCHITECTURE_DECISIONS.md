@@ -104,6 +104,14 @@ Decision: per-Run bundle writes use strict versioned requests, stored records an
 
 Evidence: 11 focused tests, 148 full tests, lint/format, strict typing, locked sync, distributions and installed-wheel import/schema/lookup checks passed independent review. The helper establishes metadata availability and identity only; it never fetches a locator, validates bytes, grants permission or completes a Task. See [Execution Storage Boundary](EXECUTION_STORAGE.md).
 
+### OFFLINE PROVIDER BOUNDARY - M1-03
+
+Status: independently accepted offline fixture adapter, source commit `62b19ed`. Live provider execution remains unsupported/unverified.
+
+Decision: the provider-neutral async interface returns typed exchange/action records. FakeProviderAdapter requires explicit test-only opt-in and fixed fixture identity/evidence. It validates request/action bindings and capabilities before work, uses a shared cooperative deadline/cancellation boundary, rechecks cancellation before effects and requests a fresh default-deny simulated policy decision for every action. Scenario selection is read-only. The fake invokes only internal counter state, never files, native tools, network, credentials or models.
+
+Evidence: 25 focused tests, the combined 173-test suite, lint/format, strict typing, locked sync, distributions, installed-wheel offline fixture execution and independent review passed. These results cover typed fixture outcomes and cooperative in-process policy/cancellation only; they do not establish native containment, durable action authorization, spending controls, real effects or Task acceptance. See [Offline Fake Provider](FAKE_PROVIDER.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
