@@ -4,11 +4,11 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-M0-01 through M0-03 are complete: the package has a locked Python toolchain, versioned configuration/execution/provider exchange data contracts, and focused tests. The contract slices passed independent review; M0-02 execution contracts also passed 50 targeted adversarial probes. M0-05 has an independently accepted test-only recovery experiment, and M0-06 has an accepted local lifecycle design. The local Control Plane bootstrap serves health and technical API docs, but M1-05 remains partial. There is no product Runtime, accepted product Role, implemented UI, or validated provider integration yet.
+M0-01 through M0-03 are complete: the package has a locked Python toolchain, versioned configuration/execution/provider exchange data contracts, and focused tests. The contract slices passed independent review; M0-02 execution contracts also passed 50 targeted adversarial probes. M0-05 has an independently accepted test-only recovery experiment, M0-06 has an accepted local lifecycle design, and M1-01a/M1-02 provide standalone SQLite configuration persistence. The local Control Plane bootstrap serves health and technical API docs, but M1-05 remains partial. There is no product Runtime, accepted product Role, implemented UI, or validated provider integration yet.
 
 Development resumed on 2026-10-23 after a fresh supported read-only quota check. M0-03 provider contracts and the M0-05 recovery experiment passed acceptance. See the [development handoff](docs/MASTER_PLAN.md#11-development-handoff).
 
-Scoped provider feasibility (M0-04) and visual review (M0-07) remain open. The M0-06 local lifecycle design is accepted; its process/ownership implementation remains open. SQLite configuration persistence is in progress as a separate M1 slice. Production persistence and recovery still require the M1 integration work. These schema checks do not claim provider isolation, authentication, quota handling, or spending controls work.
+Scoped provider feasibility (M0-04) and visual review (M0-07) remain open. The M0-06 local lifecycle design is accepted; its process/ownership implementation remains open. SQLite configuration persistence passed acceptance; TaskStore/history interfaces and offline provider execution remain the next M1 slices. Production persistence and recovery still require the M1 integration work. These schema checks do not claim provider isolation, authentication, quota handling, or spending controls work.
 
 ## Start here
 
@@ -25,6 +25,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Recovery prototype](docs/research/RECOVERY_PROTOTYPE.md) | Test-only journal/checkpointer ordering, fake-effect crash matrix, and evidence limits |
 | [Local Runtime lifecycle](docs/LOCAL_RUNTIME_LIFECYCLE.md) | M0-06 design for ownership, commands, bounded shutdown and workspace policy; not implemented |
 | [Configuration, execution and provider contracts](docs/CONTRACTS.md) | Versioned schemas, field rules, relationships, and limitations |
+| [Configuration storage](docs/STORAGE.md) | Synchronous immutable SQLite Project revisions/snapshots, CAS writes, schema and API limits |
 
 This README is the entry point and current overview. The linked documents carry detailed requirements and decision status; proposed mechanisms must not be described as implemented or accepted without evidence.
 
@@ -50,7 +51,7 @@ The Control Plane remains available while Runtime is stopped. It manages configu
 | Workflow | LangGraph from the first version; Harness code owns business policy |
 | Control Plane | FastAPI and a web interface; frontend framework remains open |
 | Validation and concurrency | Pydantic and `asyncio` |
-| Initial persistence | SQLite for configuration and durable records, with graph checkpoint reconciliation |
+| Initial persistence | Standalone SQLite configuration store implemented; execution records and graph reconciliation remain planned |
 | Execution | Provider adapters with explicitly provisioned Harness-owned profiles and allowlisted inputs |
 | Verification | `pytest`, fake-provider/process fixtures, relevant failure-path and UI checks |
 | Later scaling | PostgreSQL or multiple workers only when justified by operational needs |
@@ -108,7 +109,9 @@ uv run --locked pytest -q
 uv build --wheel --sdist --out-dir dist
 ```
 
-The suite passes 122 tests, including two dependency-compatibility tests, M0-02 configuration/execution invariant tests, 43 M0-03 provider-contract tests, seven M0-05 recovery tests, and launcher/bootstrap checks. Provider tests cover pinned identity/lineage, unsupported or unknown capabilities, distinct error causes, uncertain process/effect outcomes, independent quota/billing evidence, and incomplete or delayed event delivery. Execution tests cover scoped lineage, immutable records, chronology, approval expiry/binding/revocation, artifact references, and bounded canonical JSON validation including precision-loss rejection. The launcher integration test uses offline uv after locked sync, starts the real server on loopback, and checks SIGTERM shutdown. LangSmith tracing is disabled in tests. Schemas record facts; they do not implement TaskStore, state transitions, authorization, result truth, content verification, history lookup, recovery, provider isolation, or external-action enforcement. No external listener, provider call, or model call is opened by tests.
+The suite passes 137 tests, including two dependency-compatibility tests, M0-02 configuration/execution invariant tests, 43 M0-03 provider-contract tests, 15 SQLite configuration tests, seven M0-05 recovery tests, and launcher/bootstrap checks. Provider tests cover pinned identity/lineage, unsupported or unknown capabilities, distinct error causes, uncertain process/effect outcomes, independent quota/billing evidence, and incomplete or delayed event delivery. Execution tests cover scoped lineage, immutable records, chronology, approval expiry/binding/revocation, artifact references, and bounded canonical JSON validation including precision-loss rejection. The launcher integration test uses offline uv after locked sync, starts the real server on loopback, and checks SIGTERM shutdown. LangSmith tracing is disabled in tests. Schemas record facts; they do not implement TaskStore, state transitions, authorization, result truth, content verification, history lookup, recovery, provider isolation, or external-action enforcement. No external listener, provider call, or model call is opened by tests.
+
+The [configuration store](docs/STORAGE.md) persists immutable project revisions and snapshots under project-scoped keys. Expected-head writes are atomic, exact retries are idempotent, rollback creates a new revision, and first-open/schema/record checks fail closed. Its caller supplies an explicit owned database path; importing the package or starting the bootstrap creates no store. It is synchronous and is not yet wired to HTTP/UI or Runtime.
 
 The [test-only recovery experiment](docs/research/RECOVERY_PROTOTYPE.md) uses three separate disposable SQLite stores and a real LangGraph graph. It covers 12 before/after protocol commit points plus a committed pending-node-output crash, receipt reuse without another fake invocation, unresolved-effect waiting, conflicting-state rejection and current fake permission checks. It is excluded from the installed wheel and does not implement product TaskStore, Runtime, live authorization, concurrency or real-provider recovery.
 

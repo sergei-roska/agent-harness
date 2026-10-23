@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status: M0-01 through M0-03 are complete after independent acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design; M0-04 and M0-07 remain open. The local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete. Development resumed after a fresh supported quota observation; M0-03 provider contracts and the M0-05 recovery experiment passed acceptance.
+Status: M0-01 through M0-03 are complete after independent acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design; M0-04 and M0-07 remain open. M1-01a/M1-02 standalone SQLite configuration persistence passed acceptance; M1-01b TaskStore/history remains open. The local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete. Development resumed after a fresh supported quota observation; M0-03 provider contracts and the M0-05 recovery experiment passed acceptance.
 
 The [specification](../Agent-Harness.md) defines the full product target. This plan defines delivery order and evidence. [Architecture Decisions](ARCHITECTURE_DECISIONS.md) distinguishes accepted constraints from proposed mechanisms. [UI Design Brief](UI_DESIGN_BRIEF.md) defines the required visual direction. [AGENTS.md](../AGENTS.md) governs contributor behavior.
 
@@ -56,6 +56,8 @@ M0-05 is complete as a bounded test-only experiment in `test/m0-05-recovery-prot
 
 M0-06 is complete as a reviewed local-development lifecycle design, source commit `9cc5335`: separate Control Plane/Runtime authority, durable command idempotency and generation fencing, one owner/serialized execution, bounded stop/restart/cancel semantics, orphan/containment and workspace policy, and failure-path implementation gates. Structural checks and independent design acceptance passed; no new application behavior/test or provider containment support is claimed. See [Local Runtime Lifecycle](LOCAL_RUNTIME_LIFECYCLE.md).
 
+M1-01a/M1-02 is complete in `feat/sqlite-configuration-store`, source commit `1af7b4f`: a synchronous ConfigurationStore boundary and owned schema-v1 SQLite adapter preserve immutable Project revisions and scoped snapshots. Atomic expected-head writes, idempotent replay, rollback-as-new-revision, payload/reference validation, concurrent initialization and transaction crash gaps passed independent acceptance. Fifteen focused tests, 137 full-suite tests, locked sync, Ruff lint/format, strict typing, build and a source-external installed-wheel save/reopen check passed. TaskStore/history remains M1-01b; this store is not wired to HTTP/UI or Runtime. See [Configuration Storage](STORAGE.md).
+
 A separately requested local launcher slice provides `./launcher.sh`, loopback health, and FastAPI technical docs. It is bootstrap functionality only and does not complete M1-05 or M1-06; it creates no tasks, Runtime owner, product Role, provider connection, or UI workflow.
 
 Do not block safe schemas or fake-provider experiments on provider availability. Do not treat read-only protocol inspection as permission to run a model. An actual model probe requires explicit authorization and billing classification. The prior prototype is reference evidence only; see [quota research](research/QUOTA_REFERENCE.md).
@@ -68,7 +70,7 @@ Build the smallest useful task path across storage, Runtime and UI. Use a test-o
 
 | ID | Outcome | Dependency | Required evidence |
 | --- | --- | --- | --- |
-| M1-01 | Consume completed M0-02 configuration and execution-record schemas; add repository/storage interfaces to the package skeleton established in M0-01 | M0-02 | Import/setup checks and focused validation tests |
+| M1-01 | M1-01a configuration storage boundary complete; M1-01b TaskStore/history interfaces remain open | M0-02 | Import/setup checks and focused validation tests |
 | M1-02 | Owned SQLite schema, versioned project configuration and snapshots | M1-01a configuration storage boundary | Isolated project fixtures; rollback creates a new effective version without mutating running snapshots |
 | M1-03 | Fake provider, typed outcomes and safe action-policy boundary | M0-03, M1-01 | Success, quota, auth error, timeout, cancellation and unknown-outcome fixtures; unsafe fake action denied |
 | M1-04 | LangGraph task path and TaskStore/checkpointer reconciliation | M0-05, M1-02/03 | Create -> validate -> execute -> persist -> evaluate -> finish; restart and crash-gap cases |
@@ -135,7 +137,7 @@ Risky contracts need independent review. Add adversarial probes when a concrete 
 - M0-01 package/toolchain, both M0-02 contract slices, M0-03 provider exchange contracts the M0-05 test-only recovery experiment and M0-06 local lifecycle design passed acceptance. M0-04 and M0-07 remain open.
 - The local launcher/bootstrap is not a product application, Runtime, provider adapter, accepted Role, or UI; M1-05 remains partial.
 - `develop` is the active integration branch; implementation stays in dedicated topic worktrees and `main` remains a user-promoted release branch.
-- SQLite configuration persistence is active. TaskStore/history interfaces, scoped M0-04 feasibility and M0-07 visual review follow according to their dependencies/authorization. M0 remains open until that evidence exists.
+- M1-01a/M1-02 SQLite configuration persistence passed acceptance. TaskStore/history interfaces and the offline provider boundary remain active/next, followed by scoped M0-04 feasibility and M0-07 visual review. M0 remains open until that evidence exists.
 
 External evidence behind the small-batch policy: [DORA: Working in small batches](https://dora.dev/capabilities/working-in-small-batches/). The user explicitly accepted small cohesive batches, parallel independent work, and separate collaborative Role development.
 
@@ -143,9 +145,9 @@ External evidence behind the small-batch policy: [DORA: Working in small batches
 
 - Pause source: the user reported 5 percent remaining in the five-hour window on 2026-10-23. This is a development-session policy, not a product Runtime quota setting.
 - Resume evidence: Codex CLI 0.164.0 `account/rateLimits/read` at `2026-10-23T14:17:50Z` returned 98 percent remaining for the 300-minute window and 84 percent for the 10080-minute window. No thread or model turn was started. The previous pause is lifted; later dispatches still require current quota checks.
-- Accepted work: M0-01 toolchain, M0-02 configuration/execution data contracts, M0-03 provider exchange contracts (`ea4fcab`), M0-05 recovery research (`e4c142f`), M0-06 local lifecycle design (`9cc5335`), and the separately requested local launcher/bootstrap. Current validation: 122 tests, lint/format, strict typing, lock/build/isolated wheel checks. M0-02 also passed 50 targeted adversarial probes; that count applies only to M0-02.
+- Accepted work: M0-01 toolchain, M0-02 configuration/execution data contracts, M0-03 provider exchange contracts (`ea4fcab`), M0-05 recovery research (`e4c142f`), M0-06 local lifecycle design (`9cc5335`), M1-01a/M1-02 configuration storage (`1af7b4f`), and the separately requested local launcher/bootstrap. Current validation: 137 tests, lint/format, strict typing, lock/build/isolated wheel checks. M0-02 also passed 50 targeted adversarial probes; that count applies only to M0-02.
 - Local start: `./launcher.sh`, with API docs at `http://127.0.0.1:8000/docs`; it does not start product Runtime or execute tasks. Ctrl-C stops the server.
-- Active work: M1-01a/M1-02 SQLite configuration persistence, followed by M1-01b TaskStore/history interfaces. M0-04 provider feasibility requires scoped experiment authorization; M0-07 visual review and individually developed product Roles require user collaboration. Production persistence/recovery remains M1 work.
+- Next/active work: the M1-03 offline provider boundary and M1-01b TaskStore/history interfaces. Configuration persistence is accepted. M0-04 provider feasibility requires scoped experiment authorization; M0-07 visual review and individually developed product Roles require user collaboration. Production persistence/recovery remains M1 work.
 - Resume work from `develop` using a new topic branch/worktree. Preserve `main` as the user-promoted release branch and keep README status current.
 
 ## 12. M0-03 delivery record
@@ -180,7 +182,7 @@ External evidence behind the small-batch policy: [DORA: Working in small batches
 - Verification: documentation links/consistency/ASCII/diff checks and independent design review. No application implementation or new application test run is claimed.
 - Status: complete after independent design acceptance; source commit `9cc5335`. ASCII, documentation links and diff consistency checks passed. No new application test run or Runtime implementation is claimed.
 
-## 15. Active batch - SQLite configuration persistence
+## 15. Configuration persistence delivery record
 
 - Objective: M1-01a configuration storage interfaces and M1-02 immutable Project revision/snapshot persistence with one SQLite adapter. TaskStore/history interfaces remain M1-01b and must not be marked complete.
 - Dependency/sequence refinement: M1-02 depends on the M1-01a configuration boundary, not the still-open execution/history boundary. This split keeps the configuration slice independent from Runtime ownership design.
@@ -189,6 +191,6 @@ External evidence behind the small-batch policy: [DORA: Working in small batches
 - Acceptance: versioned owned SQLite schema; immutable project revisions and snapshots; atomic expected-revision writes and idempotent replay; project-scoped reads; rollback creates a new revision; JSON/key/reference validation on reopen; unknown formats/corruption fail closed; real concurrent-write and process-crash transaction evidence.
 - Verification: focused persistence/failure cases, full suite, locked sync, Ruff, strict mypy, distributions, isolated wheel import, independent risk acceptance. Disposable local databases only; no live provider or credentials.
 - Exclusions: TaskStore, graph integration, Runtime, HTTP endpoints/UI, live grants, secret backend, provider/scheduler/process ownership, product Roles and remote exposure.
-- Status: in progress.
+- Status: complete after independent risk acceptance; source commit `1af7b4f`. Fifteen focused tests, 137 full tests, locked sync, Ruff lint/format, strict typing, wheel/sdist and installed-wheel save/reopen checks passed. Initialization now takes its write transaction before all format/schema reads, preventing mixed-state observations between first constructors.
 
 Session direction: the user requested continuous authorized work while development quota remains available. Continue between reviewed batches without a new prompt, checking fresh supported quota before new assignments. At 10 percent five-hour remaining or less, finish active work, preserve evidence/handoff and pause new batches. This does not authorize live model probes, paid use, remote writes, product Role activation or release promotion.
