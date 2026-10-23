@@ -1,6 +1,6 @@
 # Agent Harness - Architecture Decisions
 
-Status: M0-01 toolchain foundation and M0-02a configuration contracts implemented and verified. M0-02 remains partial; this register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01 toolchain foundation and M0-02a configuration contracts implemented and verified. A local Control Plane bootstrap also exists; M0-02b remains planned and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
@@ -31,6 +31,7 @@ Status: selected and verified as the development foundation on 2026-10-23. This 
 | LangGraph | 1.2.16 |
 | langgraph-checkpoint-sqlite | 3.1.2 |
 | hatchling build backend | 1.27.0, exact build-system pin |
+| Uvicorn | 0.54.0, local Control Plane bootstrap server |
 | Development tools | HTTPX 0.28.1, pytest 8.4.2, pytest-asyncio 1.4.0, Ruff 0.17.2, mypy 1.20.2, langchain-core 1.7.0 |
 
 Rationale: Python 3.13.12 is the newest 3.13 patch offered by uv in the environment; the host has Python 3.14.4, which is outside the selected range. A narrow minor range prevents silent interpreter drift. `uv.lock` resolves the complete application and development dependency graph; build isolation uses the exact Hatchling pin in `pyproject.toml`.
@@ -41,13 +42,21 @@ Reproducible commands are documented in [README.md](../README.md). No model or p
 
 ### CONFIGURATION CONTRACTS - M0-02a
 
-Status: implemented on the assigned topic branch; pending independent review and integration. M0-02 remains partial until per-execution record contracts land.
+Status: independently approved and integrated in merge `17f59b2`. M0-02 remains partial until per-execution record contracts land.
 
 Decision: represent registered configuration and effective snapshots as frozen Pydantic v2 models, with schema version 1, forbidden extra fields, strict identifier/revision/limit fields, and immutable tuples. Reject bool/float/string coercion for schema versions and numeric/naive timestamps before Pydantic can coerce them. The effective snapshot embeds an explicitly supplied Harness-owned global instruction bundle with identity, revision, and text, along with exact selected definitions and extension pins. The bundle is not looked up from mutable ambient/global state on resume. Fixed machine policy remains live authority.
 
 Rationale: typed, JSON-friendly contracts make configuration relationships checkable and keep the entire ordinary pre-task context reproducible without adding persistence or runtime policy. All input values and override text remain data; user instruction text preserves Unicode. This decision does not turn secret references, permissions, workspace references, or content hashes into verified authority.
 
 Evidence: `uv run --locked pytest -q` passed 37 tests, including JSON/schema behavior, UTC normalization and range overflow rejection, strict invalid scalar rejection, exact Role/Agent/Profile/extension references, empty drafts, shared Profiles, list detachment, nested immutability, and Unicode. Ruff, strict mypy, format check, wheel/sdist build, and isolated wheel import passed. No provider, database, filesystem discovery, or authorization behavior was tested.
+
+### LOCAL DEVELOPMENT BOOTSTRAP
+
+Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
+
+The executable `launcher.sh` validates its port/options before setup, uses the repository-pinned Python and `.venv`, runs `uv sync --locked`, clears Uvicorn-specific environment overrides, and execs Uvicorn through isolated Python mode bound only to `127.0.0.1`. The explicit app directory points at this checkout, not the caller directory. The minimal FastAPI app exposes process liveness at `/health`, technical docs at `/docs`, and explicitly reports that product Runtime is unavailable. Root redirects to `/docs`. Startup does not start Runtime, create tasks, connect providers, invoke models, or claim to be the required product UI.
+
+Evidence: launcher argument/prerequisite tests, in-process app checks, and an offline locked launcher integration test from another working directory passed; the latter checked health/docs and SIGTERM exit. Full launcher tests and packaging results are recorded in the task context report. No external listener or provider/model request was used.
 
 ## 2. Proposed implementation mechanisms
 

@@ -5,7 +5,7 @@
 - Read [README.md](README.md) first for current status, the documentation map, essential constraints, and supported setup/run/check commands when available.
 - Read [Agent-Harness.md](Agent-Harness.md) for product requirements, [docs/MASTER_PLAN.md](docs/MASTER_PLAN.md) for sequencing, [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) for decision status, and [docs/CONTRACTS.md](docs/CONTRACTS.md) for implemented configuration schemas.
 - Read [docs/UI_DESIGN_BRIEF.md](docs/UI_DESIGN_BRIEF.md) before UI work.
-- The repository has a minimal installable package, locked Python toolchain, dependency compatibility tests, and M0-02a pure configuration contracts. M0-02 remains partial until execution record contracts land. There is no product application, runnable server, product Runtime, UI, accepted product Role, or validated provider integration. Never present planned behavior as implemented.
+- The repository has a minimal installable package, locked Python toolchain, dependency compatibility tests, M0-02a pure configuration contracts, and a local Control Plane bootstrap with health/API docs. M0-02b execution-record contracts remain planned; M1-05 remains partial. There is no product Runtime, UI, accepted product Role, or validated provider integration. Never present planned behavior as implemented.
 - Keep repository status and reproducible setup/check commands current as each implementation slice lands.
 - Current user instructions govern scope. These instructions govern contributor behavior; the specification governs product behavior. Resolve contradictions explicitly and update the affected documents together.
 - Resolve answerable questions through source, project documentation, and relevant connected knowledge before asking the user. Ask for genuinely user-owned product decisions or required authorization.
@@ -90,6 +90,7 @@
 
 - Follow the logical package boundaries in the specification. The supported Python minor and lock are `.python-version` and `uv.lock`; the host interpreter is not automatically the supported runtime. The current tested setup uses Python 3.13.12 and uv 0.11.3.
 - For the current compatibility foundation, run `uv sync --locked`, `uv run --locked ruff check .`, `uv run --locked ruff format --check .`, `uv run --locked mypy src tests`, and `uv run --locked pytest -q`. Build distributions with `uv build --wheel --sdist --out-dir dist`. Update these commands when the toolchain changes; never invent successful launch commands.
+- The current local development bootstrap is `./launcher.sh` (or `./launcher.sh --port PORT`); it runs a locked sync and serves only loopback health/API docs. It is not the product UI or Runtime. Keep its status and checks documented in README.
 - Add dependencies only for the current slice and keep constraints and lock in sync. M0-01 compatibility fixtures do not prove product behavior.
 - Begin with a fake provider and disposable local state. No live provider, model turn, external write, or real account mutation belongs in default tests.
 - For behavioral changes, run the focused checks that establish acceptance. Security, durable formats, migrations, concurrency, cancellation, and recovery need relevant failure-path evidence.
