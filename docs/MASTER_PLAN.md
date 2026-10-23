@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status: M0-01 toolchain and dependency-compatibility slice plus M0-02a configuration contracts complete. M0-02 remains partial until execution record contracts land; the rest of M0 remains open. Product application work has not started.
+Status: M0-01 toolchain and dependency-compatibility slice plus M0-02a configuration contracts complete. M0-02b execution-record contracts remain planned; the rest of M0 remains open. A local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete.
 
 The [specification](../Agent-Harness.md) defines the full product target. This plan defines delivery order and evidence. [Architecture Decisions](ARCHITECTURE_DECISIONS.md) distinguishes accepted constraints from proposed mechanisms. [UI Design Brief](UI_DESIGN_BRIEF.md) defines the required visual direction. [AGENTS.md](../AGENTS.md) governs contributor behavior.
 
@@ -48,6 +48,8 @@ M0-01 is complete in `chore/m0-01-toolchain`: Python 3.13.12 is pinned in `.pyth
 
 M0-02a is complete in `feat/m0-02-config-contracts`: immutable versioned Pydantic configuration definitions and an effective snapshot, including explicitly embedded Harness-owned global instructions, are implemented and tested. See [Configuration Contracts](CONTRACTS.md). M0-02 remains partial until Task/Run/Step/Attempt/Action/Approval/Artifact execution-record schemas land. The current contracts do not implement persistence, runtime authorization, or a product Role.
 
+A separately requested local launcher slice provides `./launcher.sh`, loopback health, and FastAPI technical docs. It is bootstrap functionality only and does not complete M1-05 or M1-06; it creates no tasks, Runtime owner, product Role, provider connection, or UI workflow.
+
 Do not block safe schemas or fake-provider experiments on provider availability. Do not treat read-only protocol inspection as permission to run a model. An actual model probe requires explicit authorization and billing classification. The prior prototype is reference evidence only; see [quota research](research/QUOTA_REFERENCE.md).
 
 M0 exit: contracts needed by M1 are reviewable and coherent. A live-provider capability may remain unsupported without preventing M1.
@@ -62,7 +64,7 @@ Build the smallest useful task path across storage, Runtime and UI. Use a test-o
 | M1-02 | SQLite migrations, versioned project configuration and snapshots | M1-01 | Isolated project fixtures; rollback creates a new effective version without mutating running snapshots |
 | M1-03 | Fake provider, typed outcomes and safe action-policy boundary | M0-03, M1-01 | Success, quota, auth error, timeout, cancellation and unknown-outcome fixtures; unsafe fake action denied |
 | M1-04 | LangGraph task path and TaskStore/checkpointer reconciliation | M0-05, M1-02/03 | Create -> validate -> execute -> persist -> evaluate -> finish; restart and crash-gap cases |
-| M1-05 | Minimal Control Plane and separately controlled Runtime | M0-06, M1-04 | Configuration remains usable while execution is stopped; duplicate starts do not create duplicate owners |
+| M1-05 | Product Control Plane and separately controlled Runtime; local bootstrap alone is partial | M0-06, M1-04 | Configuration remains usable while execution is stopped; duplicate starts do not create duplicate owners |
 | M1-06 | Themed application shell, project/instruction forms, preview and task/result flow | M0-07, M1-02/05 | Light/dark screenshots, working navigation, keyboard states, actual fake-task result and clear empty/error states |
 
 M1 exit: a fake task can be submitted, inspected, cancelled and recovered. Project settings do not leak, unsafe simulated actions are denied, and the UI reflects actual state. This is an offline development milestone, not a live first release.
@@ -123,7 +125,7 @@ Risky contracts need independent review. Add adversarial probes when a concrete 
 ## 10. Current delivery status
 
 - M0-01 package/toolchain foundation and M0-02a configuration contracts are complete; M0-02 remains partial and M0-03 through M0-07 remain open.
-- No product application, Runtime, provider adapter, accepted Role, or UI has been implemented by M0-01.
+- The local launcher/bootstrap is not a product application, Runtime, provider adapter, accepted Role, or UI; M1-05 remains partial.
 - `develop` is the active integration branch; implementation stays in dedicated topic worktrees and `main` remains a user-promoted release branch.
 - The next independent contracts item is M0-02; M0 remains open until the remaining evidence exists.
 

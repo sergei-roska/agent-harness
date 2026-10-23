@@ -1,0 +1,197 @@
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import time
+from pathlib import Path
+from typing import cast
+from urllib.error import URLError
+from urllib.request import ProxyHandler, build_opener
+
+from fastapi.testclient import TestClient
+
+from agent_harness.control_plane.app import app
+
+ROOT = Path(__file__).resolve().parents[2]
+LAUNCHER = ROOT / "launcher.sh"
+BASH = "/bin/bash"
+
+
+def test_control_plane_reports_liveness_and_unavailable_runtime() -> None:
+    with TestClient(app) as client:
+        health = client.get("/health")
+        docs = client.get("/docs")
+        schema = client.get("/openapi.json")
+        root = client.get("/", follow_redirects=False)
+
+    assert health.status_code == 200
+    assert health.json() == {
+        "status": "ok",
+        "service": "agent-harness-control-plane",
+        "product_runtime": {"available": False, "status": "not_implemented"},
+    }
+    assert docs.status_code == 200
+    assert "Swagger UI" in docs.text
+    assert schema.status_code == 200
+    assert "/health" in schema.json()["paths"]
+    assert root.status_code == 307
+    assert root.headers["location"] == "/docs"
+
+
+def test_help_and_invalid_arguments_do_not_invoke_uv(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    marker = tmp_path / "uv-was-called"
+    fake_uv = fake_bin / "uv"
+    fake_uv.write_text(f"#!/bin/sh\nprintf x > '{marker}'\n")
+    fake_uv.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
+
+    help_result = subprocess.run(
+        [BASH, str(LAUNCHER), "--help"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_result.returncode == 0
+    assert "default: 8000" in help_result.stdout
+    assert not marker.exists()
+
+    cases = [
+        ["--port"],
+        ["--port", "0"],
+        ["--port", "65536"],
+        ["--port", "1x"],
+        ["--port", "999999999999999"],
+        ["--unknown"],
+    ]
+    for arguments in cases:
+        result = subprocess.run(
+            [BASH, str(LAUNCHER), *arguments],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 2, (arguments, result.stdout, result.stderr)
+        assert not marker.exists()
+
+
+def test_missing_uv_fails_before_sync(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [BASH, str(LAUNCHER)],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": str(tmp_path / "empty-path")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 127
+    assert "uv is required" in result.stderr
+
+
+def _wait_for_health(port: int, process: subprocess.Popen[str]) -> dict[str, object]:
+    opener = build_opener(ProxyHandler({}))
+    deadline = time.monotonic() + 30
+    last_error: Exception | None = None
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            output = process.stdout.read() if process.stdout else ""
+            raise AssertionError(f"launcher exited early ({process.returncode}): {output}")
+        try:
+            with opener.open(f"http://127.0.0.1:{port}/health", timeout=1) as response:
+                return cast(dict[str, object], json.loads(response.read()))
+        except (OSError, URLError) as error:
+            last_error = error
+            time.sleep(0.1)
+    raise AssertionError(f"launcher did not become healthy: {last_error}")
+
+
+def test_launcher_starts_from_other_directory_and_shuts_down(tmp_path: Path) -> None:
+    real_uv = shutil.which("uv")
+    assert real_uv is not None
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    record = tmp_path / "uv-invocation.txt"
+    wrapper = fake_bin / "uv"
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        'printf "ENV=%s\\n" "$UV_PROJECT_ENVIRONMENT" >> "$UV_LAUNCHER_RECORD"\n'
+        'printf "ARG=%s\\n" "$@" >> "$UV_LAUNCHER_RECORD"\n'
+        'exec "$REAL_UV" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    import_marker = tmp_path / "ambient-uvicorn-imported"
+    (tmp_path / "uvicorn.py").write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['LAUNCHER_TEST_IMPORT_MARKER']).touch()\n"
+        "raise RuntimeError('ambient uvicorn module was imported')\n"
+    )
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+        "REAL_UV": real_uv,
+        "UV_LAUNCHER_RECORD": str(record),
+        "UV_PROJECT_ENVIRONMENT": str(tmp_path / "ambient-uv-environment"),
+        "UV_OFFLINE": "1",
+        "UV_PYTHON_DOWNLOADS": "never",
+        "UVICORN_HOST": "0.0.0.0",
+        "UVICORN_UDS": str(tmp_path / "ambient-uvicorn.sock"),
+        "UVICORN_RELOAD": "1",
+        "UVICORN_WORKERS": "4",
+        "LAUNCHER_TEST_IMPORT_MARKER": str(import_marker),
+        "PYTHONPATH": str(tmp_path),
+        "WEB_CONCURRENCY": "8",
+    }
+    process = subprocess.Popen(
+        [str(LAUNCHER), "--port", str(port)],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        health = _wait_for_health(port, process)
+        assert health["product_runtime"] == {"available": False, "status": "not_implemented"}
+        opener = build_opener(ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/docs", timeout=3) as response:
+            assert response.status == 200
+            assert b"Swagger UI" in response.read()
+
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=5) == -signal.SIGTERM
+        output = process.stdout.read() if process.stdout else ""
+        assert f"http://127.0.0.1:{port}/docs" in output
+        assert "Product Runtime is not implemented" in output
+        assert "Application shutdown complete" in output
+        assert not import_marker.exists()
+    finally:
+        if process.poll() is None:
+            process.send_signal(signal.SIGTERM)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+    invocation = record.read_text().splitlines()
+    assert f"ENV={ROOT / '.venv'}" in invocation
+    assert "ARG=sync" in invocation
+    assert "ARG=--locked" in invocation
+    assert "ARG=--project" in invocation
+    assert f"ARG={ROOT}" in invocation
+    assert "ARG=--python" in invocation
+    assert "ARG=3.13.12" in invocation

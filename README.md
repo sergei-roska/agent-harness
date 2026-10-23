@@ -4,7 +4,7 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-M0-01 has established an installable `src/` package, a locked Python toolchain, and dependency-compatibility tests. M0-02a has added pure, versioned configuration contracts and focused schema tests; M0-02 remains partial until execution record contracts land. The rest of M0 remains open. There is no product application, runnable server, product Runtime, accepted product Role, implemented UI, or validated provider integration yet.
+M0-01 has established an installable `src/` package, a locked Python toolchain, and dependency-compatibility tests. M0-02a has added pure, versioned configuration contracts and focused schema tests; M0-02b execution-record contracts remain planned. A simple local Control Plane bootstrap now serves health and technical API docs, but M1-05 remains partial. There is no product Runtime, accepted product Role, implemented UI, or validated provider integration yet.
 
 Next work is to finish M0-02 execution-record contracts, verify provider feasibility under scoped gates, prototype recovery with fake execution, and review the visual direction. These dependency checks do not claim provider isolation, authentication, quota handling, or spending controls work.
 
@@ -51,7 +51,7 @@ The Control Plane remains available while Runtime is stopped. It manages configu
 | Verification | `pytest`, fake-provider/process fixtures, relevant failure-path and UI checks |
 | Later scaling | PostgreSQL or multiple workers only when justified by operational needs |
 
-The lock currently resolves FastAPI 0.161.1, Pydantic 2.14.1, LangGraph 1.2.16, and `langgraph-checkpoint-sqlite` 3.1.2. HTTPX 0.28.1, langchain-core 1.7.0, Ruff 0.17.2, mypy 1.20.2, pytest 8.4.2, and pytest-asyncio 1.4.0 are in the development group. `uv.lock` fixes transitive versions. These versions have compatibility evidence only for the focused checks below; provider support and product behavior remain unverified. The host Python 3.14 interpreter is not used by this project.
+The lock currently resolves FastAPI 0.161.1, Uvicorn 0.54.0, Pydantic 2.14.1, LangGraph 1.2.16, and `langgraph-checkpoint-sqlite` 3.1.2. HTTPX 0.28.1, langchain-core 1.7.0, Ruff 0.17.2, mypy 1.20.2, pytest 8.4.2, and pytest-asyncio 1.4.0 are in the development group. `uv.lock` fixes transitive versions. These versions have compatibility evidence only for the focused checks below; provider support and product behavior remain unverified. The host Python 3.14 interpreter is not used by this project.
 
 ## First release and later work
 
@@ -81,6 +81,18 @@ The example creates a development worktree; it does not start implementation or 
 
 ## Setup, running, and verification
 
+Prerequisites are uv 0.11.3 and Python 3.13.12, selected from `.python-version`. The launcher uses locked dependencies and the repository's `.venv`; its first run may download the selected interpreter or locked packages. It does not read `.env` or native CLI configuration, load credentials, invoke a model/provider, or start the product Runtime.
+
+From the repository root, start the local bootstrap with:
+
+```sh
+./launcher.sh
+./launcher.sh --port 8123
+```
+
+The script also works when invoked by its path from another current directory.
+The default URL is `http://127.0.0.1:8000/docs`; `/health` reports process liveness and explicitly reports that product Runtime is not implemented. The launcher binds only to `127.0.0.1` and does not open a browser. Stop it with Ctrl-C or SIGTERM. The native API docs are development diagnostics, not the required neumorphic/light-dark product UI.
+
 The package can be installed and checked reproducibly with the following commands (using uv 0.11.3 and Python 3.13.12):
 
 ```sh
@@ -92,7 +104,7 @@ uv run --locked pytest -q
 uv build --wheel --sdist --out-dir dist
 ```
 
-The suite includes two compatibility tests: asynchronous LangGraph state persisted to and recovered from a reopened SQLite checkpointer, and in-process FastAPI/Pydantic request/response validation including invalid input. Focused M0-02a tests validate immutable configuration schemas, references, timestamps, versions, and JSON behavior. LangSmith tracing is disabled in the test environment. These tests do not implement product Runtime, TaskStore, recovery, provider isolation, or external-action behavior. No network listener, provider call, or model call is opened by the tests.
+The suite includes two dependency-compatibility tests, focused M0-02a schema tests, and launcher/bootstrap checks. The launcher integration test uses offline uv after the locked sync, starts the real server on loopback, and checks SIGTERM exit. LangSmith tracing is disabled in tests. These tests do not implement product Runtime, TaskStore, recovery, provider isolation, or external-action behavior. No external listener, provider call, or model call is opened by tests.
 
 The built wheel can be smoke-checked outside the checkout with:
 

@@ -36,6 +36,8 @@ One Runtime may host several project configurations. Starting or stopping Runtim
 
 The Control Plane is a user interface and API for configuration and operation. It is not a source-code generator. Adding role implementations, plugin code, and other programmatic extensions happens through project source code and Codex CLI, followed by validation and explicit activation. The web interface configures registered capabilities.
 
+For local development, provide an executable `launcher.sh` that prepares the locked Python environment and starts the Control Plane bootstrap on loopback. It exposes truthful health and technical API documentation only until product workflows exist. Starting the Control Plane does not start Runtime, submit work, invoke a provider, or imply that the required product UI is implemented.
+
 ### 2.3 Runtime isolation and configuration ownership
 
 The Harness is isolated from Codex CLI and Claude CLI configuration. Runtime owns its Roles, policies, instruction hierarchy, plugin/MCP/skill catalogs, project configuration, authentication profile references, and task/session state. It does not automatically import or inherit from developer or user CLI homes (`CODEX_HOME`, Claude homes), repository or home instructions (`AGENTS.md`, `CLAUDE.md`), native skills/plugins/MCP, hooks, history/sessions, ambient credentials or environment, or provider billing fallback settings. Codex tooling and profile instructions used to develop the Harness do not become a product Role or runtime instruction.
