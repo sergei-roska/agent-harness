@@ -1,6 +1,6 @@
 # Agent Harness - Architecture Decisions
 
-Status: M0-01 and both M0-02 contract slices passed acceptance. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
@@ -18,6 +18,7 @@ Status: M0-01 and both M0-02 contract slices passed acceptance. The local Contro
 | A10 | Prior prototype is reference-only; no copying its code or architecture | Learn specific observations and verify them independently; do not import its native-home links or global switching model |
 | A11 | M0-02a uses immutable, versioned Pydantic configuration contracts and embeds Harness-owned global instructions in each configuration snapshot | JSON ingestion validates exact selected definitions and extension pins |
 | A12 | M0-02b uses versioned execution records, explicit lineage, immutable action fingerprints and scope-qualified artifact references | Local references and declared chronology are checked; actual authority, history, persistence and result truth remain separate runtime responsibilities |
+| A13 | M0-03 uses immutable provider exchange contracts with pinned identities, explicit support/evidence and independent outcome, cause, process and effect facts | Missing support fails pure compatibility checks; provider claims, event delivery and result observation do not establish live authority, Task acceptance or replay safety |
 
 ### TOOLCHAIN - M0-01
 
@@ -61,6 +62,16 @@ Action arguments are strict JSON-object strings. Schema-v1 normalization rejects
 
 Evidence: the focused execution-contract suite passed 31 tests, the full suite passed 72, and independent acceptance confirmed lint, format, strict typing, build, lock integrity and isolated wheel import. A separate challenger passed 50 targeted probes of JSON/fingerprints, approval metadata, scope/reference integrity, artifact provenance, timestamps, mutable input and unknown outcomes. These checks do not implement or prove product Runtime, TaskStore, live authority or external-effect recovery.
 
+### PROVIDER EXCHANGE CONTRACTS - M0-03
+
+Status: independently accepted in source commit `ea4fcab`. No live provider execution was invoked or validated by this slice.
+
+Decision: extend the immutable schema-v1 data boundary with pinned provider/adapter identity, explicit capability support claims, bounded execution requests, typed progress/terminal events, correlated results and distinct error categories. A pure lineage check connects requests to existing configuration and Attempt records; a separate compatibility check rejects missing, unsupported or unknown requirements. Result observation, confirmed execution timestamps, process termination and side-effect uncertainty are separate facts. Quota and billing claims retain separate provenance; reset hints and model-probe records provide no authority to run, retry or spend.
+
+Rationale: the fake-provider lane needs a stable exchange format before an adapter, process supervisor, scheduler or persistence protocol exists. Local validation rejects contradictory data; provider claims and recorded evidence do not establish live enforcement, Task acceptance, artifact truth or safe replay. Runtime instruction assembly, adapter isolation, authentication, Spending Guard, recovery and result evaluation remain separate gates.
+
+Evidence: 43 focused provider tests and 115 full-suite tests passed, with locked sync, Ruff lint/format, strict typing, wheel/sdist, isolated installed-wheel import and all 37 public model schemas. Independent review confirmed unknown timeout/cancellation causes without fabricated finish times, delayed terminal event observation, and result-only/progress-prefix streams. See the [delivery record](MASTER_PLAN.md#12-m0-03-delivery-record). Public fields and limitations are documented in [Contracts](CONTRACTS.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
@@ -83,7 +94,7 @@ Validate clean shutdown, interrupted startup, duplicate start requests, and rest
 
 ### P02 - Typed boundaries and explicit compatibility
 
-Status: proposed. Gates: G2, G9, G10. Evaluate in M0-02/03.
+Status: schema foundation accepted in M0-02/03; live adapter behavior remains proposed and unverified. Gates: G2, G9, G10. Validate provider-specific behavior in M0-04 before live execution.
 
 Use versioned typed records for adapter capabilities, execution requests, normalized events/results and failure categories. Keep raw diagnostic output outside authoritative state and redact it. Required capability missing means preflight failure, not silent approximation. Freeze concrete IDs, schemas and error semantics in the first contract change; do not invent provider flags before checking the selected version.
 
