@@ -4,11 +4,11 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-M0-01 through M0-03 are complete: the package has a locked Python toolchain, versioned configuration/execution/provider exchange data contracts, and focused tests. The contract slices passed independent review; M0-02 execution contracts also passed 50 targeted adversarial probes. M0-05 has an independently accepted test-only recovery experiment. The local Control Plane bootstrap serves health and technical API docs, but M1-05 remains partial. There is no product Runtime, accepted product Role, implemented UI, or validated provider integration yet.
+M0-01 through M0-03 are complete: the package has a locked Python toolchain, versioned configuration/execution/provider exchange data contracts, and focused tests. The contract slices passed independent review; M0-02 execution contracts also passed 50 targeted adversarial probes. M0-05 has an independently accepted test-only recovery experiment, and M0-06 has an accepted local lifecycle design. The local Control Plane bootstrap serves health and technical API docs, but M1-05 remains partial. There is no product Runtime, accepted product Role, implemented UI, or validated provider integration yet.
 
 Development resumed on 2026-10-23 after a fresh supported read-only quota check. M0-03 provider contracts and the M0-05 recovery experiment passed acceptance. See the [development handoff](docs/MASTER_PLAN.md#11-development-handoff).
 
-Scoped provider feasibility (M0-04), deployment ownership/lifecycle (M0-06), and visual review (M0-07) remain open. Production persistence and recovery still require the M1 integration work. These schema checks do not claim provider isolation, authentication, quota handling, or spending controls work.
+Scoped provider feasibility (M0-04) and visual review (M0-07) remain open. The M0-06 local lifecycle design is accepted; its process/ownership implementation remains open. SQLite configuration persistence is in progress as a separate M1 slice. Production persistence and recovery still require the M1 integration work. These schema checks do not claim provider isolation, authentication, quota handling, or spending controls work.
 
 ## Start here
 
@@ -23,6 +23,7 @@ Humans and development agents should read this README first. Agents must then re
 | [UI design brief](docs/UI_DESIGN_BRIEF.md) | Neumorphic visual direction, light/dark themes, navigation and design-review requirements |
 | [Quota reference research](docs/research/QUOTA_REFERENCE.md) | Read-only observations from the earlier prototype and the limits of that evidence |
 | [Recovery prototype](docs/research/RECOVERY_PROTOTYPE.md) | Test-only journal/checkpointer ordering, fake-effect crash matrix, and evidence limits |
+| [Local Runtime lifecycle](docs/LOCAL_RUNTIME_LIFECYCLE.md) | M0-06 design for ownership, commands, bounded shutdown and workspace policy; not implemented |
 | [Configuration, execution and provider contracts](docs/CONTRACTS.md) | Versioned schemas, field rules, relationships, and limitations |
 
 This README is the entry point and current overview. The linked documents carry detailed requirements and decision status; proposed mechanisms must not be described as implemented or accepted without evidence.
