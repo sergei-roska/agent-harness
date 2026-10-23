@@ -30,6 +30,14 @@ from agent_harness.core.publication import (
     publish_evaluation_report,
     publish_result_artifact,
 )
+from agent_harness.core.run_projection import (
+    RunProjectionConflict,
+    RunProjectionError,
+    RunProjectionInconsistentEvidence,
+    RunProjectionIneligible,
+    RunTerminalProjection,
+    project_terminal_run,
+)
 
 __all__ = [
     "AdapterEligibilityError",
@@ -46,6 +54,11 @@ __all__ = [
     "OfflineRunDriverError",
     "OfflineRunInconsistent",
     "OfflineRunObservation",
+    "RunProjectionConflict",
+    "RunProjectionError",
+    "RunProjectionInconsistentEvidence",
+    "RunProjectionIneligible",
+    "RunTerminalProjection",
     "TaskEvaluationReport",
     "UnsupportedFixtureState",
     "decode_checkpoint_ref",
@@ -54,6 +67,7 @@ __all__ = [
     "encode_evaluation_report",
     "evaluate_fixture_task",
     "publish_evaluation_report",
+    "project_terminal_run",
     "publish_result_artifact",
     "task_evaluation_input_sha256",
 ]
