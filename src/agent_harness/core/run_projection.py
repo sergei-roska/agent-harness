@@ -137,6 +137,37 @@ def project_terminal_run(
     )
 
 
+def is_terminal_projection_fixed_point(
+    bundle: ExecutionBundle, invocation: ProviderInvocationRecord
+) -> bool:
+    """Report, without any store access, whether a bundle equals its receipt's projection target.
+
+    True only for a terminal one-Step, one-Attempt bundle of the invocation's own Attempt, with a
+    projected checkpoint reference and a RECEIVED invocation, whose settled retained receipt
+    derives exactly the stored bundle. Unsettled, contradictory or unpublished evidence is not a
+    fixed point and never raises a projection error here.
+    """
+    if not isinstance(bundle, ExecutionBundle) or not isinstance(
+        invocation, ProviderInvocationRecord
+    ):
+        raise TypeError("bundle and invocation must be an ExecutionBundle and invocation record")
+    if len(bundle.steps) != 1 or len(bundle.attempts) != 1:
+        return False
+    request = invocation.plan.request
+    if (
+        request.scope != bundle.run.scope
+        or request.attempt_id != bundle.attempts[0].attempt_id
+        or invocation.phase != "RECEIVED"
+        or bundle.run.checkpoint_ref is None
+        or bundle.run.state not in _TERMINAL_STATES
+    ):
+        return False
+    try:
+        return _derive(bundle, invocation) == bundle
+    except (_NeedsReconciliation, RunProjectionError):
+        return False
+
+
 def _validate_scope(scope: RunScope) -> RunScope:
     if not isinstance(scope, RunScope):
         raise TypeError("scope must be a RunScope")
@@ -479,5 +510,6 @@ __all__ = [
     "RunProjectionIneligible",
     "RunProjectionInconsistentEvidence",
     "RunTerminalProjection",
+    "is_terminal_projection_fixed_point",
     "project_terminal_run",
 ]
