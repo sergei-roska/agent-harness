@@ -1,6 +1,6 @@
 # Agent Harness - Architecture Decisions
 
-Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design. M1-01a/M1-02 standalone configuration persistence passed acceptance; TaskStore/history remains open. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design. M1-01a/M1-02 standalone configuration persistence passed acceptance; M1-01b execution interfaces are accepted; the TaskStore/history backend remains open. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
@@ -95,6 +95,14 @@ Status: independently accepted, source commit `1af7b4f`. No TaskStore, Runtime o
 Decision: a synchronous ConfigurationStore Protocol and SQLite adapter persist versioned ProjectDefinition and ConfigurationSnapshot JSON under project-scoped composite keys. Expected-revision writes and head updates share one transaction. Immutable exact retries do not move the head backward; rollback creates a new revision. Opening takes a write transaction before all schema/identity reads. Unknown/foreign formats and corrupt records/references are rejected; unsupported versions are not migrated or adopted. Explicit paths, bounded waits and portable errors keep storage separate from ambient configuration and execution authority.
 
 Evidence: 15 focused tests and 137 full tests passed with lock/typing/style/build checks and an installed-wheel save/reopen outside source. Independent review verified concurrent first initialization, including a deterministic lock-order regression and repeated constructor races, alongside writer CAS, true pre/post-commit process exit, immutable snapshots and corrupted/foreign-format rejection. The API remains synchronous and standalone; asynchronous callers must offload it. See [Configuration Storage](STORAGE.md).
+
+### EXECUTION STORAGE BOUNDARY - M1-01b
+
+Status: independently accepted interface/validation slice, source commit `3aaf7d3`; no backend persistence or recovery implementation.
+
+Decision: per-Run bundle writes use strict versioned requests, stored records and exact receipts behind a synchronous ExecutionStore Protocol. CAS and original-receipt idempotency are explicit backend obligations. A per-Run TaskRecord is historical projection, not global current-Task authority. The artifact resolver requires exact Project/Task/Run/artifact identity and supports a prior Run of the same Task through an explicit history lookup.
+
+Evidence: 11 focused tests, 148 full tests, lint/format, strict typing, locked sync, distributions and installed-wheel import/schema/lookup checks passed independent review. The helper establishes metadata availability and identity only; it never fetches a locator, validates bytes, grants permission or completes a Task. See [Execution Storage Boundary](EXECUTION_STORAGE.md).
 
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
