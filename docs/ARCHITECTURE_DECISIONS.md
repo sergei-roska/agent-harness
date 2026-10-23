@@ -1,6 +1,6 @@
 # Agent Harness - Architecture Decisions
 
-Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
@@ -72,6 +72,14 @@ Rationale: the fake-provider lane needs a stable exchange format before an adapt
 
 Evidence: 43 focused provider tests and 115 full-suite tests passed, with locked sync, Ruff lint/format, strict typing, wheel/sdist, isolated installed-wheel import and all 37 public model schemas. Independent review confirmed unknown timeout/cancellation causes without fabricated finish times, delayed terminal event observation, and result-only/progress-prefix streams. See the [delivery record](MASTER_PLAN.md#12-m0-03-delivery-record). Public fields and limitations are documented in [Contracts](CONTRACTS.md).
 
+### RECOVERY RESEARCH - M0-05
+
+Status: independently accepted test-only experiment, source commit `e4c142f`. Production recovery remains unimplemented.
+
+The candidate protocol treats the business journal as authority for intent/dispatch/receipts, the graph as workflow progress, and a separate fake ledger as reconciliation evidence. The test graph executes or recovers one stable ActionIntent. Receipt reuse does not invoke the fake effect again; an ambiguous dispatch waits unless a supported lookup returns matching evidence. Current fake restrictions apply before resumed dispatch. Projection requires consistent pinned intent, full journal receipt and actual durable graph checkpoint identity.
+
+Evidence: seven focused tests cover 12 abrupt before/after protocol commit points and a real committed pending-node-output crash, including valid cached-success resume and missing/conflicting journal receipts. All 122 tests, locked sync, Ruff lint/format, strict typing and wheel/sdist passed. Independent review reproduced the pending-write case and confirmed the repaired result blocks inconsistent projection without an extra invocation. The experiment uses separate local SQLite WAL stores (SQLite 3.50.4) on volatile `/tmp` storage; it proves the stated process-crash cases, not power-loss durability or production exactly-once effects. See [Recovery Prototype](research/RECOVERY_PROTOTYPE.md) and the [delivery record](MASTER_PLAN.md#13-m0-05-delivery-record).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
@@ -102,7 +110,7 @@ Separate task acceptance from a provider's exit code or final message. A result 
 
 ### P03 - Journal-first recovery across two persistence responsibilities
 
-Status: proposed; requires a fake-provider crash prototype. Gates: G5, G6. Evaluate in M0-05 before relying on recovery.
+Status: candidate protocol passed the bounded M0-05 fake experiment; production mechanism remains proposed. Gates: G5, G6. Do not rely on product recovery before M1-04 integration and evidence.
 
 Use durable step/attempt/action identities that survive graph replay. Persist intent and authorization context before dispatch; persist the operation result/receipt before accepting its graph checkpoint; then reconcile the task status and checkpoint reference. Do not assume the checkpointer and TaskStore share one transaction merely because both use SQLite.
 
@@ -114,6 +122,8 @@ Recovery cases to prove:
 | Dispatched intent, no trustworthy outcome | Reconcile through the external system or stop for a decision; never blindly retry |
 | Checkpoint points to unavailable/inconsistent action record | Stop and diagnose the inconsistency before dispatching more work |
 | Business task status is behind a consistent receipt/checkpoint pair | Repair the projection using the defined recovery protocol |
+
+LangGraph can retain a successful node result in pending writes before the final checkpoint. Resume may reuse it without rerunning the action node. Validate pending/effective success against the durable journal receipt and recheck the final checkpoint and receipt before projecting completion; raw checkpoint channel values alone are insufficient. The M0-05 [experiment](research/RECOVERY_PROTOTYPE.md) demonstrates this case.
 
 A CLI turn may make partial filesystem changes before failing. Preserve the workspace/artifact evidence and classify the outcome before switching providers. A new attempt ID must not be used to conceal a replay of the same unknown operation.
 
