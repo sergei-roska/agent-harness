@@ -192,3 +192,14 @@ External evidence behind the small-batch policy: [DORA: Working in small batches
 - Status: in progress.
 
 Session direction: the user requested continuous authorized work while development quota remains available. Continue between reviewed batches without a new prompt, checking fresh supported quota before new assignments. At 10 percent five-hour remaining or less, finish active work, preserve evidence/handoff and pause new batches. This does not authorize live model probes, paid use, remote writes, product Role activation or release promotion.
+
+## 16. Active batch - M1-03 offline provider boundary
+
+- Objective: a typed async provider interface, explicitly test-only fake execution, bounded cancellation/timeout and default-deny simulated-action authorization.
+- Baseline: `develop` at `f08b652`; accepted M0-03 request/event/result contracts and M0-06 design.
+- Dependency refinement: the offline adapter needs the shared model/provider boundary, not TaskStore persistence. M1-01b TaskStore/history remains open; M1-04 integration still needs it.
+- Ownership: worker owns the new providers package, focused fake-provider tests and FAKE_PROVIDER documentation in `../agent-harness-worktrees/fake-provider-boundary`, branch `feat/fake-provider-boundary`; lead owns Git and status docs. SQLite storage is a separate worktree/batch.
+- Acceptance: explicit fixture-only construction, no native config/files/process/network/model access; request lineage/capability and action identity checks; distinct typed success/quota/auth/transient/timeout/cancel/unknown outcomes; default-deny live callback at every simulated action boundary; bounded async wait/cancellation cleanup; no provider success becomes Task completion.
+- Verification: focused offline failure/cancellation/policy cases, full suite, locked sync, Ruff, strict typing, build and independent risk review.
+- Exclusions: real providers, persistent journal/checkpointer integration, general sandbox/Spending Guard, product Roles, HTTP/UI and automatic activation.
+- Status: in progress.
