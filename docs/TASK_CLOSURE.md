@@ -7,7 +7,7 @@ what the code does. It extends the [Task journal](TASK_STORAGE.md) so that
 COMPLETED, FAILED and CANCELLED are accepted after Run attachment, but only
 with pinned closure evidence that the journal itself verifies on every write,
 current read, history read and replay. It does not coordinate the closure
-(M1-04k is not implemented), call a provider, own a process, reconcile UNKNOWN
+(see the accepted [closure coordinator](TASK_CLOSURE_COORDINATOR.md), M1-04k), call a provider, own a process, reconcile UNKNOWN
 outcomes, cancel on user request, or expose HTTP/UI behavior. No accepted
 product Role or live model is involved.
 
@@ -110,7 +110,7 @@ undecodable report or a claim mismatch is `TaskReferenceError` (or
 The journal verifies that the claimed outcome is the outcome recorded in the
 bound, byte-verified report. It does not recompute the comparison from result
 bytes on every read; recomputation belongs to publication (M1-04h) and the
-future coordinator (M1-04k). A trusted in-process caller that inserts
+closure coordinator (M1-04k). A trusted in-process caller that inserts
 fabricated report bytes directly into the stores is outside this boundary:
 ports are trusted capabilities, not a sandbox. Completion now rests on a bound,
 decoded, verified report plus a receipt-consistent terminal Run, not on

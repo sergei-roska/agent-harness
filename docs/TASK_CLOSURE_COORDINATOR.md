@@ -1,6 +1,6 @@
 # Task closure coordinator
 
-Status: M1-04k implemented, pending independent acceptance. The accepted design
+Status: M1-04k passed independent acceptance; source commit `af78ae5`. The accepted design
 is [TASK_CLOSURE_DESIGN.md](TASK_CLOSURE_DESIGN.md) Part B; this document records
 what the code does. It is local, provider-neutral coordination of four existing
 stores through their read ports plus one Task-journal write
@@ -27,7 +27,8 @@ or CANCELLED), `task_storage_revision` (written or observed) and `evidence` (the
 `TaskClosureEvidence` of the terminal revision). Errors: `TaskClosureError` base,
 `TaskClosureIneligible` (stored state does not permit closure, nothing written),
 `TaskClosureInconsistentEvidence` (a published report contradicts its
-recomputation, nothing written) and `TaskClosureConflict` (a compare-and-swap was
+recomputation, or the loaded facts cannot form a valid terminal Task; nothing
+written) and `TaskClosureConflict` (a compare-and-swap was
 lost or the journal rejected the write; the store error is chained as
 `__cause__`). Existing `StorageCorruptionError`, `StorageUnavailable`,
 `TaskClosurePortsMissing` and caller `TypeError`/`ValueError` keep their meaning
