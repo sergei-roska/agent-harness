@@ -40,10 +40,13 @@ separate databases and are not atomically updated together.
 
 ## Format and failure behavior
 
-Schema v1 has application ID `1096111175`, format ID
+Schema v1 has application ID `1096111176`, format ID
 `agent-harness-artifact-content-store`, and SQLite `user_version=1`. It uses
 `metadata` and `artifact_contents` tables. Metadata JSON is limited to 16 KiB;
 content is limited to 16 MiB by the format regardless of the per-store bound.
+F02, source commit `a616e32`, corrected the initial pre-release application ID
+`1096111175`, which collided with the offline graph. Files with that former ID
+are rejected without migration or repair. Other store identities are unchanged.
 Reads check stored metadata and BLOB types and lengths before fetching either
 value, then validate the complete record, key, byte count, locator, and digest
 inside one SQLite read transaction. Stored content beyond the configured read
@@ -67,6 +70,8 @@ through SQLite execution history, mismatched history and dishonest content
 ports, foreign and modified formats, concurrent initialization and writers,
 busy/FULL classification, and child exits around the actual commit call. Run
 `uv run --locked pytest -q tests/unit/test_sqlite_artifacts.py` (22 passed).
+F02 adds five actual-header/cross-format tests; the combined identity, artifact
+and offline graph suite passed 70 tests and the full suite passed 294.
 The delivery record and repository-wide verification are tracked in the
 [M1-04d master plan entry](MASTER_PLAN.md#22-m1-04d-standalone-artifact-content).
 

@@ -147,6 +147,8 @@ Rationale: a single local SQLite transaction makes bytes and their metadata visi
 
 Evidence: 22 focused tests and 289 full-suite tests, locked sync, Ruff lint/format, strict typing, wheel/sdist, diff/ASCII/local-link checks and an isolated installed-wheel save/reopen/replay/prior-Run verified read passed. Independent acceptance reran the required checks and verified bounded reads, foreign-format refusal, concurrent initialization/writes, actual commit-boundary child exits and sanitized busy/FULL errors. No dependency or existing durable format changed. Task evaluation, provider/graph integration, automatic metadata publication, Runtime and HTTP/UI remain open. See [Artifact Content Storage](ARTIFACT_CONTENT.md).
 
+F02 correction, source commit `a616e32`: the artifact application ID is `1096111176`, distinct from the graph's `1096111175`. Former pre-release artifact files are rejected without migration or repair; the schema remains v1 and other store identities are unchanged. Five actual-header/cross-format tests, 70 combined identity/artifact/graph tests and 294 full-suite tests passed with tooling/build/installed-wheel checks and independent acceptance. This corrects an identity collision missed by the initial review; distinct schema and format checks already rejected cross-opening.
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
