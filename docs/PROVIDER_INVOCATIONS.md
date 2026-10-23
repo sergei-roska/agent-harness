@@ -1,5 +1,7 @@
 # Provider invocation journal
 
+M1-04g separately adds the optional `agent_harness.state.invocations.ProviderInvocationHistory` port and `SQLiteProviderInvocationStore.get_invocation_for_attempt(scope, attempt_id)`. It reads the retained request ID from the exact scoped Attempt row and validates the complete record/digest/lineage. DISPATCHED, UNKNOWN and incomplete evidence stay unchanged; no request ID is guessed. See [Scoped Durable History](HISTORY_LOOKUPS.md) for independent acceptance and read-only limits.
+
 `ProviderInvocationStore` is a standalone synchronous persistence boundary for a
 single provider request. `SQLiteProviderInvocationStore` owns a separate,
 explicitly selected schema-v1 SQLite database and receives an `ExecutionStore`

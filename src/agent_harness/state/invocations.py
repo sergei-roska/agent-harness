@@ -140,10 +140,19 @@ class ProviderInvocationStore(Protocol):
     def get_invocation(self, key: ProviderInvocationKey) -> ProviderInvocationRecord | None: ...
 
 
+class ProviderInvocationHistory(Protocol):
+    """Read-only lookup port for the retained invocation of one scoped Attempt."""
+
+    def get_invocation_for_attempt(
+        self, scope: RunScope, attempt_id: str
+    ) -> ProviderInvocationRecord | None: ...
+
+
 __all__ = [
     "InvocationPhase",
     "InvocationStoreConflict",
     "ProviderInvocationKey",
+    "ProviderInvocationHistory",
     "ProviderInvocationPlan",
     "ProviderInvocationReceipt",
     "ProviderInvocationRecord",

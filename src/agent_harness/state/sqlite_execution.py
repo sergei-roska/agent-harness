@@ -20,6 +20,7 @@ from agent_harness.contracts import (
 )
 from agent_harness.state.execution import (
     ArtifactHistoryError,
+    ExecutionRunHistory,
     ExecutionStore,
     ExecutionStoreConflict,
     ExecutionWriteReceipt,
@@ -58,7 +59,7 @@ _DDL = {
 }
 
 
-class SQLiteExecutionStore(ExecutionStore):
+class SQLiteExecutionStore(ExecutionStore, ExecutionRunHistory):
     """Persist scoped Run receipts using an explicit path and configuration store."""
 
     def __init__(
@@ -141,6 +142,24 @@ class SQLiteExecutionStore(ExecutionStore):
             head, _ = self._load_scope(connection, scope)
             connection.commit()
         return None if head is None else head
+
+    def get_run_revision(
+        self, scope: RunScope, storage_revision: int
+    ) -> ExecutionWriteReceipt | None:
+        if not isinstance(scope, RunScope):
+            raise TypeError("scope must be a RunScope")
+        _validate_scope(scope)
+        if type(storage_revision) is not int:
+            raise TypeError("storage_revision must be an integer")
+        if storage_revision <= 0:
+            raise ValueError("storage_revision must be positive")
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            _, receipts = self._load_scope(connection, scope)
+            connection.commit()
+        if storage_revision > len(receipts):
+            return None
+        return receipts[storage_revision - 1]
 
     def get_artifact(self, reference: ArtifactReference) -> ArtifactRecord | None:
         if not isinstance(reference, ArtifactReference):
@@ -432,6 +451,13 @@ class SQLiteExecutionStore(ExecutionStore):
         ):
             raise StorageUnavailable("execution database is busy or unavailable") from error
         raise StorageCorruptionError("execution database operation failed") from error
+
+
+def _validate_scope(scope: RunScope) -> None:
+    try:
+        RunScope.model_validate(scope.model_dump())
+    except (ValidationError, ValueError, TypeError) as error:
+        raise ValueError("scope is invalid") from error
 
 
 __all__ = ["SQLiteExecutionStore"]

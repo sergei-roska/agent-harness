@@ -157,6 +157,14 @@ Decision: a strict test-only plan pins canonical immutable Task inputs and exact
 
 Evidence: 14 focused and 308 full-suite tests, locked sync, Ruff lint/format, strict typing, distributions, diff/ASCII/local-link and a source-external installed-wheel success/mismatch/JSON/prior-Run check passed. Independent review verified strict literal aliases, coverage/pins, chronology, pre-read bounds, metadata pinning and missing/dishonest data. The implementation neither changes Task state nor publishes report artifacts, infers natural-language criteria, executes providers or accepts product work. See [Task Evaluation](TASK_EVALUATION.md).
 
+### SCOPED DURABLE HISTORY - M1-04g
+
+Status: independently accepted; source commit `78cd6b0`. This is a read-only foundation, not Task closure or cross-store reconciliation.
+
+Decision: add optional history ports alongside existing store protocols. Exact Run-revision lookup returns the original retained write receipt after complete existing chain/reference validation. Invocation lookup resolves the retained request ID from the exact Project/Task/Run/Attempt key and returns the full normalized record. Missing data never selects another scope or the current Run head. Existing protocols, schemas and provider behavior are unchanged.
+
+Evidence: 10 focused and 318 full-suite tests, locked sync, Ruff lint/format, strict typing, distributions, diff/ASCII/local-link checks and an installed-wheel exact Run/dispatched/UNKNOWN lookup passed. Independent review confirmed strict input/key/lineage validation, immutable receipt identity, preserved uncertainty and unchanged database bytes/rows across reads. These APIs expose facts for later closure checks and do not supply live authority or a current multi-store snapshot. See [Scoped Durable History](HISTORY_LOOKUPS.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
