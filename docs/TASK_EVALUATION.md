@@ -1,6 +1,6 @@
 # Deterministic fixture Task evaluation
 
-Status: M1-04e adds an explicitly opted-in offline byte-comparison evaluator.
+Status: M1-04e passed independent acceptance; source commit `207952e`. It adds an explicitly opted-in offline byte-comparison evaluator.
 It creates an immutable report from exact execution-history metadata and
 independently verified artifact bytes. It does not transition or persist Task
 state, publish report artifacts, or decide product acceptance.

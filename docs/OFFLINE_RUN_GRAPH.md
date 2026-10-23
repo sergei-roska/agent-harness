@@ -147,7 +147,7 @@ the owned operation; it is not a general network sandbox.
 - Focused and full offline suites, lock/style/type/build/installed-wheel checks and
   independent recovery/concurrency review. No power-loss or exactly-once claim.
 
-Artifact byte storage, Task evaluation/acceptance, business lifecycle transitions,
+Graph integration with artifact bytes and fixture evaluation, Task acceptance and business lifecycle transitions,
 HTTP/UI, full Runtime ownership and live providers remain later work. Full M1-04
 stays open after this bridge. The accepted protocol research and durable boundaries
 are documented in [Recovery Prototype](research/RECOVERY_PROTOTYPE.md),

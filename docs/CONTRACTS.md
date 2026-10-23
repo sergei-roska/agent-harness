@@ -126,6 +126,7 @@ Execution-record failures include cross-scope references, duplicate per-Step att
 - The [offline fake adapter](FAKE_PROVIDER.md) consumes these data contracts behind explicit fixture opt-in. It does not establish real provider feasibility, process containment, authorization or Task acceptance.
 - The [provider invocation journal](PROVIDER_INVOCATIONS.md) separately retains exact provider request/action plans, dispatch ordering and complete normalized adapter responses. A retained incomplete or UNKNOWN response does not become terminal success, live authority, retry permission or Task acceptance.
 - The separate [offline Run graph bridge](OFFLINE_RUN_GRAPH.md) validates complete invocation receipts against real checkpoint and pending node-output identities and projects only the Run checkpoint reference. It preserves all business states/actions/timestamps and does not implement Task evaluation or full Runtime recovery.
+- The separate [fixture evaluator](TASK_EVALUATION.md) pins immutable Task inputs and an explicit test-only digest/count plan, compares verified historical artifact bytes and computes an immutable report. It does not grant authority, infer acceptance from text, publish evidence or transition a Task.
 - M0-04 provider feasibility evidence, production recovery integration, real product Roles, and UI remain open.
 
 ## Provider exchange models (M0-03)
