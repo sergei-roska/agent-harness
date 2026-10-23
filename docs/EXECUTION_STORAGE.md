@@ -1,6 +1,6 @@
 # Execution storage boundary
 
-Status: M1-01b interfaces and validation plus the bounded M1-04a SQLite per-Run backend are implemented. This is not the full M1-04 TaskStore, a lifecycle engine, or a product Runtime.
+Status: M1-01b interfaces/validation and the bounded M1-04a SQLite per-Run backend passed independent acceptance. This is not the full M1-04 TaskStore, a lifecycle engine, or a product Runtime.
 
 ## API
 
@@ -34,4 +34,4 @@ The backend persists a per-Run Task projection only. It does not select a global
 
 Focused SQLite tests cover close/reopen, project/task scope isolation with colliding labels, exact artifact lookup, prior-Run reference enforcement and atomic rejection, exact replay after a later version, changed-ID/CAS conflicts, a two-writer expected-head race, busy errors, foreign schema refusal, malformed stored payloads, configuration snapshot drift, retained dispatch and terminal action facts, valid resolution of unknown action outcomes, and child exit immediately before and after the actual SQLite commit. The commit-boundary process test demonstrates transaction visibility: both receipt and head are absent before commit or coherent after commit. It does not establish power-loss durability, exactly-once external effects, or Runtime recovery. Interface tests continue to cover schema strictness, immutability, JSON round trips, receipt matching and the reference resolver.
 
-Focused command: `uv run --locked pytest -q tests/unit/test_sqlite_execution_store.py`. Full verification commands and observed counts are recorded in the change handoff; suite results do not establish Runtime, graph, provider, authorization, artifact-truth, or full M1-04 behavior.
+Focused command: `uv run --locked pytest -q tests/unit/test_sqlite_execution_store.py`. Twenty-one focused backend tests and 194 full-suite tests passed with locked sync, Ruff lint/format, strict typing, distributions and a source-external installed-wheel save/reopen/replay/artifact check. See the [delivery record](MASTER_PLAN.md#18-m1-04a-durable-per-run-execution-records) for evidence and limitations; suite results do not establish Runtime, graph, provider, authorization, artifact-truth, or full M1-04 behavior.

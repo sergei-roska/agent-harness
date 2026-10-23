@@ -1,6 +1,6 @@
 # Agent Harness - Architecture Decisions
 
-Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design. M1-01a/M1-02 standalone configuration persistence passed acceptance; M1-01b execution interfaces are accepted; the TaskStore/history backend remains open. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design. M1-01a/M1-02 standalone configuration persistence passed acceptance; M1-01b execution interfaces are accepted; the bounded M1-04a SQLite per-Run journal/history backend is independently accepted; full TaskStore and graph reconciliation remain open. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
@@ -98,11 +98,19 @@ Evidence: 15 focused tests and 137 full tests passed with lock/typing/style/buil
 
 ### EXECUTION STORAGE BOUNDARY - M1-01b
 
-Status: independently accepted interface/validation slice, source commit `3aaf7d3`; no backend persistence or recovery implementation.
+Status: independently accepted interface/validation slice, source commit `3aaf7d3`. This slice added no backend persistence or recovery; the separate M1-04a backend is recorded below.
 
 Decision: per-Run bundle writes use strict versioned requests, stored records and exact receipts behind a synchronous ExecutionStore Protocol. CAS and original-receipt idempotency are explicit backend obligations. A per-Run TaskRecord is historical projection, not global current-Task authority. The artifact resolver requires exact Project/Task/Run/artifact identity and supports a prior Run of the same Task through an explicit history lookup.
 
 Evidence: 11 focused tests, 148 full tests, lint/format, strict typing, locked sync, distributions and installed-wheel import/schema/lookup checks passed independent review. The helper establishes metadata availability and identity only; it never fetches a locator, validates bytes, grants permission or completes a Task. See [Execution Storage Boundary](EXECUTION_STORAGE.md).
+
+### SQLITE EXECUTION PERSISTENCE - M1-04a
+
+Status: complete after independent persistence-risk acceptance; source commit `e76f4db`. Full M1-04 remains open.
+
+Decision: persist per-Run bundle revisions and original write receipts in a separate owned SQLite schema-v1 database. Scoped write IDs and expected storage revisions use one immediate transaction for receipt/head writes. Exact retries preserve the original receipt after newer revisions. Pinned snapshots are checked against configuration history; recorded action intents, dispatch/finish facts, terminal outcomes and artifact identities cannot be silently erased. Prior-Run artifact metadata resolves only by exact Project/Task/Run/artifact identity.
+
+Evidence: 21 focused backend tests and 194 full-suite tests, locked sync, Ruff lint/format, strict mypy, wheel/sdist and a source-external installed-wheel save/reopen/replay/artifact lookup passed. Tests cover concurrent first opens/writers, CAS conflicts, corruption/reference rejection and abrupt child exit on both sides of the actual commit. This does not establish power-loss durability, graph recovery, global Task authority, live permission, artifact truth or exactly-once effects. See [Execution Storage](EXECUTION_STORAGE.md).
 
 ### OFFLINE PROVIDER BOUNDARY - M1-03
 
