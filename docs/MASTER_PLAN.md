@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status: M0-01 and M0-02 are complete after independent acceptance. The rest of M0 remains open. The local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete. Development is paused under the quota policy; see the handoff below before starting another task.
+Status: M0-01 through M0-03 are complete after independent acceptance. The rest of M0 remains open. The local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete. Development resumed after a fresh supported quota observation; M0-03 provider contracts passed acceptance.
 
 The [specification](../Agent-Harness.md) defines the full product target. This plan defines delivery order and evidence. [Architecture Decisions](ARCHITECTURE_DECISIONS.md) distinguishes accepted constraints from proposed mechanisms. [UI Design Brief](UI_DESIGN_BRIEF.md) defines the required visual direction. [AGENTS.md](../AGENTS.md) governs contributor behavior.
 
@@ -49,6 +49,8 @@ M0-01 is complete in `chore/m0-01-toolchain`: Python 3.13.12 is pinned in `.pyth
 M0-02a is complete in `feat/m0-02-config-contracts`: immutable versioned Pydantic configuration definitions and an effective snapshot, including explicitly embedded Harness-owned global instructions, are implemented and tested. The companion M0-02b slice also passed acceptance. See [Configuration and Execution Contracts](CONTRACTS.md). These contracts do not implement persistence, runtime authorization, or a product Role.
 
 M0-02b adds the pure execution-record models and one-run reference validation. Independent review passed all 72 tests and tooling/build checks; a separate challenger passed 50 targeted probes. M0-02 is complete. The implementation records data and claimed evidence only; it does not provide persistence, history lookup, dispatch, state-transition authority, or runtime enforcement.
+
+M0-03 is complete in `feat/m0-03-provider-contracts`, source commit `ea4fcab`: immutable provider/adapter identity, capability/evidence, bounded request, typed event/result/error and independent quota/billing observation data contracts. Pure validators check request lineage and required support. Independent acceptance passed after regression checks for unresolved timeout/cancellation causes, delayed terminal events, and missing terminal receipts. Verification: 43 provider tests, 115 full-suite tests, locked sync, Ruff lint/format, strict typing, wheel/sdist, and isolated installed-wheel import with all 37 public model schemas. No live adapter, model execution, authorization, scheduler or recovery behavior is implemented.
 
 A separately requested local launcher slice provides `./launcher.sh`, loopback health, and FastAPI technical docs. It is bootstrap functionality only and does not complete M1-05 or M1-06; it creates no tasks, Runtime owner, product Role, provider connection, or UI workflow.
 
@@ -126,18 +128,29 @@ Risky contracts need independent review. Add adversarial probes when a concrete 
 
 ## 10. Current delivery status
 
-- M0-01 package/toolchain and both M0-02 contract slices passed acceptance. M0-03 through M0-07 remain open.
+- M0-01 package/toolchain, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-04 through M0-07 remain open.
 - The local launcher/bootstrap is not a product application, Runtime, provider adapter, accepted Role, or UI; M1-05 remains partial.
 - `develop` is the active integration branch; implementation stays in dedicated topic worktrees and `main` remains a user-promoted release branch.
-- The next implementation item is M0-03 provider contracts, after the development pause is lifted. M0 remains open until the remaining evidence exists.
+- Next work is scoped M0-04 feasibility and safe M0-05 fake recovery prototypes, followed by the remaining M0 lifecycle/design gates. M0 remains open until that evidence exists.
 
 External evidence behind the small-batch policy: [DORA: Working in small batches](https://dora.dev/capabilities/working-in-small-batches/). The user explicitly accepted small cohesive batches, parallel independent work, and separate collaborative Role development.
 
 ## 11. Development handoff
 
 - Pause source: the user reported 5 percent remaining in the five-hour window on 2026-10-23. This is a development-session policy, not a product Runtime quota setting.
-- The active M0-02 batch has passed acceptance. No new development tasks, agent assignments or milestone work may start until a fresh reading is above 10 percent or the user explicitly changes the policy.
-- Accepted work: M0-01 toolchain, M0-02 configuration/execution data contracts, and the separately requested local launcher/bootstrap. Validation: 72 tests, lint/format, strict typing, lock/build/isolated wheel checks, and 50 targeted adversarial probes.
+- Resume evidence: Codex CLI 0.164.0 `account/rateLimits/read` at `2026-10-23T14:17:50Z` returned 98 percent remaining for the 300-minute window and 84 percent for the 10080-minute window. No thread or model turn was started. The previous pause is lifted; later dispatches still require current quota checks.
+- Accepted work: M0-01 toolchain, M0-02 configuration/execution data contracts, M0-03 provider exchange contracts (`ea4fcab`), and the separately requested local launcher/bootstrap. Current validation: 115 tests, lint/format, strict typing, lock/build/isolated wheel checks. M0-02 also passed 50 targeted adversarial probes; that count does not apply to M0-03.
 - Local start: `./launcher.sh`, with API docs at `http://127.0.0.1:8000/docs`; it does not start product Runtime or execute tasks. Ctrl-C stops the server.
-- Next work after resume: M0-03 provider capability/request/event/result/error contracts. Provider feasibility, recovery/storage, deployment ownership, visual review and individually developed product Roles remain open.
+- Next work: M0-04 provider feasibility requires scoped experiment authorization; M0-05 fake recovery/storage prototypes can proceed offline. Deployment ownership, visual review and individually developed product Roles remain open.
 - Resume work from `develop` using a new topic branch/worktree. Preserve `main` as the user-promoted release branch and keep README status current.
+
+## 12. M0-03 delivery record
+
+- Objective: versioned provider-neutral capability, execution request, event, result and error data contracts for the offline fake-provider lane.
+- Dependency and baseline: completed M0-02; `develop` at `73d8ed0`.
+- Ownership: lead owns Git, README, plan, architecture status and AGENTS status; one implementation worker owns the new provider contract module, its exports, focused tests and CONTRACTS documentation. Worktree: `../agent-harness-worktrees/m0-03-provider-contracts`, branch `feat/m0-03-provider-contracts`.
+- Acceptance: immutable strict JSON-round-trippable models; pinned provider/adapter identities and execution lineage; explicit unsupported/unknown capability behavior; distinct auth, quota, transient, timeout, cancellation and unknown-outcome cases; typed correlated events/results; no provider success implies Task acceptance, retry permission, isolation or billing authority.
+- Failure evidence: malformed versions/scalars, mismatched identities/scope, unsupported required capabilities, contradictory terminal outcomes, chronology/event ordering, duplicate identities and mutable input. All fixtures are offline and test-only.
+- Verification: locked sync, focused and full pytest, Ruff lint/format, strict mypy, wheel/sdist and isolated import; independent acceptance of the shared contracts.
+- Exclusions: live adapters or model calls, process execution, preflight authorization, Spending Guard, quota scheduler, persistence/recovery, product Roles and UI.
+- Status: complete after independent acceptance. Source commit: `ea4fcab`. Checks: locked sync, Ruff lint/format, strict mypy, 43 focused provider tests, 115 full-suite tests, wheel/sdist and isolated installed-wheel import/schema checks passed. Review confirmed uncertain timeout/cancellation causes, delayed terminal events and result-only/progress-prefix streams without weakening identity, ordering or outcome validation. Provider feasibility remains unverified.
