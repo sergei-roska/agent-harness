@@ -20,12 +20,14 @@ from agent_harness.contracts import (
     TaskRecord,
 )
 from agent_harness.contracts.common import ContractModel
-from agent_harness.core.evaluation import (
+from agent_harness.contracts.evaluation import (
     EvaluationValidationError,
     TaskEvaluationReport,
-    evaluate_fixture_task,
+    decode_evaluation_report,
+    encode_evaluation_report,
     task_evaluation_input_sha256,
 )
+from agent_harness.core.evaluation import evaluate_fixture_task
 from agent_harness.state import (
     ArtifactContentStore,
     ExecutionStore,
@@ -48,7 +50,6 @@ from agent_harness.state.invocations import ProviderInvocationHistory, ProviderI
 PublicationCategory = Literal["RESULT", "VALIDATION"]
 
 _MAX_CONTENT_BYTES = 16_777_216
-_MAX_REPORT_BYTES = 1_048_576
 _TERMINAL_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
 _PUBLISHABLE_TASK_STATES = frozenset(
     {"RUNNING", "WAITING_FOR_QUOTA", "WAITING_FOR_APPROVAL", "RECOVERING"}
@@ -91,37 +92,6 @@ class _Ports:
     execution_store: ExecutionStore
     content_store: ArtifactContentStore
     invocation_history: ProviderInvocationHistory
-
-
-def encode_evaluation_report(report: TaskEvaluationReport) -> bytes:
-    """Return deterministic compact sorted-key ASCII JSON bytes for one report."""
-    if not isinstance(report, TaskEvaluationReport):
-        raise TypeError("report must be a TaskEvaluationReport")
-    try:
-        valid = TaskEvaluationReport.model_validate_json(report.model_dump_json())
-    except (ValidationError, ValueError, TypeError) as error:
-        raise ValueError("report is not a valid TaskEvaluationReport") from error
-    encoded = _canonical_json(valid.model_dump(mode="json")).encode("ascii")
-    if len(encoded) > _MAX_REPORT_BYTES:
-        raise ValueError("encoded evaluation report exceeds the 1 MiB bound")
-    return encoded
-
-
-def decode_evaluation_report(content: bytes) -> TaskEvaluationReport:
-    """Strictly decode canonical report bytes; reject anything that is not byte-identical."""
-    if type(content) is not bytes:
-        raise TypeError("content must be bytes")
-    if len(content) > _MAX_REPORT_BYTES:
-        raise ValueError("evaluation report exceeds the 1 MiB bound")
-    try:
-        text = content.decode("utf-8")
-        json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
-        report = TaskEvaluationReport.model_validate_json(text)
-    except (UnicodeError, ValidationError, ValueError, RecursionError) as error:
-        raise ValueError("content is not a valid evaluation report") from error
-    if encode_evaluation_report(report) != content:
-        raise ValueError("evaluation report bytes are not in canonical form")
-    return report
 
 
 def publish_result_artifact(
@@ -538,19 +508,6 @@ def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=True, separators=(",", ":"), sort_keys=True, allow_nan=False
     )
-
-
-def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON object key: {key}")
-        result[key] = value
-    return result
-
-
-def _reject_constant(value: str) -> None:
-    raise ValueError(f"non-finite JSON number is not allowed: {value}")
 
 
 __all__ = [
