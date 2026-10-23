@@ -1,6 +1,6 @@
 # Offline Run graph bridge
 
-Status: independently accepted M1-04c design; implementation is under review.
+Status: independently accepted bounded M1-04c implementation, source commit `a008070`. Forty-three focused tests and 267 full-suite tests passed with locked sync, Ruff lint/format, strict typing, distributions and a source-external installed-wheel fake action/checkpoint/reopen/no-adapter replay check.
 
 ## Scope and authority
 

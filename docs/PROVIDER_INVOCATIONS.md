@@ -53,7 +53,7 @@ response until a future projection.
 
 The caller owns commit sequencing across stores: persist the initial Run bundle,
 register the invocation, persist the dispatch marker, call the adapter, persist
-the complete response, then later project facts to execution state/checkpoints.
+the complete response, then validate graph/checkpoint facts before any execution-state projection. The separate [offline Run graph bridge](OFFLINE_RUN_GRAPH.md) implements checkpoint-reference projection only; Task lifecycle/evaluation remains open.
 These separate stores are not atomic together. A `DISPATCHED` record without a
 receipt is ambiguous and this storage API provides no retry or execution method.
 It performs no credential or native configuration discovery and adds no raw
