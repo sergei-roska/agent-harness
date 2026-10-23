@@ -28,7 +28,7 @@ from agent_harness.state.interfaces import (
 
 _FORMAT_ID = "agent-harness-artifact-content-store"
 _FORMAT_VERSION = 1
-_APPLICATION_ID = 1096111175
+_APPLICATION_ID = 1096111176
 _TABLES = {"metadata", "artifact_contents"}
 _METADATA_LIMIT = 16_384
 _DDL = {
