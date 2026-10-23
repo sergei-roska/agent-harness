@@ -1,8 +1,10 @@
 # Task journal storage
 
-Status: independently accepted M1-04f, source commit `281098b`; bounded local Task authority and receipt journal. This slice does not
+Status: independently accepted M1-04f, source commit `281098b`; bounded local Task authority and receipt journal. M1-04f itself does not
 complete Tasks, run providers, own processes, or coordinate transactions with
 the execution and configuration stores. See the [M1-04f master plan entry](MASTER_PLAN.md#25-m1-04f-bounded-task-lifecycle-journal).
+M1-04j adds pinned closure evidence for terminal states after Run attachment
+(pending independent acceptance); it is specified in [TASK_CLOSURE.md](TASK_CLOSURE.md).
 
 ## API and identity
 
@@ -16,7 +18,9 @@ original receipt even after later writes; reusing the ID with changed content
 conflicts.
 
 `SQLiteTaskStore` requires an explicit `Path`, `ConfigurationStore`, and
-`ExecutionStore`. It owns application ID 1096111177, format ID
+`ExecutionStore`; optional keyword-only invocation-history and artifact-content
+ports are needed only for chains that hold closure evidence
+([TASK_CLOSURE.md](TASK_CLOSURE.md)). It owns application ID 1096111177, format ID
 `agent-harness-task-store`, and schema version 1. It creates only an empty
 database and rejects other identities, versions, schemas, or unexpected
 objects. Its metadata, write receipt, and head tables use scoped keys, unique
@@ -31,8 +35,11 @@ inputs and the optional policy digest remain fixed. PENDING can move to
 RUNNING, FAILED, or CANCELLED. RUNNING can move to either waiting state or
 RECOVERING. A waiting state can move to RUNNING or RECOVERING. RECOVERING can
 move to RUNNING or either waiting state. FAILED and CANCELLED are immutable
-pre-start terminal states. COMPLETED and all terminal writes after Run
-attachment are rejected, even if separate Run projections look settled.
+pre-start terminal states and stay closure-free. COMPLETED and every terminal
+write after Run attachment are accepted only with pinned closure evidence that
+the journal verifies ([TASK_CLOSURE.md](TASK_CLOSURE.md)); without it they are
+rejected, even if separate Run projections look settled. Terminal states are
+immutable.
 
 PENDING-to-RUNNING attaches one already-prepared same-Project/Task Run. Its
 stored scope, snapshot, and immutable Task inputs must match. The selected Run
@@ -53,8 +60,10 @@ use `StorageCorruptionError`.
 
 ## Limits
 
-The journal does not authorize live actions, execute or evaluate work, prove
-Run or process termination, or reconcile atomicity across its three stores.
+The journal does not authorize live actions, execute or evaluate work,
+independently prove Run or process termination, or reconcile atomicity across
+its three stores.
 Prepared orphan Runs and lagging execution projections are possible. It makes
-no exactly-once or power-loss guarantee. Post-start terminalization requires a
-separate accepted closure and reconciliation protocol.
+no exactly-once or power-loss guarantee. Post-start terminalization is limited
+to the closure evidence of [TASK_CLOSURE.md](TASK_CLOSURE.md); the coordinator
+that writes it and the reconciliation of UNKNOWN outcomes remain open.

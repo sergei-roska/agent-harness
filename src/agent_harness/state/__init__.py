@@ -48,6 +48,9 @@ from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
 from agent_harness.state.sqlite_tasks import SQLiteTaskStore
 from agent_harness.state.tasks import (
     StoredTaskRecord,
+    TaskClosureEvaluation,
+    TaskClosureEvidence,
+    TaskClosurePortsMissing,
     TaskKey,
     TaskReferenceError,
     TaskStore,
@@ -82,6 +85,9 @@ __all__ = [
     "SQLiteProviderInvocationStore",
     "SQLiteTaskStore",
     "StoredTaskRecord",
+    "TaskClosureEvaluation",
+    "TaskClosureEvidence",
+    "TaskClosurePortsMissing",
     "TaskKey",
     "TaskReferenceError",
     "TaskStore",

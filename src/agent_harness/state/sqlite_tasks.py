@@ -2,25 +2,42 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NoReturn, cast
 
 from pydantic import ValidationError
 
 from agent_harness.contracts import ArtifactRecord, ConfigurationSnapshot, RunScope, TaskRecord
-from agent_harness.state.execution import ExecutionStore, StoredExecutionBundle
+from agent_harness.contracts.evaluation import (
+    decode_evaluation_report,
+    task_evaluation_input_sha256,
+)
+from agent_harness.state.artifacts import ArtifactContentStore, read_verified_artifact
+from agent_harness.state.execution import (
+    ArtifactHistoryError,
+    ExecutionRunHistory,
+    ExecutionStore,
+    ExecutionWriteReceipt,
+    StoredExecutionBundle,
+)
 from agent_harness.state.interfaces import (
     ConfigurationStore,
     StorageCorruptionError,
     StorageUnavailable,
     UnsupportedStorageFormat,
 )
+from agent_harness.state.invocations import ProviderInvocationHistory, ProviderInvocationRecord
 from agent_harness.state.tasks import (
+    RUN_STATE_ATTEMPT_OUTCOME,
     StoredTaskRecord,
+    TaskClosureEvidence,
+    TaskClosurePortsMissing,
     TaskKey,
     TaskReferenceError,
     TaskStore,
@@ -43,6 +60,7 @@ _APPLICATION_ID = 1096111177
 _MAX_METADATA_KEY_BYTES = 64
 _MAX_METADATA_VALUE_BYTES = 128
 _MAX_JSON_BYTES = 1_048_576
+_MAX_REPORT_BYTES = 1_048_576
 _TABLES = {"metadata", "write_receipts", "task_heads"}
 _DDL = {
     "metadata": (
@@ -78,6 +96,8 @@ class SQLiteTaskStore(TaskStore):
         configuration_store: ConfigurationStore,
         execution_store: ExecutionStore,
         *,
+        invocation_history: ProviderInvocationHistory | None = None,
+        content_store: ArtifactContentStore | None = None,
         timeout: float = 1.0,
     ) -> None:
         if not isinstance(path, Path):
@@ -88,6 +108,8 @@ class SQLiteTaskStore(TaskStore):
         self._timeout = float(timeout)
         self._configuration_store = configuration_store
         self._execution_store = execution_store
+        self._invocation_history = invocation_history
+        self._content_store = content_store
         self._initialize_or_validate()
 
     def get_task(self, key: TaskKey) -> StoredTaskRecord | None:
@@ -132,6 +154,8 @@ class SQLiteTaskStore(TaskStore):
                     valid_request.task,
                     valid_request.current_run,
                     initial=current is None,
+                    closure=valid_request.closure,
+                    evaluation_plan_sha256=valid_request.evaluation_plan_sha256,
                 )
                 validate_reference_categories(valid_request.task)
                 if current is None:
@@ -146,6 +170,13 @@ class SQLiteTaskStore(TaskStore):
                     stored=False,
                 )
                 self._validate_references(valid_request.task, stored=False)
+                if valid_request.closure is not None:
+                    self._validate_closure(
+                        valid_request.task,
+                        valid_request.current_run,
+                        valid_request.closure,
+                        stored=False,
+                    )
             except TaskStoreConflict:
                 raise
 
@@ -159,6 +190,7 @@ class SQLiteTaskStore(TaskStore):
                     task=valid_request.task,
                     current_run=valid_request.current_run,
                     evaluation_plan_sha256=valid_request.evaluation_plan_sha256,
+                    closure=valid_request.closure,
                 ),
                 reason=valid_request.reason,
                 committed_at=committed_at,
@@ -245,6 +277,8 @@ class SQLiteTaskStore(TaskStore):
                     receipt.stored.task,
                     receipt.stored.current_run,
                     initial=previous is None,
+                    closure=receipt.stored.closure,
+                    evaluation_plan_sha256=receipt.stored.evaluation_plan_sha256,
                 )
                 validate_reference_categories(receipt.stored.task)
                 self._validate_configuration(receipt.stored.task, stored=True)
@@ -254,6 +288,13 @@ class SQLiteTaskStore(TaskStore):
                     stored=True,
                 )
                 self._validate_references(receipt.stored.task, stored=True)
+                if receipt.stored.closure is not None:
+                    self._validate_closure(
+                        receipt.stored.task,
+                        receipt.stored.current_run,
+                        receipt.stored.closure,
+                        stored=True,
+                    )
                 if previous is not None:
                     validate_task_transition(previous.stored, request)
                     validate_reference_append(previous.stored.task, receipt.stored.task)
@@ -401,6 +442,161 @@ class SQLiteTaskStore(TaskStore):
                 raise TaskReferenceError("Task artifact identity does not match history")
             distinct[key] = valid_artifact
 
+    def _closure_ports(
+        self,
+    ) -> tuple[ExecutionRunHistory, ProviderInvocationHistory, ArtifactContentStore]:
+        run_history = getattr(self._execution_store, "get_run_revision", None)
+        if (
+            not callable(run_history)
+            or self._invocation_history is None
+            or self._content_store is None
+        ):
+            raise TaskClosurePortsMissing(
+                "Task closure evidence needs the execution revision, invocation and content ports"
+            )
+        return (
+            cast(ExecutionRunHistory, self._execution_store),
+            self._invocation_history,
+            self._content_store,
+        )
+
+    def _validate_closure(
+        self,
+        task: TaskRecord,
+        current_run: RunScope | None,
+        closure: TaskClosureEvidence,
+        *,
+        stored: bool,
+    ) -> None:
+        """Verify every closure binding against the pinned immutable facts."""
+        if current_run is None:
+            _closure_failure(stored, "closure evidence requires a selected Run")
+        run_history, invocation_history, content_store = self._closure_ports()
+
+        # Binding 1: the pinned Run revision, current on a new write.
+        revision = run_history.get_run_revision(current_run, closure.run_storage_revision)
+        if revision is None:
+            _closure_failure(stored, "pinned Run revision is missing from execution history")
+        try:
+            valid_revision = ExecutionWriteReceipt.model_validate_json(revision.model_dump_json())
+        except (AttributeError, ValidationError, ValueError, TypeError) as error:
+            _closure_failure(stored, "pinned Run revision is invalid", cause=error)
+        if (
+            valid_revision.stored.storage_revision != closure.run_storage_revision
+            or valid_revision.stored.scope != current_run
+        ):
+            _closure_failure(stored, "pinned Run revision does not match the closure")
+        bundle = valid_revision.stored.bundle
+        run = bundle.run
+        if run.state != closure.run_state or run.finished_at is None:
+            _closure_failure(stored, "pinned Run revision state does not match the closure")
+        if not stored:
+            head = self._execution_store.get_run_bundle(current_run)
+            if (
+                head is None
+                or head.storage_revision != closure.run_storage_revision
+                or head.bundle != bundle
+            ):
+                _closure_failure(stored, "pinned Run revision is not the current Run head")
+        if run.updated_at > task.updated_at:
+            _closure_failure(stored, "closing Task update precedes the pinned Run", claim=True)
+
+        # Binding 2: exactly one Step and one Attempt, in the state the closure implies.
+        if len(bundle.steps) != 1 or len(bundle.attempts) != 1:
+            _closure_failure(stored, "closure requires exactly one Step and one Attempt")
+        step = bundle.steps[0]
+        attempt = bundle.attempts[0]
+        expected_outcome = RUN_STATE_ATTEMPT_OUTCOME[closure.run_state]
+        if (
+            attempt.attempt_id != closure.attempt_id
+            or attempt.step_id != step.step_id
+            or step.state != closure.run_state
+            or attempt.outcome != expected_outcome
+        ):
+            _closure_failure(stored, "pinned Step or Attempt does not match the closure")
+
+        # Binding 3: the retained provider outcome independently justifies the Attempt.
+        invocation = invocation_history.get_invocation_for_attempt(current_run, closure.attempt_id)
+        if invocation is None:
+            _closure_failure(stored, "closure Attempt has no retained invocation")
+        try:
+            valid_invocation = ProviderInvocationRecord.model_validate_json(
+                invocation.model_dump_json()
+            )
+        except (AttributeError, ValidationError, ValueError, TypeError) as error:
+            _closure_failure(stored, "retained invocation is invalid", cause=error)
+        if (
+            valid_invocation.plan.request.scope != current_run
+            or valid_invocation.plan.request.attempt_id != closure.attempt_id
+            or valid_invocation.phase != "RECEIVED"
+            or valid_invocation.receipt is None
+            or valid_invocation.receipt.fingerprint != closure.invocation_fingerprint
+        ):
+            _closure_failure(stored, "retained invocation does not match the closure")
+        result = valid_invocation.receipt.response.exchange.result
+        if (
+            result is None
+            or result.outcome != expected_outcome
+            or result.process_terminated is not True
+            or result.effects == "UNKNOWN"
+            or attempt.finished_at != result.finished_at
+            or attempt.started_at != result.started_at
+        ):
+            _closure_failure(stored, "retained invocation result does not match the Attempt")
+
+        # Binding 4: every Run artifact is declared by the Task.
+        declared = {reference_key(reference) for reference in task_references(task)}
+        for artifact in bundle.artifacts:
+            artifact_key = (
+                artifact.scope.project_id,
+                artifact.scope.task_id,
+                artifact.scope.run_id,
+                artifact.artifact_id,
+            )
+            if artifact_key not in declared:
+                _closure_failure(stored, "a pinned Run artifact is not declared by the Task")
+
+        # Binding 5: the claimed evaluation is the bound, byte-verified report.
+        evaluation = closure.evaluation
+        if evaluation is None:
+            return
+        reference = evaluation.report_ref
+        record = next(
+            (
+                item
+                for item in bundle.artifacts
+                if item.artifact_id == reference.artifact_id and item.scope == reference.scope
+            ),
+            None,
+        )
+        if (
+            record is None
+            or record.content_sha256 != evaluation.report_sha256
+            or record.byte_count > _MAX_REPORT_BYTES
+        ):
+            _closure_failure(stored, "closure report is not in the pinned Run revision")
+        try:
+            content = read_verified_artifact(reference, self._execution_store, content_store)
+        except ArtifactHistoryError as error:
+            _closure_failure(stored, "closure report history does not resolve", cause=error)
+        if hashlib.sha256(content).hexdigest() != evaluation.report_sha256:
+            _closure_failure(stored, "closure report bytes do not match the claimed digest")
+        try:
+            report = decode_evaluation_report(content)
+            input_digest = task_evaluation_input_sha256(task)
+        except (TypeError, ValueError) as error:
+            _closure_failure(stored, "closure report cannot be decoded", cause=error)
+        if (report.project_id, report.task_id, report.snapshot_id) != (
+            task.project_id,
+            task.task_id,
+            task.snapshot_id,
+        ) or report.task_input_sha256 != input_digest:
+            _closure_failure(stored, "closure report is not bound to this Task input")
+        if report.plan_sha256 != evaluation.plan_sha256:
+            _closure_failure(stored, "closure plan does not match the report", claim=True)
+        if report.outcome != evaluation.outcome:
+            _closure_failure(stored, "closure outcome does not match the report", claim=True)
+
     def _initialize_or_validate(self) -> None:
         with self._connection(validate=False) as connection:
             try:
@@ -534,6 +730,22 @@ class SQLiteTaskStore(TaskStore):
         raise StorageCorruptionError("Task database operation failed") from error
 
 
+def _closure_failure(
+    stored: bool, message: str, *, claim: bool = False, cause: BaseException | None = None
+) -> NoReturn:
+    """Raise corruption for stored closure facts, else a reference or conflict error."""
+    error: Exception
+    if stored:
+        error = StorageCorruptionError(message)
+    elif claim:
+        error = TaskStoreConflict(message)
+    else:
+        error = TaskReferenceError(message)
+    if cause is not None:
+        raise error from cause
+    raise error
+
+
 def _decode_row(row: tuple[object, ...], key: TaskKey) -> tuple[TaskWriteRequest, TaskWriteReceipt]:
     if type(row[0]) is not str or type(row[1]) is not str:
         raise StorageCorruptionError("stored Task receipt payload is malformed")
@@ -570,7 +782,13 @@ def _validate_request(request: TaskWriteRequest) -> TaskWriteRequest:
         TaskRecord.model_validate_json(valid.task.model_dump_json())
         if valid.current_run is not None:
             type(valid.current_run).model_validate_json(valid.current_run.model_dump_json())
-        validate_task_shape(valid.task, valid.current_run, initial=valid.expected_revision is None)
+        validate_task_shape(
+            valid.task,
+            valid.current_run,
+            initial=valid.expected_revision is None,
+            closure=valid.closure,
+            evaluation_plan_sha256=valid.evaluation_plan_sha256,
+        )
         validate_reference_categories(valid.task)
         return valid
     except (ValidationError, ValueError, TypeError) as error:
