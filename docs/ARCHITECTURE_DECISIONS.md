@@ -1,6 +1,6 @@
 # Agent Harness - Architecture Decisions
 
-Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design. M1-01a/M1-02 standalone configuration persistence passed acceptance; M1-01b execution interfaces are accepted; the bounded M1-04a SQLite per-Run journal/history backend is independently accepted; M1-04b provider invocation persistence is independently accepted; full TaskStore and graph reconciliation remain open. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design. M1-01a/M1-02 standalone configuration persistence passed acceptance; M1-01b execution interfaces are accepted; the bounded M1-04a SQLite per-Run journal/history backend is independently accepted; M1-04b provider invocation persistence is independently accepted; M1-04c offline graph bridge is independently accepted; full Task lifecycle/evaluation and Runtime recovery remain open. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
@@ -34,6 +34,7 @@ Status: selected and verified as the development foundation on 2026-10-23. This 
 | langgraph-checkpoint-sqlite | 3.1.2 |
 | hatchling build backend | 1.27.0, exact build-system pin |
 | Uvicorn | 0.54.0, local Control Plane bootstrap server |
+| LangSmith | 0.14.12, direct pinned runtime dependency for scoped offline tracing suppression |
 | Development tools | HTTPX 0.28.1, pytest 8.4.2, pytest-asyncio 1.4.0, Ruff 0.17.2, mypy 1.20.2, langchain-core 1.7.0 |
 
 Rationale: Python 3.13.12 is the newest 3.13 patch offered by uv in the environment; the host has Python 3.14.4, which is outside the selected range. A narrow minor range prevents silent interpreter drift. `uv.lock` resolves the complete application and development dependency graph; build isolation uses the exact Hatchling pin in `pyproject.toml`.
@@ -119,6 +120,14 @@ Status: complete after independent persistence-risk acceptance; source commit `9
 Decision: retain one immutable complete provider request/action plan per scoped Attempt, monotonic registration/dispatch/response facts and the full normalized adapter response in a separate owned SQLite schema-v1 database. Exact response retries return the original receipt and digest; changed plans/responses conflict. Reads and replay recheck exact existing Run/Attempt/action lineage. The journal precedes execution-bearing graph integration so provider uncertainty, event prefixes, diagnostics and quota/billing evidence are not lost through a status-only projection.
 
 Evidence: 24 focused tests and 218 full-suite tests, locked sync, Ruff lint/format, strict typing, distributions and a source-external installed-wheel register/dispatch/UNKNOWN-response/reopen/replay passed. Concurrent first opens and conflicting registrations/responses, reference/digest/key corruption and abrupt exits before/after registration, dispatch and response commits have evidence. This is response retention, without provider execution, graph reconciliation, Task acceptance, artifact-byte truth, live authorization or cross-database atomicity. See [Provider Invocations](PROVIDER_INVOCATIONS.md).
+
+### OFFLINE RUN GRAPH BRIDGE - M1-04c
+
+Status: independently accepted offline graph bridge; source commit `a008070`. Full M1-04 remains open.
+
+Decision: an explicit fixture-only, one-Attempt bridge binds the complete invocation plan and retained receipt to a real LangGraph thread under the root namespace. A stable local kernel lock serializes compliant same-root drivers through async cleanup. Full response receipts precede checkpoint claims; pending node outputs and completed checkpoints are validated against the journal before checkpoint-only CAS projection. Dispatched calls without a response wait; complete receipt replay requires no adapter or renewed permission. Native saver IDs use the lossless Harness reference `checkpoint.<raw-id>`; all other bundle fields are preserved. Scoped LangSmith tracing suppression overrides ambient trace state without mutating process environment.
+
+Evidence: 43 focused tests, 267 full-suite tests, locked sync, Ruff lint/format, strict typing, distributions and installed-wheel fake action/checkpoint/reopen/no-adapter replay passed. Actual commit crashes, pending node-output recovery, two-process ownership, cancellation during offloaded writes, URI-sensitive owned paths, foreign formats and poisoned tracing contexts have focused evidence. This is not Task evaluation/acceptance, artifact-byte truth, full Runtime ownership, provider containment or live execution. See [Offline Run Graph](OFFLINE_RUN_GRAPH.md).
 
 ### OFFLINE PROVIDER BOUNDARY - M1-03
 
