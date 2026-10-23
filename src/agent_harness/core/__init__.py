@@ -9,6 +9,15 @@ from agent_harness.core.evaluation import (
     evaluate_fixture_task,
     task_evaluation_input_sha256,
 )
+from agent_harness.core.fixture_task import (
+    FixtureTaskConflict,
+    FixtureTaskError,
+    FixtureTaskInconsistent,
+    FixtureTaskObservation,
+    FixtureTaskOutput,
+    FixtureTaskSpec,
+    run_fixture_task,
+)
 from agent_harness.core.offline_run import (
     AdapterEligibilityError,
     DriverBusyError,
@@ -36,6 +45,7 @@ from agent_harness.core.run_projection import (
     RunProjectionInconsistentEvidence,
     RunProjectionIneligible,
     RunTerminalProjection,
+    is_settled_known_outcome,
     is_terminal_projection_fixed_point,
     project_terminal_run,
 )
@@ -59,6 +69,12 @@ __all__ = [
     "DriverBusyError",
     "EvaluationValidationError",
     "FixtureEvaluationPlan",
+    "FixtureTaskConflict",
+    "FixtureTaskError",
+    "FixtureTaskInconsistent",
+    "FixtureTaskObservation",
+    "FixtureTaskOutput",
+    "FixtureTaskSpec",
     "OfflineRunDriver",
     "OfflineRunDriverError",
     "OfflineRunInconsistent",
@@ -81,9 +97,11 @@ __all__ = [
     "encode_checkpoint_ref",
     "encode_evaluation_report",
     "evaluate_fixture_task",
+    "is_settled_known_outcome",
     "is_terminal_projection_fixed_point",
     "publish_evaluation_report",
     "project_terminal_run",
     "publish_result_artifact",
+    "run_fixture_task",
     "task_evaluation_input_sha256",
 ]

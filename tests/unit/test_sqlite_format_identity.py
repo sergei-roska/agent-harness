@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from fixture_task_specs import LedgerAdapter, make_spec, run_spec
 
 from agent_harness.contracts import ArtifactRecord, RunScope
 from agent_harness.core import OfflineRunDriver
@@ -18,6 +19,7 @@ from agent_harness.state import (
 _FORMER_ARTIFACT_APPLICATION_ID = 1096111175
 _CURRENT_ARTIFACT_APPLICATION_ID = 1096111176
 _TASK_APPLICATION_ID = 1096111177
+_TASK_GRAPH_APPLICATION_ID = 1096111178
 
 
 def artifact(content: bytes = b"format identity") -> ArtifactRecord:
@@ -139,3 +141,76 @@ def test_corrected_artifact_schema_stays_version_one(tmp_path: Path) -> None:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
     finally:
         connection.close()
+
+
+def test_task_graph_header_is_unique_across_every_database_the_runner_owns(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "runner-state"
+    root.mkdir()
+    assert run_spec(make_spec(), root, LedgerAdapter()).status == "CLOSED"
+
+    paths = {
+        "configuration": root / "configuration.sqlite",
+        "execution": root / "execution.sqlite",
+        "invocation": root / "invocations.sqlite",
+        "graph": root / "graph.sqlite",
+        "artifact": root / "artifacts.sqlite",
+        "task": root / "tasks.sqlite",
+        "task_graph": root / "task_graph.sqlite",
+    }
+    headers = {name: application_id(path) for name, path in paths.items()}
+
+    assert headers["graph"] == 1096111175
+    assert headers["task_graph"] == _TASK_GRAPH_APPLICATION_ID
+    assert len(set(headers.values())) == 7
+    connection = sqlite3.connect(paths["task_graph"])
+    try:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        metadata = dict(connection.execute("SELECT key, value FROM metadata").fetchall())
+    finally:
+        connection.close()
+    assert metadata == {
+        "format_id": "agent-harness-fixture-task-graph",
+        "format_version": "1",
+    }
+
+
+def test_task_graph_database_is_rejected_as_the_bridge_graph_without_mutation(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "runner-state"
+    source.mkdir()
+    run_spec(make_spec(), source, LedgerAdapter())
+    root = tmp_path / "offline-state"
+    root.mkdir()
+    graph_path = root / "graph.sqlite"
+    shutil.copyfile(source / "task_graph.sqlite", graph_path)
+    before = graph_path.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        OfflineRunDriver(root, fixture_test_only=True)
+
+    assert graph_path.read_bytes() == before
+    assert application_id(graph_path) == _TASK_GRAPH_APPLICATION_ID
+
+
+@pytest.mark.parametrize("donor", ["graph.sqlite", "artifacts.sqlite", "tasks.sqlite"])
+def test_other_owned_databases_are_rejected_as_the_task_graph_without_mutation(
+    tmp_path: Path, donor: str
+) -> None:
+    source = tmp_path / "runner-state"
+    source.mkdir()
+    run_spec(make_spec(), source, LedgerAdapter())
+    root = tmp_path / "target-state"
+    root.mkdir()
+    slot = root / "task_graph.sqlite"
+    shutil.copyfile(source / donor, slot)
+    before = slot.read_bytes()
+    donor_id = application_id(slot)
+
+    with pytest.raises(UnsupportedStorageFormat):
+        run_spec(make_spec(), root, LedgerAdapter())
+
+    assert slot.read_bytes() == before
+    assert application_id(slot) == donor_id != _TASK_GRAPH_APPLICATION_ID
