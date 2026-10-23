@@ -1,6 +1,6 @@
 # Offline Run graph bridge
 
-Status: independently accepted M1-04c design; implementation is pending.
+Status: independently accepted M1-04c design; implementation is under review.
 
 ## Scope and authority
 
@@ -49,6 +49,11 @@ files may finish setup; configuration/execution/invocation files must never be
 adopted as graph state. The caller-owned state directory is trusted; hostile Python
 code or external mutation outside the advisory ownership protocol is not isolated.
 
+The implementation uses `configuration.sqlite`, `execution.sqlite`,
+`invocations.sqlite`, `graph.sqlite` and the persistent
+`.agent-harness-offline-run.lock` in the explicit state directory. Each database
+keeps its own checked format. The lock inode is stable across driver instances.
+
 ## Stable identity and graph state
 
 One graph thread/namespace is deterministically bound to the complete invocation
@@ -57,6 +62,14 @@ including native adapter/version/model/instructions and planned action arguments
 A reused thread with changed input is inconsistent before dispatch. A receipt
 claim contains the full invocation key and retained receipt fingerprint. Neither
 a digest nor a checkpoint authenticates an untrusted caller.
+
+The current locked root StateGraph persists in namespace `""`, so the driver uses
+that namespace explicitly and derives the thread ID from the full invocation key.
+`Run.checkpoint_ref` encodes the actual saver ID as exactly `checkpoint.` followed
+by that ID. Decoding returns the exact ID and saver lookups stay bound to the
+derived thread and empty namespace. A saver ID that cannot fit the existing
+`OpaqueId` contract fails closed; the driver does not rewrite, hash or fabricate
+native checkpoint identities.
 
 Graph state is small typed data: invocation identity, plan identity, and any
 retained-response identity. It contains no mutable provider session, callback,
@@ -68,8 +81,10 @@ identities returned by the saver; never invent a checkpoint reference.
 1. Acquire ownership and load the exact stored Run/Attempt/action bindings.
 2. Register the immutable invocation plan and validate any existing checkpoint
    and pending node-output claims against current durable journal facts.
-3. A planned node rechecks current fixture eligibility and cancellation, records
-   DISPATCHED, and calls the adapter once with explicit pinned inputs. The fake
+3. A planned node rechecks current fixture eligibility and cancellation, reloads
+   the current Run bundle, requires its revision to match the graph's pinned
+   revision, and revalidates Task/Run/Step/Attempt/action bindings. It then records
+   DISPATCHED and calls the adapter once with explicit pinned inputs. The fake
    authorizer remains default-deny and checks every simulated action boundary.
 4. Persist the full adapter response before the node returns its receipt identity.
 5. Await synchronous graph durability, then validate the effective result, pending
@@ -104,6 +119,12 @@ The driver owns and awaits its graph/checkpointer cleanup before releasing the
 lock. Caller task cancellation propagates. If dispatch occurred without a retained
 response, subsequent entry remains unresolved; cancellation does not authorize a
 retry or claim that effects were absent.
+
+The graph operation runs inside LangSmith's explicit disabled tracing context
+with tracing parentage disabled. `langsmith==0.14.12` is a direct locked runtime
+dependency so this boundary uses the verified API without modifying process
+environment variables. This suppresses ambient LangChain/LangSmith tracing for
+the owned operation; it is not a general network sandbox.
 
 ## Acceptance evidence
 
