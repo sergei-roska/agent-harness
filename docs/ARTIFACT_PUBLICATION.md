@@ -1,6 +1,6 @@
 # Artifact and evaluation-report publication
 
-Status: M1-04h implementation, pending independent acceptance. The accepted
+Status: M1-04h passed independent acceptance; source commit `ba1f466`. The accepted
 design is [ARTIFACT_PUBLICATION_DESIGN.md](ARTIFACT_PUBLICATION_DESIGN.md); this
 document records what the code does. It is local, provider-neutral coordination
 of three existing stores. It does not complete or accept a Task, terminalize a

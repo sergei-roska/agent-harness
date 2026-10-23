@@ -1,7 +1,8 @@
 # M1-04h artifact and evaluation-report publication design
 
 Status: lead design, amended after independent decision review (findings F1,
-F2 and N1-N5 resolved below). Not implemented.
+F2 and N1-N5 resolved below). Implemented and independently accepted in
+source commit `ba1f466`; see [Artifact Publication](ARTIFACT_PUBLICATION.md).
 This slice is local, provider-neutral store coordination. It does not complete
 or accept a Task, terminalize a Run, execute a provider, own a process, or
 expose HTTP/UI behavior. No accepted product Role or live model is involved.
