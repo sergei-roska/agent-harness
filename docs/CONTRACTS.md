@@ -131,6 +131,7 @@ Execution-record failures include cross-scope references, duplicate per-Step att
 - The separate [publication coordinator](ARTIFACT_PUBLICATION.md) saves bytes, appends the exact ArtifactRecord to the selected Run and declares the Task reference in a fixed recoverable order. Its encoded fixture evaluation report is a versioned durable byte format (report `schema_version`, `evaluator_id` and `evaluator_version`) pinned by a golden byte test. Publication does not transition, complete or accept a Task; a stored report is data, not authority.
 - The separate [terminal Run projection](RUN_TERMINAL_PROJECTION.md) maps a settled retained receipt into terminal Attempt/Action/Step/Run values within the existing execution contracts. Run COMPLETED records finished execution, not Task acceptance; unresolved or unaccounted provider outcomes are not projected.
 - The separate fixture-gated [closure coordinator](TASK_CLOSURE_COORDINATOR.md) derives `TaskClosureEvidence` from settled facts and recomputes the selected report before the journal's own verification. A COMPLETED fixture Task records a recomputed byte comparison, not product acceptance of real work.
+- The separate fixture-gated [fixture Task graph](FIXTURE_TASK_RUNNER.md) composes the accepted steps as a re-entrant LangGraph graph; its spec and observation are test-only models, and its task-graph checkpoint file is a separate owned format.
 - M0-04 provider feasibility evidence, production recovery integration, real product Roles, and UI remain open.
 
 ## Provider exchange models (M0-03)

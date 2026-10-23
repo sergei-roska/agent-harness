@@ -13,6 +13,7 @@ import stat
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict, cast
 
@@ -54,6 +55,18 @@ _LOCK_NAME = ".agent-harness-offline-run.lock"
 _GRAPH_FORMAT_ID = "agent-harness-offline-run-graph"
 _GRAPH_FORMAT_VERSION = 1
 _GRAPH_APPLICATION_ID = 1096111175
+
+
+@dataclass(frozen=True)
+class _GraphFormat:
+    """Identity of one owned LangGraph checkpoint database format."""
+
+    format_id: str
+    version: int
+    application_id: int
+
+
+_BRIDGE_GRAPH_FORMAT = _GraphFormat(_GRAPH_FORMAT_ID, _GRAPH_FORMAT_VERSION, _GRAPH_APPLICATION_ID)
 _GRAPH_TABLES = {"metadata", "checkpoints", "writes"}
 _GRAPH_META_DDL = "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
 _CHECKPOINTS_DDL = (
@@ -1131,15 +1144,15 @@ def _projection_write_id(key: ProviderInvocationKey, checkpoint_id: str) -> str:
     return f"gp.{base64.b32encode(digest).decode('ascii').rstrip('=').lower()}"
 
 
-def _initialize_graph_format(path: Path) -> None:
+def _initialize_graph_format(path: Path, fmt: _GraphFormat = _BRIDGE_GRAPH_FORMAT) -> None:
     connection = sqlite3.connect(path, isolation_level=None)
     try:
         connection.execute("BEGIN IMMEDIATE")
         app_id = connection.execute("PRAGMA application_id").fetchone()[0]
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         objects = _sqlite_objects(connection)
-        if app_id == _GRAPH_APPLICATION_ID and version == _GRAPH_FORMAT_VERSION:
-            _validate_graph_schema(connection, objects, allow_partial=True)
+        if app_id == fmt.application_id and version == fmt.version:
+            _validate_graph_schema(connection, objects, allow_partial=True, fmt=fmt)
             connection.rollback()
             return
         if app_id != 0 or version != 0 or objects:
@@ -1149,10 +1162,10 @@ def _initialize_graph_format(path: Path) -> None:
         connection.execute(_GRAPH_META_DDL)
         connection.executemany(
             "INSERT INTO metadata(key, value) VALUES (?, ?)",
-            (("format_id", _GRAPH_FORMAT_ID), ("format_version", str(_GRAPH_FORMAT_VERSION))),
+            (("format_id", fmt.format_id), ("format_version", str(fmt.version))),
         )
-        connection.execute(f"PRAGMA application_id={_GRAPH_APPLICATION_ID}")
-        connection.execute(f"PRAGMA user_version={_GRAPH_FORMAT_VERSION}")
+        connection.execute(f"PRAGMA application_id={fmt.application_id}")
+        connection.execute(f"PRAGMA user_version={fmt.version}")
         connection.commit()
     except Exception:
         if connection.in_transaction:
@@ -1162,7 +1175,7 @@ def _initialize_graph_format(path: Path) -> None:
         connection.close()
 
 
-def _validate_graph_file(path: Path) -> None:
+def _validate_graph_file(path: Path, fmt: _GraphFormat = _BRIDGE_GRAPH_FORMAT) -> None:
     if path.is_symlink():
         raise UnsupportedStorageFormat("graph database path must not be a symbolic link")
     if not path.exists():
@@ -1176,9 +1189,9 @@ def _validate_graph_file(path: Path) -> None:
     try:
         app_id = connection.execute("PRAGMA application_id").fetchone()[0]
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if app_id != _GRAPH_APPLICATION_ID or version != _GRAPH_FORMAT_VERSION:
+        if app_id != fmt.application_id or version != fmt.version:
             raise UnsupportedStorageFormat("graph database format identity or version changed")
-        _validate_graph_schema(connection, _sqlite_objects(connection), allow_partial=True)
+        _validate_graph_schema(connection, _sqlite_objects(connection), allow_partial=True, fmt=fmt)
     except sqlite3.DatabaseError as error:
         raise UnsupportedStorageFormat("graph database schema cannot be read") from error
     finally:
@@ -1190,6 +1203,7 @@ def _validate_graph_schema(
     objects: set[tuple[str, str]],
     *,
     allow_partial: bool,
+    fmt: _GraphFormat = _BRIDGE_GRAPH_FORMAT,
 ) -> None:
     tables = {name for kind, name in objects if kind == "table"}
     allowed = _GRAPH_ALLOWED_OBJECTS
@@ -1209,7 +1223,7 @@ def _validate_graph_schema(
         if row is None or _normalized_ddl(row[0]) != _normalized_ddl(expected_ddl[table]):
             raise UnsupportedStorageFormat("graph database table definition is unsupported")
     metadata = dict(connection.execute("SELECT key, value FROM metadata").fetchall())
-    if metadata != {"format_id": _GRAPH_FORMAT_ID, "format_version": str(_GRAPH_FORMAT_VERSION)}:
+    if metadata != {"format_id": fmt.format_id, "format_version": str(fmt.version)}:
         raise UnsupportedStorageFormat("graph database metadata is unsupported")
 
 
@@ -1297,7 +1311,7 @@ def _preflight_store_database(
         connection.close()
 
 
-def _preflight_graph_database(path: Path) -> None:
+def _preflight_graph_database(path: Path, fmt: _GraphFormat = _BRIDGE_GRAPH_FORMAT) -> None:
     connection = _open_read_only(path)
     try:
         app_id = connection.execute("PRAGMA application_id").fetchone()[0]
@@ -1305,11 +1319,11 @@ def _preflight_graph_database(path: Path) -> None:
         objects = _sqlite_objects(connection)
         if app_id == 0 and version == 0 and not objects:
             return
-        if app_id != _GRAPH_APPLICATION_ID or version != _GRAPH_FORMAT_VERSION:
+        if app_id != fmt.application_id or version != fmt.version:
             raise UnsupportedStorageFormat(
                 "graph database format identity or version is unsupported"
             )
-        _validate_graph_schema(connection, objects, allow_partial=True)
+        _validate_graph_schema(connection, objects, allow_partial=True, fmt=fmt)
     except sqlite3.DatabaseError as error:
         raise UnsupportedStorageFormat("graph database schema cannot be read") from error
     finally:
@@ -1336,13 +1350,13 @@ def _normalized_ddl(value: str) -> str:
     return " ".join(value.split()).upper()
 
 
-def _root_lock(root: Path) -> AbstractContextManager[None]:
+def _root_lock(root: Path, name: str = _LOCK_NAME) -> AbstractContextManager[None]:
     @contextmanager
     def acquire() -> Iterator[None]:
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0)
         try:
-            descriptor = os.open(root / _LOCK_NAME, flags, 0o600)
+            descriptor = os.open(root / name, flags, 0o600)
         except OSError as error:
             raise OfflineRunDriverError("could not open state-root owner lock") from error
         try:

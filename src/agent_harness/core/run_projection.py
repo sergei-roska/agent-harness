@@ -168,6 +168,32 @@ def is_terminal_projection_fixed_point(
         return False
 
 
+def is_settled_known_outcome(invocation: ProviderInvocationRecord) -> bool:
+    """Report, without any store access, whether a retained receipt is a settled known outcome.
+
+    True only when the invocation retains a receipt whose result outcome is SUCCEEDED, FAILED or
+    CANCELLED, whose process terminated, whose effects are known and whose actions are settled:
+    the same M1-04i rules (`_require_settled`) and effect consistency rules
+    (`_require_consistent_effects`) that decide a terminal Run projection. A missing receipt or an
+    unsettled outcome is False. A receipt whose effects contradict its action records raises
+    RunProjectionInconsistentEvidence, as the projection would.
+    """
+    if not isinstance(invocation, ProviderInvocationRecord):
+        raise TypeError("invocation must be a ProviderInvocationRecord")
+    receipt = invocation.receipt
+    if receipt is None:
+        return False
+    response = receipt.response
+    result = response.exchange.result
+    try:
+        _require_settled(result, response.actions)
+    except _NeedsReconciliation:
+        return False
+    assert result is not None
+    _require_consistent_effects(result, response.actions, invocation)
+    return True
+
+
 def _validate_scope(scope: RunScope) -> RunScope:
     if not isinstance(scope, RunScope):
         raise TypeError("scope must be a RunScope")
@@ -510,6 +536,7 @@ __all__ = [
     "RunProjectionIneligible",
     "RunProjectionInconsistentEvidence",
     "RunTerminalProjection",
+    "is_settled_known_outcome",
     "is_terminal_projection_fixed_point",
     "project_terminal_run",
 ]
