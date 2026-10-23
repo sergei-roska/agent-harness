@@ -1,6 +1,6 @@
 # Task journal storage
 
-Status: bounded local Task authority and receipt journal. This slice does not
+Status: independently accepted M1-04f, source commit `281098b`; bounded local Task authority and receipt journal. This slice does not
 complete Tasks, run providers, own processes, or coordinate transactions with
 the execution and configuration stores. See the [M1-04f master plan entry](MASTER_PLAN.md#25-m1-04f-bounded-task-lifecycle-journal).
 
