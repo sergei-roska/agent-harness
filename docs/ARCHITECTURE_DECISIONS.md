@@ -1,6 +1,6 @@
 # Agent Harness - Architecture Decisions
 
-Status: M0-01 toolchain foundation and M0-02a configuration contracts implemented and verified. A local Control Plane bootstrap also exists; M0-02b remains planned and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01 and both M0-02 contract slices passed acceptance. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
@@ -16,7 +16,8 @@ Status: M0-01 toolchain foundation and M0-02a configuration contracts implemente
 | A08 | Topic branches/worktrees from develop, integration into develop, user-owned main promotion | Main preparation is complete; the full platform is not automatically the first release |
 | A09 | Neumorphism, light/dark themes and convenient navigation are first-release requirements | Visual direction and representative states reviewed before substantial frontend implementation |
 | A10 | Prior prototype is reference-only; no copying its code or architecture | Learn specific observations and verify them independently; do not import its native-home links or global switching model |
-| A11 | M0-02a uses immutable, versioned Pydantic configuration contracts and embeds Harness-owned global instructions in each configuration snapshot | JSON ingestion validates exact selected definitions and extension pins; M0-02 remains partial until execution records are defined |
+| A11 | M0-02a uses immutable, versioned Pydantic configuration contracts and embeds Harness-owned global instructions in each configuration snapshot | JSON ingestion validates exact selected definitions and extension pins |
+| A12 | M0-02b uses versioned execution records, explicit lineage, immutable action fingerprints and scope-qualified artifact references | Local references and declared chronology are checked; actual authority, history, persistence and result truth remain separate runtime responsibilities |
 
 ### TOOLCHAIN - M0-01
 
@@ -42,13 +43,23 @@ Reproducible commands are documented in [README.md](../README.md). No model or p
 
 ### CONFIGURATION CONTRACTS - M0-02a
 
-Status: independently approved and integrated in merge `17f59b2`. M0-02 remains partial until per-execution record contracts land.
+Status: independently approved and integrated in merge `17f59b2`; the companion execution slice has also passed acceptance.
 
 Decision: represent registered configuration and effective snapshots as frozen Pydantic v2 models, with schema version 1, forbidden extra fields, strict identifier/revision/limit fields, and immutable tuples. Reject bool/float/string coercion for schema versions and numeric/naive timestamps before Pydantic can coerce them. The effective snapshot embeds an explicitly supplied Harness-owned global instruction bundle with identity, revision, and text, along with exact selected definitions and extension pins. The bundle is not looked up from mutable ambient/global state on resume. Fixed machine policy remains live authority.
 
 Rationale: typed, JSON-friendly contracts make configuration relationships checkable and keep the entire ordinary pre-task context reproducible without adding persistence or runtime policy. All input values and override text remain data; user instruction text preserves Unicode. This decision does not turn secret references, permissions, workspace references, or content hashes into verified authority.
 
 Evidence: `uv run --locked pytest -q` passed 37 tests, including JSON/schema behavior, UTC normalization and range overflow rejection, strict invalid scalar rejection, exact Role/Agent/Profile/extension references, empty drafts, shared Profiles, list detachment, nested immutability, and Unicode. Ruff, strict mypy, format check, wheel/sdist build, and isolated wheel import passed. No provider, database, filesystem discovery, or authorization behavior was tested.
+
+### EXECUTION RECORD CONTRACTS - M0-02b
+
+Status: independently approved and accepted after targeted adversarial testing. Both M0-02 contract slices are complete.
+
+The slice adds frozen, versioned Task/Run/Step/Attempt/Action/Approval/Artifact records and a one-run ExecutionBundle. Task artifact references include their producing RunScope; current-run references resolve locally, while prior-run references are checked only for Project/Task lineage and await future history lookup. Completed Tasks require declared acceptance criteria and validation artifact references. Unknown outcomes remain explicit; pre-start failures/cancellations do not require fabricated start/dispatch facts. Approved grants require explicit expiry and revocation records retain the earlier grant facts.
+
+Action arguments are strict JSON-object strings. Schema-v1 normalization rejects duplicate keys, nonfinite floats, decimal-to-float precision loss, invalid surrogates, and nesting beyond 256 levels; it sorts keys, removes insignificant whitespace, and emits ASCII escapes. The intent fingerprint is computed from complete immutable action identity and is checked against ApprovalBindings. This is deterministic project encoding, not RFC 8785. No status transition engine, TaskStore, history lookup, authorization, provider adapter, artifact-byte verification, or external-action guarantee was added.
+
+Evidence: the focused execution-contract suite passed 31 tests, the full suite passed 72, and independent acceptance confirmed lint, format, strict typing, build, lock integrity and isolated wheel import. A separate challenger passed 50 targeted probes of JSON/fingerprints, approval metadata, scope/reference integrity, artifact provenance, timestamps, mutable input and unknown outcomes. These checks do not implement or prove product Runtime, TaskStore, live authority or external-effect recovery.
 
 ### LOCAL DEVELOPMENT BOOTSTRAP
 

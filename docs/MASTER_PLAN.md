@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status: M0-01 toolchain and dependency-compatibility slice plus M0-02a configuration contracts complete. M0-02b execution-record contracts remain planned; the rest of M0 remains open. A local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete.
+Status: M0-01 and M0-02 are complete after independent acceptance. The rest of M0 remains open. The local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete. Development is paused under the quota policy; see the handoff below before starting another task.
 
 The [specification](../Agent-Harness.md) defines the full product target. This plan defines delivery order and evidence. [Architecture Decisions](ARCHITECTURE_DECISIONS.md) distinguishes accepted constraints from proposed mechanisms. [UI Design Brief](UI_DESIGN_BRIEF.md) defines the required visual direction. [AGENTS.md](../AGENTS.md) governs contributor behavior.
 
@@ -46,7 +46,9 @@ The tables below are a backlog, not a record of completed implementation. M0 exp
 
 M0-01 is complete in `chore/m0-01-toolchain`: Python 3.13.12 is pinned in `.python-version`, and uv 0.11.3 was tested and documented; the lock resolves FastAPI 0.161.1, Pydantic 2.14.1, LangGraph 1.2.16 and SQLite checkpoint support 3.1.2. `uv sync --locked`, Ruff lint/format checks, strict mypy, two compatibility tests, wheel/sdist build, and an isolated wheel import passed. Full versions and exact commands are in [Architecture Decisions](ARCHITECTURE_DECISIONS.md) and [README.md](../README.md). This does not complete M0 or claim product behavior.
 
-M0-02a is complete in `feat/m0-02-config-contracts`: immutable versioned Pydantic configuration definitions and an effective snapshot, including explicitly embedded Harness-owned global instructions, are implemented and tested. See [Configuration Contracts](CONTRACTS.md). M0-02 remains partial until Task/Run/Step/Attempt/Action/Approval/Artifact execution-record schemas land. The current contracts do not implement persistence, runtime authorization, or a product Role.
+M0-02a is complete in `feat/m0-02-config-contracts`: immutable versioned Pydantic configuration definitions and an effective snapshot, including explicitly embedded Harness-owned global instructions, are implemented and tested. The companion M0-02b slice also passed acceptance. See [Configuration and Execution Contracts](CONTRACTS.md). These contracts do not implement persistence, runtime authorization, or a product Role.
+
+M0-02b adds the pure execution-record models and one-run reference validation. Independent review passed all 72 tests and tooling/build checks; a separate challenger passed 50 targeted probes. M0-02 is complete. The implementation records data and claimed evidence only; it does not provide persistence, history lookup, dispatch, state-transition authority, or runtime enforcement.
 
 A separately requested local launcher slice provides `./launcher.sh`, loopback health, and FastAPI technical docs. It is bootstrap functionality only and does not complete M1-05 or M1-06; it creates no tasks, Runtime owner, product Role, provider connection, or UI workflow.
 
@@ -124,9 +126,18 @@ Risky contracts need independent review. Add adversarial probes when a concrete 
 
 ## 10. Current delivery status
 
-- M0-01 package/toolchain foundation and M0-02a configuration contracts are complete; M0-02 remains partial and M0-03 through M0-07 remain open.
+- M0-01 package/toolchain and both M0-02 contract slices passed acceptance. M0-03 through M0-07 remain open.
 - The local launcher/bootstrap is not a product application, Runtime, provider adapter, accepted Role, or UI; M1-05 remains partial.
 - `develop` is the active integration branch; implementation stays in dedicated topic worktrees and `main` remains a user-promoted release branch.
-- The next independent contracts item is M0-02; M0 remains open until the remaining evidence exists.
+- The next implementation item is M0-03 provider contracts, after the development pause is lifted. M0 remains open until the remaining evidence exists.
 
 External evidence behind the small-batch policy: [DORA: Working in small batches](https://dora.dev/capabilities/working-in-small-batches/). The user explicitly accepted small cohesive batches, parallel independent work, and separate collaborative Role development.
+
+## 11. Development handoff
+
+- Pause source: the user reported 5 percent remaining in the five-hour window on 2026-10-23. This is a development-session policy, not a product Runtime quota setting.
+- The active M0-02 batch has passed acceptance. No new development tasks, agent assignments or milestone work may start until a fresh reading is above 10 percent or the user explicitly changes the policy.
+- Accepted work: M0-01 toolchain, M0-02 configuration/execution data contracts, and the separately requested local launcher/bootstrap. Validation: 72 tests, lint/format, strict typing, lock/build/isolated wheel checks, and 50 targeted adversarial probes.
+- Local start: `./launcher.sh`, with API docs at `http://127.0.0.1:8000/docs`; it does not start product Runtime or execute tasks. Ctrl-C stops the server.
+- Next work after resume: M0-03 provider capability/request/event/result/error contracts. Provider feasibility, recovery/storage, deployment ownership, visual review and individually developed product Roles remain open.
+- Resume work from `develop` using a new topic branch/worktree. Preserve `main` as the user-promoted release branch and keep README status current.

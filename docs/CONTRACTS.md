@@ -1,6 +1,6 @@
-# Configuration contracts
+# Configuration and execution contracts
 
-Status: M0-02a implementation. These are versioned in-memory and JSON schemas; they are not a database format, execution API, product Role catalog, or authorization mechanism.
+Status: M0-02 configuration and execution contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. These are versioned in-memory and JSON schemas; they are not a database format, execution API, product Role catalog, or authorization mechanism.
 
 ## Common model rules
 
@@ -56,6 +56,44 @@ schema = ConfigurationSnapshot.model_json_schema()
 
 An explicitly supplied global instruction bundle is embedded in each snapshot, so a later global-text change does not rewrite a previously created snapshot. Runtime must not look up ambient instructions when resuming from it. Fixed machine-enforced policy remains live authority and is not weakened or replaced by snapshot text.
 
+## Execution-record models (M0-02b)
+
+| Model | Fields and meaning |
+| --- | --- |
+| `RunScope` | Explicit `project_id`, `task_id`, and `run_id`; nested execution records do not infer lineage from ambient context. |
+| `ArtifactReference` | `artifact_id` plus the producing `RunScope`, retaining lineage when a Task refers to an earlier Run. |
+| `TaskRecord` | Task/project/snapshot IDs, goal, immutable constraints and acceptance criteria, one of the eight Task states, timestamps, and result/validation ArtifactReferences. `COMPLETED` requires acceptance criteria and at least one validation reference. |
+| `RunRecord` | RunScope, snapshot ID, Task state, timestamps, and optional Harness checkpoint reference. A checkpoint reference is not a provider session. |
+| `StepRecord` | Step ID, RunScope, description, optional selected Agent, Task state, and timestamps. |
+| `AttemptRecord` | Attempt ID, RunScope, Step/Agent/provider/Profile IDs, positive attempt number, outcome (`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`, `UNKNOWN`), and timestamps. |
+| `ActionIntent` | Immutable action identity/scope, Step/Attempt/Agent/snapshot IDs, operation/target, canonical `arguments_json`, and optional idempotency key. Its computed `fingerprint` is not accepted from input. |
+| `ActionRecord` | ActionIntent, outcome (`PLANNED`, `DISPATCHED`, `SUCCEEDED`, `FAILED`, `CANCELLED`, `UNKNOWN`), observation timestamps, and optional local result artifact IDs. |
+| `ApprovalBinding` | Scope, action/Agent/snapshot IDs, and the exact intent fingerprint. |
+| `ApprovalRecord` | Request actor/time, decision (`PENDING`, `APPROVED`, `DENIED`, `REVOKED`), decision actor/time, explicit grant expiry, and optional revocation facts. Revocation retains the original grant facts. |
+| `ArtifactRecord` | Artifact ID, current RunScope, nonblank locator, claimed SHA-256, strict nonnegative byte count, optional media type, and creation time. |
+| `ExecutionBundle` | One ConfigurationSnapshot, TaskRecord, current RunRecord, and immutable tuples of Steps, Attempts, Actions, Approvals, and Artifacts. It checks references contained in this one Run. |
+
+Task business states are exactly `PENDING`, `RUNNING`, `WAITING_FOR_QUOTA`, `WAITING_FOR_APPROVAL`, `RECOVERING`, `COMPLETED`, `FAILED`, and `CANCELLED`. Terminal Task/Run/Step records require `created_at <= finished_at <= updated_at`; nonterminal ones cannot claim a finish time. An ExecutionBundle with a terminal Task also requires its current Run to be finished, with the Run finishing no later than the Task. Status values are data, not an authorized transition.
+
+Pending Attempts have no start/finish time. Running Attempts require a start and no finish. Successful Attempts require start and finish; failed/cancelled Attempts require finish but may truthfully lack a start if they failed or were cancelled before starting. `UNKNOWN` may lack a confirmed finish time. Actions follow the corresponding dispatch rule: success requires dispatch and finish; failed/cancelled Actions require finish but may lack dispatch if they failed or were cancelled before execution began; unknown outcomes remain ambiguous and are not made retryable by the schema. Whenever present, a finish time cannot precede creation, and all timestamps must be ordered within their record.
+
+Pending approvals have no decision metadata. Approved and denied approvals require decision actor/time; approved grants require an explicit expiry after the decision. Revoked approvals preserve the grant decision and expiry, plus revocation actor/time ordered after the grant. These records do not establish live authority.
+
+### Action argument encoding and fingerprints
+
+`ActionIntent.arguments_json` accepts a JSON-object string only. Schema v1 rejects duplicate keys at any nesting level, non-object roots, NaN/Infinity, floats overflowing to non-finite values, decimal tokens whose value would change when converted to a finite Python float, invalid surrogate strings, and nesting deeper than 256 objects/arrays. For example, `0.1` is accepted, while `1.0000000000000001`, `9007199254740993.0`, and underflowing `1e-999` are rejected. Exponents may normalize to an equivalent decimal token such as `1e2` to `100.0`. The encoding emits deterministic compact JSON with sorted object keys and ASCII escapes, preserving Unicode values when parsed. This project encoding is not RFC 8785 and does not claim cross-language numeric equivalence.
+
+`ActionIntent.fingerprint` is SHA-256 over the schema-v1 deterministic encoding of the complete immutable action identity, scope, selected Agent, snapshot, operation, target, canonical arguments, and idempotency key. Input cannot supply or override this property. `ExecutionBundle` checks every ApprovalBinding against the exact referenced ActionIntent; changed arguments, target, scope, Agent, snapshot, or idempotency identity makes an old binding invalid. A digest does not authenticate an untrusted caller or replace action-boundary policy.
+
+### One-run reference validation
+
+- The Task, Run, and bundled snapshot must share project/task/snapshot identity. Current Steps, Attempts, Actions, Approvals, and Artifacts must use the current RunScope; IDs are unique within each collection. Step chronology fits in its Run, Attempt chronology in its Step, Action chronology in its Attempt, and Artifact creation in its Run.
+- Step Agents must resolve in the snapshot. An Attempt must match its assigned Step and selected Agent, provider, and Profile; attempt numbers are unique per Step.
+- An ActionIntent must resolve its Step and Attempt and match their Agent and the current snapshot. Its ApprovalBindings must resolve locally and match the computed fingerprint exactly.
+- Action result artifact IDs and Task ArtifactReferences produced by this Run must resolve to current-run Artifacts. Current-run Artifacts cannot claim another scope.
+- Task ArtifactReferences from another Run remain scope-qualified and must match the same Project and Task. The bundle does not verify that a prior-run artifact exists, its chronology, bytes, or content; that requires a future history repository. It does not reject a valid reference solely because the producing Run differs from the current Run.
+- Empty PENDING bundles and UNKNOWN attempt/action outcomes are representable. Completed Task references record claimed validation evidence only.
+
 ## Invalid input examples
 
 The following are rejected by the supported validation methods:
@@ -71,6 +109,8 @@ ConfigurationSnapshot.model_validate({"created_at": 1798156800})
 
 Other invalid configurations include duplicate IDs, a stale or missing Role revision, an Agent/Profile provider mismatch, extra pinned Profiles or definitions, a dangling or repeated override target, or missing/extra extension pins. The focused unit tests exercise these cases using non-production fixture definitions.
 
+Execution-record failures include cross-scope references, duplicate per-Step attempt numbers, missing current-run artifacts, invalid completion evidence, invalid terminal chronology, stale approval fingerprints, missing or ill-ordered grant expiry, ambiguous argument JSON, and attempted fingerprint injection. External JSON should use `model_validate` or `model_validate_json`, not Python object mutation. Historical expired grants remain valid data records; effective authorization requires a future live policy check.
+
 ## Limits of these contracts
 
 - Secret references contain only a namespace and key. They are not a vault, credential, login check, or proof that a safe storage mechanism exists.
@@ -79,4 +119,6 @@ Other invalid configurations include duplicate IDs, a stale or missing Role revi
 - Extension hashes are recorded identity claims. This slice does not load extension artifacts or verify their bytes.
 - The global instruction bundle is Harness-owned input supplied by the caller; this package does not discover instructions from environment, CLI homes, repository files, or a global store.
 - Frozen models and validators protect supported validation paths, not hostile Python code. Pydantic `model_construct` and `model_copy(update=...)` are trusted escape hatches and must not be treated as external-data validation or authorization checks.
-- No persistence migration, version upgrade path, task/run/step records, provider contract, secret backend, execution preflight, or runtime safety guarantee is implemented here.
+- Task/Run/Step status values do not implement a transition engine. There is no persistence, history lookup, database referential integrity, provider contract, secret backend, execution preflight, live grant check, or runtime safety guarantee.
+- Artifact locators and content digests are declarations; no file or URL is read and no artifact bytes are hashed. Completion evidence does not prove acceptance, safe filesystem access, or actual result truth. Unknown external outcomes are not permission to retry, and exactly-once effects are not claimed.
+- M0-03 provider request/event/result contracts, M0-04 capability evidence, M0-05 recovery behavior, real product Roles, and UI remain open.

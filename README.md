@@ -4,9 +4,11 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-M0-01 has established an installable `src/` package, a locked Python toolchain, and dependency-compatibility tests. M0-02a has added pure, versioned configuration contracts and focused schema tests; M0-02b execution-record contracts remain planned. A simple local Control Plane bootstrap now serves health and technical API docs, but M1-05 remains partial. There is no product Runtime, accepted product Role, implemented UI, or validated provider integration yet.
+M0-01 and M0-02 are complete: the package has a locked Python toolchain, versioned configuration/execution data contracts, and focused tests. Both contract slices passed independent review; execution contracts also passed 50 targeted adversarial probes. The local Control Plane bootstrap serves health and technical API docs, but M1-05 remains partial. There is no product Runtime, accepted product Role, implemented UI, or validated provider integration yet.
 
-Next work is to finish M0-02 execution-record contracts, verify provider feasibility under scoped gates, prototype recovery with fake execution, and review the visual direction. These dependency checks do not claim provider isolation, authentication, quota handling, or spending controls work.
+Development is paused at the 2026-10-23 handoff after the user reported 5 percent remaining in the five-hour window. New tasks require a fresh reading above 10 percent or an explicit policy change. See the [development handoff](docs/MASTER_PLAN.md#11-development-handoff) before resuming.
+
+Next work is M0-03 provider contracts, then scoped feasibility checks, fake recovery prototypes, and visual review. These schema checks do not claim provider isolation, authentication, quota handling, or spending controls work.
 
 ## Start here
 
@@ -20,7 +22,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Architecture decisions](docs/ARCHITECTURE_DECISIONS.md) | Accepted constraints and proposed mechanisms that still need validation |
 | [UI design brief](docs/UI_DESIGN_BRIEF.md) | Neumorphic visual direction, light/dark themes, navigation and design-review requirements |
 | [Quota reference research](docs/research/QUOTA_REFERENCE.md) | Read-only observations from the earlier prototype and the limits of that evidence |
-| [Configuration contracts](docs/CONTRACTS.md) | Versioned configuration schemas, field rules, relationships, and limitations |
+| [Configuration and execution contracts](docs/CONTRACTS.md) | Versioned configuration/execution schemas, field rules, relationships, and limitations |
 
 This README is the entry point and current overview. The linked documents carry detailed requirements and decision status; proposed mechanisms must not be described as implemented or accepted without evidence.
 
@@ -104,7 +106,7 @@ uv run --locked pytest -q
 uv build --wheel --sdist --out-dir dist
 ```
 
-The suite includes two dependency-compatibility tests, focused M0-02a schema tests, and launcher/bootstrap checks. The launcher integration test uses offline uv after the locked sync, starts the real server on loopback, and checks SIGTERM exit. LangSmith tracing is disabled in tests. These tests do not implement product Runtime, TaskStore, recovery, provider isolation, or external-action behavior. No external listener, provider call, or model call is opened by tests.
+The suite includes two dependency-compatibility tests, focused M0-02a configuration tests, M0-02b execution-record invariant tests, and launcher/bootstrap checks. Execution tests cover scoped lineage, immutable records, chronology, approval expiry/binding/revocation, artifact references, and bounded canonical JSON validation including precision-loss rejection. The launcher integration test uses offline uv after locked sync, starts the real server on loopback, and checks SIGTERM shutdown. LangSmith tracing is disabled in tests. Schemas record facts; they do not implement TaskStore, state transitions, authorization, result truth, content verification, history lookup, recovery, provider isolation, or external-action enforcement. No external listener, provider call, or model call is opened by tests.
 
 The built wheel can be smoke-checked outside the checkout with:
 
