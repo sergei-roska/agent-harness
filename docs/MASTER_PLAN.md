@@ -206,3 +206,13 @@ Session direction: the user requested continuous authorized work while developme
 - Verification: focused schema/reference failure cases, full suite, locked sync, Ruff, strict typing, build/installed-wheel and independent shared-contract review.
 - Exclusions: actual TaskStore/history persistence, graph reconciliation, current-Task indexing/transition authority, authorization, provider execution and artifact filesystem/network access.
 - Status: complete after independent shared-contract acceptance; source commit `3aaf7d3`. Eleven focused tests, 148 full tests, lock/style/typing/build/diff checks and source-external wheel import/schema/prior-Run lookup passed. Real execution-store implementation remains M1-04.
+
+## 18. Active batch - M1-04a durable per-Run execution records
+
+- Objective: implement the accepted ExecutionStore interface as a scoped SQLite Run-bundle journal/history backend with atomic CAS and immutable write receipts.
+- Baseline: `develop` at `411d01d`; configuration persistence and M1-01b interfaces are accepted. The separate fake-provider review does not block this data-storage slice.
+- Ownership: worker owns new sqlite_execution.py, state exports, focused backend tests and EXECUTION_STORAGE implementation documentation in `../agent-harness-worktrees/sqlite-execution-store`, branch `feat/sqlite-execution-store`; lead owns Git/status docs.
+- Acceptance: owned versioned database, scoped immutable write IDs/receipts, original-receipt replay after later writes, atomic version/head/receipt transaction, exact pinned configuration, preservation of action intent/success facts and artifact identities, exact artifact history, corruption/reference failure, concurrent writers and real commit-crash evidence.
+- Verification: focused durable/concurrency/failure cases, full suite, locked sync, Ruff, strict typing, distributions/installed-wheel and independent persistence-risk review.
+- Exclusions: global current-Task index/transition authority, graph integration/reconciliation, Runtime owner/process enforcement, authorization, live providers and artifact-byte validation. M1-04 remains incomplete after this backend slice.
+- Status: in progress.
