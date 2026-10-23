@@ -1,6 +1,6 @@
 # Agent Harness - Architecture Decisions
 
-Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
@@ -80,6 +80,14 @@ The candidate protocol treats the business journal as authority for intent/dispa
 
 Evidence: seven focused tests cover 12 abrupt before/after protocol commit points and a real committed pending-node-output crash, including valid cached-success resume and missing/conflicting journal receipts. All 122 tests, locked sync, Ruff lint/format, strict typing and wheel/sdist passed. Independent review reproduced the pending-write case and confirmed the repaired result blocks inconsistent projection without an extra invocation. The experiment uses separate local SQLite WAL stores (SQLite 3.50.4) on volatile `/tmp` storage; it proves the stated process-crash cases, not power-loss durability or production exactly-once effects. See [Recovery Prototype](research/RECOVERY_PROTOTYPE.md) and the [delivery record](MASTER_PLAN.md#13-m0-05-delivery-record).
 
+### LOCAL RUNTIME LIFECYCLE DESIGN - M0-06
+
+Status: independently accepted local-development design, source commit `9cc5335`. No Runtime, owner lock, command handler or process containment is implemented by this change.
+
+The baseline is one trusted operator on local Linux, loopback Control Plane, an independent Runtime and globally serialized action-bearing execution. Durable immutable commands and owner-generation fencing combine with a stable kernel owner lock. Startup and restart reconcile orphaned execution before dispatch; bounded stop/cancellation preserve unknown effects and require verified descendant containment. Workspace identity is pinned and rechecked; developer worktrees do not provide product isolation.
+
+Evidence: independent design acceptance and ASCII/local-link/diff consistency checks passed. Existing launcher and recovery evidence is reused only within its original limits; no new application test is claimed. Remote deployment, final release OS support, live-provider containment and lifecycle implementation remain gated. See [Local Runtime Lifecycle](LOCAL_RUNTIME_LIFECYCLE.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
@@ -94,7 +102,7 @@ These are concrete starting designs, not additional accepted product scope. Each
 
 ### P01 - Local Control Plane and one Runtime owner
 
-Status: proposed. Gates: G1, G6. Evaluate in M0-06.
+Status: local-development design accepted in M0-06; implementation remains unverified. Gates: G1, G6. See [Local Runtime Lifecycle](LOCAL_RUNTIME_LIFECYCLE.md) for generation, command, owner and containment requirements.
 
 Start development with a local-only Control Plane and a separately controlled Runtime process. Keep the UI reachable while Runtime is stopped. Persist task commands/requests rather than relying on an in-memory queue as the only record. Runtime owns execution-state transitions; Control Plane owns configuration editing and submission/control requests. A unique owner identity prevents duplicate Runtime starts from executing the same task.
 
