@@ -353,7 +353,9 @@ class SQLiteProviderInvocationStore:
             if "not a database" in message:
                 raise UnsupportedStorageFormat("file is not a supported SQLite database") from error
             error_code = getattr(error, "sqlite_errorcode", None)
-            if error_code is not None and error_code & 0xFF == sqlite3.SQLITE_FULL:
+            if (
+                error_code is not None and error_code & 0xFF == sqlite3.SQLITE_FULL
+            ) or message.strip() == "database or disk is full":
                 raise StorageUnavailable(
                     "provider invocation database is full or unavailable"
                 ) from error
