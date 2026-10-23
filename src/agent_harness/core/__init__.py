@@ -36,7 +36,16 @@ from agent_harness.core.run_projection import (
     RunProjectionInconsistentEvidence,
     RunProjectionIneligible,
     RunTerminalProjection,
+    is_terminal_projection_fixed_point,
     project_terminal_run,
+)
+from agent_harness.core.task_closure import (
+    TaskClosure,
+    TaskClosureConflict,
+    TaskClosureError,
+    TaskClosureInconsistentEvidence,
+    TaskClosureIneligible,
+    close_task,
 )
 
 __all__ = [
@@ -59,13 +68,20 @@ __all__ = [
     "RunProjectionInconsistentEvidence",
     "RunProjectionIneligible",
     "RunTerminalProjection",
+    "TaskClosure",
+    "TaskClosureConflict",
+    "TaskClosureError",
+    "TaskClosureInconsistentEvidence",
+    "TaskClosureIneligible",
     "TaskEvaluationReport",
     "UnsupportedFixtureState",
+    "close_task",
     "decode_checkpoint_ref",
     "decode_evaluation_report",
     "encode_checkpoint_ref",
     "encode_evaluation_report",
     "evaluate_fixture_task",
+    "is_terminal_projection_fixed_point",
     "publish_evaluation_report",
     "project_terminal_run",
     "publish_result_artifact",
