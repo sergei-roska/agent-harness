@@ -70,7 +70,7 @@ base (the M1-04h F1 rule), in this order:
    construction): each record exists in the bundle with an identical intent;
    its `dispatched_at` and `finished_at` are not before the bundle action
    `created_at`, not before `result.started_at` and not after
-   `result.observed_at`.
+   `result.observed_at` or `result.finished_at`.
 9. Published evidence (ineligible): every `result.artifacts` reference and
    action `result_artifact_ids` entry is an ArtifactRecord already in this Run
    bundle with the exact scope. Publish first.
@@ -78,9 +78,11 @@ base (the M1-04h F1 rule), in this order:
     equal `result.started_at` (a RUNNING Attempt with another value is
     inconsistent); `result.started_at` and `result.finished_at` are not before
     the Attempt `created_at`; `result.finished_at` is not before the Attempt
-    `started_at`. "Each response action fits within the projected Attempt" is
-    enforced by the Attempt `updated_at` being the maximum of every projected
-    action `updated_at`, which the bundle validator then checks.
+    `started_at`. Response action times are bounded directly against the source
+    timestamps in rule 8, including `result.finished_at`, so no Action can
+    dispatch or finish after its Attempt, Step and Run; the bundle validator
+    cannot catch this because the projector raises the Attempt `updated_at` to
+    the maximum of the action updates itself.
 
 Any contract validation failure while building the target is converted to
 `RunProjectionInconsistentEvidence`; a raw validation error never escapes.

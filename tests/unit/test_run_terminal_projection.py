@@ -1053,6 +1053,24 @@ def _bad_action_after_observed(env: Env) -> None:
     )
 
 
+def _bad_action_after_result_finished(env: Env) -> None:
+    late = T_FINISH + timedelta(milliseconds=500)
+    receive(
+        env,
+        make_result(env, "FAILED", effects="NONE"),
+        make_action(env, "FAILED", updated_at=late, finished_at=late),
+    )
+
+
+def _bad_dispatch_after_result_finished(env: Env) -> None:
+    late = T_FINISH + timedelta(milliseconds=500)
+    receive(
+        env,
+        make_result(env, "FAILED", effects="PARTIAL"),
+        make_action(env, dispatched_at=late, updated_at=late, finished_at=late),
+    )
+
+
 def _bad_result_started_before_attempt(env: Env) -> None:
     early = RUN_CREATED - timedelta(seconds=10)
     receive(env, make_result(env, "FAILED", started_at=early))
@@ -1074,6 +1092,8 @@ _INCONSISTENT_CASES: dict[str, tuple[Callable[[Env], None], dict[str, Any]]] = {
     "action before the bundle action was created": (_bad_action_before_bundle_created, {}),
     "action before the result started": (_bad_action_before_result_start, {}),
     "action after the result was observed": (_bad_action_after_observed, {}),
+    "action finished after the result finished": (_bad_action_after_result_finished, {}),
+    "action dispatched after the result finished": (_bad_dispatch_after_result_finished, {}),
     "result started before the Attempt": (_bad_result_started_before_attempt, {}),
     "result finished before the Attempt": (_bad_result_finished_before_attempt, {}),
     "complete effects on a cancelled result": (_bad_cancelled_conflict, {}),

@@ -336,6 +336,7 @@ def _check_response_actions(
                 stamp < current.created_at
                 or (result.started_at is not None and stamp < result.started_at)
                 or stamp > result.observed_at
+                or (result.finished_at is not None and stamp > result.finished_at)
             ):
                 raise RunProjectionInconsistentEvidence(
                     "a response action time is outside its Action or result window"
