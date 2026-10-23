@@ -1,6 +1,6 @@
 # Scoped durable history lookups
 
-M1-04g adds two optional, read-only lookup ports for retained records. They
+M1-04g passed independent acceptance; source commit `78cd6b0`. It adds two optional, read-only lookup ports for retained records. They
 provide exact scoped facts for later reconciliation and evidence work. They do
 not implement Task closure or acceptance.
 
