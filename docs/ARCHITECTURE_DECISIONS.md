@@ -1,6 +1,6 @@
 # Agent Harness - Architecture Decisions
 
-Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
+Status: M0-01, both M0-02 contract slices and M0-03 provider exchange contracts passed acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design. M1-01a/M1-02 standalone configuration persistence passed acceptance; TaskStore/history remains open. The local Control Plane bootstrap exists and M1-05 remains partial. This register does not assert that a product Runtime or provider integration exists. Accepted entries record source requirements and explicit user decisions. Proposed mechanisms require the stated experiments and review before acceptance. The [specification](../Agent-Harness.md) remains the product requirements source.
 
 ## 1. Accepted constraints
 
@@ -87,6 +87,14 @@ Status: independently accepted local-development design, source commit `9cc5335`
 The baseline is one trusted operator on local Linux, loopback Control Plane, an independent Runtime and globally serialized action-bearing execution. Durable immutable commands and owner-generation fencing combine with a stable kernel owner lock. Startup and restart reconcile orphaned execution before dispatch; bounded stop/cancellation preserve unknown effects and require verified descendant containment. Workspace identity is pinned and rechecked; developer worktrees do not provide product isolation.
 
 Evidence: independent design acceptance and ASCII/local-link/diff consistency checks passed. Existing launcher and recovery evidence is reused only within its original limits; no new application test is claimed. Remote deployment, final release OS support, live-provider containment and lifecycle implementation remain gated. See [Local Runtime Lifecycle](LOCAL_RUNTIME_LIFECYCLE.md).
+
+### CONFIGURATION PERSISTENCE - M1-01a/M1-02
+
+Status: independently accepted, source commit `1af7b4f`. No TaskStore, Runtime or HTTP/UI integration is implemented.
+
+Decision: a synchronous ConfigurationStore Protocol and SQLite adapter persist versioned ProjectDefinition and ConfigurationSnapshot JSON under project-scoped composite keys. Expected-revision writes and head updates share one transaction. Immutable exact retries do not move the head backward; rollback creates a new revision. Opening takes a write transaction before all schema/identity reads. Unknown/foreign formats and corrupt records/references are rejected; unsupported versions are not migrated or adopted. Explicit paths, bounded waits and portable errors keep storage separate from ambient configuration and execution authority.
+
+Evidence: 15 focused tests and 137 full tests passed with lock/typing/style/build checks and an installed-wheel save/reopen outside source. Independent review verified concurrent first initialization, including a deterministic lock-order regression and repeated constructor races, alongside writer CAS, true pre/post-commit process exit, immutable snapshots and corrupted/foreign-format rejection. The API remains synchronous and standalone; asynchronous callers must offload it. See [Configuration Storage](STORAGE.md).
 
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
