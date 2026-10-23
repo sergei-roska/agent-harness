@@ -24,7 +24,9 @@ directory, exposes the first three stores for explicit fixture preparation, and
 discovers no native configuration, credentials, instructions or provider homes.
 The existing launcher creates none of this state and gains no route or command.
 
-`run(plan, adapter, authorizer=None, cancellation=None)` is asynchronous. Before a new call, the
+`run(plan, adapter=None, authorizer=None, cancellation=None)` is asynchronous.
+The adapter is optional and required only for a new planned dispatch; retained
+response replay and checkpoint/projection repair work without an adapter. Before a new call, the
 adapter must declare at least one supported test-only capability and support
 every required capability using test-only TEST evidence. A supported non-test
 capability or absent fixture evidence rejects dispatch. Receipt-only recovery
@@ -107,9 +109,14 @@ retry or claim that effects were absent.
 
 - Normal fake response, complete request binding, close/reopen, exact receipt and
   completed-checkpoint replay without another adapter call or Run revision.
-- Actual child exit before/after journal registration, dispatch, fake execution,
-  response, final graph checkpoint and projection commits. Missing response stays
-  unresolved; retained response repairs graph/projection without another call.
+- Actual child exit before/after journal registration, dispatch, response, final
+  graph checkpoint and projection commits, plus before/after the adapter call.
+  The fake has no durable effect commit. A disposable test-only wrapper ledger
+  counts issued adapter calls and records observed fake results/effect counts
+  across child processes. That ledger is measurement only: product recovery never
+  reads it or treats it as reconciliation authority. Missing response stays
+  unresolved, including after an observed fake effect; retained response repairs
+  graph/projection without another issued call.
 - Actual pending node-output commit survives before final checkpoint. Missing or
   conflicting response under that pending output blocks before resume/projection.
 - Changed plan/key/native arguments, conflicting checkpoint or projection, revoked
