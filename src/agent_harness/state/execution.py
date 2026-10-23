@@ -71,6 +71,14 @@ class ExecutionHistory(Protocol):
     def get_artifact(self, reference: ArtifactReference) -> ArtifactRecord | None: ...
 
 
+class ExecutionRunHistory(Protocol):
+    """Read-only lookup port for an exact scoped Run storage revision."""
+
+    def get_run_revision(
+        self, scope: RunScope, storage_revision: int
+    ) -> ExecutionWriteReceipt | None: ...
+
+
 class ExecutionStore(ExecutionHistory, Protocol):
     """Synchronous backend boundary; atomicity and replay behavior are backend duties."""
 
@@ -116,6 +124,7 @@ def resolve_task_artifacts(task: TaskRecord, history: ExecutionHistory) -> Resol
 __all__ = [
     "ArtifactHistoryError",
     "ExecutionHistory",
+    "ExecutionRunHistory",
     "ExecutionStore",
     "ExecutionStoreConflict",
     "ExecutionWriteReceipt",

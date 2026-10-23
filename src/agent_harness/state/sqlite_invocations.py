@@ -11,7 +11,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
-from agent_harness.contracts import validate_request_lineage
+from agent_harness.contracts import RunScope, validate_request_lineage
 from agent_harness.contracts.common import OpaqueId
 from agent_harness.providers import ProviderAdapterResult
 from agent_harness.state.execution import ExecutionStore
@@ -23,6 +23,7 @@ from agent_harness.state.interfaces import (
 )
 from agent_harness.state.invocations import (
     InvocationStoreConflict,
+    ProviderInvocationHistory,
     ProviderInvocationKey,
     ProviderInvocationPlan,
     ProviderInvocationReceipt,
@@ -45,7 +46,7 @@ _DDL = {
 }
 
 
-class SQLiteProviderInvocationStore:
+class SQLiteProviderInvocationStore(ProviderInvocationHistory):
     """Persist invocation history in an explicit database separate from Run storage."""
 
     def __init__(self, path: Path, execution_store: ExecutionStore, timeout: float = 1.0) -> None:
@@ -174,6 +175,40 @@ class SQLiteProviderInvocationStore:
             connection.commit()
         if record is not None:
             self._validate_references(record.plan, stored=True)
+        return record
+
+    def get_invocation_for_attempt(
+        self, scope: RunScope, attempt_id: str
+    ) -> ProviderInvocationRecord | None:
+        if not isinstance(scope, RunScope):
+            raise TypeError("scope must be a RunScope")
+        _validate_scope(scope)
+        try:
+            validated_attempt_id = _OPAQUE_ID.validate_python(attempt_id)
+        except (ValidationError, ValueError, TypeError) as error:
+            raise ValueError("attempt_id is invalid") from error
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            row = connection.execute(
+                "SELECT request_id, plan_json, record_json, receipt_digest FROM invocations "
+                "WHERE project_id=? AND task_id=? AND run_id=? AND attempt_id=?",
+                (*self._scope_key_for(scope), validated_attempt_id),
+            ).fetchone()
+            if row is None:
+                connection.commit()
+                return None
+            try:
+                request_id = _OPAQUE_ID.validate_python(row[0])
+                stored_key = ProviderInvocationKey(
+                    scope=scope, attempt_id=validated_attempt_id, request_id=request_id
+                )
+            except (ValidationError, ValueError, TypeError) as error:
+                raise StorageCorruptionError(
+                    "stored provider invocation request ID is invalid"
+                ) from error
+            record = self._decode_row(row, stored_key)
+            connection.commit()
+        self._validate_references(record.plan, stored=True)
         return record
 
     def _validate_references(self, plan: ProviderInvocationPlan, *, stored: bool) -> None:
@@ -402,6 +437,17 @@ class SQLiteProviderInvocationStore:
     @staticmethod
     def _scope_key(key: ProviderInvocationKey) -> tuple[str, str, str]:
         return key.scope.project_id, key.scope.task_id, key.scope.run_id
+
+    @staticmethod
+    def _scope_key_for(scope: RunScope) -> tuple[str, str, str]:
+        return scope.project_id, scope.task_id, scope.run_id
+
+
+def _validate_scope(scope: RunScope) -> None:
+    try:
+        RunScope.model_validate(scope.model_dump())
+    except (ValidationError, ValueError, TypeError) as error:
+        raise ValueError("scope is invalid") from error
 
 
 __all__ = ["SQLiteProviderInvocationStore"]
