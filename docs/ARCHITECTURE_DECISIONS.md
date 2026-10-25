@@ -343,6 +343,12 @@ Decision: implement bounded exact Project history and selected snapshot projecti
 
 Evidence: 1035 full-suite tests (338.92 s) on unchanged production source plus 59 final focused tests after test-only additions, locked sync, Ruff lint/format, both mypy modes, wheel/sdist, source-external exact-lock real-history/reopen/lease smoke with 47 applicable runtime pins, preservation of 196 prior exports/83 schemas, ASCII/local-link/diff and independent risk acceptance passed. Actual publication/configuration-commit child exits and same/different Task process contention have focused evidence. e4 must supply global Runtime authority, generation/dispatch and draining before execution integration. See [Fixture Task Preparation](FIXTURE_TASK_PREPARATION.md).
 
+### IMMUTABLE FIXTURE RUNTIME MODE PROTOCOL - M1-05e4a
+
+Status: independently accepted e4a decision on 2026-10-25; no fixture-mode implementation.
+
+The [mode protocol](FIXTURE_RUNTIME_MODE_PROTOCOL.md) separates explicit standalone fixture-mode journal support from dispatch retention, a separate owner process and whole-path acceptance. The existing mode metadata must be immutable expected identity inside each actual operation transaction. Empty-owner callers retain their default and refuse fixture journals; generic journal records remain caller claims, not Task execution or recovery authority. Independent decision review approved exact compatibility, operation-snapshot checks and the required implementation evidence. ASCII/local-link/diff checks passed; no new application behavior or test is claimed.
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.

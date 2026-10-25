@@ -51,6 +51,14 @@ for configuration-only preparation and retained per-Task ownership; the
 [implementation](FIXTURE_TASK_PREPARATION.md) is independently accepted.
 e4/e5 remain gated.
 
+## M1-05e4 delivery split
+
+The accepted [e4a mode protocol](FIXTURE_RUNTIME_MODE_PROTOCOL.md) separates
+immutable standalone journal mode support from e4b dispatch retention, e4c a
+separate fixture-owner process and e4d whole-path acceptance. It passed
+independent decision review and approves assigning e4a implementation only. Existing
+EMPTY_OWNER_ONLY roots and entries cannot gain dispatch through a flag.
+
 ## M1-05e1 pure envelope
 
 Add `agent_harness.contracts.submission.FixtureSubmissionRequest`, with additive
