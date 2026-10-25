@@ -55,4 +55,4 @@ mypy, wheel/sdist and isolated source-external wheel validation at selected
 configuration revisions 1 and 2. All 47 applicable runtime pins matched the
 lock; all 196 prior exports and 83 schemas were preserved. Independent review
 accepted the path/retry/source boundaries and the warning-free defensive dump
-fix. ASCII/local-link/diff checks passed. e3b preparation and e4/e5 remain open.
+fix. ASCII/local-link/diff checks passed. The separate [e3b preparation context](FIXTURE_TASK_PREPARATION.md) is independently accepted; e4/e5 remain open.

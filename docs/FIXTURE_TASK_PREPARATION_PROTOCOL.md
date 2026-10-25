@@ -1,8 +1,8 @@
 # M1-05e3b fixture configuration preparation protocol
 
-Status: independently accepted e3b decision on 2026-10-25; implementation is next.
-Accepted e1, e2 and
-[e3a](FIXTURE_SUBMISSION_SERVICE.md) are prerequisites; no e3b behavior exists.
+Status: independently accepted e3b decision on 2026-10-25; the
+[configuration-only implementation](FIXTURE_TASK_PREPARATION.md) is independently accepted. Accepted e1, e2 and [e3a](FIXTURE_SUBMISSION_SERVICE.md) are
+prerequisites. This protocol grants no dispatch authority.
 
 ## Scope and explicit API
 

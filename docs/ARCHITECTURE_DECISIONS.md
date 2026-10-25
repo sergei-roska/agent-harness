@@ -329,11 +329,19 @@ Evidence: 37 focused and 992 final-source full-suite tests (730.91 s), locked to
 
 ### FIXTURE CONFIGURATION PREPARATION PROTOCOL - M1-05e3b
 
-Status: independently accepted decision on 2026-10-25; implementation is next.
+Status: independently accepted decision on 2026-10-25; the configuration-only implementation is independently accepted.
 
 Decision: prepare the selected 1..N immutable Project history and snapshot under a fixed Runtime/Project/Task hash mapping, with full source/target preflight, an immutable binding intent, recoverable pending-prefix publication and ordered existing configuration CAS writes. A synchronous context holds the child LocalOwnerLock across caller use, releasing the runner lock before yielding to avoid self-deadlock. Future e4 must add the outer Runtime lease, generation/dispatch checks and complete draining. Result/lease imply no execution authority.
 
 Evidence: independent decision review and a disposable existing-lock handoff probe passed. Bounds, metadata/identity checks, partial-root/prefix recovery, no incomplete repair once execution files exist and source/target legacy exact-read limits are explicit. ASCII/local-link/diff checks passed; no preparation application behavior is claimed. See [Fixture Task Preparation Protocol](FIXTURE_TASK_PREPARATION_PROTOCOL.md).
+
+### FIXTURE CONFIGURATION PREPARATION - M1-05e3b
+
+Status: independently accepted on 2026-10-25; no Task creation or dispatch.
+
+Decision: implement bounded exact Project history and selected snapshot projection under the accepted fixed Task mapping, immutable recoverable binding and retained child lease. Cached directories/files cannot disappear or change identity silently. Existing execution files require complete matching configuration; an owned-header preflight prevents initializing an empty configuration database before refusal. Initialized SQLite hot-journal recovery retains the unchanged backend behavior. Source and target exact reads retain their legacy materialization limits.
+
+Evidence: 1035 full-suite tests (338.92 s) on unchanged production source plus 59 final focused tests after test-only additions, locked sync, Ruff lint/format, both mypy modes, wheel/sdist, source-external exact-lock real-history/reopen/lease smoke with 47 applicable runtime pins, preservation of 196 prior exports/83 schemas, ASCII/local-link/diff and independent risk acceptance passed. Actual publication/configuration-commit child exits and same/different Task process contention have focused evidence. e4 must supply global Runtime authority, generation/dispatch and draining before execution integration. See [Fixture Task Preparation](FIXTURE_TASK_PREPARATION.md).
 
 ### LOCAL DEVELOPMENT BOOTSTRAP
 

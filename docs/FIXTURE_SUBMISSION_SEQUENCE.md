@@ -41,14 +41,15 @@ fixture-spec and selected-configuration validation plus catalog registration
 from e3b per-Task configuration-history preparation. e3a records only e2 facts;
 no receipt certifies that all entries passed this facade, since direct opaque
 e2 registration remains supported. Preparation must revalidate complete source
-and history prerequisites at its own boundary. e3b still requires its own
-owned mapping, partial-root recovery and locking protocol; e4/e5 remain gated.
+and history prerequisites at its own boundary. The accepted e3b protocol
+defines owned mapping, partial-root recovery and locking; e4/e5 remain gated.
 The e3a protocol passed independent decision review for its bounded facade
 implementation only. The [facade](FIXTURE_SUBMISSION_SERVICE.md) subsequently
 passed independent acceptance. It approves no e3b preparation or e4/e5 behavior. The
 [e3b protocol](FIXTURE_TASK_PREPARATION_PROTOCOL.md) is independently accepted
-for configuration-only preparation and retained per-Task ownership; implementation
-is next and e4/e5 remain gated.
+for configuration-only preparation and retained per-Task ownership; the
+[implementation](FIXTURE_TASK_PREPARATION.md) is independently accepted.
+e4/e5 remain gated.
 
 ## M1-05e1 pure envelope
 
