@@ -173,3 +173,7 @@ inside-transaction identity checks, default/old constructor refusal and the
 distinction between generic journal claims and future fixture recovery
 authority. ASCII/local-link/diff and status consistency checks passed. No application behavior was attributed to that protocol-only decision; the
 separate implementation has its own acceptance evidence.
+
+The later [e4b delivery split](FIXTURE_DISPATCH_SEQUENCE.md) independently
+accepts only its first pure intent contract. Dispatch persistence, observation
+and recovery semantics remain separate gates before e4c.

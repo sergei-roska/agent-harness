@@ -357,6 +357,12 @@ Decision: the existing standalone control journal accepts an explicit immutable 
 
 Evidence: 1103 final-source full-suite tests (335.54 s), 52 new and 159 combined focused tests, required locked tools/build, both mypy modes, source-external installed-wheel two-mode lifecycle/reopen/refusal smoke with 47 exact pins, prior 196 exports/83 schemas and structural checks passed independent risk acceptance. Actual initialization/mutation commit crashes, simultaneous same/different-mode creation, complete snapshot ordering, SQLite FULL rollback, import inactivity and empty-controller refusal are covered. e4b-d remain open. See [Fixture Runtime Mode Boundary](FIXTURE_RUNTIME_MODE.md).
 
+### PURE FIXTURE DISPATCH INTENT PROTOCOL - M1-05e4b1
+
+Status: independently accepted decision on 2026-10-25; no intent implementation or persistence.
+
+The [e4b sequence](FIXTURE_DISPATCH_SEQUENCE.md) approves only a strict frozen pure intent binding caller identity, original submission receipt, owner generation/control/START and prepared configuration claims to the existing Task-root mapping and full canonical hash. It checks syntax and internal identity, without IO, clock or authority. e4b2/3 storage/integration must separately resolve immutable attempts and observations, exact facts, recovery, bounded revisiting discovery and actual format/crash evidence. Independent decision and structural checks passed; no application test or execution behavior is attributed to the protocol.
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
