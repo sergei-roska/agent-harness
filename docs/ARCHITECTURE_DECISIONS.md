@@ -404,6 +404,18 @@ payload corruption are covered. Review corrected a hidden foreign-object SQL
 LIKE wildcard and added literal-prefix and deterministic checksum regressions.
 See [Intent Retention Backend](DISPATCH_INTENT_STORAGE.md).
 
+### FIXTURE DISPATCH OBSERVATION PROTOCOL - M1-05e4b2b
+
+Status: independently accepted e4b2b decision on 2026-10-25; no implementation.
+
+The accepted [observation protocol](DISPATCH_OBSERVATION_PROTOCOL.md) specifies retention of complete
+original intent context and distinct observer/runner-return claims in a separate
+bounded file, preserving the accepted intent format. It defines exact replay,
+context binding, capacity, filtered watermark discovery and integrity/error/
+crash evidence. Reports are data only, including reported CLOSED; absence is
+ambiguous and neither proves no call/effect nor grants retry. e4b3 actual-fact
+integration and e4c owner/dispatch remain separate gates.
+
 ## 2. Proposed implementation mechanisms
 
 These are concrete starting designs, not additional accepted product scope. Each proposal maps to Section 15 of the specification, whose numbered gates are referenced below as G1 through G10.
@@ -476,6 +488,7 @@ Status: proposed. Gates: G9, G10.
 Resolve only Harness-owned instruction sources, with an explicit ordinary-instruction conflict rule and a preview of the resulting context. Package the smallest relevant skills within the configured budget; reject contradictory required/forbidden settings and explain dependency or overflow failures. A learned/LLM-assisted selector, if later chosen, must expose its resource and spending implications.
 
 Validate an extension's manifest, dependency/permission requirements and immutable artifact identity before activation. Activation is explicit per project. Introduce this boundary with the first real extension, not later with factories. Changing a catalog entry cannot replace bytes pinned by an existing run.
+
 
 ## 3. Decision acceptance protocol
 
