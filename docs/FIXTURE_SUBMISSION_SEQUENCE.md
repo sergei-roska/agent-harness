@@ -45,7 +45,10 @@ and history prerequisites at its own boundary. e3b still requires its own
 owned mapping, partial-root recovery and locking protocol; e4/e5 remain gated.
 The e3a protocol passed independent decision review for its bounded facade
 implementation only. The [facade](FIXTURE_SUBMISSION_SERVICE.md) subsequently
-passed independent acceptance. It approves no e3b preparation or e4/e5 behavior.
+passed independent acceptance. It approves no e3b preparation or e4/e5 behavior. The
+[e3b protocol](FIXTURE_TASK_PREPARATION_PROTOCOL.md) is independently accepted
+for configuration-only preparation and retained per-Task ownership; implementation
+is next and e4/e5 remain gated.
 
 ## M1-05e1 pure envelope
 

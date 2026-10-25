@@ -327,6 +327,14 @@ Decision: implement the accepted full-spec/source validation boundary over the u
 
 Evidence: 37 focused and 992 final-source full-suite tests (730.91 s), locked tools/build, both mypy modes, source-external isolated wheel flow at selected revisions 1/2 with 47 exact runtime pins, unchanged 196 public exports/83 schemas, path-replacement/source/race/failure evidence, ASCII/link/diff and independent risk review passed. No existing schema/store/owner/operator/runner behavior changed. e3b per-Task history preparation remains separately gated. See [Fixture Submission Service](FIXTURE_SUBMISSION_SERVICE.md).
 
+### FIXTURE CONFIGURATION PREPARATION PROTOCOL - M1-05e3b
+
+Status: independently accepted decision on 2026-10-25; implementation is next.
+
+Decision: prepare the selected 1..N immutable Project history and snapshot under a fixed Runtime/Project/Task hash mapping, with full source/target preflight, an immutable binding intent, recoverable pending-prefix publication and ordered existing configuration CAS writes. A synchronous context holds the child LocalOwnerLock across caller use, releasing the runner lock before yielding to avoid self-deadlock. Future e4 must add the outer Runtime lease, generation/dispatch checks and complete draining. Result/lease imply no execution authority.
+
+Evidence: independent decision review and a disposable existing-lock handoff probe passed. Bounds, metadata/identity checks, partial-root/prefix recovery, no incomplete repair once execution files exist and source/target legacy exact-read limits are explicit. ASCII/local-link/diff checks passed; no preparation application behavior is claimed. See [Fixture Task Preparation Protocol](FIXTURE_TASK_PREPARATION_PROTOCOL.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
