@@ -197,3 +197,15 @@ The independently accepted [standalone catalog](FIXTURE_SUBMISSION_CATALOG.md) a
 ## Pure fixture dispatch intent (M1-05e4b1)
 
 The [direct-module intent model](DISPATCH_INTENT_CONTRACTS.md) is independently accepted. It binds caller intent, existing catalog receipt, owner/control/START and prepared configuration-history claims with strict Runtime/mapping checks and a complete normalized canonical digest. It performs no IO or clock read, and supplies no persistence, claim or execution authority. The existing public schemas/exports remain unchanged; no catalog, control, Task or source fact is verified merely by constructing this model.
+
+
+## Immutable fixture dispatch-intent retention (M1-05e4b2a)
+
+The [standalone backend](DISPATCH_INTENT_STORAGE.md) implements the accepted
+[retention protocol](DISPATCH_INTENT_STORAGE_PROTOCOL.md) and passed independent
+acceptance. Direct-module frozen receipt, stored intent, summary, cursor and
+page models plus a synchronous port extend state/dispatch.py without changing
+the original intent schema or package-level exports. Receipts bind the original
+canonical intent, Runtime/submission/RunScope and first sequence/time. Retention
+checks internal claims only; it does not certify catalog, source, control, lease
+or Task facts and provides no observations, consumption or dispatch authority.

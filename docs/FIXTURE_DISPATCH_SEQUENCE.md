@@ -25,8 +25,8 @@ No product Role, live provider, external action, new process or command is added
 
 The accepted [e4b2a retention protocol](DISPATCH_INTENT_STORAGE_PROTOCOL.md)
 separates immutable original intent/receipt retention from e4b2b observations
-and recovery semantics. It passed independent decision review; backend
-implementation remains next after the development quota pause. No retention record substitutes for actual catalog, source,
+and recovery semantics. It passed independent decision review; the [standalone backend](DISPATCH_INTENT_STORAGE.md)
+is independently accepted. No retention record substitutes for actual catalog, source,
 control or Task facts; e4b3/e4c must revalidate them before actions.
 
 ## e4b1 pure data model

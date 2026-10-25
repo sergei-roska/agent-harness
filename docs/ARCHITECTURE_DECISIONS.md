@@ -373,7 +373,7 @@ Evidence: 6 focused and 1109 final-source full-suite tests (332.16 s), required 
 
 ### IMMUTABLE DISPATCH INTENT RETENTION PROTOCOL - M1-05e4b2a
 
-Status: independently accepted e4b2a decision on 2026-10-25; no backend.
+Status: independently accepted e4b2a decision on 2026-10-25; the [standalone backend](DISPATCH_INTENT_STORAGE.md) is independently accepted.
 
 The [retention protocol](DISPATCH_INTENT_STORAGE_PROTOCOL.md) separates immutable intent/original-receipt storage from future observations and recovery semantics. It specifies bounded capacity/discovery, exact retry before clock/capacity, scoped uniqueness, an owned format with canonical small-index integrity and actual crash/concurrency acceptance. It retains pure claims without proving actual catalog/control/configuration/Task facts or granting a lease, consumption or dispatch. Independent decision review and structural checks passed, including explicit catalog-compatible pagination. No new application behavior is claimed. Observation/integration and owner decisions remain separately gated.
 
@@ -384,6 +384,25 @@ Status: implemented as a local development launcher; M1-05 and M1-06 remain part
 The executable `launcher.sh` validates its port/options before setup, uses the repository-pinned Python and `.venv`, runs `uv sync --locked`, clears Uvicorn-specific environment overrides, and execs Uvicorn through isolated Python mode bound only to `127.0.0.1`. The explicit app directory points at this checkout, not the caller directory. The minimal FastAPI app exposes process liveness at `/health`, technical docs at `/docs`, and explicitly reports that product Runtime is unavailable. Root redirects to `/docs`. Startup does not start Runtime, create tasks, connect providers, invoke models, or claim to be the required product UI.
 
 Evidence: launcher argument/prerequisite tests, in-process app checks, and an offline locked launcher integration test from another working directory passed; the latter checked health/docs and SIGTERM exit. Full launcher tests and packaging results are recorded in the task context report. No external listener or provider/model request was used.
+
+
+### IMMUTABLE DISPATCH INTENT RETENTION - M1-05e4b2a
+
+Status: independently accepted implementation on 2026-10-25.
+
+Decision: retain at most 1024 canonical immutable intents and original receipts
+in a separate Runtime/mode-bound SQLite format, with exact replay before clock
+or capacity, scoped uniqueness, complete bounded small-index integrity and
+pinned-watermark discovery. All format/index decisions occur within the actual
+transaction. No observation, lease, consumption, Task fact or dispatch authority
+is created by retention. Existing intent schema, package exports, stores and
+dependencies stay unchanged.
+
+Evidence: 66 final focused tests and 1146 full-suite tests (467.21 s) on unchanged production source, locked sync, Ruff lint/format, both mypy modes (94 files), wheel/sdist, source-external isolated lifecycle/pagination/refusal/reopen smoke with all 47 exact runtime pins, preserved 196 public exports/83 schemas and original intent schema, structural checks and independent persistence-risk acceptance passed. The final deterministic checksum-test correction is test-only and passed the final focused/tool checks after the full suite. Real initialization/registration commit exits,
+first-open and identity/scope races, rollback/time/capacity failures and selected
+payload corruption are covered. Review corrected a hidden foreign-object SQL
+LIKE wildcard and added literal-prefix and deterministic checksum regressions.
+See [Intent Retention Backend](DISPATCH_INTENT_STORAGE.md).
 
 ## 2. Proposed implementation mechanisms
 
