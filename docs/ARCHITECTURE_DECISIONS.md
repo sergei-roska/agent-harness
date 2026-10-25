@@ -219,6 +219,14 @@ Decision: following the specification's LangGraph orchestrator role, a fixture-g
 
 Evidence: 67 runner and 10 format-identity tests, 735 full-suite tests, locked sync, Ruff lint/format, strict typing, distributions and a source-external installed-wheel smoke (COMPLETED, then an equal re-invocation with one adapter call). A 106-point crash matrix exits before and after every data-bearing commit across all seven databases; each point resumes and is compared by named fields and the directory's own receipt fingerprint; the dispatch-to-response window ends permanently in WAITING_RECONCILIATION without a second adapter call. The matrix found and fixed a resume defect at the outer input checkpoint. Two decision-review rounds and independent implementation acceptance passed. Planning, authorization and Agent selection nodes, UNKNOWN reconciliation and product Runtime remain open. See [Fixture Task Runner](FIXTURE_TASK_RUNNER.md) and its [design](FIXTURE_TASK_RUNNER_DESIGN.md).
 
+### OFFLINE TASK PATH MILESTONE - M1-04
+
+Status: independently accepted on 2026-10-25 at unchanged source baseline `53098a6`.
+
+The accepted M1-04a-l slices establish the offline work item's create/validate/execute/persist/evaluate/finish path and TaskStore/checkpointer reconciliation. The complete fixture graph, failure and ambiguity behavior, scoped defensive boundaries and whole-path crash evidence passed all five acceptance criteria. This does not accept the M1 exit: product Runtime commands, task submission/cancellation through the Control Plane and UI remain M1-05/06 work. Product Roles, live enforcement and product acceptance remain open. Historical component sections above describe evidence available when each slice landed.
+
+Evidence: independent inspection and locked sync, Ruff lint/format, mypy, 735 tests, distributions and a source-external installed-wheel import passed. The accepted unchanged M1-04l exact-lock full wheel flow is reused. Nonblocking fixture-graph follow-ups N1-N5 remain scoped separately. See [M1-04 Acceptance](M1_04_ACCEPTANCE.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
