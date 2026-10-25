@@ -15,6 +15,11 @@ Separate e4b into three checkable slices:
 | e4b2 | Standalone immutable intent retention and caller-reported runner-return history | Accepted e4b2a/e4b2b protocols: original identity/receipt replay, context binding, bounded discovery/capacity and process-crash evidence; no mutable attempt or settlement authority |
 | e4b3 | Journal integration acceptance | Exact catalog/preparation/control binding and retained intent/observation facts tested with real accepted stores; no owner process or graph dispatch |
 
+The accepted [e4b3a historical control-fact protocol](RUNTIME_CONTROL_HISTORY_PROTOCOL.md)
+provide the missing global-cutoff read before separately reviewed e4b3b original
+fact binding and e4b3c report/Task evidence. Existing entity ordinals are not
+global control revisions. No e4b3 behavior is implemented.
+
 The first contract below approves e4b1 only. Separate e4b2a/e4b2b decisions
 approve their bounded implementations; e4b3 still needs concrete decision review. e4c remains the separate fixture-owner/controller
 and dispatch/draining protocol; e4d remains whole-path Runtime acceptance.
