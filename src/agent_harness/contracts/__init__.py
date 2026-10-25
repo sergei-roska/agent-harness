@@ -63,6 +63,18 @@ from agent_harness.contracts.providers import (
     validate_request_capabilities,
     validate_request_lineage,
 )
+from agent_harness.contracts.runtime import (
+    LocalProcessIdentity,
+    RuntimeCommand,
+    RuntimeCommandOperation,
+    RuntimeCommandOutcome,
+    RuntimeCommandRecord,
+    RuntimeGeneration,
+    RuntimeOwnerIdentity,
+    RuntimeOwnerRecord,
+    RuntimeOwnerToken,
+    RuntimeState,
+)
 
 __all__ = [
     "AccountProfile",
@@ -92,6 +104,7 @@ __all__ = [
     "ExtensionPin",
     "GlobalInstructionBundle",
     "InstructionText",
+    "LocalProcessIdentity",
     "Name",
     "NonBlankText",
     "OpaqueId",
@@ -117,6 +130,15 @@ __all__ = [
     "TaskState",
     "RoleDefinition",
     "RoleInstructionOverride",
+    "RuntimeCommand",
+    "RuntimeCommandOperation",
+    "RuntimeCommandOutcome",
+    "RuntimeCommandRecord",
+    "RuntimeGeneration",
+    "RuntimeOwnerIdentity",
+    "RuntimeOwnerRecord",
+    "RuntimeOwnerToken",
+    "RuntimeState",
     "SecretReference",
     "validate_request_capabilities",
     "validate_request_lineage",
