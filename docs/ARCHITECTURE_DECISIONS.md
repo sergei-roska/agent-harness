@@ -406,7 +406,7 @@ See [Intent Retention Backend](DISPATCH_INTENT_STORAGE.md).
 
 ### FIXTURE DISPATCH OBSERVATION PROTOCOL - M1-05e4b2b
 
-Status: independently accepted e4b2b decision on 2026-10-25; no implementation.
+Status: independently accepted e4b2b decision on 2026-10-25; the [standalone backend](DISPATCH_OBSERVATIONS.md) is independently accepted.
 
 The accepted [observation protocol](DISPATCH_OBSERVATION_PROTOCOL.md) specifies retention of complete
 original intent context and distinct observer/runner-return claims in a separate
@@ -415,6 +415,27 @@ context binding, capacity, filtered watermark discovery and integrity/error/
 crash evidence. Reports are data only, including reported CLOSED; absence is
 ambiguous and neither proves no call/effect nor grants retry. e4b3 actual-fact
 integration and e4c owner/dispatch remain separate gates.
+
+
+### CALLER-REPORTED DISPATCH OBSERVATIONS - M1-05e4b2b
+
+Status: independently accepted implementation on 2026-10-25.
+
+Decision: a separate Runtime/mode-bound report store preserves complete original
+intent/receipt context and separately identified observer/runner-return claims.
+Registration retains originals with context/Task/submission integrity, exact
+replay before clock and both capacity limits, complete bounded small-index
+validation and filtered/unfiltered watermark pages. CLOSED remains a caller
+report; no absence, report or receipt creates Task, ownership or retry authority.
+Accepted intent/runner models, packages, dependencies and other formats remain
+unchanged.
+
+Evidence: 67 focused and 1189 final-source full-suite tests (418.95 s), locked sync, Ruff lint/format, both mypy modes (99 files), wheel/sdist, isolated source-external report lifecycle/filtering/context/refusal/reopen smoke with 47 exact runtime pins, unchanged 196 package exports/83 public schemas and all 6 prior direct dispatch schemas, structural checks and independent persistence-risk acceptance passed. Real fixture-runner JSON interoperability,
+concurrent first-open/report conflicts, commit exits, original-context and
+selected/unselected corruption are covered. Review corrected summary filtering,
+selected receipt sequence, per-intent read capacity and quoted DDL literal
+comparison. Aborted pre-correction full testing is excluded. See
+[Observation Journal](DISPATCH_OBSERVATIONS.md).
 
 ## 2. Proposed implementation mechanisms
 

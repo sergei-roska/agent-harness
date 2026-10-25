@@ -209,3 +209,16 @@ the original intent schema or package-level exports. Receipts bind the original
 canonical intent, Runtime/submission/RunScope and first sequence/time. Retention
 checks internal claims only; it does not certify catalog, source, control, lease
 or Task facts and provides no observations, consumption or dispatch authority.
+
+
+## Caller-reported fixture observations (M1-05e4b2b)
+
+The [standalone journal](DISPATCH_OBSERVATIONS.md) passed independent acceptance
+against the [accepted protocol](DISPATCH_OBSERVATION_PROTOCOL.md).
+Direct-module pure runner-return claim, observation, receipt, stored report,
+summary, cursor and page models retain exact original intent context and
+separately identify the observer. The return claim mirrors actual fixture runner
+JSON within explicit revision bounds; it does not import or execute core.
+Reported CLOSED is not verified Task closure. Missing reports remain ambiguous;
+no report supplies a lease, consumption, settlement or permission to retry.
+Existing package exports, all prior models and owned intent formats are intact.

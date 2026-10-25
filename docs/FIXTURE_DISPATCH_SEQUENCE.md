@@ -3,7 +3,7 @@
 Status: independently accepted e4b1 decision on 2026-10-25. The accepted
 [e4a journal mode](FIXTURE_RUNTIME_MODE.md) supplies immutable journal identity,
 and [e3b preparation](FIXTURE_TASK_PREPARATION.md) supplies configuration only.
-The [pure intent model](DISPATCH_INTENT_CONTRACTS.md) is independently accepted. Immutable intent retention exists; no observation history, fixture owner or Task consumer exists.
+The [pure intent model](DISPATCH_INTENT_CONTRACTS.md) is independently accepted. Immutable intent retention exists; the standalone [observation journal](DISPATCH_OBSERVATIONS.md) is independently accepted. No fixture owner or Task consumer exists.
 
 ## Ordered boundary
 
@@ -33,8 +33,7 @@ control or Task facts; e4b3/e4c must revalidate them before actions.
 The [e4b2b observation protocol](DISPATCH_OBSERVATION_PROTOCOL.md)
 is independently accepted. It separates original intent data from
 later observer claims and specifies a standalone bounded report format without
-Task settlement, retry authority or any runner call. No observation model or
-backend is implemented.
+Task settlement, retry authority or any runner call. The [pure models and standalone backend](DISPATCH_OBSERVATIONS.md) are independently accepted.
 
 ## e4b1 pure data model
 
