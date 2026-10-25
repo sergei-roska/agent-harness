@@ -222,3 +222,15 @@ JSON within explicit revision bounds; it does not import or execute core.
 Reported CLOSED is not verified Task closure. Missing reports remain ambiguous;
 no report supplies a lease, consumption, settlement or permission to retry.
 Existing package exports, all prior models and owned intent formats are intact.
+
+
+## Historical control facts (M1-05e4b3a)
+
+The accepted [protocol](RUNTIME_CONTROL_HISTORY_PROTOCOL.md) defines two new
+direct-module frozen models and an optional history read port. The additive
+[implementation](RUNTIME_CONTROL_HISTORY.md) passed independent acceptance.
+An observation binds the exact global receipt cutoff to independently selected
+owner-generation and command revisions from one read transaction. Selected
+records retain global storage revisions, not entity ordinals. It does not
+reconstruct a historical head or establish active ownership, live authority,
+Task outcome or retry permission. Existing public schemas/exports remain intact.

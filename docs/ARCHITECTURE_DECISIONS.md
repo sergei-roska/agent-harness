@@ -437,6 +437,23 @@ selected receipt sequence, per-intent read capacity and quoted DDL literal
 comparison. Aborted pre-correction full testing is excluded. See
 [Observation Journal](DISPATCH_OBSERVATIONS.md).
 
+### HISTORICAL CONTROL FACTS - M1-05e4b3a
+
+Status: protocol and additive history read independently accepted on 2026-10-25.
+
+Decision: add an optional direct-module history port and two frozen models,
+with exact global receipt cutoff and independently selected owner/command facts
+from one read snapshot. Complete bounded selected chains retain semantic/head
+validation and add strict global ordering and expected/global provenance for
+every row, including post-cutoff history. The existing v1 format, public models,
+exports and write semantics stay unchanged. The result is not a historical head,
+active-owner proof or live fence. See [the protocol](RUNTIME_CONTROL_HISTORY_PROTOCOL.md)
+and [implementation reference](RUNTIME_CONTROL_HISTORY.md).
+
+Independent decision re-review resolved the missing per-chain expected/global
+arithmetic rule. 84 combined focused and 1212 frozen full-suite tests (380.81 s), locked sync, Ruff lint/format, both mypy modes (101 files), wheel/sdist, source-external two-mode history/lifecycle/refusal/reopen smoke with 47 exact runtime pins, unchanged 196 package exports/83 public schemas plus prior direct-module schemas, structural checks and independent persistence-risk acceptance passed.
+No dispatch is approved.
+
 ## 2. Proposed implementation mechanisms
 
 These are concrete starting designs, not additional accepted product scope. Each proposal maps to Section 15 of the specification, whose numbered gates are referenced below as G1 through G10.
