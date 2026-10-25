@@ -345,9 +345,17 @@ Evidence: 1035 full-suite tests (338.92 s) on unchanged production source plus 5
 
 ### IMMUTABLE FIXTURE RUNTIME MODE PROTOCOL - M1-05e4a
 
-Status: independently accepted e4a decision on 2026-10-25; no fixture-mode implementation.
+Status: independently accepted e4a decision on 2026-10-25; the [standalone extension](FIXTURE_RUNTIME_MODE.md) is independently accepted.
 
 The [mode protocol](FIXTURE_RUNTIME_MODE_PROTOCOL.md) separates explicit standalone fixture-mode journal support from dispatch retention, a separate owner process and whole-path acceptance. The existing mode metadata must be immutable expected identity inside each actual operation transaction. Empty-owner callers retain their default and refuse fixture journals; generic journal records remain caller claims, not Task execution or recovery authority. Independent decision review approved exact compatibility, operation-snapshot checks and the required implementation evidence. ASCII/local-link/diff checks passed; no new application behavior or test is claimed.
+
+### STANDALONE IMMUTABLE FIXTURE RUNTIME MODE - M1-05e4a
+
+Status: independently accepted on 2026-10-25; no fixture owner or dispatch.
+
+Decision: the existing standalone control journal accepts an explicit immutable FIXTURE_DISPATCH identity while retaining EMPTY_OWNER_ONLY by default and the same owned format/schema. Each actual read/write transaction checks format and all bounded metadata before facts, replay, clock or mutation; cross-mode and cached identity drift fail closed. Existing empty-owner callers remain unchanged and refuse fixture files before spawn or registration. Journal operations remain data claims, not proof of Task cleanup or execution authority.
+
+Evidence: 1103 final-source full-suite tests (335.54 s), 52 new and 159 combined focused tests, required locked tools/build, both mypy modes, source-external installed-wheel two-mode lifecycle/reopen/refusal smoke with 47 exact pins, prior 196 exports/83 schemas and structural checks passed independent risk acceptance. Actual initialization/mutation commit crashes, simultaneous same/different-mode creation, complete snapshot ordering, SQLite FULL rollback, import inactivity and empty-controller refusal are covered. e4b-d remain open. See [Fixture Runtime Mode Boundary](FIXTURE_RUNTIME_MODE.md).
 
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
