@@ -1,6 +1,6 @@
 # M1-05e4b2b fixture dispatch observation protocol
 
-Status: independently accepted e4b2b decision on 2026-10-25; no implementation.
+Status: independently accepted e4b2b decision on 2026-10-25; the [standalone implementation](DISPATCH_OBSERVATIONS.md) is independently accepted.
 Prerequisite: the independently accepted [immutable intent backend](DISPATCH_INTENT_STORAGE.md).
 This defines standalone retention of caller-reported runner returns. It does not
 execute or inspect a runner, certify Task closure, settle an intent or authorize
