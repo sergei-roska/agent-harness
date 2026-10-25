@@ -12,7 +12,7 @@ The target is one trusted local operator on Linux, an explicitly provisioned loc
 | M1-05c2 | Separately reviewed empty-owner command coordinator and bounded process entry point over the accepted primitives/journal. Actual concurrent starts, START/STOP/generation/deadline fencing, bounded shutdown and crash/reopen recovery. No Task execution. |
 | M1-05c acceptance | Independently accept the combined ownership/process behavior before M1-05d configuration/control operations depend on it. |
 
-This is a smaller delivery boundary inside M1-05c. M1-05c1 can land independently; it does not close M1-05c. Concrete M1-05c2 command transport, launch/wait API, scan cursor, transient-store retry budget and signal/recovery ordering need their own protocol review before implementation.
+This is a smaller delivery boundary inside M1-05c. M1-05c1 can land independently; it does not close M1-05c. The concrete [M1-05c2 protocol](EMPTY_OWNER_PROCESS_PROTOCOL.md) subsequently passed independent decision review; implementation and process evidence remain open.
 
 ## M1-05c1 lock contract
 
@@ -58,4 +58,4 @@ A new lock holder must reconcile a prior nonterminal generation with its own pro
 
 A fixed executable/module, shell=False, close_fds=True, explicit cwd and allowlisted env are starting launch constraints, not verified isolation. Python supports replacing inherited environment through an explicit env mapping; the installed supported runtime must be tested. [Python subprocess documentation](https://docs.python.org/3.13/library/subprocess.html).
 
-This document does not yet choose c2's complete launch/control API, signal handlers, readiness transport or test-only crash hooks. Review those concrete contracts before implementation. M1-05d service/commands, M1-05e submission/dispatch and M1-05f cancellation remain separate gates.
+The separately accepted [empty-owner protocol](EMPTY_OWNER_PROCESS_PROTOCOL.md) now specifies the c2 API, isolated module launch, journal readiness transport, bounded command discovery/retries and signal/recovery ordering. It adds no implementation evidence. M1-05d service/commands, M1-05e submission/dispatch and M1-05f cancellation remain separate gates.
