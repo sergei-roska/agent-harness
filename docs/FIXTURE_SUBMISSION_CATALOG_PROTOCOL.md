@@ -2,7 +2,8 @@
 
 Status: independently accepted storage/recovery protocol on 2026-10-25. The
 [e1 request implementation](SUBMISSION_CONTRACTS.md) is independently accepted;
-standalone catalog implementation is next.
+the [standalone catalog backend](FIXTURE_SUBMISSION_CATALOG.md) and the global
+index-integrity refinement below are independently accepted.
 The [e1-e5 sequence](FIXTURE_SUBMISSION_SEQUENCE.md) remains authoritative.
 
 ## Scope and authority
@@ -225,5 +226,8 @@ During implementation review, a disposable SQLite probe reproduced duplicated
 ID drift causing a false missing read and a duplicate registration. Before
 backend acceptance, the protocol was amended to bind every small global index
 record with index_sha256 and validate it before lookup/registration/page choice.
-The existing bounded selected-payload rule remains. This is a preimplementation
+The existing bounded selected-payload rule remains. This is a pre-acceptance
 format clarification, not migration or adoption of an accepted deployed format.
+The final backend and this refinement passed independent persistence/recovery
+acceptance with 54 focused catalog/header tests, 955 full-suite tests and the
+required tool/build/installed-wheel/schema/structural evidence.

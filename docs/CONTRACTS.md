@@ -188,3 +188,8 @@ M1-05a acceptance: five focused tests and 754 full-suite tests, locked sync, Ruf
 The independently accepted [FixtureSubmissionRequest](SUBMISSION_CONTRACTS.md) adds a pure frozen schema-v1 envelope with strict fixture opt-in, caller-supplied Runtime/submission/actor IDs, UTC requested_at, RunScope and an opaque canonical spec_json plus its SHA-256. Both raw UTF-8 and normalized ASCII payloads are capped at 1,048,576 bytes; the existing JSON encoding rejects duplicates, nonfinite/precision-loss values, surrogates and excessive nesting. A read-only request_sha256 property hashes the complete normalized envelope and is not a schema field.
 
 Even a matching empty object is valid opaque payload here. The model does not validate a FixtureTaskSpec, actual configuration, authorization or state. Future submission/dispatch must independently decode/revalidate the spec, scope/digest and live requirements before IO/actions. No catalog, Task, Runtime owner or provider behavior is added. Prior public schemas remain unchanged.
+
+
+## Fixture submission catalog boundary (M1-05e2)
+
+The independently accepted [standalone catalog](FIXTURE_SUBMISSION_CATALOG.md) adds frozen schema-v1 receipt, stored request, summary, cursor and page models plus a synchronous port under state. Receipts bind a normalized opaque request digest to its Runtime/submission/RunScope and original sequence/time. Pages expose at most 64 summaries within a fixed Runtime watermark, without spec_json. The backend owns the separate catalog format, global small-index integrity, immutable retention and exact replay; these facts do not certify a FixtureTaskSpec, configuration, Task or execution permission. Existing public schemas and exports retain their behavior.

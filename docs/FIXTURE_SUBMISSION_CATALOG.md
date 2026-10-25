@@ -1,6 +1,6 @@
 # Fixture submission catalog
 
-Status: implementation checkpoint under independent review; broad verification and acceptance are pending.
+Status: independently accepted standalone M1-05e2 backend on 2026-10-25, final source `02b318b`.
 
 The standalone `SQLiteFixtureSubmissionStore` retains immutable, opaque
 `FixtureSubmissionRequest` envelopes in one explicitly selected SQLite file.
@@ -46,3 +46,11 @@ limits are documented in [the protocol](FIXTURE_SUBMISSION_CATALOG_PROTOCOL.md).
 
 Focused implementation checks are `uv run --locked pytest -q
 tests/unit/test_sqlite_submissions.py tests/unit/test_sqlite_format_identity.py`.
+
+Acceptance evidence: 54 focused catalog/header tests and 955 full-suite tests
+passed, with locked sync, Ruff lint/format, both mypy modes, wheel/sdist and a
+source-external isolated wheel lifecycle smoke using all 47 applicable locked
+runtime versions. All 186 prior public exports and 78 prior schemas remained
+unchanged. Independent persistence/recovery review accepted the global
+index-integrity refinement and the typed parent-permission/timeout fixes.
+ASCII, local-link and diff checks passed. No e3-e5 behavior is implemented.
