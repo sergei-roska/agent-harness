@@ -17,8 +17,10 @@ Separate e4b into three checkable slices:
 
 The accepted [e4b3a historical control-fact protocol](RUNTIME_CONTROL_HISTORY_PROTOCOL.md)
 provides the missing global-cutoff read. The [e4b3b binding protocol](FIXTURE_INTENT_BINDING_PROTOCOL.md)
-defines the accepted preparation/control/retention context; e4b3c report/Task
-evidence still needs separate review. Existing entity ordinals are not
+defines the accepted preparation/control/retention context. The
+[e4b3c observation audit protocol](FIXTURE_OBSERVATION_AUDIT_PROTOCOL.md) defines
+exact-revision and closure support without upgrading transient caller claims.
+Both implementations remain separately gated by their prerequisites/acceptance. Existing entity ordinals are not
 global control revisions. No e4b3 behavior is implemented.
 
 The first contract below approves e4b1 only. Separate e4b2a/e4b2b decisions
