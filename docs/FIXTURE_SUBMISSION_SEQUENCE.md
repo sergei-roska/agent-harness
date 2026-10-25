@@ -44,7 +44,8 @@ e2 registration remains supported. Preparation must revalidate complete source
 and history prerequisites at its own boundary. e3b still requires its own
 owned mapping, partial-root recovery and locking protocol; e4/e5 remain gated.
 The e3a protocol passed independent decision review for its bounded facade
-implementation only. It approves no e3b preparation or e4/e5 behavior.
+implementation only. The [facade](FIXTURE_SUBMISSION_SERVICE.md) subsequently
+passed independent acceptance. It approves no e3b preparation or e4/e5 behavior.
 
 ## M1-05e1 pure envelope
 
