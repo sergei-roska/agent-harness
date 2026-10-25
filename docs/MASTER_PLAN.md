@@ -734,3 +734,13 @@ Session direction: the user requested continuous authorized work while developme
 - Acceptance: strict entry gate, explicit fixture mode, consistent originals and historical owner/START, complete preparation/spec binding, retained original and context lease, sanitized errors/cleanup, exact recovery and no execution.
 - Verification: focused/full tests, locked tools/both mypy modes, build/isolated exact-lock binding smoke, preservation/structural checks and independent risk acceptance.
 - Status: implementation in progress; no accepted binding behavior, report verification or dispatch is claimed.
+
+
+## 67. M1-05e4b3c fixture observation fact-audit protocol
+
+- Objective: match retained reports to exact fixture Task/Run facts and journal closure without claiming transient status truth or retry authority.
+- Baseline/worktree: develop `767b26e`; branch `docs/fixture-observation-audit`, worktree `../agent-harness-worktrees/fixture-observation-audit`.
+- Ownership: lead owns protocol/Git/status docs; independent critic checks closure trust, historical/current distinction, exact immutable inputs and read-only scope.
+- Design: [Observation Fact Audit](FIXTURE_OBSERVATION_AUDIT_PROTOCOL.md). Read an existing report within an existing live binding context; return JOURNAL_CLOSURE, SCOPED_REVISIONS or CALLER_REPORT_ONLY with exact support limits. Later Run revisions may exceed a closed Task's pinned revision but must preserve the specified fixture pins.
+- Acceptance: exact models/port reads/optional BUSY ports, immutable initial/selected/pinned facts, historical observer identity, closure verification and no-write/error/evidence requirements. Binding implementation acceptance is a prerequisite before assignment.
+- Status: complete after independent decision re-review. Added missing claimed/pinned Run Task-input and static execution-pin checks, narrowed IO claims and made execution ports optional for BUSY. Structural checks pass; no application test or audit behavior is claimed.
