@@ -90,6 +90,6 @@ Acceptance requires fake process-tree tests, actual concurrent start races, dura
 
 ## Evidence and remaining boundaries
 
-Existing evidence is limited to the loopback launcher/health/API-doc bootstrap and the separate M0-05 fake recovery experiment. Neither implements the lifecycle contract above. This change needs structural/consistency checks and independent design review; no application test result is attributed to the new design.
+Existing evidence includes the loopback launcher/health/API-doc bootstrap, the separate M0-05 fake recovery experiment, and the independently accepted [M1-04 offline Task path](M1_04_ACCEPTANCE.md). None implements the Runtime lifecycle contract above. The independently accepted [M1-05 implementation sequence](RUNTIME_CONTROL_DESIGN.md) now defines the ordered delivery slices and first pure lifecycle contracts. This change needs structural/consistency checks and independent design review; no application test result is attributed to the new design.
 
 M0-06 closes the reviewed local-development design question. Runtime ownership, command schemas/storage, process supervision/containment, workspace enforcement and user workflows remain implementation gates. Remote deployment, final release OS/support policy, additional concurrency and product Role selection remain separate decisions.
