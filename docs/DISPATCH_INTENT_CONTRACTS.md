@@ -67,3 +67,7 @@ revisions 1/2 with 47 applicable exact runtime pins passed. Prior 196 exports/
 83 public schemas, ASCII/local-link/diff and independent shared-contract checks
 passed. The smoke independently recomputed the canonical digest and verified
 round-trip, mapping and injected-hash refusal, without Task or graph execution.
+
+The separate [immutable retention backend](DISPATCH_INTENT_STORAGE.md) is now
+independently accepted. It preserves complete original claims and receipts;
+observations, integration and execution remain separately gated.

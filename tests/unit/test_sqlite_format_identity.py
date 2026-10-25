@@ -17,6 +17,7 @@ from agent_harness.state import (
     UnsupportedStorageFormat,
     artifact_locator,
 )
+from agent_harness.state.sqlite_dispatch_intents import SQLiteFixtureDispatchIntentStore
 
 _FORMER_ARTIFACT_APPLICATION_ID = 1096111175
 _CURRENT_ARTIFACT_APPLICATION_ID = 1096111176
@@ -24,6 +25,7 @@ _TASK_APPLICATION_ID = 1096111177
 _TASK_GRAPH_APPLICATION_ID = 1096111178
 _RUNTIME_CONTROL_APPLICATION_ID = 1096111179
 _SUBMISSION_APPLICATION_ID = 1096111180
+_DISPATCH_INTENT_APPLICATION_ID = 1096111181
 
 
 def artifact(content: bytes = b"format identity") -> ArtifactRecord:
@@ -61,6 +63,8 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
     SQLiteRuntimeControlStore(runtime_control_path, "runtime.identity")
     submission_path = root / "submissions.sqlite"
     SQLiteFixtureSubmissionStore(submission_path, "runtime.identity")
+    dispatch_intent_path = root / "dispatch-intents.sqlite"
+    SQLiteFixtureDispatchIntentStore(dispatch_intent_path, "runtime.identity")
 
     paths = {
         "configuration": root / "configuration.sqlite",
@@ -71,6 +75,7 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
         "task": task_store_path,
         "runtime_control": runtime_control_path,
         "submissions": submission_path,
+        "dispatch_intents": dispatch_intent_path,
     }
     headers = {name: application_id(path) for name, path in paths.items()}
 
@@ -78,7 +83,22 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
     assert headers["task"] == _TASK_APPLICATION_ID
     assert headers["runtime_control"] == _RUNTIME_CONTROL_APPLICATION_ID
     assert headers["submissions"] == _SUBMISSION_APPLICATION_ID
-    assert len(set(headers.values())) == 8
+    assert headers["dispatch_intents"] == _DISPATCH_INTENT_APPLICATION_ID
+    assert len(set(headers.values())) == 9
+
+
+def test_dispatch_intent_database_is_refused_by_submission_catalog_without_mutation(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "dispatch-intents.sqlite"
+    SQLiteFixtureDispatchIntentStore(path, "runtime.identity")
+    before = path.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureSubmissionStore(path, "runtime.identity")
+
+    assert path.read_bytes() == before
+    assert application_id(path) == _DISPATCH_INTENT_APPLICATION_ID
 
 
 def test_graph_database_is_rejected_as_artifact_without_mutation(tmp_path: Path) -> None:

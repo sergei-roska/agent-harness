@@ -1,6 +1,6 @@
 # M1-05e4b2a immutable dispatch-intent retention protocol
 
-Status: independently accepted e4b2a decision on 2026-10-25; no backend implementation. This refines the accepted e4b2 journal gate into
+Status: independently accepted e4b2a decision on 2026-10-25; the [standalone backend](DISPATCH_INTENT_STORAGE.md) is independently accepted. This refines the accepted e4b2 journal gate into
 immutable intent retention first and separately reviewed observations later.
 The [pure intent contract](DISPATCH_INTENT_CONTRACTS.md) is independently accepted.
 This protocol approves no runner call, queue claim, Task outcome or fixture-owner process.
