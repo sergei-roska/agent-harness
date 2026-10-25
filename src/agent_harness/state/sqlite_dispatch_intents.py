@@ -657,7 +657,7 @@ class SQLiteFixtureDispatchIntentStore:
             if (
                 ddl is None
                 or ddl[0] is None
-                or " ".join(ddl[0].split()).upper() != " ".join(_SCHEMA[table].split()).upper()
+                or " ".join(ddl[0].split()) != " ".join(_SCHEMA[table].split())
             ):
                 raise UnsupportedStorageFormat("intent table constraints are unsupported")
             actual = tuple(

@@ -269,6 +269,65 @@ def test_head_metadata_and_index_corruption_fail_closed(
 
 
 @pytest.mark.parametrize(
+    ("table_name", "old_literal", "new_literal"),
+    [
+        ("intent_metadata", "typeof(key)='text'", "typeof(key)='TEXT'"),
+        ("intent_head", "typeof(singleton)='integer'", "typeof(singleton)='INTEGER'"),
+        ("dispatch_intents", "typeof(intent_id)='text'", "typeof(intent_id)='TEXT'"),
+    ],
+)
+def test_case_changed_check_literals_fail_closed_on_operation_and_reopen(
+    tmp_path: Path, table_name: str, old_literal: str, new_literal: str
+) -> None:
+    path = tmp_path / f"changed-ddl-{table_name}.sqlite"
+    store = SQLiteFixtureDispatchIntentStore(path, "runtime.one")
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA writable_schema=ON")
+    db.execute(
+        "UPDATE sqlite_master SET sql=replace(sql, ?, ?) WHERE type='table' AND name=?",
+        (old_literal, new_literal, table_name),
+    )
+    assert db.execute("SELECT changes()").fetchone()[0] == 1
+    db.execute("PRAGMA writable_schema=OFF")
+    schema_version = db.execute("PRAGMA schema_version").fetchone()[0]
+    db.execute(f"PRAGMA schema_version={schema_version + 1}")
+    db.commit()
+    db.close()
+
+    before = path.read_bytes()
+    with pytest.raises(UnsupportedStorageFormat):
+        store.register(intent())
+    assert path.read_bytes() == before
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureDispatchIntentStore(path, "runtime.one")
+    assert path.read_bytes() == before
+
+
+def test_schema_whitespace_normalization_remains_supported(tmp_path: Path) -> None:
+    path = tmp_path / "whitespace-ddl.sqlite"
+    SQLiteFixtureDispatchIntentStore(path, "runtime.one")
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA writable_schema=ON")
+    db.execute(
+        "UPDATE sqlite_master SET sql=replace(sql, ?, ?) WHERE type='table' AND name=?",
+        (
+            "intent_metadata (key TEXT PRIMARY KEY",
+            "intent_metadata   (key TEXT PRIMARY KEY",
+            "intent_metadata",
+        ),
+    )
+    assert db.execute("SELECT changes()").fetchone()[0] == 1
+    db.execute("PRAGMA writable_schema=OFF")
+    schema_version = db.execute("PRAGMA schema_version").fetchone()[0]
+    db.execute(f"PRAGMA schema_version={schema_version + 1}")
+    db.commit()
+    db.close()
+
+    store = SQLiteFixtureDispatchIntentStore(path, "runtime.one")
+    assert store.register(intent()).receipt.sequence == 1
+
+
+@pytest.mark.parametrize(
     ("column", "value"),
     [("receipt_json", "{}"), ("intent_json", '{ "control_revision":3}')],
 )
