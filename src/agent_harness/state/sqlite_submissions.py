@@ -73,11 +73,17 @@ class SQLiteFixtureSubmissionStore:
         if not isinstance(path, Path):
             raise SubmissionInvalidInput("path must be an explicit Path")
         self._runtime_id = self._validate_id(runtime_id)
-        if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:
+        if type(timeout) not in (int, float) or not 0 < timeout <= 30:
+            raise SubmissionInvalidInput("timeout is outside the supported range")
+        if not math.isfinite(timeout):
             raise SubmissionInvalidInput("timeout is outside the supported range")
         self._path = path
         self._timeout = float(timeout)
-        if not path.parent.is_dir():
+        try:
+            parent_is_directory = path.parent.is_dir()
+        except OSError as error:
+            raise StorageUnavailable("submission database parent is unavailable") from error
+        if not parent_is_directory:
             raise SubmissionInvalidInput("database parent directory must already exist")
         self._initialize()
 

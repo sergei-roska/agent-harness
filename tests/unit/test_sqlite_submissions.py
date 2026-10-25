@@ -3,16 +3,22 @@ import json
 import sqlite3
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
 from agent_harness.contracts import FixtureSubmissionRequest, RunScope
 from agent_harness.state import (
     FixtureSubmissionCursor,
+    FixtureSubmissionPage,
+    FixtureSubmissionReceipt,
+    FixtureSubmissionSummary,
     SQLiteFixtureSubmissionStore,
     StorageCorruptionError,
+    StorageUnavailable,
     SubmissionCatalogFull,
     SubmissionConflict,
     SubmissionInvalidInput,
@@ -84,10 +90,21 @@ def test_changed_identity_and_project_task_scope_conflict(tmp_path: Path) -> Non
     assert different_project.receipt.sequence == 2
 
 
+def test_normalized_spec_encoding_returns_original_receipt(tmp_path: Path) -> None:
+    store = SQLiteFixtureSubmissionStore(tmp_path / "submissions.sqlite", "runtime.one")
+    original = request()
+    first = store.register(original)
+    equivalent = original.model_copy(update={"spec_json": " { } "})
+    assert store.register(equivalent) == first
+
+
 def test_strict_arguments_and_runtime_pinning(tmp_path: Path) -> None:
     path = tmp_path / "submissions.sqlite"
     with pytest.raises(SubmissionInvalidInput):
         SQLiteFixtureSubmissionStore(path, "Bad Runtime")
+    with pytest.raises(SubmissionInvalidInput):
+        SQLiteFixtureSubmissionStore(path, "runtime.one", timeout=10**1000)
+    assert not path.exists()
     store = SQLiteFixtureSubmissionStore(path, "runtime.one")
     with pytest.raises(SubmissionInvalidInput):
         store.list_submissions(limit=True)
@@ -101,6 +118,39 @@ def test_strict_arguments_and_runtime_pinning(tmp_path: Path) -> None:
                 runtime_id="runtime.two", after_sequence=0, through_sequence=0
             )
         )
+
+
+def test_inaccessible_database_parent_is_sanitized_and_chained(tmp_path: Path) -> None:
+    blocked = tmp_path / "blocked"
+    nested = blocked / "nested"
+    nested.mkdir(parents=True)
+    original_mode = blocked.stat().st_mode & 0o777
+    blocked.chmod(0)
+    try:
+        with pytest.raises(StorageUnavailable) as captured:
+            SQLiteFixtureSubmissionStore(nested / "submissions.sqlite", "runtime.one")
+    finally:
+        blocked.chmod(original_mode)
+    assert isinstance(captured.value.__cause__, PermissionError)
+    assert "blocked" not in str(captured.value)
+
+
+def test_escape_hatch_request_is_revalidated_before_database_io(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SQLiteFixtureSubmissionStore(tmp_path / "submissions.sqlite", "runtime.one")
+    before = store._path.read_bytes()
+
+    def fail_if_opened(*args: object, **kwargs: object) -> object:
+        raise AssertionError("database IO began before request validation")
+
+    monkeypatch.setattr(store, "_connection", fail_if_opened)
+    invalid = request().model_copy(update={"actor_ref": "Invalid Actor"})
+    with pytest.raises(SubmissionInvalidInput):
+        store.register(invalid)
+    with pytest.raises(SubmissionInvalidInput):
+        store.get_submission("Invalid ID")
+    assert store._path.read_bytes() == before
 
 
 def test_foreign_runtime_is_refused_without_mutation(tmp_path: Path) -> None:
@@ -118,6 +168,22 @@ def test_non_sqlite_file_is_unsupported_and_unchanged(tmp_path: Path) -> None:
     with pytest.raises(UnsupportedStorageFormat):
         SQLiteFixtureSubmissionStore(path, "runtime.one")
     assert path.read_bytes() == b"foreign content"
+
+
+@pytest.mark.parametrize("header", [(1234, 1), (1096111180, 2)])
+def test_wrong_header_or_version_is_unsupported_without_mutation(
+    tmp_path: Path, header: tuple[int, int]
+) -> None:
+    path = tmp_path / f"header-{header[0]}-{header[1]}.sqlite"
+    db = sqlite3.connect(path)
+    db.execute(f"PRAGMA application_id={header[0]}")
+    db.execute(f"PRAGMA user_version={header[1]}")
+    db.commit()
+    db.close()
+    before = path.read_bytes()
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureSubmissionStore(path, "runtime.one")
+    assert path.read_bytes() == before
 
 
 def test_corrupt_selected_payload_and_head_are_not_absence(tmp_path: Path) -> None:
@@ -214,6 +280,59 @@ def test_cursor_watermark_excludes_later_append(tmp_path: Path) -> None:
     )
 
 
+def test_limit_one_and_sixty_four_preserve_fixed_watermark(tmp_path: Path) -> None:
+    store = SQLiteFixtureSubmissionStore(tmp_path / "pages.sqlite", "runtime.one")
+    for sequence in range(1, 66):
+        store.register(
+            request(
+                f"submission.{sequence}",
+                project_id=f"project.{sequence}",
+                task_id=f"task.{sequence}",
+            )
+        )
+    page = store.list_submissions(limit=64)
+    assert len(page.summaries) == 64
+    assert page.through_sequence == 65
+    assert page.next_cursor is not None
+    store.register(request("submission.66", project_id="project.66", task_id="task.66"))
+    final = store.list_submissions(limit=1, cursor=page.next_cursor)
+    assert [item.receipt.sequence for item in final.summaries] == [65]
+    assert final.through_sequence == 65
+    assert final.next_cursor is None
+    fresh = store.list_submissions(limit=1)
+    assert fresh.through_sequence == 66
+    assert [item.receipt.sequence for item in fresh.summaries] == [1]
+
+
+def test_catalog_page_contract_rejects_mismatched_runtime_and_cursor() -> None:
+    first = FixtureSubmissionSummary(
+        receipt=FixtureSubmissionReceipt(
+            runtime_id="runtime.one",
+            submission_id="submission.one",
+            scope=RunScope(project_id="project.one", task_id="task.one", run_id="run.one"),
+            sequence=1,
+            request_sha256="0" * 64,
+            recorded_at=datetime(2026, 10, 25, tzinfo=UTC),
+        ),
+        actor_ref="actor.one",
+        requested_at=datetime(2026, 10, 25, tzinfo=UTC),
+        spec_sha256="1" * 64,
+    )
+    with pytest.raises(ValueError, match="Runtime"):
+        FixtureSubmissionPage(
+            runtime_id="runtime.two", summaries=(first,), through_sequence=1, next_cursor=None
+        )
+    with pytest.raises(ValueError, match="cursor"):
+        FixtureSubmissionPage(
+            runtime_id="runtime.one",
+            summaries=(first,),
+            through_sequence=2,
+            next_cursor=FixtureSubmissionCursor(
+                runtime_id="runtime.one", after_sequence=0, through_sequence=2
+            ),
+        )
+
+
 def test_cursor_object_is_typed_before_database_io(tmp_path: Path) -> None:
     store = SQLiteFixtureSubmissionStore(tmp_path / "submissions.sqlite", "runtime.one")
     with pytest.raises(SubmissionInvalidInput):
@@ -238,6 +357,41 @@ def test_oversized_metadata_and_type_shifted_head_are_corruption(tmp_path: Path)
     db.close()
     with pytest.raises(StorageCorruptionError):
         head_store.list_submissions()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [("request_json", "x" * 2_101_249), ("receipt_json", b"{}")],
+)
+def test_oversized_or_type_shifted_selected_payload_is_corruption(
+    tmp_path: Path, column: str, value: str | bytes
+) -> None:
+    path = tmp_path / f"{column}.sqlite"
+    store = SQLiteFixtureSubmissionStore(path, "runtime.one")
+    store.register(request())
+    db = sqlite3.connect(path)
+    db.execute(f"UPDATE submissions SET {column}=? WHERE sequence=1", (value,))
+    db.commit()
+    db.close()
+    with pytest.raises(StorageCorruptionError):
+        store.get_submission("submission.one")
+
+
+@pytest.mark.parametrize("head,delete_sequence", [(2, None), (1, 1)])
+def test_head_gap_and_deletion_are_corruption(
+    tmp_path: Path, head: int, delete_sequence: int | None
+) -> None:
+    path = tmp_path / f"head-{head}-{delete_sequence}.sqlite"
+    store = SQLiteFixtureSubmissionStore(path, "runtime.one")
+    store.register(request())
+    db = sqlite3.connect(path)
+    if delete_sequence is not None:
+        db.execute("DELETE FROM submissions WHERE sequence=?", (delete_sequence,))
+    db.execute("UPDATE submission_head SET sequence=?", (head,))
+    db.commit()
+    db.close()
+    with pytest.raises(StorageCorruptionError):
+        store.list_submissions()
 
 
 @pytest.mark.parametrize("operation", ["get", "register", "list"])
@@ -300,3 +454,188 @@ def test_real_commit_process_exit_preserves_protocol_outcome(tmp_path: Path, pha
             )
             == recovered
         )
+
+
+def _run_race(
+    tmp_path: Path,
+    path: Path,
+    phase: str,
+    args: tuple[str, ...] = (),
+) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
+    root = Path(__file__).parents[1]
+    gate = tmp_path / f"{phase}.gate"
+    ready_paths = (tmp_path / f"{phase}.one.ready", tmp_path / f"{phase}.two.ready")
+    processes = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                str(root / "submission_catalog_process.py"),
+                str(path),
+                phase,
+                str(gate),
+                str(ready),
+                *args,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for ready in ready_paths
+    ]
+    try:
+        deadline = time.monotonic() + 20
+        while not all(ready.exists() for ready in ready_paths):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("race workers did not reach the start gate")
+            time.sleep(0.01)
+        gate.touch()
+        completed = tuple(process.communicate(timeout=20) for process in processes)
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+    return (
+        subprocess.CompletedProcess(processes[0].args, processes[0].returncode, *completed[0]),
+        subprocess.CompletedProcess(processes[1].args, processes[1].returncode, *completed[1]),
+    )
+
+
+def test_two_process_initialization_converges(tmp_path: Path) -> None:
+    path = tmp_path / "race-init.sqlite"
+    results = _run_race(tmp_path, path, "race-init")
+    assert [item.returncode for item in results] == [0, 0]
+    assert (
+        SQLiteFixtureSubmissionStore(path, "runtime.one").list_submissions().through_sequence == 0
+    )
+
+
+def test_two_process_same_id_registration_returns_one_receipt(tmp_path: Path) -> None:
+    path = tmp_path / "race-same.sqlite"
+    SQLiteFixtureSubmissionStore(path, "runtime.one")
+    args = ("submission.race", "project.race", "task.race", "run.race")
+    results = _run_race(tmp_path, path, "race-register", args)
+    assert [item.returncode for item in results] == [0, 0]
+    assert [item.stdout.strip() for item in results] == ["1", "1"]
+    assert (
+        SQLiteFixtureSubmissionStore(path, "runtime.one").list_submissions().through_sequence == 1
+    )
+
+
+def test_two_process_same_scope_registration_has_one_winner(tmp_path: Path) -> None:
+    path = tmp_path / "race-scope.sqlite"
+    SQLiteFixtureSubmissionStore(path, "runtime.one")
+    root = Path(__file__).parents[1]
+    gate = tmp_path / "scope.gate"
+    ready = (tmp_path / "scope.one.ready", tmp_path / "scope.two.ready")
+    args = (
+        ("submission.scope.one", "project.scope", "task.scope", "run.one"),
+        ("submission.scope.two", "project.scope", "task.scope", "run.two"),
+    )
+    processes = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                str(root / "submission_catalog_process.py"),
+                str(path),
+                "race-register",
+                str(gate),
+                str(marker),
+                *request_args,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for marker, request_args in zip(ready, args, strict=True)
+    ]
+    try:
+        deadline = time.monotonic() + 20
+        while not all(marker.exists() for marker in ready):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("scope race workers did not reach the start gate")
+            time.sleep(0.01)
+        gate.touch()
+        outputs = [process.communicate(timeout=20) for process in processes]
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+    assert sorted(process.returncode for process in processes) == [0, 9]
+    assert sorted(output[0].strip() for output in outputs) == ["1", "conflict"]
+    assert (
+        SQLiteFixtureSubmissionStore(path, "runtime.one").list_submissions().through_sequence == 1
+    )
+
+
+def test_sqlite_busy_is_classified_as_unavailable(tmp_path: Path) -> None:
+    path = tmp_path / "busy.sqlite"
+    store = SQLiteFixtureSubmissionStore(path, "runtime.one", timeout=0.01)
+    blocker = sqlite3.connect(path, isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(StorageUnavailable):
+            store.register(request())
+    finally:
+        blocker.rollback()
+        blocker.close()
+
+
+def test_sqlite_full_is_classified_as_unavailable_and_rolls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "full-storage.sqlite"
+    store = SQLiteFixtureSubmissionStore(path, "runtime.one")
+    original_connect = sqlite3.connect
+    limit_pages = True
+
+    def connect_with_page_limit(
+        database: str | Path,
+        timeout: float = 5.0,
+        detect_types: int = 0,
+        isolation_level: Literal["DEFERRED", "EXCLUSIVE", "IMMEDIATE"] | None = "DEFERRED",
+        check_same_thread: bool = True,
+        cached_statements: int = 128,
+        uri: bool = False,
+    ) -> sqlite3.Connection:
+        connection = original_connect(
+            database,
+            timeout=timeout,
+            detect_types=detect_types,
+            isolation_level=isolation_level,
+            check_same_thread=check_same_thread,
+            cached_statements=cached_statements,
+            uri=uri,
+        )
+        if limit_pages:
+            page_count = connection.execute("PRAGMA page_count").fetchone()[0]
+            connection.execute(f"PRAGMA max_page_count={page_count}")
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", connect_with_page_limit)
+    spec_json = '{"value":"' + "a" * 1_000_000 + '"}'
+    large_request = FixtureSubmissionRequest(
+        test_only=True,
+        submission_id="submission.large",
+        runtime_id="runtime.one",
+        actor_ref="actor.one",
+        requested_at=datetime(2026, 10, 25, tzinfo=UTC),
+        scope=RunScope(project_id="project.large", task_id="task.large", run_id="run.large"),
+        spec_json=spec_json,
+        spec_sha256=hashlib.sha256(spec_json.encode("ascii")).hexdigest(),
+    )
+    with pytest.raises(StorageUnavailable) as captured:
+        store.register(large_request)
+    assert isinstance(captured.value.__cause__, sqlite3.OperationalError)
+    assert captured.value.__cause__.sqlite_errorcode == sqlite3.SQLITE_FULL
+
+    limit_pages = False
+    db = original_connect(path)
+    try:
+        assert db.execute("SELECT sequence FROM submission_head").fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM submissions").fetchone() == (0,)
+    finally:
+        db.close()
+    saved = store.register(large_request)
+    assert saved.receipt.sequence == 1
