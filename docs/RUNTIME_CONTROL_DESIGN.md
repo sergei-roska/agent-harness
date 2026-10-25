@@ -1,6 +1,6 @@
 # M1-05 Runtime control implementation design
 
-Status: independently accepted implementation sequence and M1-05a contract design on 2026-10-25. The accepted requirements are the [local lifecycle contract](LOCAL_RUNTIME_LIFECYCLE.md) and [specification](../Agent-Harness.md). No Runtime behavior, command journal, owner process or new supported invocation is implemented by this document.
+Status: independently accepted implementation sequence and M1-05a contract design on 2026-10-25. The accepted requirements are the [local lifecycle contract](LOCAL_RUNTIME_LIFECYCLE.md) and [specification](../Agent-Harness.md). M1-05a data contracts are subsequently implemented and independently accepted (`8e98b74`); see [Runtime Lifecycle Contracts](RUNTIME_CONTRACTS.md). No Runtime behavior, command journal, owner process or new supported invocation is implemented by this document.
 
 ## Baseline and outcome
 
@@ -14,7 +14,7 @@ The development target remains one trusted local operator on Linux, one explicit
 
 | ID | Independently checkable outcome | Required evidence and limits |
 | --- | --- | --- |
-| M1-05a | Pure versioned Runtime owner and START/STOP command data contracts | Strict validation, chronology, identity/acknowledgment binding, invalid data and JSON/schema tests. No storage, transitions, locks, clock reads, filesystem/process discovery or dispatch. |
+| M1-05a (complete) | Pure versioned Runtime owner and START/STOP command data contracts | Strict validation, chronology, identity/acknowledgment binding, invalid data and JSON/schema tests. No storage, transitions, locks, clock reads, filesystem/process discovery or dispatch. |
 | M1-05b | Standalone owned SQLite control journal | Review its concrete write protocol and database format before implementation. Atomic command identity/outcomes and owner generation transitions, CAS, original receipts, bounded reads, corruption/foreign-format refusal, concurrent writers and actual commit-crash tests. No process launch or lock claim. |
 | M1-05c | Stable local owner-lock and empty owner process coordinator | Real concurrent starts, descriptor inheritance checks, command/generation fencing, bounded stop and crash/reopen tests. The process does not accept Tasks, load providers or run an adapter. |
 | M1-05d | Independent configuration/control service boundary and local operator commands | Explicit state-root wiring, configuration save/read while Runtime is stopped, durable intents and honest command/status observations. Define concrete commands/routes and any HTTP write protection in this slice; current technical docs are not the product UI. |
