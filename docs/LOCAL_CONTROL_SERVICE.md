@@ -26,8 +26,8 @@ Model arguments are revalidated from their dumped data, including models changed
 
 Calls are synchronous. Future asynchronous routes must offload them. The 50 ms SQLite busy timeout limits lock waiting, not arbitrary filesystem stalls or CPU scheduling. Configuration and Runtime remain independent durable domains; no cross-store transaction, rollback, implicit retry, command creation, revision allocation, Role activation, or provider dispatch is provided. Same-UID local replacement and untrusted/network filesystems remain outside this local trust boundary.
 
-This is the M1-05d1 Python service only. Operator commands, HTTP writes, UI, Task execution, product Roles, and live-provider integration remain out of scope.
+This is the M1-05d1 Python service only. The separately accepted [operator commands](LOCAL_OPERATOR.md) now use this facade. HTTP writes, UI, Task execution, product Roles, and live-provider integration remain out of scope.
 
 ## Acceptance evidence
 
-Eighteen focused service tests and the final-source 891-test full suite (296.81 s), locked sync, Ruff lint/format, standard and clean mypy (75 files), wheel/sdist and source-external exact-lock service/process smoke passed. Independent review matched all 68 prior public schema exports, 147 prior export names and 58 installed locked package versions. No source changed after final full/build/smoke verification. This acceptance covers the local facade only; M1-05d2 operator commands remain open.
+Eighteen focused service tests and the final-source 891-test full suite (296.81 s), locked sync, Ruff lint/format, standard and clean mypy (75 files), wheel/sdist and source-external exact-lock service/process smoke passed. Independent review matched all 68 prior public schema exports, 147 prior export names and 58 installed locked package versions. No source changed after final full/build/smoke verification. This acceptance covers the local facade only; M1-05d2 [operator commands](LOCAL_OPERATOR.md) are subsequently independently accepted.
