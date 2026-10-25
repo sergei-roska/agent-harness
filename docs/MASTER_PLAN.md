@@ -724,3 +724,13 @@ Session direction: the user requested continuous authorized work while developme
 - Design: [Validated Intent Binding](FIXTURE_INTENT_BINDING_PROTOCOL.md). A synchronous context composes unchanged preparation and retention with exact historical control facts; it preserves the original and retained child lease without a new format, validation marker or runner call.
 - Acceptance: exact before-IO/order/identity/preparation/control/cleanup rules, conflicts and recovery, implementation evidence and independent decision review. The e4b3a implementation must independently pass before assignment.
 - Status: complete after independent decision review. Both original-intent lookups must agree and preparation comparisons are enumerated exactly. Structural checks pass; no application test or binding behavior is claimed.
+
+
+## 66. M1-05e4b3b validated fixture intent-binding implementation
+
+- Objective: implement the accepted [binding context](FIXTURE_INTENT_BINDING_PROTOCOL.md) over actual retained preparation/control facts without dispatch.
+- Baseline/worktree: develop `767b26e`; branch `feat/fixture-intent-binding`, worktree `../agent-harness-worktrees/fixture-intent-binding-impl`.
+- Ownership: worker owns the new binding module, focused/process tests and implementation reference. Lead owns Git/status/protocol docs; independent critic checks shared identities, resource lifetime and recovery.
+- Acceptance: strict entry gate, explicit fixture mode, consistent originals and historical owner/START, complete preparation/spec binding, retained original and context lease, sanitized errors/cleanup, exact recovery and no execution.
+- Verification: focused/full tests, locked tools/both mypy modes, build/isolated exact-lock binding smoke, preservation/structural checks and independent risk acceptance.
+- Status: implementation in progress; no accepted binding behavior, report verification or dispatch is claimed.
