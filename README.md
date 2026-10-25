@@ -34,6 +34,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Runtime control journal protocol](docs/RUNTIME_CONTROL_JOURNAL_DESIGN.md) | Independently accepted M1-05b owned format and atomic mutation API |
 | [Empty owner process protocol](docs/EMPTY_OWNER_PROCESS_PROTOCOL.md) | Accepted M1-05c2 launch/control/recovery protocol |
 | [Standalone empty owner process](docs/EMPTY_OWNER_PROCESS.md) | Independently accepted local control-only START/STOP API and bounded process entry |
+| [Local control service design](docs/LOCAL_CONTROL_SERVICE_DESIGN.md) | Accepted independent configuration/control Python facade contract; implementation pending |
 | [Configuration, execution and provider contracts](docs/CONTRACTS.md) | Versioned schemas, field rules, relationships, and limitations |
 | [Configuration storage](docs/STORAGE.md) | Synchronous immutable SQLite Project revisions/snapshots, CAS writes, schema and API limits |
 | [Execution storage boundary](docs/EXECUTION_STORAGE.md) | Per-Run interfaces, SQLite journal/history and exact artifact lookup; graph integration remains open |
