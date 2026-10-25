@@ -359,9 +359,17 @@ Evidence: 1103 final-source full-suite tests (335.54 s), 52 new and 159 combined
 
 ### PURE FIXTURE DISPATCH INTENT PROTOCOL - M1-05e4b1
 
-Status: independently accepted decision on 2026-10-25; no intent implementation or persistence.
+Status: independently accepted decision on 2026-10-25; the [pure intent implementation](DISPATCH_INTENT_CONTRACTS.md) is independently accepted, without persistence.
 
 The [e4b sequence](FIXTURE_DISPATCH_SEQUENCE.md) approves only a strict frozen pure intent binding caller identity, original submission receipt, owner generation/control/START and prepared configuration claims to the existing Task-root mapping and full canonical hash. It checks syntax and internal identity, without IO, clock or authority. e4b2/3 storage/integration must separately resolve immutable attempts and observations, exact facts, recovery, bounded revisiting discovery and actual format/crash evidence. Independent decision and structural checks passed; no application test or execution behavior is attributed to the protocol.
+
+### PURE FIXTURE DISPATCH INTENT - M1-05e4b1
+
+Status: independently accepted on 2026-10-25; no persistence or execution.
+
+Decision: implement the strict frozen direct-module intent model with complete normalized canonical digest, pure dependencies and exact existing preparation mapping. Original receipt, owner/control/START and configuration claims remain internally checked data; constructing or hashing the model does not verify retained facts or grant authority.
+
+Evidence: 6 focused and 1109 final-source full-suite tests (332.16 s), required locked tools/build and both mypy modes, source-external installed-wheel genuine preparation/intent interoperability at selected revisions 1/2 with 47 exact runtime pins, unchanged 196 prior exports/83 schemas, structural checks and independent shared-contract acceptance passed. Import/construction inactivity and invented-claim limitations are explicit. e4b2/3 storage and e4c/d execution remain gated. See [Dispatch Intent Contract](DISPATCH_INTENT_CONTRACTS.md).
 
 ### LOCAL DEVELOPMENT BOOTSTRAP
 

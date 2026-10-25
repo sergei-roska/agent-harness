@@ -3,7 +3,7 @@
 Status: independently accepted e4b1 decision on 2026-10-25. The accepted
 [e4a journal mode](FIXTURE_RUNTIME_MODE.md) supplies immutable journal identity,
 and [e3b preparation](FIXTURE_TASK_PREPARATION.md) supplies configuration only.
-No dispatch intent, journal, fixture owner or Task consumer exists yet.
+The [pure intent model](DISPATCH_INTENT_CONTRACTS.md) is independently accepted. No dispatch journal, fixture owner or Task consumer exists.
 
 ## Ordered boundary
 

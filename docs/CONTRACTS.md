@@ -193,3 +193,7 @@ Even a matching empty object is valid opaque payload here. The model does not va
 ## Fixture submission catalog boundary (M1-05e2)
 
 The independently accepted [standalone catalog](FIXTURE_SUBMISSION_CATALOG.md) adds frozen schema-v1 receipt, stored request, summary, cursor and page models plus a synchronous port under state. Receipts bind a normalized opaque request digest to its Runtime/submission/RunScope and original sequence/time. Pages expose at most 64 summaries within a fixed Runtime watermark, without spec_json. The backend owns the separate catalog format, global small-index integrity, immutable retention and exact replay; these facts do not certify a FixtureTaskSpec, configuration, Task or execution permission. Existing public schemas and exports retain their behavior.
+
+## Pure fixture dispatch intent (M1-05e4b1)
+
+The [direct-module intent model](DISPATCH_INTENT_CONTRACTS.md) is independently accepted. It binds caller intent, existing catalog receipt, owner/control/START and prepared configuration-history claims with strict Runtime/mapping checks and a complete normalized canonical digest. It performs no IO or clock read, and supplies no persistence, claim or execution authority. The existing public schemas/exports remain unchanged; no catalog, control, Task or source fact is verified merely by constructing this model.
