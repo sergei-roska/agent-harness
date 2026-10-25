@@ -1,0 +1,688 @@
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal, cast
+
+import pytest
+
+from agent_harness.contracts import (
+    ConfigurationSnapshot,
+    GlobalInstructionBundle,
+    ProjectDefinition,
+)
+from agent_harness.contracts.runtime import (
+    LocalProcessIdentity,
+    RuntimeCommand,
+    RuntimeCommandRecord,
+    RuntimeOwnerIdentity,
+    RuntimeOwnerRecord,
+)
+from agent_harness.control_plane import operator
+from agent_harness.runtime.empty_owner import EmptyOwnerCommandResult, EmptyOwnerInspection
+from agent_harness.runtime.local import ProcessObservation
+from agent_harness.state.runtime_control import RuntimeControlHead
+
+
+def project() -> ProjectDefinition:
+    return ProjectDefinition(
+        project_id="project.operator",
+        config_revision=1,
+        name="Operator",
+        workspace_ref="workspace:operator",
+        project_type="test",
+        instructions="operator instructions",
+    )
+
+
+def snapshot() -> ConfigurationSnapshot:
+    return ConfigurationSnapshot(
+        snapshot_id="snapshot.operator",
+        created_at=datetime(2026, 10, 25, 8, tzinfo=UTC),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.operator", revision=1, text="global instructions"
+        ),
+        project=project(),
+    )
+
+
+def command(
+    command_id: str, operation: Literal["START", "STOP"], generation: int
+) -> RuntimeCommand:
+    now = datetime.now(UTC)
+    return RuntimeCommand(
+        command_id=command_id,
+        runtime_id="runtime.operator",
+        actor_ref="actor.operator",
+        operation=operation,
+        target_generation=generation,
+        requested_at=now,
+        deadline=now + timedelta(seconds=30),
+    )
+
+
+def invoke(
+    root: Path,
+    operation: str,
+    request: dict[str, Any] | None = None,
+    *,
+    input_path: str | None = None,
+    stdin: bytes | None = None,
+    extra: tuple[str, ...] = (),
+) -> tuple[int, dict[str, Any], bytes, bytes]:
+    argv = [
+        sys.executable,
+        "-I",
+        "-m",
+        "agent_harness.control_plane.operator",
+        "--state-root",
+        str(root),
+        "--runtime-id",
+        "runtime.operator",
+        operation,
+    ]
+    if input_path is not None:
+        argv.extend(("--input", input_path))
+    elif request is not None:
+        path = root.parent / f"{operation}.json"
+        path.write_text(json.dumps(request), encoding="utf-8")
+        argv.extend(("--input", str(path)))
+    argv.extend(extra)
+    result = subprocess.run(argv, input=stdin, capture_output=True, check=False, timeout=20)
+    assert result.stderr == b""
+    response = json.loads(result.stdout) if result.stdout else {}
+    return result.returncode, response, result.stdout, result.stderr
+
+
+def encoded(model: object) -> dict[str, Any]:
+    return cast(dict[str, Any], json.loads(model.model_dump_json()))  # type: ignore[attr-defined]
+
+
+def stop_owned_owner(root: Path) -> None:
+    status, response, _, _ = invoke(root, "runtime-inspect")
+    if status != 0:
+        return
+    owner = response["data"]["owner"]
+    if owner is None or owner["state"] in ("STOPPED", "FAILED"):
+        return
+    request = {"command": encoded(command("command.operator.cleanup", "STOP", owner["generation"]))}
+    status, _, _, _ = invoke(root, "runtime-stop", request)
+    if status != 0:
+        invoke(root, "runtime-stop", request)
+
+
+def test_all_eight_operations_and_real_runtime_round_trip(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+    request.addfinalizer(lambda: stop_owned_owner(root))
+    first = project()
+    status, response, _, _ = invoke(
+        root,
+        "project-save",
+        {"project": encoded(first), "expected_previous_revision": None},
+    )
+    assert status == 0 and response["data"] == {"result": "created"}
+    status, response, _, _ = invoke(
+        root,
+        "project-save",
+        {"project": encoded(first), "expected_previous_revision": None},
+    )
+    assert status == 0 and response["data"] == {"result": "unchanged"}
+
+    for operation, payload in (
+        ("project-read", {"project_id": first.project_id, "revision": 1}),
+        ("project-latest", {"project_id": first.project_id}),
+    ):
+        status, response, _, _ = invoke(root, operation, payload)
+        assert status == 0 and response["data"]["project_id"] == first.project_id
+    status, response, _, _ = invoke(root, "snapshot-save", {"snapshot": encoded(snapshot())})
+    assert status == 0 and response["data"] == {"result": "created"}
+    status, response, _, _ = invoke(root, "snapshot-save", {"snapshot": encoded(snapshot())})
+    assert status == 0 and response["data"] == {"result": "unchanged"}
+    status, response, _, _ = invoke(
+        root,
+        "snapshot-read",
+        {"project_id": first.project_id, "snapshot_id": "snapshot.operator"},
+    )
+    assert status == 0 and response["data"]["snapshot_id"] == "snapshot.operator"
+    status, response, _, _ = invoke(
+        root,
+        "snapshot-read",
+        {"project_id": "project.other", "snapshot_id": "snapshot.operator"},
+    )
+    assert status == 3 and response["status"] == "NOT_FOUND"
+
+    start = command("command.operator.start", "START", 0)
+    status, response, _, _ = invoke(root, "runtime-start", {"command": encoded(start)})
+    assert status == 0 and response["data"]["command"]["outcome"] == "SUCCEEDED"
+    assert response["data"]["inspection"]["owner"]["state"] == "RUNNING"
+    serialized = json.dumps(response)
+    assert "owner_token" not in serialized and "reason" not in serialized
+    assert "diagnostic" not in serialized
+
+    during = project().model_copy(update={"config_revision": 2, "name": "During Runtime"})
+    status, response, _, _ = invoke(
+        root,
+        "project-save",
+        {"project": encoded(during), "expected_previous_revision": 1},
+    )
+    assert status == 0 and response["data"] == {"result": "created"}
+    status, response, _, _ = invoke(
+        root, "project-read", {"project_id": "project.operator", "revision": 2}
+    )
+    assert status == 0 and response["data"]["name"] == "During Runtime"
+
+    status, retry, _, _ = invoke(root, "runtime-start", {"command": encoded(start)})
+    assert status == 0 and retry["data"]["command"]["outcome"] == "SUCCEEDED"
+    assert retry["data"]["registration_receipt"]["result"] == "ALREADY_REGISTERED"
+    assert retry["data"]["spawned_candidate"] is False
+
+    status, inspected, _, _ = invoke(root, "runtime-inspect")
+    assert status == 0 and inspected["data"]["owner"]["state"] == "RUNNING"
+    stop = command("command.operator.stop", "STOP", 1)
+    status, response, _, _ = invoke(root, "runtime-stop", {"command": encoded(stop)})
+    assert status == 0 and response["data"]["command"]["outcome"] == "SUCCEEDED"
+    assert response["data"]["inspection"]["owner"]["state"] == "STOPPED"
+    serialized = json.dumps(response)
+    assert "owner_token" not in serialized and "reason" not in serialized
+    assert "diagnostic" not in serialized
+    after = project().model_copy(update={"config_revision": 3, "name": "After Runtime"})
+    status, response, _, _ = invoke(
+        root,
+        "project-save",
+        {"project": encoded(after), "expected_previous_revision": 2},
+    )
+    assert status == 0 and response["data"] == {"result": "created"}
+
+    conflicted_snapshot = snapshot().model_copy(
+        update={
+            "global_instructions": GlobalInstructionBundle(
+                bundle_id="global.operator", revision=1, text="different immutable snapshot"
+            )
+        }
+    )
+    status, response, _, _ = invoke(
+        root, "snapshot-save", {"snapshot": encoded(conflicted_snapshot)}
+    )
+    assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
+
+
+def test_missing_reads_conflict_and_invalid_input_do_not_open_state(tmp_path: Path) -> None:
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    status, response, _, _ = invoke(
+        root,
+        "project-save",
+        {"project": encoded(project()), "expected_previous_revision": 0},
+    )
+    assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
+    assert not (root / "configuration.sqlite").exists()
+    assert not (root / "runtime-control.sqlite").exists()
+
+    status, response, _, _ = invoke(root, "snapshot-save", {"snapshot": encoded(snapshot())})
+    assert status == 4 and response["error"]["code"] == "PROJECT_REVISION_MISSING"
+
+    status, response, _, _ = invoke(
+        root, "project-read", {"project_id": "project.absent", "revision": 1}
+    )
+    assert status == 3 and response["status"] == "NOT_FOUND" and response["data"] is None
+    status, response, _, _ = invoke(root, "project-latest", {"project_id": "project.absent"})
+    assert status == 3 and response["status"] == "NOT_FOUND"
+    status, response, _, _ = invoke(
+        root, "project-save", {"project": encoded(project()), "expected_previous_revision": None}
+    )
+    assert status == 0
+    conflict = project().model_copy(update={"name": "Changed"})
+    status, response, _, _ = invoke(
+        root,
+        "project-save",
+        {"project": encoded(conflict), "expected_previous_revision": None},
+    )
+    assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"project_id":"project.a","project_id":"project.b"}',
+        b'{"project_id":"project.a","nested":{"revision":NaN}}',
+        b"\xff",
+        b"{} {}",
+        b"[]",
+        b'{"project_id":true}',
+        b"{" + b'"x":' + b"[" * 65 + b"0" + b"]" * 65 + b"}",
+        b"\xef\xbb\xbf{}",
+    ],
+)
+def test_strict_json_errors_are_bounded_envelopes_before_state_io(
+    tmp_path: Path, raw: bytes
+) -> None:
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    source = tmp_path / "request.json"
+    source.write_bytes(raw)
+    status, response, stdout, _ = invoke(root, "project-latest", input_path=str(source))
+    assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
+    assert stdout.endswith(b"\n") and stdout.count(b"\n") == 1
+    assert not (root / "configuration.sqlite").exists()
+    assert not (root / "runtime-control.sqlite").exists()
+
+
+@pytest.mark.parametrize("revision", [True, "1", 1.0])
+def test_strict_scalar_types_and_binding_fail_before_state_io(
+    tmp_path: Path, revision: object
+) -> None:
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    for payload in (
+        {"project_id": "Project.Invalid", "revision": 1},
+        {"schema_version": True, "project_id": "project.a", "revision": 1},
+        {"project_id": "project.a", "revision": revision},
+    ):
+        status, response, _, _ = invoke(root, "project-read", payload)
+        assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
+
+    for generation in (True, "0", 0.0):
+        request = encoded(command("command.operator.scalar", "START", 0))
+        request["target_generation"] = generation
+        status, response, _, _ = invoke(root, "runtime-start", {"command": request})
+        assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
+    assert not (root / "configuration.sqlite").exists()
+    assert not (root / "runtime-control.sqlite").exists()
+
+
+def test_error_messages_are_fixed_and_do_not_echo_paths_or_diagnostics(tmp_path: Path) -> None:
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    private_path = str(tmp_path / "private-request-name.json")
+    status, response, stdout, stderr = invoke(root, "project-latest", input_path=private_path)
+    assert status == 5 and stderr == b""
+    assert response["error"] == {
+        "code": "INPUT_IO",
+        "message": "The input could not be read safely.",
+    }
+    assert private_path.encode() not in stdout
+
+    missing_root = tmp_path / "missing-root"
+    argv = [
+        sys.executable,
+        "-I",
+        "-m",
+        "agent_harness.control_plane.operator",
+        "--state-root",
+        str(missing_root),
+        "--runtime-id",
+        "runtime.operator",
+        "runtime-inspect",
+    ]
+    result = subprocess.run(argv, capture_output=True, check=False)
+    response = json.loads(result.stdout)
+    assert result.returncode == 5 and result.stderr == b""
+    assert response["error"]["code"] == "UNSAFE_STATE"
+    assert str(missing_root) not in result.stdout.decode("ascii")
+
+
+def test_cli_errors_safe_input_paths_import_and_help_are_inert(tmp_path: Path) -> None:
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    source = tmp_path / "request.json"
+    source.write_text('{"project_id":"project.absent"}', encoding="utf-8")
+    symlink = tmp_path / "request-link.json"
+    symlink.symlink_to(source)
+    status, response, _, _ = invoke(root, "project-latest", input_path=str(symlink))
+    assert status == 5 and response["error"]["code"] == "INPUT_IO"
+
+    fifo = tmp_path / "request.fifo"
+    os.mkfifo(fifo)
+    status, response, _, _ = invoke(root, "project-latest", input_path=str(fifo))
+    assert status == 5 and response["error"]["code"] == "INPUT_IO"
+
+    status, response, stdout, _ = invoke(root, "runtime-inspect", extra=("--input", "-"))
+    assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
+    assert "--input" not in stdout.decode("ascii")
+    for args in (
+        [sys.executable, "-I", "-c", "import agent_harness.control_plane.operator"],
+        [sys.executable, "-I", "-m", "agent_harness.control_plane.operator", "--help"],
+    ):
+        result = subprocess.run(args, capture_output=True, check=False)
+        assert result.returncode == 0
+    assert list(root.iterdir()) == []
+
+
+def test_input_transport_limits_binding_and_command_outcomes(tmp_path: Path) -> None:
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    source = tmp_path / "request.json"
+    source.write_bytes(b"{} " + b" " * 1_048_576)
+    status, response, _, _ = invoke(root, "project-latest", input_path=str(source))
+    assert status == 5 and response["error"]["code"] == "INPUT_IO"
+
+    status, response, _, _ = invoke(
+        root,
+        "project-latest",
+        input_path=str(source),
+        extra=("--input", str(source)),
+    )
+    assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
+    status, response, _, _ = invoke(
+        root,
+        "runtime-start",
+        {"command": encoded(command("command.operator.wrong", "STOP", 1))},
+    )
+    assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
+    assert not (root / "runtime-control.sqlite").exists()
+
+    expired = command("command.operator.pending", "START", 0)
+    expired = expired.model_copy(
+        update={
+            "requested_at": datetime.now(UTC) - timedelta(seconds=60),
+            "deadline": datetime.now(UTC) - timedelta(seconds=30),
+        }
+    )
+    status, response, _, _ = invoke(root, "runtime-start", {"command": encoded(expired)})
+    assert status == 7 and response["status"] == "COMMAND_FAILED"
+    assert response["data"]["command"]["outcome"] == "REJECTED"
+    assert "reason" not in json.dumps(response) and "owner_token" not in json.dumps(response)
+
+    rejected = command("command.operator.rejected", "START", 1)
+    status, response, _, _ = invoke(root, "runtime-start", {"command": encoded(rejected)})
+    assert status == 7 and response["status"] == "COMMAND_FAILED"
+    assert response["data"]["command"]["outcome"] == "REJECTED"
+    assert "reason" not in json.dumps(response) and "owner_token" not in json.dumps(response)
+
+
+def test_stdin_and_transport_failure_boundaries(tmp_path: Path) -> None:
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    raw = json.dumps({"project_id": "project.absent"}).encode("utf-8")
+    status, response, _, _ = invoke(root, "project-latest", stdin=raw, extra=("--input", "-"))
+    assert status == 3 and response["status"] == "NOT_FOUND"
+
+    source = tmp_path / "request.json"
+    request = {"project": encoded(project()), "expected_previous_revision": None}
+    source.write_text(json.dumps(request), encoding="utf-8")
+    argv = [
+        sys.executable,
+        "-I",
+        "-m",
+        "agent_harness.control_plane.operator",
+        "--state-root",
+        str(root),
+        "--runtime-id",
+        "runtime.operator",
+        "project-save",
+        "--input",
+        str(source),
+    ]
+    child = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert child.stdout is not None
+    child.stdout.close()
+    _, stderr = child.communicate(timeout=10)
+    assert child.returncode == 5 and stderr == b""
+    status, response, _, _ = invoke(root, "project-save", request)
+    assert status == 0 and response["data"] == {"result": "unchanged"}
+
+
+def test_configuration_and_control_stores_remain_independent(tmp_path: Path) -> None:
+    foreign_config_root = tmp_path / "foreign-config"
+    foreign_config_root.mkdir(mode=0o700)
+    with sqlite3.connect(foreign_config_root / "configuration.sqlite") as connection:
+        connection.execute("CREATE TABLE foreign_data (value TEXT)")
+    status, response, _, _ = invoke(foreign_config_root, "runtime-inspect")
+    assert status == 0 and response["data"]["storage_revision"] == 0
+
+    foreign_runtime_root = tmp_path / "foreign-runtime"
+    foreign_runtime_root.mkdir(mode=0o700)
+    with sqlite3.connect(foreign_runtime_root / "runtime-control.sqlite") as connection:
+        connection.execute("CREATE TABLE foreign_data (value TEXT)")
+    status, response, _, _ = invoke(
+        foreign_runtime_root,
+        "project-save",
+        {"project": encoded(project()), "expected_previous_revision": None},
+    )
+    assert status == 0 and response["data"] == {"result": "created"}
+
+    busy_config_root = tmp_path / "busy-config"
+    busy_config_root.mkdir(mode=0o700)
+    status, _, _, _ = invoke(
+        busy_config_root,
+        "project-save",
+        {"project": encoded(project()), "expected_previous_revision": None},
+    )
+    assert status == 0
+    config_connection = sqlite3.connect(busy_config_root / "configuration.sqlite")
+    config_connection.execute("BEGIN EXCLUSIVE")
+    try:
+        status, response, _, _ = invoke(busy_config_root, "runtime-inspect")
+        assert status == 0 and response["data"]["storage_revision"] == 0
+        next_project = project().model_copy(update={"config_revision": 2})
+        status, response, _, _ = invoke(
+            busy_config_root,
+            "project-save",
+            {"project": encoded(next_project), "expected_previous_revision": 1},
+        )
+        assert status == 5 and response["error"]["code"] == "STORAGE_UNAVAILABLE"
+    finally:
+        config_connection.rollback()
+        config_connection.close()
+
+    busy_runtime_root = tmp_path / "busy-runtime"
+    busy_runtime_root.mkdir(mode=0o700)
+    status, _, _, _ = invoke(busy_runtime_root, "runtime-inspect")
+    assert status == 0
+    runtime_connection = sqlite3.connect(busy_runtime_root / "runtime-control.sqlite")
+    runtime_connection.execute("BEGIN EXCLUSIVE")
+    try:
+        status, response, _, _ = invoke(
+            busy_runtime_root,
+            "project-save",
+            {"project": encoded(project()), "expected_previous_revision": None},
+        )
+        assert status == 0 and response["data"] == {"result": "created"}
+    finally:
+        runtime_connection.rollback()
+        runtime_connection.close()
+
+
+def test_input_descriptor_errors_are_input_io_and_close_descriptors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "request.json"
+    source.write_text("{}", encoding="utf-8")
+    captured: list[int] = []
+    real_fstat = os.fstat
+
+    def broken_fstat(descriptor: int) -> os.stat_result:
+        captured.append(descriptor)
+        raise OSError("private diagnostic")
+
+    monkeypatch.setattr(os, "fstat", broken_fstat)
+    with pytest.raises(operator._InputError) as caught:
+        operator._read_input(str(source))
+    assert caught.value.code == "INPUT_IO"
+    monkeypatch.setattr(os, "fstat", real_fstat)
+    assert len(captured) == 1
+    with pytest.raises(OSError):
+        os.fstat(captured[0])
+
+
+def test_output_limit_is_a_complete_error_envelope(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Capture:
+        def __init__(self) -> None:
+            self.value = b""
+
+        def write(self, value: bytes) -> int:
+            self.value += value
+            return len(value)
+
+        def flush(self) -> None:
+            return None
+
+    class Stdout:
+        def __init__(self) -> None:
+            self.buffer = Capture()
+
+    stdout = Stdout()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(operator, "_MAX_OUTPUT", 200)
+    exit_code = operator._write(
+        operator._envelope("project-read", "OK", {"value": "x" * 500}, None)
+    )
+    assert exit_code == 5
+    response = json.loads(stdout.buffer.value)
+    assert response["status"] == "ERROR" and response["error"]["code"] == "OUTPUT_LIMIT"
+    assert response["data"] is None and stdout.buffer.value.endswith(b"\n")
+
+
+def test_runtime_projection_preserves_pending_unknown_z_and_omits_secrets() -> None:
+    now = datetime.now(UTC)
+    command_value = command("command.operator.projection", "START", 0)
+    pending = RuntimeCommandRecord(command=command_value, outcome="PENDING")
+    unknown = RuntimeCommandRecord(
+        command=command_value,
+        outcome="UNKNOWN",
+        acknowledged_at=now + timedelta(seconds=1),
+        reason="caller-provided sensitive detail",
+    )
+    process = LocalProcessIdentity(
+        boot_id="00000000-0000-0000-0000-000000000001", pid=12345, start_time_ticks=9
+    )
+    owner = RuntimeOwnerRecord(
+        identity=RuntimeOwnerIdentity(
+            runtime_id="runtime.operator",
+            generation=1,
+            owner_token="a" * 64,
+        ),
+        process=process,
+        state="RECOVERY_REQUIRED",
+        created_at=now,
+        updated_at=now,
+        reason="caller-provided recovery detail",
+    )
+    observation = ProcessObservation(
+        requested_identity=process,
+        observed_at=now,
+        status="MATCH",
+        observed_identity=process,
+        process_state="Z",
+    )
+    inspect = EmptyOwnerInspection(
+        observed_at=now,
+        head=RuntimeControlHead(
+            runtime_id="runtime.operator",
+            revision=4,
+            last_generation=1,
+            owner=owner,
+            start_command=pending,
+            stop_command=unknown,
+            recovery_only=True,
+        ),
+        process=observation,
+        lock_status="UNKNOWN",
+    )
+    projected = operator._inspection(inspect)
+    assert projected["start_command"]["outcome"] == "PENDING"
+    assert projected["stop_command"]["outcome"] == "UNKNOWN"
+    assert projected["owner"]["state"] == "RECOVERY_REQUIRED"
+    assert projected["process"]["process_state"] == "Z"
+    assert projected["process"]["status"] == "MATCH"
+    assert projected["lock_status"] == "UNKNOWN"
+    assert "diagnostic" not in json.dumps(projected)
+    assert "reason" not in json.dumps(projected)
+    assert "owner_token" not in json.dumps(projected)
+    unknown_process = ProcessObservation(
+        requested_identity=process,
+        observed_at=now,
+        status="UNKNOWN",
+        diagnostic="private process diagnostic",
+    )
+    with_unknown_process = EmptyOwnerInspection(
+        observed_at=now,
+        head=inspect.head,
+        process=unknown_process,
+        lock_status="UNKNOWN",
+    )
+    unknown_projected = operator._inspection(with_unknown_process)
+    assert unknown_projected["process"]["status"] == "UNKNOWN"
+    assert "private process diagnostic" not in json.dumps(unknown_projected)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "exit_code", "status"),
+    [("PENDING", 6, "UNRESOLVED"), ("UNKNOWN", 6, "UNRESOLVED"), ("FAILED", 7, "COMMAND_FAILED")],
+)
+def test_command_outcome_exit_categories_through_main(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    exit_code: int,
+    status: str,
+) -> None:
+    now = datetime.now(UTC)
+    request_command = command("command.operator.result", "START", 0)
+    record_fields: dict[str, Any] = {"command": request_command, "outcome": outcome}
+    if outcome != "PENDING":
+        record_fields.update(
+            acknowledged_at=max(now, request_command.requested_at) + timedelta(seconds=1),
+            reason="private retained reason",
+        )
+    record = RuntimeCommandRecord.model_validate(record_fields)
+    inspection = EmptyOwnerInspection(
+        observed_at=now,
+        head=RuntimeControlHead(runtime_id="runtime.operator", revision=0, last_generation=0),
+        process=None,
+        lock_status="AVAILABLE",
+    )
+    command_result = EmptyOwnerCommandResult(
+        command=record,
+        registration_receipt=None,
+        inspection=inspection,
+        wait_status="RESOLVED",
+        spawned_candidate=False,
+    )
+
+    class FakeService:
+        def runtime_start(self, command_value: RuntimeCommand) -> EmptyOwnerCommandResult:
+            assert command_value == request_command
+            return command_result
+
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    source = tmp_path / "request.json"
+    source.write_text(json.dumps({"command": encoded(request_command)}), encoding="utf-8")
+    output = type("Output", (), {"buffer": type("Buffer", (), {"value": b""})()})()
+
+    def write(value: bytes) -> int:
+        output.buffer.value += value
+        return len(value)
+
+    output.buffer.write = write
+    output.buffer.flush = lambda: None
+    monkeypatch.setattr(
+        operator, "LocalControlService", lambda state_root, runtime_id: FakeService()
+    )
+    monkeypatch.setattr(sys, "stdout", output)
+    actual_exit = operator.main(
+        [
+            "--state-root",
+            str(root),
+            "--runtime-id",
+            "runtime.operator",
+            "runtime-start",
+            "--input",
+            str(source),
+        ]
+    )
+    envelope = json.loads(output.buffer.value)
+    assert actual_exit == exit_code
+    assert envelope["status"] == status
+    assert envelope["data"]["command"]["outcome"] == outcome
+    assert "private retained reason" not in output.buffer.value.decode("ascii")

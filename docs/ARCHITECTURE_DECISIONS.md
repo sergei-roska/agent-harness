@@ -269,7 +269,7 @@ Evidence: 38 final focused process tests, Ruff lint/format, both mypy modes, dis
 
 ### INDEPENDENT LOCAL CONTROL SERVICE - M1-05d1
 
-Status: independently accepted, source `33ed1e4`; operator commands remain M1-05d2.
+Status: independently accepted, source `33ed1e4`; M1-05d2 operator commands are subsequently accepted.
 
 Decision: expose five configuration and three empty-owner operations through one synchronous facade, with independently lazy cached backends. Validate strict inputs before provisioning, pin/revalidate the canonical root, and exclusively provision the fixed configuration file with mode 0600. Refuse unsafe existing paths/modes without repair. Preserve accepted storage/control results and errors without a new persistence format or cross-store transaction.
 
@@ -277,11 +277,13 @@ Evidence: 18 focused and 891 final-source full-suite tests (296.81 s), locked sy
 
 ### LOCAL OPERATOR PROTOCOL - M1-05d2
 
-Status: independently accepted protocol on 2026-10-25; implementation remains open.
+Status: protocol and [operator implementation](LOCAL_OPERATOR.md) independently accepted on 2026-10-25.
 
 Decision: expose eight explicit local configuration/control operations through the accepted d1 service, with complete immutable inputs, bounded strict UTF-8 JSON import, allowlisted ASCII JSON responses, stable exit categories and token/diagnostic-free Runtime projections. Separate command outcomes from non-atomic process/lock observations. Output loss never permits automatic retry, retargeting, cleanup or a claim that no write occurred.
 
 Evidence: independent decision review inspected the actual service and Runtime models; ASCII/local-link/diff checks passed. No application test or new supported command is attributed to this documentation-only decision. HTTP/UI, Task submission/dispatch/cancellation, product Roles and providers remain gated. See [Local Operator Protocol](LOCAL_OPERATOR_PROTOCOL.md).
+
+Implementation evidence: 24 focused and 915 final-source full-suite tests, locked sync, Ruff lint/format, both mypy modes (77 files), wheel/sdist and installed-wheel CLI/process smoke passed. Independent acceptance preserved all 68 public schemas and 147 exports. The runtime smoke matched 45 applicable pins and a separate wheel compatibility check matched 47 installed locked dependencies. An earlier existing c2 test race was separately stabilized without product changes; 38 c2 tests and a deterministic probe support that test-only delta. No Task Runtime, HTTP/UI, Role or provider is enabled.
 
 ### LOCAL DEVELOPMENT BOOTSTRAP
 

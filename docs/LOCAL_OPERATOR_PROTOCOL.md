@@ -2,7 +2,7 @@
 
 Status: independently accepted concrete protocol on 2026-10-25. The accepted
 [local service](LOCAL_CONTROL_SERVICE.md) remains the only implemented d1 facade.
-This document does not claim operator command implementation or Task execution.
+The [operator implementation](LOCAL_OPERATOR.md) is subsequently independently accepted. This protocol does not authorize Task execution.
 
 ## Scope and entry
 
