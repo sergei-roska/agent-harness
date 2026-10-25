@@ -75,6 +75,7 @@ from agent_harness.contracts.runtime import (
     RuntimeOwnerToken,
     RuntimeState,
 )
+from agent_harness.contracts.submission import FixtureSubmissionRequest
 
 __all__ = [
     "AccountProfile",
@@ -100,6 +101,7 @@ __all__ = [
     "ContractModel",
     "ExecutionPolicy",
     "ExecutionBundle",
+    "FixtureSubmissionRequest",
     "ExtensionKind",
     "ExtensionPin",
     "GlobalInstructionBundle",

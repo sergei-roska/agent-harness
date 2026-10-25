@@ -1,6 +1,6 @@
 # Configuration, execution and provider contracts
 
-Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. M1-05a pure Runtime lifecycle contracts are also independently accepted. These are versioned in-memory and JSON schemas; they are not a database format, execution API, product Role catalog, or authorization mechanism.
+Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. M1-05a pure Runtime lifecycle contracts and M1-05e1 pure fixture submission request data are also independently accepted. These are versioned in-memory and JSON schemas; they are not a database format, execution API, product Role catalog, or authorization mechanism.
 
 ## Common model rules
 
@@ -182,3 +182,9 @@ The additive `agent_harness.contracts.runtime` module, re-exported from `agent_h
 All five models retain strict schema version 1, immutability, forbidden extras and supported JSON/schema validation. Existing public models and schemas are unchanged. Historical deadlines and late acknowledgment observations remain valid data; no constructor reads the clock or authorizes an expired operation. A token or process/state record is not proof of live ownership, termination, authorization or execution. This adds no persistence, transition authority, process/lock coordinator, HTTP route, provider, Task integration or new supported launch command. Runtime and Task states remain distinct.
 
 M1-05a acceptance: five focused tests and 754 full-suite tests, locked sync, Ruff lint/format, mypy, wheel/sdist and source-external installed-wheel validation passed. All 36 preexisting public model schemas remained identical, and all 47 applicable exact locked runtime dependency versions matched. Source commit `8e98b74` passed independent shared-contract review.
+
+## Fixture submission request envelope (M1-05e1)
+
+The independently accepted [FixtureSubmissionRequest](SUBMISSION_CONTRACTS.md) adds a pure frozen schema-v1 envelope with strict fixture opt-in, caller-supplied Runtime/submission/actor IDs, UTC requested_at, RunScope and an opaque canonical spec_json plus its SHA-256. Both raw UTF-8 and normalized ASCII payloads are capped at 1,048,576 bytes; the existing JSON encoding rejects duplicates, nonfinite/precision-loss values, surrogates and excessive nesting. A read-only request_sha256 property hashes the complete normalized envelope and is not a schema field.
+
+Even a matching empty object is valid opaque payload here. The model does not validate a FixtureTaskSpec, actual configuration, authorization or state. Future submission/dispatch must independently decode/revalidate the spec, scope/digest and live requirements before IO/actions. No catalog, Task, Runtime owner or provider behavior is added. Prior public schemas remain unchanged.

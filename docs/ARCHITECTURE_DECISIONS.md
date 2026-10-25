@@ -287,11 +287,13 @@ Implementation evidence: 24 focused and 915 final-source full-suite tests, locke
 
 ### FIXTURE SUBMISSION SEQUENCE - M1-05e
 
-Status: sequence and first pure e1 request contract independently accepted on 2026-10-25; no catalog/dispatch implementation.
+Status: sequence and [e1 pure request implementation](SUBMISSION_CONTRACTS.md) independently accepted on 2026-10-25; no catalog/dispatch implementation.
 
 Decision: deliver pure bounded opaque request data before a separately reviewed submission catalog, cross-store preparation, dispatch-capable owner and operator transport. Pure envelope validation verifies encoding/digests and identity claims, not FixtureTaskSpec validity, actual configuration or execution authority. Existing EMPTY_OWNER_ONLY control cannot acquire dispatch through a flag. Shared-to-per-Task configuration history needs an explicit protocol because virgin configuration stores require revision 1 and consecutive CAS.
 
 Evidence: independent decision review checked actual canonical encoding/fixture digest and revision prerequisites; ASCII/link/diff checks passed. No application test or Task behavior is attributed to the design. Only e1 contract implementation is approved by this decision. See [Fixture Submission Sequence](FIXTURE_SUBMISSION_SEQUENCE.md).
+
+Implementation evidence: 8 final focused tests, Ruff/format and both mypy modes (79 files) passed. The unchanged production source passed 923 full tests before final test-only ASCII escapes and a stronger assertion; independent review accepted focused evidence for that delta, without counting a stopped redundant rerun. Wheel/sdist and source-external isolated opaque/genuine-payload smoke passed with 55 applicable locked packages. All 68 prior schemas and 147 exports remain, with one model/export added. No persistence or execution behavior is accepted.
 
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
