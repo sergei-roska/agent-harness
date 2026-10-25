@@ -1,6 +1,6 @@
 # Configuration, execution and provider contracts
 
-Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. These are versioned in-memory and JSON schemas; they are not a database format, execution API, product Role catalog, or authorization mechanism.
+Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. M1-05a pure Runtime lifecycle contracts are also independently accepted. These are versioned in-memory and JSON schemas; they are not a database format, execution API, product Role catalog, or authorization mechanism.
 
 ## Common model rules
 
@@ -165,3 +165,20 @@ For results, `observed_at` is when the Harness records the result. Known termina
 Quota and billing are separate claims with separate provenance. `reset_at` is only a provider-reported hint and never makes an observation fresh. A known quota state is not evidence of billing mode, and neither claim implies scheduler availability or permission to spend. `MODEL_PROBE` provenance is valid data only when its record says it was explicitly authorized; this schema neither grants that authorization nor performs a model turn. The result contract stores no credentials, native homes, ambient environment dumps, executable command lines, or raw process diagnostics. Diagnostic text/native codes must be sanitized by the caller.
 
 These models are provider-neutral exchange schemas, not an adapter, provider feasibility result, isolation guarantee, authentication implementation, quota refresh, Spending Guard, process supervisor, durable event log, Task transition engine, or recovery protocol. They do not validate artifact existence/content or prove that declared support works. M0-04 must establish provider/version-specific evidence before any live capability is treated as supported.
+
+
+## Runtime lifecycle models (M1-05a)
+
+The additive `agent_harness.contracts.runtime` module, re-exported from `agent_harness.contracts`, defines pure Runtime lifecycle data. See [Runtime Lifecycle Contracts](RUNTIME_CONTRACTS.md) for the complete implemented API and the [accepted implementation sequence](RUNTIME_CONTROL_DESIGN.md) for later gates.
+
+| Model | Data and constraints |
+| --- | --- |
+| `LocalProcessIdentity` | Canonical lowercase boot UUID, strict positive signed-32-bit PID and nonnegative signed-64-bit process start ticks; explicitly supplied observations only. |
+| `RuntimeOwnerIdentity` | Runtime OpaqueId, positive generation through 2**63 - 1, and a 64-character lowercase hexadecimal coordination token. |
+| `RuntimeOwnerRecord` | Owner/process identity, one of six Runtime states, ordered aware timestamps, terminal finish requirements and bounded failure/recovery reasons. |
+| `RuntimeCommand` | Immutable START or STOP identity, actor, target generation, request/deadline times with a positive interval no longer than 86400 seconds. START can target initialized zero but must leave room for its next generation; STOP targets a positive generation. |
+| `RuntimeCommandRecord` | Pending or acknowledged outcome, exact Runtime/operation/generation/state binding, reasons and chronology. PENDING has no decision fields; SUCCEEDED requires RUNNING for START or STOPPED for STOP; unresolved or failed outcomes cannot claim that successful state. |
+
+All five models retain strict schema version 1, immutability, forbidden extras and supported JSON/schema validation. Existing public models and schemas are unchanged. Historical deadlines and late acknowledgment observations remain valid data; no constructor reads the clock or authorizes an expired operation. A token or process/state record is not proof of live ownership, termination, authorization or execution. This adds no persistence, transition authority, process/lock coordinator, HTTP route, provider, Task integration or new supported launch command. Runtime and Task states remain distinct.
+
+M1-05a acceptance: five focused tests and 754 full-suite tests, locked sync, Ruff lint/format, mypy, wheel/sdist and source-external installed-wheel validation passed. All 36 preexisting public model schemas remained identical, and all 47 applicable exact locked runtime dependency versions matched. Source commit `8e98b74` passed independent shared-contract review.
