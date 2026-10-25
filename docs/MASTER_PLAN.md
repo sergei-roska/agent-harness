@@ -702,3 +702,13 @@ Session direction: the user requested continuous authorized work while developme
 - Design: [Historical Control Facts](RUNTIME_CONTROL_HISTORY_PROTOCOL.md). One optional direct-module read port/model pair and backend method, unchanged v1 format/exports; selected generation/command are independent retained facts, not a historical head or a fence.
 - Acceptance: exact additive API/models, one-transaction semantics, bounded selected chains/receipt validation, strict input/errors, preservation requirements and decisive implementation evidence.
 - Status: complete after independent decision re-review. The selected-chain provenance refinement requires expected_revision + 1 to match every selected row's global revision, including post-cutoff history. Exact models/port, bounded transaction lookup and data/authority limits are accepted. ASCII/local-link/diff checks passed; no application test or history behavior claimed.
+
+
+## 65. M1-05e4b3b validated fixture intent-binding protocol
+
+- Objective: bind actual retained catalog/configuration/preparation and historical owner/START facts before immutable intent retention, without dispatch.
+- Baseline/worktree: develop `14fa1aa`; branch `docs/fixture-intent-binding`, worktree `../agent-harness-worktrees/fixture-intent-binding`.
+- Ownership: lead owns protocol/Git/status docs; independent critic checks actual-store feasibility, context lifetime, immutable replay and authority limits.
+- Design: [Validated Intent Binding](FIXTURE_INTENT_BINDING_PROTOCOL.md). A synchronous context composes unchanged preparation and retention with exact historical control facts; it preserves the original and retained child lease without a new format, validation marker or runner call.
+- Acceptance: exact before-IO/order/identity/preparation/control/cleanup rules, conflicts and recovery, implementation evidence and independent decision review. The e4b3a implementation must independently pass before assignment.
+- Status: complete after independent decision review. Both original-intent lookups must agree and preparation comparisons are enumerated exactly. Structural checks pass; no application test or binding behavior is claimed.
