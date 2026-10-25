@@ -8,12 +8,21 @@ import contextvars
 import hashlib
 import sqlite3
 import stat
+from collections.abc import AsyncIterator, Awaitable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, TypeVar
 
+import aiosqlite
 from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import (
+    ChannelVersions,
+    Checkpoint,
+    CheckpointMetadata,
+    CheckpointTuple,
+)
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langsmith.run_helpers import tracing_context
@@ -103,6 +112,7 @@ _ROUTES = frozenset({"publish_results", "project"})
 _TERMINAL_TASK_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
 _CREATE_REASON = "Create fixture Task."
 _ATTACH_REASON = "Attach fixture Run."
+_T = TypeVar("_T")
 
 
 class FixtureTaskError(Exception):
@@ -115,6 +125,73 @@ class FixtureTaskConflict(FixtureTaskError):
 
 class FixtureTaskInconsistent(FixtureTaskError):
     """Graph state or retained facts contradict the pinned spec or each other."""
+
+
+class _TaskGraphSQLiteError(Exception):
+    """A SQLite error raised by the task-graph saver or its connection lifecycle."""
+
+
+class _TaskGraphSaver(AsyncSqliteSaver):
+    @classmethod
+    @asynccontextmanager
+    async def from_conn_string(cls, conn_string: str) -> AsyncIterator[_TaskGraphSaver]:
+        async with aiosqlite.connect(conn_string) as connection:
+            yield cls(connection)
+
+    async def setup(self) -> None:
+        await self._wrap_sqlite_errors(super().setup())
+
+    async def aget_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
+        return await self._wrap_sqlite_errors(super().aget_tuple(config))
+
+    async def aput(
+        self,
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+        metadata: CheckpointMetadata,
+        new_versions: ChannelVersions,
+    ) -> RunnableConfig:
+        return await self._wrap_sqlite_errors(
+            super().aput(config, checkpoint, metadata, new_versions)
+        )
+
+    async def aput_writes(
+        self,
+        config: RunnableConfig,
+        writes: Sequence[tuple[str, Any]],
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
+        await self._wrap_sqlite_errors(super().aput_writes(config, writes, task_id, task_path))
+
+    @staticmethod
+    async def _wrap_sqlite_errors(operation: Awaitable[_T]) -> _T:
+        try:
+            return await operation
+        except sqlite3.Error as error:
+            raise _TaskGraphSQLiteError from error
+
+
+@asynccontextmanager
+async def _open_task_graph_saver(path: Path) -> AsyncIterator[_TaskGraphSaver]:
+    saver_context = _TaskGraphSaver.from_conn_string(str(path))
+    try:
+        saver = await saver_context.__aenter__()
+    except sqlite3.Error as error:
+        raise _TaskGraphSQLiteError from error
+    try:
+        yield saver
+    except BaseException as graph_error:
+        try:
+            await saver_context.__aexit__(type(graph_error), graph_error, graph_error.__traceback__)
+        except sqlite3.Error as error:
+            raise _TaskGraphSQLiteError from error
+        raise
+    else:
+        try:
+            await saver_context.__aexit__(None, None, None)
+        except sqlite3.Error as error:
+            raise _TaskGraphSQLiteError from error
 
 
 class FixtureTaskOutput(ContractModel):
@@ -372,7 +449,10 @@ async def _run_locked(
     }
     _preflight_added_files(paths)
     driver = OfflineRunDriver(root, fixture_test_only=True)
-    _initialize_graph_format(paths["task_graph"], _TASK_GRAPH_FORMAT)
+    try:
+        _initialize_graph_format(paths["task_graph"], _TASK_GRAPH_FORMAT)
+    except sqlite3.Error as error:
+        raise _saver_error(error) from error
     content_store = SQLiteArtifactContentStore(paths["artifacts"])
     task_store = SQLiteTaskStore(
         paths["tasks"],
@@ -396,8 +476,10 @@ async def _run_locked(
     with tracing_context(enabled=False, parent=False):
         try:
             stop = await _run_graph(context, paths["task_graph"])
-        except sqlite3.OperationalError as error:
-            raise _saver_error(error) from error
+        except _TaskGraphSQLiteError as error:
+            cause = error.__cause__
+            assert isinstance(cause, sqlite3.Error)
+            raise _saver_error(cause) from cause
     if stop == "BUSY":
         return FixtureTaskObservation(spec_digest=digest, status="BUSY")
     return await asyncio.to_thread(_observe, context, stop)
@@ -410,7 +492,15 @@ def _preflight_added_files(paths: dict[str, Path]) -> None:
         if path.exists() and not stat.S_ISREG(path.stat().st_mode):
             raise UnsupportedStorageFormat(f"{name} database path is not a regular file")
     if paths["task_graph"].exists():
-        _preflight_graph_database(paths["task_graph"], _TASK_GRAPH_FORMAT)
+        try:
+            _preflight_graph_database(paths["task_graph"], _TASK_GRAPH_FORMAT)
+        except UnsupportedStorageFormat as error:
+            cause = error.__cause__
+            if isinstance(cause, sqlite3.Error):
+                raise _saver_error(cause) from cause
+            raise
+        except sqlite3.Error as error:
+            raise _saver_error(error) from error
 
 
 def _create_request(spec: FixtureTaskSpec, digest: str) -> TaskWriteRequest:
@@ -488,14 +578,29 @@ def _preflight_conflicts(context: _Context) -> None:
     if invocation is not None and invocation.plan != spec.invocation_plan:
         raise FixtureTaskConflict("stored provider invocation plan differs from the spec")
 
+    if project is None and spec.project.config_revision > 1:
+        predecessor = configuration.get_project_revision(
+            spec.project.project_id, spec.project.config_revision - 1
+        )
+        if predecessor is None:
+            raise ValueError("the preceding Project revision must be stored before this spec")
+
 
 async def _run_graph(context: _Context, graph_path: Path) -> str:
     config: RunnableConfig = {
         "configurable": {"thread_id": f"{_THREAD_PREFIX}{context.digest}", "checkpoint_ns": ""}
     }
-    async with AsyncSqliteSaver.from_conn_string(str(graph_path)) as saver:
+    async with _open_task_graph_saver(graph_path) as saver:
         await saver.setup()
-        _validate_graph_file(graph_path, _TASK_GRAPH_FORMAT)
+        try:
+            _validate_graph_file(graph_path, _TASK_GRAPH_FORMAT)
+        except UnsupportedStorageFormat as error:
+            cause = error.__cause__
+            if isinstance(cause, sqlite3.Error):
+                raise _saver_error(cause) from cause
+            raise
+        except sqlite3.Error as error:
+            raise _TaskGraphSQLiteError from error
         app = _build_graph(context).compile(checkpointer=saver)
         snapshot = await app.aget_state(config)
         values = getattr(snapshot, "values", None)
@@ -758,7 +863,7 @@ def _observe(context: _Context, stop: str) -> FixtureTaskObservation:
     )
 
 
-def _saver_error(error: sqlite3.OperationalError) -> Exception:
+def _saver_error(error: sqlite3.Error) -> Exception:
     message = str(error).lower()
     code = getattr(error, "sqlite_errorcode", None)
     if (code is not None and code & 0xFF == sqlite3.SQLITE_FULL) or (

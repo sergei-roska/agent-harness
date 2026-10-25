@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import aiosqlite
 import httpx
 import pytest
 import requests
@@ -64,9 +65,11 @@ from agent_harness.core import (
     RunProjectionInconsistentEvidence,
     is_settled_known_outcome,
 )
+from agent_harness.core.fixture_task import _TASK_GRAPH_FORMAT
 from agent_harness.core.offline_run import _root_lock
 from agent_harness.providers import FakeProviderAdapter, ProviderAdapterResult
 from agent_harness.state import (
+    SQLiteConfigurationStore,
     StorageCorruptionError,
     StorageUnavailable,
     UnsupportedStorageFormat,
@@ -567,11 +570,17 @@ def _matrix(
     scenario: str,
     deny: bool,
     expected_state: str,
+    expected_run_state: str,
+    expected_evaluation: str | None,
 ) -> None:
     reference = prepare_root(tmp_path, "reference", spec, scenario, deny)
     counted = child(reference, "count")
     final = observation_of(counted)
     assert (final.status, final.task_state) == ("CLOSED", expected_state)
+    expected_summary = summarize(reference / "state", spec)
+    assert expected_summary["run_state"] == expected_run_state
+    evaluation = expected_summary["closure"]["evaluation"]
+    assert (None if evaluation is None else evaluation["outcome"]) == expected_evaluation
     commits = int(
         next(line for line in counted.stdout.splitlines() if line.startswith("COMMITS ")).split()[1]
     )
@@ -580,7 +589,6 @@ def _matrix(
     assert len(logged) == commits
     # The matrix crosses a commit of every owned database, not only the business stores.
     assert set(logged) == set(STATE_FILES)
-    expected_summary = summarize(reference / "state", spec)
     assert ledger_starts(reference) == 1
 
     points = [(mode, index) for index in range(1, commits + 1) for mode in ("before", "after")]
@@ -638,6 +646,8 @@ def test_crash_matrix_over_every_durable_commit_of_the_completed_path(tmp_path: 
         scenario="SUCCESS",
         deny=False,
         expected_state="COMPLETED",
+        expected_run_state="COMPLETED",
+        expected_evaluation="PASSED",
     )
 
 
@@ -648,6 +658,34 @@ def test_crash_matrix_over_every_durable_commit_of_the_failed_run_path(tmp_path:
         scenario="SUCCESS",
         deny=True,
         expected_state="FAILED",
+        expected_run_state="FAILED",
+        expected_evaluation=None,
+    )
+
+
+def test_crash_matrix_over_every_durable_commit_of_the_cancelled_path(tmp_path: Path) -> None:
+    _matrix(
+        tmp_path,
+        make_spec(),
+        scenario="CANCELLATION",
+        deny=False,
+        expected_state="CANCELLED",
+        expected_run_state="CANCELLED",
+        expected_evaluation=None,
+    )
+
+
+def test_crash_matrix_over_every_durable_commit_of_the_evaluation_failed_path(
+    tmp_path: Path,
+) -> None:
+    _matrix(
+        tmp_path,
+        make_spec(expected=(b"unexpected fixture bytes\n",)),
+        scenario="SUCCESS",
+        deny=False,
+        expected_state="FAILED",
+        expected_run_state="COMPLETED",
+        expected_evaluation="FAILED",
     )
 
 
@@ -772,6 +810,9 @@ def test_saver_operational_errors_map_to_sanitized_storage_errors(
     original = AsyncSqliteSaver.aput_writes
 
     async def failing(self: AsyncSqliteSaver, *args: Any, **kwargs: Any) -> None:
+        if not isinstance(self, fixture_task_module._TaskGraphSaver):
+            await original(self, *args, **kwargs)
+            return
         failures.append(1)
         raise sqlite3.OperationalError(message.format(state=state))
 
@@ -787,6 +828,210 @@ def test_saver_operational_errors_map_to_sanitized_storage_errors(
 
     assert run_spec(spec, state, adapter).status == "CLOSED"
     assert adapter.calls == 1
+
+
+@pytest.mark.parametrize("boundary", ["connection", "setup", "read", "write"])
+def test_task_graph_saver_boundaries_map_sqlite_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    spec = make_spec()
+    state = new_state(tmp_path)
+    error = sqlite3.OperationalError(f"database is locked: {state}")
+    if boundary == "connection":
+        original_connect = aiosqlite.connect
+
+        def fail_connection(database: Any, *args: Any, **kwargs: Any) -> Any:
+            if str(database).endswith("task_graph.sqlite"):
+                raise error
+            return original_connect(database, *args, **kwargs)
+
+        monkeypatch.setattr(aiosqlite, "connect", fail_connection)
+    elif boundary == "setup":
+        original_setup = AsyncSqliteSaver.setup
+
+        async def fail_setup(self: AsyncSqliteSaver) -> None:
+            if not isinstance(self, fixture_task_module._TaskGraphSaver):
+                await original_setup(self)
+                return
+            del self
+            raise error
+
+        monkeypatch.setattr(AsyncSqliteSaver, "setup", fail_setup)
+    elif boundary == "read":
+        original_read = AsyncSqliteSaver.aget_tuple
+
+        async def fail_read(self: AsyncSqliteSaver, *args: Any, **kwargs: Any) -> Any:
+            if not isinstance(self, fixture_task_module._TaskGraphSaver):
+                return await original_read(self, *args, **kwargs)
+            del self, args, kwargs
+            raise error
+
+        monkeypatch.setattr(AsyncSqliteSaver, "aget_tuple", fail_read)
+    else:
+        original_write = AsyncSqliteSaver.aput_writes
+
+        async def fail_write(self: AsyncSqliteSaver, *args: Any, **kwargs: Any) -> None:
+            if not isinstance(self, fixture_task_module._TaskGraphSaver):
+                await original_write(self, *args, **kwargs)
+                return
+            del self, args, kwargs
+            raise error
+
+        monkeypatch.setattr(AsyncSqliteSaver, "aput_writes", fail_write)
+
+    with pytest.raises(StorageUnavailable) as info:
+        run_spec(spec, state, LedgerAdapter())
+    assert info.value.__cause__ is error
+    assert str(state) not in str(info.value)
+
+
+def test_task_graph_format_initialization_maps_sqlite_error_with_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = make_spec()
+    state = new_state(tmp_path)
+    error = sqlite3.OperationalError(f"disk I/O error: {state}")
+
+    def fail_initialization(path: Path, fmt: Any) -> None:
+        del path, fmt
+        raise error
+
+    monkeypatch.setattr(fixture_task_module, "_initialize_graph_format", fail_initialization)
+    with pytest.raises(StorageUnavailable) as info:
+        run_spec(spec, state, LedgerAdapter())
+    assert info.value.__cause__ is error
+    assert str(state) not in str(info.value)
+
+
+def test_actual_corrupt_task_graph_format_is_sanitized_and_preserves_sqlite_cause(
+    tmp_path: Path,
+) -> None:
+    spec = make_spec()
+    state = new_state(tmp_path)
+    corrupt = state / "task_graph.sqlite"
+    corrupt.write_bytes(b"not a sqlite database")
+
+    with pytest.raises(UnsupportedStorageFormat) as info:
+        run_spec(spec, state, LedgerAdapter())
+    assert isinstance(info.value.__cause__, sqlite3.Error)
+    assert str(state) not in str(info.value)
+
+
+def test_task_graph_preflight_lock_is_unavailable_and_recovers(tmp_path: Path) -> None:
+    spec = make_spec()
+    state = new_state(tmp_path)
+    graph_path = state / "task_graph.sqlite"
+    getattr(fixture_task_module, "_initialize_graph_format")(graph_path, _TASK_GRAPH_FORMAT)
+    lock = sqlite3.connect(graph_path, timeout=0.1, isolation_level=None)
+    lock.execute("BEGIN EXCLUSIVE")
+    try:
+        with pytest.raises(StorageUnavailable) as info:
+            run_spec(spec, state, LedgerAdapter())
+        assert isinstance(info.value.__cause__, sqlite3.OperationalError)
+        assert "locked" in str(info.value.__cause__).lower()
+        assert str(state) not in str(info.value)
+    finally:
+        lock.rollback()
+        lock.close()
+
+    adapter = LedgerAdapter()
+    observation = run_spec(spec, state, adapter)
+    assert (observation.status, observation.task_state) == ("CLOSED", "COMPLETED")
+    assert adapter.calls == 1
+
+
+@pytest.mark.parametrize("source", ["node", "provider"])
+def test_node_and_provider_sqlite_errors_keep_their_original_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    spec = make_spec()
+    state = new_state(tmp_path)
+    error = sqlite3.OperationalError(f"provider database is locked: {state}")
+
+    if source == "node":
+
+        def fail_configure(context: Any) -> None:
+            del context
+            raise error
+
+        monkeypatch.setattr(fixture_task_module, "_configure", fail_configure)
+        adapter: Any = LedgerAdapter()
+    else:
+
+        class FailingAdapter(LedgerAdapter):
+            async def execute(self, *args: Any, **kwargs: Any) -> Any:
+                del args, kwargs
+                raise error
+
+        adapter = FailingAdapter()
+
+    with pytest.raises(sqlite3.OperationalError) as info:
+        run_spec(spec, state, adapter)
+    assert info.value is error
+    assert str(state) in str(info.value)
+
+
+def test_missing_project_predecessor_is_rejected_before_business_writes(tmp_path: Path) -> None:
+    base = make_spec()
+    project = base.project.model_copy(update={"config_revision": 2})
+    snapshot = base.snapshot.model_copy(update={"project": project})
+    spec = make_spec(config=snapshot)
+    state = new_state(tmp_path)
+
+    with pytest.raises(ValueError, match="preceding Project revision"):
+        run_spec(spec, state, LedgerAdapter())
+    assert all(
+        count == 0
+        for tables in row_counts(state).values()
+        for table, count in tables.items()
+        if table != "metadata"
+    )
+
+
+def test_seeded_project_revision_two_closes_and_reenters(tmp_path: Path) -> None:
+    base = make_spec()
+    project = base.project.model_copy(update={"config_revision": 2})
+    snapshot = base.snapshot.model_copy(update={"project": project})
+    spec = make_spec(config=snapshot)
+    state = new_state(tmp_path)
+    configuration = SQLiteConfigurationStore(state / "configuration.sqlite")
+    assert configuration.save_project_revision(base.project, None).value == "created"
+
+    adapter = LedgerAdapter()
+    first = run_spec(spec, state, adapter)
+    before = {
+        name: value
+        for name, value in business_fingerprint(state).items()
+        if name != "task_graph.sqlite"
+    }
+    second = run_spec(spec, state, adapter)
+
+    assert (first.status, first.task_state) == ("CLOSED", "COMPLETED")
+    assert second == first
+    after = {
+        name: value
+        for name, value in business_fingerprint(state).items()
+        if name != "task_graph.sqlite"
+    }
+    assert after == before
+    assert adapter.calls == 1
+
+
+def test_changed_revision_conflict_precedes_missing_predecessor_error(
+    tmp_path: Path,
+) -> None:
+    original = make_spec()
+    state = new_state(tmp_path)
+    assert run_spec(original, state, LedgerAdapter()).status == "CLOSED"
+    before = business_fingerprint(state)
+
+    project = original.project.model_copy(update={"config_revision": 3})
+    snapshot = original.snapshot.model_copy(update={"project": project})
+    changed = make_spec(config=snapshot)
+    with pytest.raises(FixtureTaskConflict):
+        run_spec(changed, state, LedgerAdapter())
+
+    assert business_fingerprint(state) == before
 
 
 def test_tracing_stays_suppressed_with_environment_set_and_an_ambient_context(

@@ -84,15 +84,22 @@ every invocation uses `durability="sync"`. The `execute` node calls the bridge i
 `contextvars.Context`, so the outer node's runnable configuration and checkpoint identity do not
 reach the bridge's own graph. Graph state is small typed data (spec digest, last step, stop status,
 route) and never carries a storage revision; the final observation reads revisions from the
-stores. Checkpointer `sqlite3.OperationalError` busy, locked, full, I/O, permission and open
-failures map to a sanitized `StorageUnavailable` (a non-database file to
-`UnsupportedStorageFormat`, anything else to `StorageCorruptionError`), with the original error
-chained.
+stores. The task graph uses a scoped `AsyncSqliteSaver` subclass: its setup, checkpoint reads,
+checkpoint writes and write batches map SQLite failures to a sanitized task-graph storage error.
+Its connection open/close and task-graph file validation boundaries are mapped separately. Busy,
+locked, full, I/O, permission and open failures map to `StorageUnavailable` (a non-database file
+to `UnsupportedStorageFormat`, anything else to `StorageCorruptionError`), with the original
+SQLite error chained. Errors raised by a node or provider, including raw SQLite errors, keep their
+original type and message; bridge errors retain the bridge's own behavior.
 
 ## Preflight
 
-Before the graph runs and with no write by this invocation: a stored Project revision or snapshot
-must equal the spec's; a Task revision 1 or 2 must equal the spec's creation or attach request
+Before the graph runs and with no business-record write by this invocation: a stored Project
+revision or snapshot must equal the spec's; when the requested Project revision is absent and is
+greater than 1, its immediately preceding revision must already exist. This state-dependent
+prerequisite is checked after owned-format initialization, so a virgin store may contain format
+metadata but no Project, Task, Run, invocation or artifact records. A matching existing requested
+revision is replayed exactly. A Task revision 1 or 2 must equal the spec's creation or attach request
 (write ID, Task, plan pin, reason); a Run revision 1 must equal the spec's initial bundle; a stored
 invocation plan must equal the spec's. Any mismatch raises `FixtureTaskConflict`, so a changed spec
 never stores its new snapshot first. Format initialization of virgin files is the only write
@@ -168,7 +175,9 @@ and namespaces kept apart from the bridge's; resume from a pending outer node wi
 earlier nodes; the real bridge inside `execute` through its pending-write, receipt-checkpoint and
 projection resume paths; the dispatch window (`dispatch_after`, adapter before and after, response
 before) as permanent waiting and its two converging edges; the full crash matrix for the COMPLETED
-and the FAILED Run paths with phase and database coverage assertions; two runner processes (one
+and the FAILED Run paths with phase and database coverage assertions; full before/after commit
+matrices for settled CANCELLED and successful-provider/evaluation-FAILED paths, distinguishing
+Run failure from evaluation failure; two runner processes (one
 held in the adapter, the rival gets `BUSY`, the owner and a later run converge); runner-lock and
 bridge-lock contention in the constructor and in `run`; saver error mapping; tracing suppression
 with tracing environment variables and an ambient tracing context; the gate and spec validation
@@ -181,12 +190,12 @@ both directions without mutation.
 
 Commands: `uv sync --locked`, `uv run --locked pytest -q`, `uv run --locked ruff check .`,
 `uv run --locked ruff format --check .`, `uv run --locked mypy src tests` and
-`uv build --wheel --sdist --out-dir <dir outside the repository>`. The full crash matrix adds
-roughly 50 seconds of wall-clock time (about 8 CPU minutes, children run twelve at a time).
+`uv build --wheel --sdist --out-dir <dir outside the repository>`. Crash-matrix child processes
+run with a maximum concurrency of twelve.
 
 ## Limits
 
-A task-graph saver write failure can surface only after later nodes have run, so a failed call may already have closed the Task; this is safe because every node is idempotent and re-invocation returns the same observation (acceptance note).
+A task-graph saver write failure can surface only after later nodes have run, so a failed call may already have closed the Task. The exception still reports the saver failure; re-invocation is safe because nodes are idempotent and return the same Task observation without replaying the provider call.
 
 Cross-store atomicity is not claimed; the fixed order of ordered idempotent nodes over
 authoritative stores is the recovery mechanism, and SQLite transaction tests do not establish
