@@ -130,21 +130,25 @@ _DDL = {
 
 
 class SQLiteRuntimeControlStore:
-    """Persist one Runtime's EMPTY_OWNER_ONLY control state at an explicit path."""
+    """Persist one Runtime's control state at an explicit path."""
 
     def __init__(
         self,
         path: Path,
         runtime_id: str,
         *,
+        mode: str = "EMPTY_OWNER_ONLY",
         timeout: float = 1.0,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
+        if type(mode) is not str or mode not in ("EMPTY_OWNER_ONLY", "FIXTURE_DISPATCH"):
+            raise ValueError("mode must be EMPTY_OWNER_ONLY or FIXTURE_DISPATCH")
         if not isinstance(path, Path):
             raise TypeError("path must be a pathlib.Path")
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:
             raise ValueError("timeout must be finite and between 0 and 30 seconds")
         self._path = path
+        self._mode = mode
         try:
             RuntimeControlHead(runtime_id=runtime_id, revision=0, last_generation=0)
         except (ValidationError, ValueError, TypeError) as error:
@@ -154,9 +158,14 @@ class SQLiteRuntimeControlStore:
         self._clock = clock
         self._initialize()
 
+    @property
+    def mode(self) -> str:
+        return self._mode
+
     def get_head(self) -> RuntimeControlHead:
         with self._connection() as db:
             db.execute("BEGIN")
+            self._validate_identity(db)
             owner_metadata = db.execute(
                 "SELECT typeof(owner_json),length(CAST(owner_json AS BLOB)) "
                 "FROM control_head WHERE singleton=1"
@@ -238,6 +247,7 @@ class SQLiteRuntimeControlStore:
     def get_command(self, command_id: str) -> RuntimeCommandRecord | None:
         with self._connection() as db:
             db.execute("BEGIN")
+            self._validate_identity(db)
             result = self._load_command_chain(db, command_id)
             db.commit()
         return result
@@ -246,6 +256,7 @@ class SQLiteRuntimeControlStore:
         self._validate_entity_revision(revision)
         with self._connection() as db:
             db.execute("BEGIN")
+            self._validate_identity(db)
             self._load_command_chain(db, command_id)
             row = db.execute(
                 "SELECT typeof(payload),length(CAST(payload AS BLOB)) FROM command_revisions "
@@ -270,6 +281,7 @@ class SQLiteRuntimeControlStore:
         self._validate_entity_revision(revision)
         with self._connection() as db:
             db.execute("BEGIN")
+            self._validate_identity(db)
             self._load_owner_chain(db, generation)
             row = db.execute(
                 "SELECT typeof(payload),length(CAST(payload AS BLOB)) FROM owner_revisions "
@@ -297,6 +309,7 @@ class SQLiteRuntimeControlStore:
     def get_receipt(self, write_id: str) -> RuntimeControlReceipt | None:
         with self._connection() as db:
             db.execute("BEGIN")
+            self._validate_identity(db)
             metadata = db.execute(
                 "SELECT typeof(request_json),length(CAST(request_json AS BLOB)),"
                 "typeof(receipt_json),length(CAST(receipt_json AS BLOB)),"
@@ -486,6 +499,7 @@ class SQLiteRuntimeControlStore:
             cursor_revision, cursor_command_id = cursor.storage_revision, cursor.command_id
         with self._connection() as db:
             db.execute("BEGIN")
+            self._validate_identity(db)
             rows = db.execute(
                 "SELECT revision,command_id,typeof(payload),length(CAST(payload AS BLOB)) "
                 "FROM command_revisions WHERE revision>? "
@@ -1641,30 +1655,7 @@ class SQLiteRuntimeControlStore:
                         ).fetchone()
                         if row is None or " ".join(row[0].split()).upper() != ddl.upper():
                             raise UnsupportedStorageFormat("Runtime control index is unsupported")
-                    metadata_rows = db.execute(
-                        "SELECT typeof(key),length(CAST(key AS BLOB)),typeof(value),"
-                        "length(CAST(value AS BLOB)) FROM metadata LIMIT 5"
-                    ).fetchall()
-                    if len(metadata_rows) != 4 or any(
-                        key_type != "text"
-                        or type(key_size) is not int
-                        or not 1 <= key_size <= 64
-                        or value_type != "text"
-                        or type(value_size) is not int
-                        or not 1 <= value_size <= 128
-                        for key_type, key_size, value_type, value_size in metadata_rows
-                    ):
-                        raise UnsupportedStorageFormat("Runtime control metadata is malformed")
-                    metadata = dict(db.execute("SELECT key,value FROM metadata").fetchall())
-                    if metadata != {
-                        "format_id": _FORMAT_ID,
-                        "format_version": "1",
-                        "runtime_id": self._runtime_id,
-                        "mode": "EMPTY_OWNER_ONLY",
-                    }:
-                        raise UnsupportedStorageFormat(
-                            "Runtime control identity or metadata is unsupported"
-                        )
+                    self._validate_identity(db)
                     db.rollback()
                     return
                 if app_id != 0 or version != 0 or objects:
@@ -1681,7 +1672,7 @@ class SQLiteRuntimeControlStore:
                         ("format_id", _FORMAT_ID),
                         ("format_version", "1"),
                         ("runtime_id", self._runtime_id),
-                        ("mode", "EMPTY_OWNER_ONLY"),
+                        ("mode", self._mode),
                     ),
                 )
                 db.execute(
@@ -1726,6 +1717,35 @@ class SQLiteRuntimeControlStore:
             if db is not None:
                 db.close()
 
+    def _validate_identity(self, db: sqlite3.Connection) -> None:
+        if (
+            db.execute("PRAGMA application_id").fetchone()[0] != _APPLICATION_ID
+            or db.execute("PRAGMA user_version").fetchone()[0] != _VERSION
+        ):
+            raise UnsupportedStorageFormat("Runtime control format identity changed")
+        metadata_rows = db.execute(
+            "SELECT typeof(key),length(CAST(key AS BLOB)),typeof(value),"
+            "length(CAST(value AS BLOB)) FROM metadata LIMIT 5"
+        ).fetchall()
+        if len(metadata_rows) != 4 or any(
+            key_type != "text"
+            or type(key_size) is not int
+            or not 1 <= key_size <= 64
+            or value_type != "text"
+            or type(value_size) is not int
+            or not 1 <= value_size <= 128
+            for key_type, key_size, value_type, value_size in metadata_rows
+        ):
+            raise UnsupportedStorageFormat("Runtime control metadata is malformed")
+        metadata = dict(db.execute("SELECT key,value FROM metadata").fetchall())
+        if metadata != {
+            "format_id": _FORMAT_ID,
+            "format_version": "1",
+            "runtime_id": self._runtime_id,
+            "mode": self._mode,
+        }:
+            raise UnsupportedStorageFormat("Runtime control identity or metadata is unsupported")
+
     @staticmethod
     def _raise_database_error(error: sqlite3.OperationalError) -> None:
         code = getattr(error, "sqlite_errorcode", 0)
@@ -1742,6 +1762,7 @@ class SQLiteRuntimeControlStore:
         with self._connection() as db:
             try:
                 db.execute("BEGIN IMMEDIATE")
+                self._validate_identity(db)
                 yield db
                 db.commit()
             except Exception:

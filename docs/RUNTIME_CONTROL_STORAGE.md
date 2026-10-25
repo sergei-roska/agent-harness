@@ -3,10 +3,16 @@
 Status: independently accepted standalone M1-05b SQLite implementation, source
 commit `40665d0`. This is not an owner process or an execution integration.
 
+The [e4a mode extension](FIXTURE_RUNTIME_MODE.md) is independently accepted. It preserves the default empty mode and adds an explicit immutable
+fixture-mode identity in the same owned format. It adds no fixture owner or
+Task dispatch; the original component evidence below is historical.
+
 ## Provisioning and API
 
 `SQLiteRuntimeControlStore(path, runtime_id)` explicitly provisions one local
-database for the immutable `EMPTY_OWNER_ONLY` mode. `path` must be a `Path` to a
+database for the immutable default `EMPTY_OWNER_ONLY` mode. The e4a extension
+accepts explicit `mode="FIXTURE_DISPATCH"`; `store.mode` is read-only and every
+operation validates its complete expected identity inside its own transaction. `path` must be a `Path` to a
 regular file, and `runtime_id` is pinned in the format metadata. Importing the
 module does not open or create state. The synchronous `RuntimeControlStore`
 port exposes `get_head`, current and exact owner/command revisions, exact write

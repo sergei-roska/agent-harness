@@ -2,6 +2,10 @@
 
 Status: independently accepted standalone journal protocol on 2026-10-25 after re-review. Round 1 found missing terminal binding cleanup and conflicting abandoned-recovery confirmation rules; the revised protocol explicitly clears terminal bindings, fences old-owner mutations with recovery_only and seals terminal abandoned recovery. Baseline `1fa0cdd` has accepted [pure lifecycle contracts](RUNTIME_CONTRACTS.md), not a command journal or owner process. This document refines the [M1-05 sequence](RUNTIME_CONTROL_DESIGN.md) without changing those models. Backend implementation and OS ownership remain separate work.
 
+The separate [e4a protocol](FIXTURE_RUNTIME_MODE_PROTOCOL.md) accepts explicit
+immutable fixture-mode journal identity without approving a fixture process or
+its recovery policy. The [backend extension](FIXTURE_RUNTIME_MODE.md) is independently accepted; default empty-mode callers retain their original boundary.
+
 ## Scope and trust boundary
 
 One explicitly supplied local SQLite file belongs to one Runtime identity. The first implementation records control of an EMPTY_OWNER_ONLY process: no Task, provider, child execution or external effect is supported. M1-05e must separately review and extend its execution/recovery protocol before connecting the fixture driver. An owner row, token or caller assertion does not prove a kernel lock, dead process or absence of effects. The future M1-05c coordinator supplies those observations under its real stable owner lock; this journal enforces data, transaction and identity rules only.

@@ -2,7 +2,7 @@
 
 Status: independently accepted e4a decision on 2026-10-25. The accepted
 [preparation context](FIXTURE_TASK_PREPARATION.md) creates configuration only.
-No dispatch-capable mode, process, controller or dispatch journal exists yet.
+The [standalone mode extension](FIXTURE_RUNTIME_MODE.md) is independently accepted. No fixture process, controller or dispatch journal exists.
 
 ## Ordered e4 delivery
 
@@ -171,5 +171,5 @@ all product execution remain unimplemented after e4a.
 Independent decision review approved the exact immutable mode boundary,
 inside-transaction identity checks, default/old constructor refusal and the
 distinction between generic journal claims and future fixture recovery
-authority. ASCII/local-link/diff and status consistency checks passed. No new
-application test, mode implementation or process behavior is claimed.
+authority. ASCII/local-link/diff and status consistency checks passed. No application behavior was attributed to that protocol-only decision; the
+separate implementation has its own acceptance evidence.
