@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, cast
 
 from pydantic import Field, TypeAdapter, model_validator
 
@@ -97,7 +97,9 @@ RuntimeControlOperation = Annotated[
     | RecoverAbandoned,
     Field(discriminator="operation"),
 ]
-_OPERATION_ADAPTER: TypeAdapter[RuntimeControlOperation] = TypeAdapter(RuntimeControlOperation)  # type: ignore[arg-type]
+_OPERATION_ADAPTER: TypeAdapter[RuntimeControlOperation] = TypeAdapter(
+    cast(Any, RuntimeControlOperation)
+)
 
 
 class RuntimeControlWriteRequest(ContractModel):
