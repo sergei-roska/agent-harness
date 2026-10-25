@@ -1,7 +1,7 @@
 # Runtime control storage
 
-Status: standalone M1-05b SQLite implementation, pending independent persistence
-review. This is not an owner process or an execution integration.
+Status: independently accepted standalone M1-05b SQLite implementation, source
+commit `40665d0`. This is not an owner process or an execution integration.
 
 ## Provisioning and API
 
@@ -86,3 +86,12 @@ uv run --locked ruff format --check .
 uv run --locked mypy src tests
 uv run --locked pytest -q tests/unit/test_sqlite_runtime_control.py tests/unit/test_sqlite_format_identity.py
 ```
+
+Acceptance evidence: 62 focused tests and 806 full-suite tests (288.81 s), locked
+sync, Ruff lint/format, mypy, wheel/sdist build, ASCII/local-link/diff checks,
+and a source-external installed-wheel lifecycle/reopen/replay smoke passed.
+All 42 preexisting public model schemas remained identical and all 47
+applicable locked runtime dependency versions matched. Independent review and
+a targeted receipt-chain challenger passed after regressions for semantic
+payload/ref corruption, constructor contention, composite pagination and
+abandoned-recovery acknowledgment cleanup.

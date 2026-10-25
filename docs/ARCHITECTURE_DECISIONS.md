@@ -243,6 +243,14 @@ Decision: add bounded immutable process/owner identity, owner record and START/S
 
 Evidence: five focused and 754 full-suite tests, locked sync, Ruff lint/format, mypy, wheel/sdist, ASCII/link/diff checks and independent shared-contract review passed. The source-external installed-wheel smoke preserved all 36 prior public model schemas and verified all 47 applicable exact locked runtime versions. Lead review found that some initial negative tests failed for missing acknowledgment fields before reaching their intended rule; otherwise-valid base records and targeted mutations corrected that evidence before final verification. Journal transitions/format, lock/process ownership, dispatch, queueing and cancellation remain gated in M1-05b-f. See [Runtime Lifecycle Contracts](RUNTIME_CONTRACTS.md).
 
+### STANDALONE RUNTIME CONTROL JOURNAL - M1-05b
+
+Status: independently accepted, source commit `40665d0`; standalone EMPTY_OWNER_ONLY storage only.
+
+The separately accepted [journal protocol](RUNTIME_CONTROL_JOURNAL_DESIGN.md) defines one owned EMPTY_OWNER_ONLY control database with global CAS, immutable original write receipts, bounded per-command and per-generation history, semantic lifecycle transitions, explicit deadlines and separate abandoned recovery. The journal stores coordination observations; OS locks, process liveness and cleanup remain M1-05c responsibilities. Existing Task/Run/invocation/artifact/checkpoint formats and launch behavior are unchanged.
+
+Evidence: 62 focused and 806 full-suite tests, locked sync, Ruff lint/format, mypy, wheel/sdist and source-external exact-lock wheel lifecycle/reopen/replay smoke passed. All 42 existing public schemas and 47 applicable locked runtime versions matched. Independent review and a targeted receipt-chain challenger confirmed semantic history and original-receipt checks, composite cursor pagination, constructor contention classification and observer-only abandoned recovery. See [Runtime Control Storage](RUNTIME_CONTROL_STORAGE.md). No owner process, dispatch or Task integration is claimed.
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
