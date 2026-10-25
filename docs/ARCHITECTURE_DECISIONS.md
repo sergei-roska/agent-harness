@@ -275,6 +275,14 @@ Decision: expose five configuration and three empty-owner operations through one
 
 Evidence: 18 focused and 891 final-source full-suite tests (296.81 s), locked sync, Ruff lint/format, both mypy modes, distributions and installed-wheel service/process checks passed. Independent review matched 68 prior schema exports, 147 export names and 58 installed locked package versions. Real configuration operations work before/during/after empty Runtime and independently of foreign/busy opposite-domain state. No backend/c2, launcher, HTTP, Task, Role or provider behavior changed. See [Local Control Service](LOCAL_CONTROL_SERVICE.md).
 
+### LOCAL OPERATOR PROTOCOL - M1-05d2
+
+Status: independently accepted protocol on 2026-10-25; implementation remains open.
+
+Decision: expose eight explicit local configuration/control operations through the accepted d1 service, with complete immutable inputs, bounded strict UTF-8 JSON import, allowlisted ASCII JSON responses, stable exit categories and token/diagnostic-free Runtime projections. Separate command outcomes from non-atomic process/lock observations. Output loss never permits automatic retry, retargeting, cleanup or a claim that no write occurred.
+
+Evidence: independent decision review inspected the actual service and Runtime models; ASCII/local-link/diff checks passed. No application test or new supported command is attributed to this documentation-only decision. HTTP/UI, Task submission/dispatch/cancellation, product Roles and providers remain gated. See [Local Operator Protocol](LOCAL_OPERATOR_PROTOCOL.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
