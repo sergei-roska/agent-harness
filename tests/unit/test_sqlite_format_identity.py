@@ -11,6 +11,7 @@ from agent_harness.contracts import ArtifactRecord, RunScope
 from agent_harness.core import OfflineRunDriver
 from agent_harness.state import (
     SQLiteArtifactContentStore,
+    SQLiteFixtureSubmissionStore,
     SQLiteRuntimeControlStore,
     SQLiteTaskStore,
     UnsupportedStorageFormat,
@@ -22,6 +23,7 @@ _CURRENT_ARTIFACT_APPLICATION_ID = 1096111176
 _TASK_APPLICATION_ID = 1096111177
 _TASK_GRAPH_APPLICATION_ID = 1096111178
 _RUNTIME_CONTROL_APPLICATION_ID = 1096111179
+_SUBMISSION_APPLICATION_ID = 1096111180
 
 
 def artifact(content: bytes = b"format identity") -> ArtifactRecord:
@@ -57,6 +59,8 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
     SQLiteTaskStore(task_store_path, driver.configuration_store, driver.execution_store)
     runtime_control_path = root / "runtime-control.sqlite"
     SQLiteRuntimeControlStore(runtime_control_path, "runtime.identity")
+    submission_path = root / "submissions.sqlite"
+    SQLiteFixtureSubmissionStore(submission_path, "runtime.identity")
 
     paths = {
         "configuration": root / "configuration.sqlite",
@@ -66,13 +70,15 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
         "artifact": artifact_store_path,
         "task": task_store_path,
         "runtime_control": runtime_control_path,
+        "submissions": submission_path,
     }
     headers = {name: application_id(path) for name, path in paths.items()}
 
     assert headers["artifact"] == _CURRENT_ARTIFACT_APPLICATION_ID
     assert headers["task"] == _TASK_APPLICATION_ID
     assert headers["runtime_control"] == _RUNTIME_CONTROL_APPLICATION_ID
-    assert len(set(headers.values())) == 7
+    assert headers["submissions"] == _SUBMISSION_APPLICATION_ID
+    assert len(set(headers.values())) == 8
 
 
 def test_graph_database_is_rejected_as_artifact_without_mutation(tmp_path: Path) -> None:
@@ -217,6 +223,20 @@ def test_runtime_control_database_is_rejected_by_other_store_without_mutation(
 
     assert runtime_path.read_bytes() == before
     assert application_id(runtime_path) == _RUNTIME_CONTROL_APPLICATION_ID
+
+
+def test_submission_catalog_is_rejected_by_other_store_without_mutation(
+    tmp_path: Path,
+) -> None:
+    submission_path = tmp_path / "submissions.sqlite"
+    SQLiteFixtureSubmissionStore(submission_path, "runtime.identity")
+    before = submission_path.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteRuntimeControlStore(submission_path, "runtime.identity")
+
+    assert submission_path.read_bytes() == before
+    assert application_id(submission_path) == _SUBMISSION_APPLICATION_ID
 
 
 @pytest.mark.parametrize("kind", ["foreign", "newer", "partial"])

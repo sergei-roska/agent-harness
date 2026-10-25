@@ -287,7 +287,7 @@ Implementation evidence: 24 focused and 915 final-source full-suite tests, locke
 
 ### FIXTURE SUBMISSION SEQUENCE - M1-05e
 
-Status: sequence and [e1 pure request implementation](SUBMISSION_CONTRACTS.md) independently accepted on 2026-10-25; no catalog/dispatch implementation.
+Status: sequence and [e1 pure request implementation](SUBMISSION_CONTRACTS.md) independently accepted on 2026-10-25; the e2 catalog is independently accepted, while submission/preparation and dispatch remain open.
 
 Decision: deliver pure bounded opaque request data before a separately reviewed submission catalog, cross-store preparation, dispatch-capable owner and operator transport. Pure envelope validation verifies encoding/digests and identity claims, not FixtureTaskSpec validity, actual configuration or execution authority. Existing EMPTY_OWNER_ONLY control cannot acquire dispatch through a flag. Shared-to-per-Task configuration history needs an explicit protocol because virgin configuration stores require revision 1 and consecutive CAS.
 
@@ -297,11 +297,19 @@ Implementation evidence: 8 final focused tests, Ruff/format and both mypy modes 
 
 ### STANDALONE FIXTURE SUBMISSION CATALOG PROTOCOL - M1-05e2
 
-Status: independently accepted storage protocol on 2026-10-25; no backend or Task behavior implemented.
+Status: independently accepted storage protocol on 2026-10-25; the standalone backend is also independently accepted, without Task behavior.
 
 Decision: retain bounded opaque e1 requests and exact original receipts in a Runtime-pinned standalone owned format, with atomic head/row registration, immutable submission and Project/Task uniqueness, fixed-watermark discovery and defensive row/index validation. A full catalog still returns exact originals. Catalog registration, summaries and cursors imply no Task creation, consumption or dispatch; later owners must revisit unresolved retained work. The future facade and dispatch mode remain separate gates.
 
 Evidence: independent storage/recovery decision review checked ID uniqueness, outer encoding bound, replay/capacity ordering, cursor/runtime rules and corruption/crash acceptance criteria. ASCII/link/diff and explicit page-identity delta review passed; no application test is attributed to this protocol. See [Fixture Submission Catalog Protocol](FIXTURE_SUBMISSION_CATALOG_PROTOCOL.md).
+
+### STANDALONE FIXTURE SUBMISSION CATALOG - M1-05e2
+
+Status: independently accepted on 2026-10-25; no Task preparation or dispatch.
+
+Decision: retain at most 1024 immutable opaque requests with their original receipts in one Runtime-pinned SQLite catalog, application_id 1096111180. Exact replay precedes scoped uniqueness and capacity decisions; pages use a fixed watermark. Every operation validates the bounded small index, including its retained index_sha256 identity binding, before lookup or selection. Selected payloads are separately size/type/canonical/digest checked before use. The refinement prevents duplicated-ID drift from creating false absence without scanning unselected large payloads, within the stated same-UID trust boundary.
+
+Evidence: 54 focused catalog/header tests and 955 full-suite tests, real process initialization/registration races and commit crashes, SQLite busy/full rollback, typed unavailable-parent and huge-timeout refusal, both mypy modes, locked tools/build, isolated wheel lifecycle smoke with 47 exact runtime pins, preservation of 186 prior exports and 78 schemas, ASCII/link/diff and independent persistence/recovery acceptance passed. The catalog grants no source-configuration validity or execution authority. See [Fixture Submission Catalog](FIXTURE_SUBMISSION_CATALOG.md).
 
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
