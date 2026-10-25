@@ -68,3 +68,19 @@ concurrent first opens/identical registrations. The accepted retention protocol
 remains the authority for all invariants and future e4b3/e4c revalidation.
 
 Acceptance: 66 final focused tests and 1146 full-suite tests (467.21 s) on unchanged production source, locked sync, Ruff lint/format, both mypy modes (94 files), wheel/sdist, source-external isolated lifecycle/pagination/refusal/reopen smoke with all 47 exact runtime pins, preserved 196 public exports/83 schemas and original intent schema, structural checks and independent persistence-risk acceptance passed. The final deterministic checksum-test correction is test-only and passed the final focused/tool checks after the full suite.
+
+
+## F04 exact DDL validation correction
+
+The owned-schema comparison preserves case inside quoted CHECK literals while
+normalizing whitespace. The previous whole-DDL uppercasing could accept a
+case-changed literal and only fail later during a valid registration. Actual
+metadata, head and intent constraint mutations now fail UnsupportedStorageFormat
+on existing operations and reopen, without changing the file. Valid generated
+DDL, whitespace normalization, version 1 and application ID 1096111181 remain
+unchanged.
+
+Independent F04 acceptance passed with 113 combined focused and 1193 full-suite
+tests (357.37 s), required locked tools/both mypy modes, wheel/sdist, both
+source-external 47-pin intent/observation smokes and preserved prior schemas.
+Source is aaf3906; combined checked checkpoint is f84ff50.
