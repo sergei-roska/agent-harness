@@ -371,6 +371,12 @@ Decision: implement the strict frozen direct-module intent model with complete n
 
 Evidence: 6 focused and 1109 final-source full-suite tests (332.16 s), required locked tools/build and both mypy modes, source-external installed-wheel genuine preparation/intent interoperability at selected revisions 1/2 with 47 exact runtime pins, unchanged 196 prior exports/83 schemas, structural checks and independent shared-contract acceptance passed. Import/construction inactivity and invented-claim limitations are explicit. e4b2/3 storage and e4c/d execution remain gated. See [Dispatch Intent Contract](DISPATCH_INTENT_CONTRACTS.md).
 
+### IMMUTABLE DISPATCH INTENT RETENTION PROTOCOL - M1-05e4b2a
+
+Status: independently accepted e4b2a decision on 2026-10-25; no backend.
+
+The [retention protocol](DISPATCH_INTENT_STORAGE_PROTOCOL.md) separates immutable intent/original-receipt storage from future observations and recovery semantics. It specifies bounded capacity/discovery, exact retry before clock/capacity, scoped uniqueness, an owned format with canonical small-index integrity and actual crash/concurrency acceptance. It retains pure claims without proving actual catalog/control/configuration/Task facts or granting a lease, consumption or dispatch. Independent decision review and structural checks passed, including explicit catalog-compatible pagination. No new application behavior is claimed. Observation/integration and owner decisions remain separately gated.
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
