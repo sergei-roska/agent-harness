@@ -1,6 +1,6 @@
 # M1-05d independent local configuration/control service
 
-Status: independently accepted M1-05d1 service contract on 2026-10-25; implementation remains open. Baseline `892ddb9` has the accepted [empty-owner process](EMPTY_OWNER_PROCESS.md) and standalone [configuration store](STORAGE.md). M1-05c is accepted only for local EMPTY_OWNER_ONLY ownership/process control, not Task execution.
+Status: independently accepted M1-05d1 service contract on 2026-10-25; the [standalone implementation](LOCAL_CONTROL_SERVICE.md) is subsequently independently accepted. Baseline `892ddb9` has the accepted [empty-owner process](EMPTY_OWNER_PROCESS.md) and standalone [configuration store](STORAGE.md). M1-05c is accepted only for local EMPTY_OWNER_ONLY ownership/process control, not Task execution.
 
 ## Ordered scope
 

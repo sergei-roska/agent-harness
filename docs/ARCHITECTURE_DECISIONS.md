@@ -267,6 +267,14 @@ Decision: an explicit local controller persists command intent before a fixed in
 
 Evidence: 38 final focused process tests, Ruff lint/format, both mypy modes, distributions and source-external installed-wheel process checks passed. The earlier full run passed 872 tests before a narrow constructor error wrapper; independent review accepted targeted final-delta verification rather than claiming a full final-source run. Real concurrent starts, parent exit independence, early/tail STOP, before/after claim/readiness/STOP/recovery crashes, retained receipts, actual SQLite contention and signal/error paths are covered. Independent checks matched 66 prior public schema exports, 138 prior export names and 58 installed locked package versions. No durable format, Task/Run behavior, bootstrap route, provider, product Role or UI changed. See [Empty Owner Process](EMPTY_OWNER_PROCESS.md).
 
+### INDEPENDENT LOCAL CONTROL SERVICE - M1-05d1
+
+Status: independently accepted, source `33ed1e4`; operator commands remain M1-05d2.
+
+Decision: expose five configuration and three empty-owner operations through one synchronous facade, with independently lazy cached backends. Validate strict inputs before provisioning, pin/revalidate the canonical root, and exclusively provision the fixed configuration file with mode 0600. Refuse unsafe existing paths/modes without repair. Preserve accepted storage/control results and errors without a new persistence format or cross-store transaction.
+
+Evidence: 18 focused and 891 final-source full-suite tests (296.81 s), locked sync, Ruff lint/format, both mypy modes, distributions and installed-wheel service/process checks passed. Independent review matched 68 prior schema exports, 147 export names and 58 installed locked package versions. Real configuration operations work before/during/after empty Runtime and independently of foreign/busy opposite-domain state. No backend/c2, launcher, HTTP, Task, Role or provider behavior changed. See [Local Control Service](LOCAL_CONTROL_SERVICE.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
