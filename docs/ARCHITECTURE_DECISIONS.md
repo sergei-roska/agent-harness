@@ -295,6 +295,14 @@ Evidence: independent decision review checked actual canonical encoding/fixture 
 
 Implementation evidence: 8 final focused tests, Ruff/format and both mypy modes (79 files) passed. The unchanged production source passed 923 full tests before final test-only ASCII escapes and a stronger assertion; independent review accepted focused evidence for that delta, without counting a stopped redundant rerun. Wheel/sdist and source-external isolated opaque/genuine-payload smoke passed with 55 applicable locked packages. All 68 prior schemas and 147 exports remain, with one model/export added. No persistence or execution behavior is accepted.
 
+### STANDALONE FIXTURE SUBMISSION CATALOG PROTOCOL - M1-05e2
+
+Status: independently accepted storage protocol on 2026-10-25; no backend or Task behavior implemented.
+
+Decision: retain bounded opaque e1 requests and exact original receipts in a Runtime-pinned standalone owned format, with atomic head/row registration, immutable submission and Project/Task uniqueness, fixed-watermark discovery and defensive row/index validation. A full catalog still returns exact originals. Catalog registration, summaries and cursors imply no Task creation, consumption or dispatch; later owners must revisit unresolved retained work. The future facade and dispatch mode remain separate gates.
+
+Evidence: independent storage/recovery decision review checked ID uniqueness, outer encoding bound, replay/capacity ordering, cursor/runtime rules and corruption/crash acceptance criteria. ASCII/link/diff and explicit page-identity delta review passed; no application test is attributed to this protocol. See [Fixture Submission Catalog Protocol](FIXTURE_SUBMISSION_CATALOG_PROTOCOL.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
