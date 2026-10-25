@@ -43,7 +43,9 @@ def _start_then_exit(
     owner = controller.inspect().head.owner
     if owner is None:
         return 70
-    ready.write_text(str(owner.process.pid), encoding="ascii")
+    temporary = ready.with_name(f".{ready.name}.{os.getpid()}.tmp")
+    temporary.write_text(str(owner.process.pid), encoding="ascii")
+    temporary.replace(ready)
     deadline = time.monotonic() + 10
     while not release.exists() and time.monotonic() < deadline:
         time.sleep(0.01)
