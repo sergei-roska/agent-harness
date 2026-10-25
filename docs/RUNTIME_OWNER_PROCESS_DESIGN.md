@@ -1,6 +1,6 @@
 # M1-05c local owner process sequence
 
-Status: independently accepted implementation sequence and M1-05c1 primitive contract on 2026-10-25. Baseline `393cc7e` includes the independently accepted [control journal](RUNTIME_CONTROL_STORAGE.md), not a Runtime owner process. This document refines the accepted [Runtime sequence](RUNTIME_CONTROL_DESIGN.md) and [local lifecycle](LOCAL_RUNTIME_LIFECYCLE.md) without changing product scope.
+Status: independently accepted implementation sequence and M1-05c1 primitive contract on 2026-10-25. M1-05c1 is subsequently implemented and independently accepted (`2a910b0`); see [Local Owner Primitives](LOCAL_OWNER_PRIMITIVES.md). Baseline `393cc7e` includes the independently accepted [control journal](RUNTIME_CONTROL_STORAGE.md), not a Runtime owner process. This document refines the accepted [Runtime sequence](RUNTIME_CONTROL_DESIGN.md) and [local lifecycle](LOCAL_RUNTIME_LIFECYCLE.md) without changing product scope.
 
 ## Scope and ordered outcomes
 
@@ -8,7 +8,7 @@ The target is one trusted local operator on Linux, an explicitly provisioned loc
 
 | Slice | Outcome and acceptance boundary |
 | --- | --- |
-| M1-05c1 | Stable local owner-lock lease and bounded Linux process identity observations, with real lock/process tests. No control-journal mutation, owner loop or process launcher. |
+| M1-05c1 (complete) | Stable local owner-lock lease and bounded Linux process identity observations, with real lock/process tests. No control-journal mutation, owner loop or process launcher. |
 | M1-05c2 | Separately reviewed empty-owner command coordinator and bounded process entry point over the accepted primitives/journal. Actual concurrent starts, START/STOP/generation/deadline fencing, bounded shutdown and crash/reopen recovery. No Task execution. |
 | M1-05c acceptance | Independently accept the combined ownership/process behavior before M1-05d configuration/control operations depend on it. |
 
