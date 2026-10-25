@@ -454,6 +454,21 @@ Independent decision re-review resolved the missing per-chain expected/global
 arithmetic rule. 84 combined focused and 1212 frozen full-suite tests (380.81 s), locked sync, Ruff lint/format, both mypy modes (101 files), wheel/sdist, source-external two-mode history/lifecycle/refusal/reopen smoke with 47 exact runtime pins, unchanged 196 package exports/83 public schemas plus prior direct-module schemas, structural checks and independent persistence-risk acceptance passed.
 No dispatch is approved.
 
+### VALIDATED FIXTURE INTENT BINDING - M1-05e4b3b
+
+Status: independently accepted on 2026-10-25.
+
+The [binding context](FIXTURE_INTENT_BINDING.md) validates actual retained
+original/preparation/configuration and historical owner/START facts before
+immutable intent retention. It holds the child lease through caller use,
+preserves normalized originals and cleans up without hiding the primary error.
+There is no new durable format, validation authority marker or dispatch.
+
+147 combined focused and 1235 frozen combined full-suite tests (425.43 s), locked sync, Ruff lint/format, both mypy modes (103 files), wheel/sdist, source-external real binding/replay/refusal/lease smoke at selected revisions 1/2 with 47 exact runtime pins, unchanged prior package exports/schemas and direct-module schemas, structural checks and independent risk acceptance passed.
+The test-only helper repair fixes observed exists-before-content readiness
+publication without changing product code. The observation-audit protocol is
+independently accepted; its implementation remains open.
+
 ## 2. Proposed implementation mechanisms
 
 These are concrete starting designs, not additional accepted product scope. Each proposal maps to Section 15 of the specification, whose numbered gates are referenced below as G1 through G10.

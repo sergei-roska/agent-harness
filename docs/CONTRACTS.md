@@ -234,3 +234,14 @@ owner-generation and command revisions from one read transaction. Selected
 records retain global storage revisions, not entity ordinals. It does not
 reconstruct a historical head or establish active ownership, live authority,
 Task outcome or retry permission. Existing public schemas/exports remain intact.
+
+
+## Actual fixture intent binding (M1-05e4b3b)
+
+The [independently accepted context](FIXTURE_INTENT_BINDING.md) checks exact
+retained originals, historical owner/START facts and actual preparation/spec/
+configuration before retaining an intent. Its handle retains the existing child
+lease through caller use and refuses access after exit. Normalized models cross
+the boundary; no new durable format or authority marker is added. It creates
+no Task, Run, report, process or dispatch permission. The separately accepted
+[observation audit protocol](FIXTURE_OBSERVATION_AUDIT_PROTOCOL.md) is unimplemented.

@@ -6,6 +6,9 @@ any binder implementation assignment; that acceptance is still pending at this
 protocol decision. No binding implementation, fixture owner or dispatch is
 accepted by this protocol-only decision.
 
+The [implemented context](FIXTURE_INTENT_BINDING.md) subsequently passed
+independent acceptance; the protocol-only decision below retains its scope.
+
 ## Outcome and limits
 
 Compose configuration-only preparation with immutable intent retention after

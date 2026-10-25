@@ -6,6 +6,9 @@ Status: independently accepted e4b3c decision on 2026-10-25. The
 pass acceptance before audit implementation assignment; it is still pending
 at this protocol decision. No audit, settlement or dispatch behavior is accepted.
 
+The [binding context](FIXTURE_INTENT_BINDING.md) has subsequently passed
+independent acceptance. Audit implementation remains unstarted and quota-gated.
+
 ## Outcome and authority boundary
 
 Audit one already retained caller report inside an existing live validated intent

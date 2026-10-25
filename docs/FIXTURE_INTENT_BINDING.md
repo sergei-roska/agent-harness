@@ -35,3 +35,13 @@ prove OS lock ownership or that the selected generation was active globally.
 Future execution still needs independent owner, current restriction, action
 boundary and drain checks. The binder opens no runner, provider, Task, Run or
 graph execution path.
+
+## Acceptance
+
+Independently accepted on 2026-10-25. 147 combined focused and 1235 frozen combined full-suite tests (425.43 s), locked sync, Ruff lint/format, both mypy modes (103 files), wheel/sdist, source-external real binding/replay/refusal/lease smoke at selected revisions 1/2 with 47 exact runtime pins, unchanged prior package exports/schemas and direct-module schemas, structural checks and independent risk acceptance passed.
+The initial combined run had 1234 passes and one failure in the unchanged
+empty-owner test helper: its readiness filename appeared before PID text was
+written. The separately reviewed test-only repair writes a sibling file then
+atomically replaces the readiness path; all 38 empty-owner tests and the final
+combined suite passed. Product code and binder tests stayed frozen. No Task,
+Run, graph, provider or fixture-owner execution is enabled by this context.
