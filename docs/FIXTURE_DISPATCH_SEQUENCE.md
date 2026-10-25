@@ -26,8 +26,10 @@ global control revisions. The historical read and binding context exist; no repo
 owner/dispatch is implemented.
 
 The first contract below approves e4b1 only. Separate e4b2a/e4b2b decisions
-approve their bounded implementations; e4b3 still needs concrete decision review. e4c remains the separate fixture-owner/controller
-and dispatch/draining protocol; e4d remains whole-path Runtime acceptance.
+approve their bounded implementations. The e4b3 decisions are accepted; report
+auditing and combined integration acceptance remain open. e4c remains the
+separate fixture-owner/controller and dispatch/draining protocol; e4d remains
+whole-path Runtime acceptance.
 e5 operator transport and M1-05f cancellation/never-dispatched closure are open.
 No product Role, live provider, external action, new process or command is added.
 
