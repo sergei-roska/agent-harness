@@ -1,6 +1,6 @@
 # Local owner primitives
 
-Status: M1-05c1 implementation, pending independent review. These primitives
+Status: independently accepted M1-05c1 implementation, source `2a910b0`. These primitives
 provide local lock serialization and bounded Linux process observations only.
 They do not implement a Runtime owner process or write the control journal.
 
@@ -68,6 +68,17 @@ in the tests; they are not claimed as kernel or identity evidence.
 uv sync --locked
 uv run --locked ruff check .
 uv run --locked ruff format --check .
-uv run --locked mypy src/agent_harness/runtime tests/unit/test_local_owner.py tests/local_owner_process.py
+uv run --locked mypy src tests
+uv run --locked mypy --no-incremental src tests
 uv run --locked pytest -q tests/unit/test_local_owner.py
 ```
+
+Independent acceptance: 29 focused and 835 full-suite tests (292.91 s), locked
+sync, Ruff lint/format, standard and clean mypy, wheel/sdist, ASCII/local-link/
+diff checks and a source-external installed-wheel primitive smoke passed.
+The wheel smoke checked real identity/mismatch, schema roundtrip, same-root
+contention, stable inode/bytes and a live exec child without a leaked lock.
+All 42 existing public schemas and 47 applicable locked runtime dependency
+versions matched. UID/read error fixtures remain labeled injected evidence.
+The only preexisting source edit is a narrow dynamic TypeAdapter typing cast;
+it changes no schema or Runtime behavior.

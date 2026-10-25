@@ -251,6 +251,14 @@ The separately accepted [journal protocol](RUNTIME_CONTROL_JOURNAL_DESIGN.md) de
 
 Evidence: 62 focused and 806 full-suite tests, locked sync, Ruff lint/format, mypy, wheel/sdist and source-external exact-lock wheel lifecycle/reopen/replay smoke passed. All 42 existing public schemas and 47 applicable locked runtime versions matched. Independent review and a targeted receipt-chain challenger confirmed semantic history and original-receipt checks, composite cursor pagination, constructor contention classification and observer-only abandoned recovery. See [Runtime Control Storage](RUNTIME_CONTROL_STORAGE.md). No owner process, dispatch or Task integration is claimed.
 
+### LOCAL OWNER PRIMITIVES - M1-05c1
+
+Status: independently accepted, source `2a910b0`. No Runtime process or journal mutation is implemented.
+
+Decision: derive exactly runtime-owner.lock from an explicit canonical owned local root; retain a stable non-inherited kernel-lock lease with inode checks. Bounded Linux boot/PID/start-tick observations distinguish exact match, different identity, absence and uncertainty without granting signaling or takeover authority. The separate c2 owner-process protocol remains gated.
+
+Evidence: 29 focused and 835 full-suite tests, locked sync, Ruff lint/format, standard and clean mypy, wheel/sdist and exact-lock installed-wheel primitive checks passed. Real process races, abrupt holder exit, exec non-inheritance, /proc and zombie observations are distinguished from injected UID/read failures. Independent review corrected unsanitized descriptor syscall errors; combined unknown boot/missing PID stays UNKNOWN. All 42 old public schemas and 47 applicable locked runtime versions matched. The existing journal has only a narrow TypeAdapter typing interop correction. See [Local Owner Primitives](LOCAL_OWNER_PRIMITIVES.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
