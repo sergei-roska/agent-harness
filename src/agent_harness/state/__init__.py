@@ -40,9 +40,19 @@ _MODULES = {
     "SQLiteExecutionStore": "sqlite_execution",
     "SQLiteProviderInvocationStore": "sqlite_invocations",
     "SQLiteRuntimeControlStore": "sqlite_runtime_control",
+    "SQLiteFixtureSubmissionStore": "sqlite_submissions",
     "SQLiteTaskStore": "sqlite_tasks",
     "SaveResult": "interfaces",
     "SnapshotConflict": "interfaces",
+    "FixtureSubmissionCursor": "submissions",
+    "FixtureSubmissionPage": "submissions",
+    "FixtureSubmissionReceipt": "submissions",
+    "FixtureSubmissionStore": "submissions",
+    "FixtureSubmissionSummary": "submissions",
+    "StoredFixtureSubmission": "submissions",
+    "SubmissionCatalogFull": "submissions",
+    "SubmissionConflict": "submissions",
+    "SubmissionInvalidInput": "submissions",
     "StorageCorruptionError": "interfaces",
     "StorageError": "interfaces",
     "StorageUnavailable": "interfaces",
@@ -90,6 +100,16 @@ __all__ = [
     "SQLiteProviderInvocationStore",
     "SQLiteTaskStore",
     "SQLiteRuntimeControlStore",
+    "SQLiteFixtureSubmissionStore",
+    "FixtureSubmissionCursor",
+    "FixtureSubmissionPage",
+    "FixtureSubmissionReceipt",
+    "FixtureSubmissionStore",
+    "FixtureSubmissionSummary",
+    "StoredFixtureSubmission",
+    "SubmissionCatalogFull",
+    "SubmissionConflict",
+    "SubmissionInvalidInput",
     "RuntimeControlHead",
     "RuntimeControlCommandPage",
     "RuntimeControlCommandCursor",
@@ -191,7 +211,19 @@ if TYPE_CHECKING:
     from agent_harness.state.sqlite_execution import SQLiteExecutionStore  # noqa: F401
     from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore  # noqa: F401
     from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore  # noqa: F401
+    from agent_harness.state.sqlite_submissions import SQLiteFixtureSubmissionStore  # noqa: F401
     from agent_harness.state.sqlite_tasks import SQLiteTaskStore  # noqa: F401
+    from agent_harness.state.submissions import (  # noqa: F401
+        FixtureSubmissionCursor,
+        FixtureSubmissionPage,
+        FixtureSubmissionReceipt,
+        FixtureSubmissionStore,
+        FixtureSubmissionSummary,
+        StoredFixtureSubmission,
+        SubmissionCatalogFull,
+        SubmissionConflict,
+        SubmissionInvalidInput,
+    )
     from agent_harness.state.tasks import (  # noqa: F401
         StoredTaskRecord,
         TaskClosureEvaluation,

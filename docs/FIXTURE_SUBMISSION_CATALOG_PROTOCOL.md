@@ -144,8 +144,8 @@ Owned schema:
   exactly singleton 1 and sequence 0..1024.
 - submissions(sequence INTEGER PRIMARY KEY, submission_id TEXT NOT NULL UNIQUE,
   project_id TEXT NOT NULL, task_id TEXT NOT NULL, request_sha256 TEXT NOT NULL,
-  request_json TEXT NOT NULL, receipt_json TEXT NOT NULL), with UNIQUE(project_id,
-  task_id). Runtime identity is pinned by metadata and rechecked in every row.
+  request_json TEXT NOT NULL, receipt_json TEXT NOT NULL, index_sha256 TEXT NOT NULL),
+  with UNIQUE(project_id, task_id). Runtime identity is pinned by metadata and rechecked in every row.
 
 Use exact expected tables/columns/index constraints and owned header/version
 validation. Refuse foreign nonempty files, wrong application/header/version,
@@ -166,8 +166,25 @@ Validate JSON schema/version, exact canonical serialization, payload/request
 digests, receipt/key/sequence/scope agreement, and duplicated index columns.
 No checksum authenticates against malicious same-UID modification.
 
-At every operation, read at most 1025 ordered sequence keys plus bounded head
-and metadata. Refuse overcapacity, duplicate/invalid/gapped keys or disagreement
+At every operation, read at most 1025 ordered small index records plus bounded
+head and metadata. Each record includes sequence, submission_id, project_id,
+task_id, request_sha256 and index_sha256, with SQLite types/byte lengths checked
+before Python materialization. Strictly validate all small identities/digests
+and compare index_sha256 against SHA-256 of canonical ASCII JSON containing
+exactly sequence, runtime_id (the pinned catalog ID), submission_id, project_id,
+task_id and request_sha256, with sorted keys, compact separators and
+allow_nan=False. Compute this checksum once for each registration and retain
+it in the same atomic row/head transaction. It is an integrity check, not
+protection against malicious same-UID synchronized rewrites.
+
+Global index validation, including this binding, precedes every exact lookup,
+registration duplicate/scope/capacity decision and page selection. Otherwise
+validly corrupted duplicated IDs could hide an existing request from lookup
+and permit duplicate registration before its opaque payload is selected. Do
+not substitute a sequence-only scan or wait until a mismatched row happens to
+be selected. Selected full payload/receipt validation remains separately
+required; unselected large payloads need not be scanned merely for lookup.
+Refuse overcapacity, duplicate/invalid/gapped keys or disagreement
 between head and exact retained sequence 1..head; deletion is corruption.
 This is not a recursive Task/command history scan. Bound metadata/schema reads
 and selected row reads before materialization as well. Do not use unbounded
@@ -203,3 +220,10 @@ Independent decision review approved exact replay/capacity precedence, bounded
 fixed-watermark pages and defensive IO/format rules. The explicit page Runtime
 identity clarification passed delta review. ASCII/link/diff checks passed. No
 application test, catalog behavior or e3-e5 authority is claimed by this design.
+
+During implementation review, a disposable SQLite probe reproduced duplicated
+ID drift causing a false missing read and a duplicate registration. Before
+backend acceptance, the protocol was amended to bind every small global index
+record with index_sha256 and validate it before lookup/registration/page choice.
+The existing bounded selected-payload rule remains. This is a preimplementation
+format clarification, not migration or adoption of an accepted deployed format.
