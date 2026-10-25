@@ -1,6 +1,6 @@
 # M1-05c local owner process sequence
 
-Status: independently accepted implementation sequence and M1-05c1 primitive contract on 2026-10-25. M1-05c1 is subsequently implemented and independently accepted (`2a910b0`); see [Local Owner Primitives](LOCAL_OWNER_PRIMITIVES.md). Baseline `393cc7e` includes the independently accepted [control journal](RUNTIME_CONTROL_STORAGE.md), not a Runtime owner process. This document refines the accepted [Runtime sequence](RUNTIME_CONTROL_DESIGN.md) and [local lifecycle](LOCAL_RUNTIME_LIFECYCLE.md) without changing product scope.
+Status: independently accepted implementation sequence and M1-05c1 primitive contract on 2026-10-25. M1-05c1 is subsequently implemented and independently accepted (`2a910b0`); see [Local Owner Primitives](LOCAL_OWNER_PRIMITIVES.md). M1-05c2 and the combined local EMPTY_OWNER_ONLY ownership/process gate are also independently accepted; see [Empty Owner Process](EMPTY_OWNER_PROCESS.md). Baseline `393cc7e` includes the independently accepted [control journal](RUNTIME_CONTROL_STORAGE.md), not a Runtime owner process. This document refines the accepted [Runtime sequence](RUNTIME_CONTROL_DESIGN.md) and [local lifecycle](LOCAL_RUNTIME_LIFECYCLE.md) without changing product scope.
 
 ## Scope and ordered outcomes
 
@@ -9,10 +9,10 @@ The target is one trusted local operator on Linux, an explicitly provisioned loc
 | Slice | Outcome and acceptance boundary |
 | --- | --- |
 | M1-05c1 (complete) | Stable local owner-lock lease and bounded Linux process identity observations, with real lock/process tests. No control-journal mutation, owner loop or process launcher. |
-| M1-05c2 | Separately reviewed empty-owner command coordinator and bounded process entry point over the accepted primitives/journal. Actual concurrent starts, START/STOP/generation/deadline fencing, bounded shutdown and crash/reopen recovery. No Task execution. |
-| M1-05c acceptance | Independently accept the combined ownership/process behavior before M1-05d configuration/control operations depend on it. |
+| M1-05c2 (complete) | Separately reviewed empty-owner command coordinator and bounded process entry point over the accepted primitives/journal. Actual concurrent starts, START/STOP/generation/deadline fencing, bounded shutdown and crash/reopen recovery. No Task execution. |
+| M1-05c acceptance (complete, EMPTY_OWNER_ONLY) | Independently accepted the combined ownership/process behavior before M1-05d configuration/control operations depend on it. |
 
-This is a smaller delivery boundary inside M1-05c. M1-05c1 can land independently; it does not close M1-05c. The concrete [M1-05c2 protocol](EMPTY_OWNER_PROCESS_PROTOCOL.md) subsequently passed independent decision review; implementation and process evidence remain open.
+This is a smaller delivery boundary inside M1-05c. M1-05c1 can land independently; it does not close M1-05c. The concrete [M1-05c2 protocol](EMPTY_OWNER_PROCESS_PROTOCOL.md) subsequently passed independent decision review; implementation and the combined local EMPTY_OWNER_ONLY process gate are subsequently independently accepted. Task execution and M1-05d-f remain open.
 
 ## M1-05c1 lock contract
 

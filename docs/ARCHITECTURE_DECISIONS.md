@@ -255,9 +255,17 @@ Evidence: 62 focused and 806 full-suite tests, locked sync, Ruff lint/format, my
 
 Status: independently accepted, source `2a910b0`. No Runtime process or journal mutation is implemented.
 
-Decision: derive exactly runtime-owner.lock from an explicit canonical owned local root; retain a stable non-inherited kernel-lock lease with inode checks. Bounded Linux boot/PID/start-tick observations distinguish exact match, different identity, absence and uncertainty without granting signaling or takeover authority. The separate c2 owner-process protocol remains gated.
+Decision: derive exactly runtime-owner.lock from an explicit canonical owned local root; retain a stable non-inherited kernel-lock lease with inode checks. Bounded Linux boot/PID/start-tick observations distinguish exact match, different identity, absence and uncertainty without granting signaling or takeover authority. The separate c2 protocol and local EMPTY_OWNER_ONLY process implementation are subsequently independently accepted.
 
 Evidence: 29 focused and 835 full-suite tests, locked sync, Ruff lint/format, standard and clean mypy, wheel/sdist and exact-lock installed-wheel primitive checks passed. Real process races, abrupt holder exit, exec non-inheritance, /proc and zombie observations are distinguished from injected UID/read failures. Independent review corrected unsanitized descriptor syscall errors; combined unknown boot/missing PID stays UNKNOWN. All 42 old public schemas and 47 applicable locked runtime versions matched. The existing journal has only a narrow TypeAdapter typing interop correction. See [Local Owner Primitives](LOCAL_OWNER_PRIMITIVES.md).
+
+### EMPTY OWNER PROCESS - M1-05c2
+
+Status: independently accepted, including the combined c1/c2 local EMPTY_OWNER_ONLY ownership/process gate. M1-05d-f and Task execution remain open.
+
+Decision: an explicit local controller persists command intent before a fixed installed isolated Python launch. The child holds the stable c1 lease before generation allocation and revalidates lease, generation/token, process observations and command eligibility at retry boundaries. Readiness and STOP acknowledgments are durable journal facts; process/lock observations are separate non-atomic samples. Registration, launch/wait, final read-only observation and error exit have distinct finite budgets. Only definite old-process absence or different identity permits independent empty-only abandoned recovery; unknown or matching processes, including zombies, block takeover.
+
+Evidence: 38 final focused process tests, Ruff lint/format, both mypy modes, distributions and source-external installed-wheel process checks passed. The earlier full run passed 872 tests before a narrow constructor error wrapper; independent review accepted targeted final-delta verification rather than claiming a full final-source run. Real concurrent starts, parent exit independence, early/tail STOP, before/after claim/readiness/STOP/recovery crashes, retained receipts, actual SQLite contention and signal/error paths are covered. Independent checks matched 66 prior public schema exports, 138 prior export names and 58 installed locked package versions. No durable format, Task/Run behavior, bootstrap route, provider, product Role or UI changed. See [Empty Owner Process](EMPTY_OWNER_PROCESS.md).
 
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
