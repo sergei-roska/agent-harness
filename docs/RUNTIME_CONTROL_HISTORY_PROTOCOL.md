@@ -1,7 +1,7 @@
 # Historical Runtime control facts for fixture integration
 
 Status: independently accepted M1-05e4b3a prerequisite decision on 2026-10-25.
-Implementation is pending. This is a read-only extension of the accepted [control journal](RUNTIME_CONTROL_STORAGE.md),
+The [additive implementation](RUNTIME_CONTROL_HISTORY.md) is independently accepted. This is a read-only extension of the accepted [control journal](RUNTIME_CONTROL_STORAGE.md),
 not a historical Runtime head, live fence or dispatch permission.
 
 ## Decision and delivery boundary

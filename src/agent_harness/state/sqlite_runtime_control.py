@@ -11,8 +11,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
+from agent_harness.contracts.common import OpaqueId
 from agent_harness.contracts.runtime import (
     RuntimeCommandRecord,
     RuntimeOwnerIdentity,
@@ -24,6 +25,7 @@ from agent_harness.state.interfaces import (
     UnsupportedStorageFormat,
 )
 from agent_harness.state.runtime_control import (
+    MAX_CONTROL_CHAIN,
     MAX_CONTROL_PAYLOAD_BYTES,
     RuntimeControlCommandCursor,
     RuntimeControlCommandPage,
@@ -34,6 +36,10 @@ from agent_harness.state.runtime_control import (
     RuntimeControlWriteRequest,
     RuntimeEntityRevisionRef,
     validate_runtime_control_request,
+)
+from agent_harness.state.runtime_control_history import (
+    RuntimeControlHistoryObservation,
+    RuntimeControlOwnerRevision,
 )
 
 _APPLICATION_ID = 1096111179
@@ -161,6 +167,162 @@ class SQLiteRuntimeControlStore:
     @property
     def mode(self) -> str:
         return self._mode
+
+    def get_history_at(
+        self, revision: int, *, owner_generation: int, command_id: str
+    ) -> RuntimeControlHistoryObservation | None:
+        for value, label in (
+            (revision, "revision"),
+            (owner_generation, "owner_generation"),
+        ):
+            if type(value) is not int or not 1 <= value <= 2**63 - 1:
+                raise ValueError(f"{label} must be a positive signed 64-bit integer")
+        try:
+            TypeAdapter(OpaqueId).validate_python(command_id)
+        except (ValidationError, ValueError, TypeError) as error:
+            raise ValueError("command_id is invalid") from error
+
+        with self._connection(validate=False) as db:
+            try:
+                db.execute("BEGIN")
+                self._validate_identity(db)
+                receipt_metadata = db.execute(
+                    "SELECT write_id,typeof(request_json),length(CAST(request_json AS BLOB)),"
+                    "typeof(receipt_json),length(CAST(receipt_json AS BLOB)),"
+                    "typeof(decision_at),length(CAST(decision_at AS BLOB)) "
+                    "FROM write_receipts WHERE revision=?",
+                    (revision,),
+                ).fetchone()
+                if receipt_metadata is None:
+                    db.commit()
+                    return None
+                for type_index, size_index, kind in (
+                    (1, 2, "request"),
+                    (3, 4, "receipt"),
+                    (5, 6, "decision time"),
+                ):
+                    self._check_payload_metadata(
+                        receipt_metadata[type_index], receipt_metadata[size_index], kind
+                    )
+                receipt_row = db.execute(
+                    "SELECT request_json,receipt_json,revision,owner_generation,owner_revision,"
+                    "original_command_id,original_command_revision,decision_at "
+                    "FROM write_receipts WHERE revision=?",
+                    (revision,),
+                ).fetchone()
+                if receipt_row is None:
+                    raise StorageCorruptionError("Runtime control receipt disappeared")
+                write_id = receipt_metadata[0]
+                receipt = self._validate_receipt_row(db, receipt_row, write_id)
+                request = validate_runtime_control_request(json.loads(receipt_row[0]))
+                if request.expected_revision + 1 != revision:
+                    raise StorageCorruptionError(
+                        "Runtime control receipt expected revision is inconsistent"
+                    )
+
+                owner = self._history_owner_at(db, owner_generation, revision)
+                command = self._history_command_at(db, command_id, revision)
+                try:
+                    result = RuntimeControlHistoryObservation(
+                        runtime_id=self._runtime_id,
+                        revision=revision,
+                        owner_generation=owner_generation,
+                        command_id=command_id,
+                        receipt=receipt,
+                        owner=owner,
+                        command=command,
+                    )
+                except (ValidationError, ValueError, TypeError) as error:
+                    raise StorageCorruptionError(
+                        "Runtime control history observation is malformed"
+                    ) from error
+                db.commit()
+                return result
+            except BaseException:
+                if db.in_transaction:
+                    db.rollback()
+                raise
+
+    def _history_owner_at(
+        self, db: sqlite3.Connection, generation: int, cutoff: int
+    ) -> RuntimeControlOwnerRevision | None:
+        rows = db.execute(
+            "SELECT entity_revision,revision,write_id,typeof(payload),"
+            "length(CAST(payload AS BLOB)) FROM owner_revisions WHERE generation=? "
+            "ORDER BY entity_revision LIMIT ?",
+            (generation, MAX_CONTROL_CHAIN + 1),
+        ).fetchall()
+        if len(rows) > MAX_CONTROL_CHAIN:
+            raise StorageCorruptionError("Runtime owner history exceeds its bound")
+        self._load_owner_chain(db, generation)
+        previous_global = 0
+        selected: RuntimeControlOwnerRevision | None = None
+        for row in rows:
+            self._check_payload_metadata(row[3], row[4], "owner")
+            if type(row[1]) is not int or row[1] <= previous_global:
+                raise StorageCorruptionError("Runtime owner global revisions are inconsistent")
+            previous_global = row[1]
+            request = self._read_request_for_write(db, row[2], row[1])
+            if request.expected_revision + 1 != row[1]:
+                raise StorageCorruptionError("Runtime owner request revision is inconsistent")
+            if row[1] <= cutoff:
+                payload = db.execute(
+                    "SELECT payload FROM owner_revisions WHERE generation=? AND entity_revision=?",
+                    (generation, row[0]),
+                ).fetchone()
+                if payload is None:
+                    raise StorageCorruptionError("Runtime owner revision disappeared")
+                record = self._load_owner(payload[0])
+                if record is None or record.identity.generation != generation:
+                    raise StorageCorruptionError("Runtime owner index does not match its payload")
+                try:
+                    selected = RuntimeControlOwnerRevision(storage_revision=row[1], record=record)
+                except (ValidationError, ValueError, TypeError) as error:
+                    raise StorageCorruptionError(
+                        "Runtime owner history observation is malformed"
+                    ) from error
+        return selected
+
+    def _history_command_at(
+        self, db: sqlite3.Connection, command_id: str, cutoff: int
+    ) -> RuntimeControlCommandRevision | None:
+        rows = db.execute(
+            "SELECT entity_revision,revision,write_id,typeof(payload),"
+            "length(CAST(payload AS BLOB)) FROM command_revisions WHERE command_id=? "
+            "ORDER BY entity_revision LIMIT ?",
+            (command_id, MAX_CONTROL_CHAIN + 1),
+        ).fetchall()
+        if len(rows) > MAX_CONTROL_CHAIN:
+            raise StorageCorruptionError("Runtime command history exceeds its bound")
+        self._load_command_chain(db, command_id)
+        previous_global = 0
+        selected: RuntimeControlCommandRevision | None = None
+        for row in rows:
+            self._check_payload_metadata(row[3], row[4], "command")
+            if type(row[1]) is not int or row[1] <= previous_global:
+                raise StorageCorruptionError("Runtime command global revisions are inconsistent")
+            previous_global = row[1]
+            request = self._read_request_for_write(db, row[2], row[1])
+            if request.expected_revision + 1 != row[1]:
+                raise StorageCorruptionError("Runtime command request revision is inconsistent")
+            if row[1] <= cutoff:
+                payload = db.execute(
+                    "SELECT payload FROM command_revisions WHERE command_id=? "
+                    "AND entity_revision=?",
+                    (command_id, row[0]),
+                ).fetchone()
+                if payload is None:
+                    raise StorageCorruptionError("Runtime command revision disappeared")
+                record = self._parse_command(payload[0])
+                if record.command.command_id != command_id:
+                    raise StorageCorruptionError("Runtime command index does not match its payload")
+                try:
+                    selected = RuntimeControlCommandRevision(storage_revision=row[1], record=record)
+                except (ValidationError, ValueError, TypeError) as error:
+                    raise StorageCorruptionError(
+                        "Runtime command history observation is malformed"
+                    ) from error
+        return selected
 
     def get_head(self) -> RuntimeControlHead:
         with self._connection() as db:
