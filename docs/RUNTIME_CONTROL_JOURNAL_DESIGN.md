@@ -1,6 +1,6 @@
 # M1-05b Runtime control journal protocol
 
-Status: proposed standalone journal design, not accepted. Round 1 rejected undefined active-binding disposition at failed startup and abandoned recovery. The draft now explicitly clears terminal bindings, separates late same-owner confirmation from sealed abandoned recovery, and fences old-owner mutations with recovery_only; those changes still need independent re-review. Development is quota-paused after a fresh 9 percent five-hour reading on 2026-10-25. Baseline `1fa0cdd` has accepted [pure lifecycle contracts](RUNTIME_CONTRACTS.md), not a command journal or owner process. This document refines the [M1-05 sequence](RUNTIME_CONTROL_DESIGN.md) without changing those models. Implementation and OS ownership remain separate work.
+Status: independently accepted standalone journal protocol on 2026-10-25 after re-review. Round 1 found missing terminal binding cleanup and conflicting abandoned-recovery confirmation rules; the revised protocol explicitly clears terminal bindings, fences old-owner mutations with recovery_only and seals terminal abandoned recovery. Baseline `1fa0cdd` has accepted [pure lifecycle contracts](RUNTIME_CONTRACTS.md), not a command journal or owner process. This document refines the [M1-05 sequence](RUNTIME_CONTROL_DESIGN.md) without changing those models. Backend implementation and OS ownership remain separate work.
 
 ## Scope and trust boundary
 
