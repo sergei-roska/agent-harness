@@ -668,3 +668,14 @@ Session direction: the user requested continuous authorized work while developme
 - Design: [Observation Protocol](DISPATCH_OBSERVATION_PROTOCOL.md). Pure runner claim interoperability, complete embedded original, separate observer, 1024 reports/64 per intent, exact replay and context conflicts, filtered watermark paging, separate proposed format and bounded index.
 - Acceptance: caller-report limits and absence ambiguity, exact model/encoding/API/format/replay/capacity/concurrency/crash requirements, independent decision and structural checks. No application behavior is claimed by this documentation-only slice.
 - Status: complete after independent decision review. Exact caller-return data/observer binding, original/context integrity, replay/capacity/filtering/format and failure evidence are accepted. ASCII/local-link/diff checks passed; no application test or observation behavior is claimed. Standalone pure model/backend implementation is next; e4b3 actual-fact integration and e4c owner/dispatch remain gated.
+
+
+## 62. F04 case-sensitive dispatch-intent owned DDL validation
+
+- Objective: reject case-only changes inside quoted SQL CHECK literals rather than accepting altered owned constraints through whole-DDL uppercasing.
+- Baseline/worktree: develop `fa33f84`; branch `fix/dispatch-intent-ddl-literals`, worktree `../agent-harness-worktrees/dispatch-intent-ddl-literals`.
+- Ownership: dedicated worker owns only sqlite_dispatch_intents.py and its focused test; lead owns Git/reference/status docs and integration; independent critic verifies exact-format refusal and unchanged valid format.
+- Evidence: a disposable SQLite writable_schema probe changed typeof(intent_id)='text' to 'TEXT'; reopen/list accepted it and valid registration then failed. This is the same literal-comparison mechanism corrected in the separate observation implementation, not a new format or migration.
+- Acceptance: whitespace-normalized case-sensitive generated DDL comparison, actual malformed CHECK-literal refusal on reopen/existing operations without mutation, preserved valid initialization/replay and version1/app ID1096111181.
+- Verification: focused checks first, then merge accepted observation source into this topic before one final combined full suite/tools; isolated wheel smokes and prior-schema preservation, structural and independent review.
+- Status: in progress alongside the isolated observation implementation. No provider, Runtime, format or product behavior is added.
