@@ -768,7 +768,8 @@ def test_sqlite_contention_exits_through_bounded_recovery(tmp_path: Path) -> Non
         database.execute("BEGIN IMMEDIATE")
         release.touch()
         time.sleep(2.0)
-        database.commit()
+        # Roll back the empty reservation; commit may need an exclusive lock while the child reads.
+        database.rollback()
         assert process.wait(timeout=5) == 2
     finally:
         release.touch()
