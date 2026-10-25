@@ -714,3 +714,13 @@ Session direction: the user requested continuous authorized work while developme
 - Acceptance: exact models/optional port, single transaction, selected full-chain and global/expected provenance checks, cutoff/absence semantics, strict inputs, no-write evidence and unchanged old exports/models/formats/write behavior.
 - Verification: focused/full pytest, locked tools/both mypy modes, wheel/sdist, source-external exact-lock lifecycle/history/refusal/reopen smoke, prior-schema/export preservation, structural checks and independent risk acceptance.
 - Status: complete after independent persistence-risk acceptance. 84 combined focused and 1212 frozen full-suite tests (380.81 s), locked sync, Ruff lint/format, both mypy modes (101 files), wheel/sdist, source-external two-mode history/lifecycle/refusal/reopen smoke with 47 exact runtime pins, unchanged 196 package exports/83 public schemas plus prior direct-module schemas, structural checks and independent persistence-risk acceptance passed. Full source/tests stayed frozen; no actual-fact binding, report verification or dispatch is claimed.
+
+
+## 65. M1-05e4b3b validated fixture intent-binding protocol
+
+- Objective: bind actual retained catalog/configuration/preparation and historical owner/START facts before immutable intent retention, without dispatch.
+- Baseline/worktree: develop `14fa1aa`; branch `docs/fixture-intent-binding`, worktree `../agent-harness-worktrees/fixture-intent-binding`.
+- Ownership: lead owns protocol/Git/status docs; independent critic checks actual-store feasibility, context lifetime, immutable replay and authority limits.
+- Design: [Validated Intent Binding](FIXTURE_INTENT_BINDING_PROTOCOL.md). A synchronous context composes unchanged preparation and retention with exact historical control facts; it preserves the original and retained child lease without a new format, validation marker or runner call.
+- Acceptance: exact before-IO/order/identity/preparation/control/cleanup rules, conflicts and recovery, implementation evidence and independent decision review. The e4b3a implementation must independently pass before assignment.
+- Status: complete after independent decision review. Both original-intent lookups must agree and preparation comparisons are enumerated exactly. Structural checks pass; no application test or binding behavior is claimed.
