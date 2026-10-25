@@ -311,6 +311,14 @@ Decision: retain at most 1024 immutable opaque requests with their original rece
 
 Evidence: 54 focused catalog/header tests and 955 full-suite tests, real process initialization/registration races and commit crashes, SQLite busy/full rollback, typed unavailable-parent and huge-timeout refusal, both mypy modes, locked tools/build, isolated wheel lifecycle smoke with 47 exact runtime pins, preservation of 186 prior exports and 78 schemas, ASCII/link/diff and independent persistence/recovery acceptance passed. The catalog grants no source-configuration validity or execution authority. See [Fixture Submission Catalog](FIXTURE_SUBMISSION_CATALOG.md).
 
+### VALIDATED FIXTURE REGISTRATION FACADE PROTOCOL - M1-05e3a
+
+Status: independently accepted decision on 2026-10-25; implementation is next.
+
+Decision: separate e3a full-spec/selected-configuration validation and retained registration from e3b per-Task history preparation. The new facade will receive an explicit ConfigurationStore read port and own only a lazily provisioned fixed submissions.sqlite path under a pinned safe local root. Structural spec/scope/digest checks precede exact lookup; an exact original is acknowledged before any clock/source read, including after clock rollback. New registrations additionally check current-time eligibility and exact source Project/snapshot equality. Direct opaque e2 entries still exist, so no registration receipt is a durable validation marker or Task permission.
+
+Evidence: independent decision and repository consistency review accepted the retry ordering, read-only source call set, fixed-path/file identity and typed error boundaries. ASCII/local-link/diff checks passed; no application tests or new facade behavior are claimed. e3b needs a separate owned mapping, bounded history and partial-root/locking protocol; e4/e5 remain gated. See [Fixture Submission Service Protocol](FIXTURE_SUBMISSION_SERVICE_PROTOCOL.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.

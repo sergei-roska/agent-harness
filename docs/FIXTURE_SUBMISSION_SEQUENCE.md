@@ -34,6 +34,18 @@ discovery after start, exact repeat, one global dispatcher, status and recovery
 work together. M1-05f still owns cancellation and never-dispatched attached-Run
 closure. No new Task state or cancellation-success shortcut is approved here.
 
+## M1-05e3 delivery split
+
+The [e3a facade protocol](FIXTURE_SUBMISSION_SERVICE_PROTOCOL.md) separates full
+fixture-spec and selected-configuration validation plus catalog registration
+from e3b per-Task configuration-history preparation. e3a records only e2 facts;
+no receipt certifies that all entries passed this facade, since direct opaque
+e2 registration remains supported. Preparation must revalidate complete source
+and history prerequisites at its own boundary. e3b still requires its own
+owned mapping, partial-root recovery and locking protocol; e4/e5 remain gated.
+The e3a protocol passed independent decision review for its bounded facade
+implementation only. It approves no e3b preparation or e4/e5 behavior.
+
 ## M1-05e1 pure envelope
 
 Add `agent_harness.contracts.submission.FixtureSubmissionRequest`, with additive
