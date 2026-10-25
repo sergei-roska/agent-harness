@@ -285,6 +285,14 @@ Evidence: independent decision review inspected the actual service and Runtime m
 
 Implementation evidence: 24 focused and 915 final-source full-suite tests, locked sync, Ruff lint/format, both mypy modes (77 files), wheel/sdist and installed-wheel CLI/process smoke passed. Independent acceptance preserved all 68 public schemas and 147 exports. The runtime smoke matched 45 applicable pins and a separate wheel compatibility check matched 47 installed locked dependencies. An earlier existing c2 test race was separately stabilized without product changes; 38 c2 tests and a deterministic probe support that test-only delta. No Task Runtime, HTTP/UI, Role or provider is enabled.
 
+### FIXTURE SUBMISSION SEQUENCE - M1-05e
+
+Status: sequence and first pure e1 request contract independently accepted on 2026-10-25; no catalog/dispatch implementation.
+
+Decision: deliver pure bounded opaque request data before a separately reviewed submission catalog, cross-store preparation, dispatch-capable owner and operator transport. Pure envelope validation verifies encoding/digests and identity claims, not FixtureTaskSpec validity, actual configuration or execution authority. Existing EMPTY_OWNER_ONLY control cannot acquire dispatch through a flag. Shared-to-per-Task configuration history needs an explicit protocol because virgin configuration stores require revision 1 and consecutive CAS.
+
+Evidence: independent decision review checked actual canonical encoding/fixture digest and revision prerequisites; ASCII/link/diff checks passed. No application test or Task behavior is attributed to the design. Only e1 contract implementation is approved by this decision. See [Fixture Submission Sequence](FIXTURE_SUBMISSION_SEQUENCE.md).
+
 ### LOCAL DEVELOPMENT BOOTSTRAP
 
 Status: implemented as a local development launcher; M1-05 and M1-06 remain partial.
