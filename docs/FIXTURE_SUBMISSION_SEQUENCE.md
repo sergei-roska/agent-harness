@@ -1,7 +1,6 @@
 # M1-05e fixture submission and dispatch sequence
 
-Status: independently accepted sequence and first pure e1 request contract on 2026-10-25. No submission store,
-queue, Task Runtime or command is implemented by this document. The accepted
+Status: independently accepted sequence and first pure e1 request contract on 2026-10-25. The [e1 pure request implementation](SUBMISSION_CONTRACTS.md) is subsequently independently accepted. No submission store, queue, Task Runtime or command is implemented by this sequence. The accepted
 [Runtime control design](RUNTIME_CONTROL_DESIGN.md) remains authoritative.
 
 ## Why this needs a separate boundary
