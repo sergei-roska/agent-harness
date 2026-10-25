@@ -1,0 +1,1621 @@
+import os
+import sqlite3
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from multiprocessing import get_context
+from pathlib import Path
+from threading import Barrier
+
+import pytest
+
+from agent_harness.contracts.runtime import (
+    LocalProcessIdentity,
+    RuntimeCommand,
+    RuntimeCommandRecord,
+    RuntimeOwnerIdentity,
+)
+from agent_harness.state import (
+    RuntimeControlCommandCursor,
+    RuntimeControlStoreConflict,
+    RuntimeControlWriteRequest,
+    SQLiteRuntimeControlStore,
+    StorageCorruptionError,
+    StorageUnavailable,
+)
+from agent_harness.state.runtime_control import (
+    BeginStop,
+    ClaimStart,
+    ConfirmStop,
+    ExpireCommand,
+    FailStart,
+    Ready,
+    RecoverAbandoned,
+    RegisterCommand,
+    RejectCommand,
+    RequireRecovery,
+)
+
+
+class _CrashStore(SQLiteRuntimeControlStore):
+    phase = "before"
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            if self.phase == "before":
+                db.rollback()
+                os._exit(71)
+            db.commit()
+            os._exit(72)
+
+
+def _crash_write(path: str, request_json: str, phase: str) -> None:
+    store = _CrashStore(
+        Path(path), "runtime.test", clock=lambda: datetime(2026, 10, 25, tzinfo=UTC)
+    )
+    store.phase = phase
+    store.apply(RuntimeControlWriteRequest.model_validate_json(request_json))
+
+
+def command() -> RuntimeCommand:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    return RuntimeCommand.model_validate(
+        {
+            "command_id": "command.start",
+            "runtime_id": "runtime.test",
+            "actor_ref": "actor.test",
+            "operation": "START",
+            "target_generation": 0,
+            "requested_at": now,
+            "deadline": now + timedelta(seconds=60),
+        }
+    )
+
+
+def test_register_command_and_original_replay(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    request = RuntimeControlWriteRequest(
+        write_id="write.register",
+        runtime_id="runtime.test",
+        expected_revision=0,
+        operation=RegisterCommand(command=command()),
+    )
+
+    original = store.apply(request)
+
+    assert original.revision == 1
+    assert len(original.command_refs) == 1
+    assert store.apply(request) == original
+    assert store.get_receipt("write.register") == original
+    saved_command = store.get_command("command.start")
+    assert saved_command is not None and saved_command.outcome == "PENDING"
+    assert store.get_head().revision == 1
+
+
+def test_stale_global_cas_does_not_append_receipt(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    request = RuntimeControlWriteRequest(
+        write_id="write.register",
+        runtime_id="runtime.test",
+        expected_revision=0,
+        operation=RegisterCommand(command=command()),
+    )
+    store.apply(request)
+    stale = request.model_copy(update={"write_id": "write.stale"})
+
+    with pytest.raises(RuntimeControlStoreConflict):
+        store.apply(stale)
+
+    assert store.get_receipt("write.stale") is None
+    assert store.get_head().revision == 1
+
+
+def test_identical_command_with_new_write_id_gets_independent_global_receipt(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    first = RuntimeControlWriteRequest(
+        write_id="write.register",
+        runtime_id="runtime.test",
+        expected_revision=0,
+        operation=RegisterCommand(command=command()),
+    )
+    store.apply(first)
+    duplicate = RuntimeControlWriteRequest(
+        write_id="write.register.again",
+        runtime_id="runtime.test",
+        expected_revision=1,
+        operation=RegisterCommand(command=command()),
+    )
+
+    result = store.apply(duplicate)
+
+    assert result.result == "ALREADY_REGISTERED"
+    assert result.revision == 2
+    assert len(result.command_refs) == 1 and result.command_refs[0].revision == 1
+    assert result.original_registration is not None
+    assert result.original_registration.revision == 1
+    assert store.get_head().revision == 2
+    saved_command = store.get_command("command.start")
+    assert saved_command is not None and saved_command.outcome == "PENDING"
+
+
+def test_duplicate_registration_after_command_transition_keeps_original_reference(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="c" * 64)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=8, start_time_ticks=1
+                ),
+            ),
+        )
+    )
+    duplicate = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.duplicate",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+
+    assert duplicate.result == "ALREADY_REGISTERED"
+    assert duplicate.command_refs[0].revision == 1
+    assert duplicate.original_registration == duplicate.command_refs[0]
+    assert store.get_receipt("write.register") is not None
+    assert store.get_receipt("write.register.duplicate") == duplicate
+
+
+def test_command_revision_payload_must_match_its_semantic_request(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    path = tmp_path / "runtime.sqlite"
+    store = SQLiteRuntimeControlStore(path, "runtime.test", clock=lambda: now)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="d" * 64)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=9, start_time_ticks=1
+                ),
+            ),
+        )
+    )
+    db = sqlite3.connect(path)
+    try:
+        db.execute(
+            "UPDATE command_revisions SET payload=? "
+            "WHERE command_id='command.start' AND entity_revision=2",
+            (
+                '{"command":'
+                + store._canonical(command())
+                + ',"outcome":"REJECTED","acknowledged_at":"2026-10-25T00:00:00Z",'
+                '"reason":"corrupted","acknowledged_by":null,"runtime_state":null}',
+            ),
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    with pytest.raises(StorageCorruptionError):
+        store.get_command("command.start")
+
+
+def test_receipt_command_reference_must_point_to_its_creating_revision(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    path = tmp_path / "runtime.sqlite"
+    store = SQLiteRuntimeControlStore(path, "runtime.test", clock=lambda: now)
+    receipt = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="f" * 64)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=10, start_time_ticks=1
+                ),
+            ),
+        )
+    )
+    altered = receipt.model_copy(
+        update={"command_refs": (receipt.command_refs[0].model_copy(update={"revision": 2}),)}
+    )
+    db = sqlite3.connect(path)
+    try:
+        db.execute(
+            "UPDATE write_receipts SET receipt_json=? WHERE write_id='write.register'",
+            (store._canonical(altered),),
+        )
+        db.execute(
+            "UPDATE receipt_command_refs SET entity_revision=2 WHERE write_id='write.register'"
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    with pytest.raises(StorageCorruptionError):
+        store.get_receipt("write.register")
+
+
+@pytest.mark.parametrize("corruption", ["payload", "missing_predecessor"])
+def test_receipt_read_and_exact_replay_validate_complete_entity_chain(
+    tmp_path: Path, corruption: str
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    path = tmp_path / f"runtime-{corruption}.sqlite"
+    store = SQLiteRuntimeControlStore(path, "runtime.test", clock=lambda: now)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="b" * 64)
+    claim_request = RuntimeControlWriteRequest(
+        write_id="write.claim",
+        runtime_id="runtime.test",
+        expected_revision=1,
+        operation=ClaimStart(
+            command_id="command.start",
+            owner_identity=identity,
+            process_identity=LocalProcessIdentity(
+                boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=15, start_time_ticks=1
+            ),
+        ),
+    )
+    store.apply(claim_request)
+    db = sqlite3.connect(path)
+    try:
+        if corruption == "payload":
+            bad_record = RuntimeCommandRecord(
+                command=command(),
+                outcome="REJECTED",
+                acknowledged_at=now,
+                reason="corrupted claim outcome",
+            )
+            db.execute(
+                "UPDATE command_revisions SET payload=? "
+                "WHERE command_id='command.start' AND entity_revision=2",
+                (store._canonical(bad_record),),
+            )
+        else:
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.execute(
+                "DELETE FROM command_revisions "
+                "WHERE command_id='command.start' AND entity_revision=1"
+            )
+        db.commit()
+    finally:
+        db.close()
+
+    with pytest.raises(StorageCorruptionError):
+        store.get_receipt("write.claim")
+    with pytest.raises(StorageCorruptionError):
+        store.get_receipt("write.register")
+    with pytest.raises(StorageCorruptionError):
+        store.apply(claim_request)
+
+
+def test_command_pages_use_exclusive_global_revision_continuation(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    for index in range(3):
+        cmd = RuntimeCommand(
+            command_id=f"command.start.{index}",
+            runtime_id="runtime.test",
+            actor_ref="actor.test",
+            operation="START",
+            target_generation=0,
+            requested_at=now,
+            deadline=now + timedelta(seconds=60),
+        )
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id=f"write.register.{index}",
+                runtime_id="runtime.test",
+                expected_revision=index,
+                operation=RegisterCommand(command=cmd),
+            )
+        )
+
+    first = store.list_commands(limit=1)
+    second = store.list_commands(after=first.next_cursor, limit=1)
+
+    assert len(first.records) == 1 and first.records[0].storage_revision == 1
+    assert first.next_cursor == RuntimeControlCommandCursor(
+        storage_revision=1, command_id="command.start.0"
+    )
+    assert len(second.records) == 1 and second.records[0].storage_revision == 2
+
+
+def test_command_page_never_exceeds_limit_at_two_command_revision_cohort(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    for index in range(124):
+        filler = RuntimeCommand(
+            command_id=f"command.filler.{index}",
+            runtime_id="runtime.test",
+            actor_ref="actor.test",
+            operation="START",
+            target_generation=0,
+            requested_at=now,
+            deadline=now + timedelta(seconds=60),
+        )
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id=f"write.filler.{index}",
+                runtime_id="runtime.test",
+                expected_revision=index,
+                operation=RegisterCommand(command=filler),
+            )
+        )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.start",
+            runtime_id="runtime.test",
+            expected_revision=124,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="7" * 64)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=125,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=11, start_time_ticks=1
+                ),
+            ),
+        )
+    )
+    stop = RuntimeCommand(
+        command_id="command.stop",
+        runtime_id="runtime.test",
+        actor_ref="actor.test",
+        operation="STOP",
+        target_generation=1,
+        requested_at=now,
+        deadline=now + timedelta(seconds=60),
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.stop",
+            runtime_id="runtime.test",
+            expected_revision=126,
+            operation=RegisterCommand(command=stop),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.begin.stop",
+            runtime_id="runtime.test",
+            expected_revision=127,
+            operation=BeginStop(command_id="command.stop", owner_identity=identity),
+        )
+    )
+
+    cursor = RuntimeControlCommandCursor(storage_revision=127, command_id="zzzz")
+    page = store.list_commands(after=cursor, limit=1)
+    reopened = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    following = reopened.list_commands(after=page.next_cursor, limit=1)
+
+    assert len(page.records) == 1
+    assert page.records[0].record.command.command_id == "command.start"
+    assert page.next_cursor == RuntimeControlCommandCursor(
+        storage_revision=128, command_id="command.start"
+    )
+    assert len(following.records) == 1
+    assert following.records[0].record.command.command_id == "command.stop"
+    assert following.next_cursor is None
+
+    wide_page = store.list_commands(limit=128)
+    wide_following = reopened.list_commands(after=wide_page.next_cursor, limit=128)
+    assert len(wide_page.records) == 128
+    assert wide_page.next_cursor == RuntimeControlCommandCursor(
+        storage_revision=128, command_id="command.start"
+    )
+    assert [record.record.command.command_id for record in wide_following.records] == [
+        "command.stop"
+    ]
+
+
+def test_command_cursor_rejects_invalid_id_and_revision(tmp_path: Path) -> None:
+    store = SQLiteRuntimeControlStore(tmp_path / "runtime.sqlite", "runtime.test")
+    with pytest.raises(ValueError):
+        store.list_commands(
+            after=RuntimeControlCommandCursor.model_construct(
+                storage_revision=0, command_id="command.valid"
+            )
+        )
+    with pytest.raises(ValueError):
+        store.list_commands(
+            after=RuntimeControlCommandCursor.model_construct(storage_revision=1, command_id="")
+        )
+    with pytest.raises(ValueError):
+        store.list_commands(
+            after=RuntimeControlCommandCursor.model_construct(
+                storage_revision=2**63, command_id="command.valid"
+            )
+        )
+
+
+def test_constructor_busy_is_unavailable_with_operational_cause(tmp_path: Path) -> None:
+    path = tmp_path / "runtime.sqlite"
+    SQLiteRuntimeControlStore(path, "runtime.test")
+    blocker = sqlite3.connect(path, timeout=0.01, isolation_level=None)
+    blocker.execute("BEGIN EXCLUSIVE")
+    try:
+        with pytest.raises(StorageUnavailable) as error:
+            SQLiteRuntimeControlStore(path, "runtime.test", timeout=0.01)
+    finally:
+        blocker.rollback()
+        blocker.close()
+
+    assert isinstance(error.value.__cause__, sqlite3.OperationalError)
+
+
+def test_start_claim_and_ready_are_atomic_lifecycle_revisions(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    cmd = command()
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="a" * 64)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=cmd),
+        )
+    )
+    claimed = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef",
+                    pid=10,
+                    start_time_ticks=1,
+                ),
+            ),
+        )
+    )
+
+    assert claimed.revision == 2
+    claimed_owner = store.get_head().owner
+    assert claimed_owner is not None and claimed_owner.state == "STARTING"
+    ready = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.ready",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=Ready(command_id="command.start", owner_identity=identity),
+        )
+    )
+
+    assert len(ready.command_refs) == 1
+    assert ready.owner_ref is not None
+    saved_command = store.get_command("command.start")
+    saved_owner = store.get_head().owner
+    assert saved_command is not None and saved_command.outcome == "SUCCEEDED"
+    assert saved_owner is not None and saved_owner.state == "RUNNING"
+    old_command = store.get_command_revision("command.start", 1)
+    old_owner = store.get_owner_revision(1, 1)
+    assert old_command is not None and old_command.outcome == "PENDING"
+    assert old_owner is not None and old_owner.state == "STARTING"
+
+
+def test_stop_can_be_confirmed_after_deadline_when_begin_stop_was_eligible(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="b" * 64)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.start",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=10, start_time_ticks=1
+                ),
+            ),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.ready",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=Ready(command_id="command.start", owner_identity=identity),
+        )
+    )
+    stop = RuntimeCommand(
+        command_id="command.stop",
+        runtime_id="runtime.test",
+        actor_ref="actor.test",
+        operation="STOP",
+        target_generation=1,
+        requested_at=now,
+        deadline=now + timedelta(seconds=60),
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.stop",
+            runtime_id="runtime.test",
+            expected_revision=3,
+            operation=RegisterCommand(command=stop),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.begin.stop",
+            runtime_id="runtime.test",
+            expected_revision=4,
+            operation=BeginStop(command_id="command.stop", owner_identity=identity),
+        )
+    )
+    later = now + timedelta(seconds=61)
+    store._clock = lambda: later
+    confirmed = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.confirm.stop",
+            runtime_id="runtime.test",
+            expected_revision=5,
+            operation=ConfirmStop(command_id="command.stop", owner_identity=identity),
+        )
+    )
+
+    assert len(confirmed.command_refs) == 1 and confirmed.owner_ref is not None
+    saved_command = store.get_command("command.stop")
+    saved_owner = store.get_head().owner
+    assert saved_command is not None and saved_command.outcome == "SUCCEEDED"
+    assert saved_owner is not None and saved_owner.state == "STOPPED"
+
+
+def test_fail_start_remains_valid_after_deadline_for_live_starting_owner(tmp_path: Path) -> None:
+    now = [datetime(2026, 10, 25, tzinfo=UTC)]
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now[0]
+    )
+    expiring = command().model_copy(update={"deadline": now[0] + timedelta(seconds=1)})
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="9" * 64)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=expiring),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=12, start_time_ticks=1
+                ),
+            ),
+        )
+    )
+    now[0] += timedelta(seconds=2)
+    failed = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.fail-late",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=FailStart(
+                command_id="command.start", owner_identity=identity, reason="startup failed"
+            ),
+        )
+    )
+
+    assert failed.command_refs and failed.owner_ref is not None
+    saved_command = store.get_command("command.start")
+    saved_owner = store.get_head().owner
+    assert saved_command is not None and saved_command.outcome == "FAILED"
+    assert saved_owner is not None and saved_owner.state == "FAILED"
+
+
+def test_abandoned_recovery_clears_prior_owner_acknowledgment_from_unknown_command(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="a" * 64)
+    process = LocalProcessIdentity(
+        boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=13, start_time_ticks=1
+    )
+    observer = LocalProcessIdentity(
+        boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=14, start_time_ticks=1
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start", owner_identity=identity, process_identity=process
+            ),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.recovery-required",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=RequireRecovery(owner_identity=identity, reason="owner lost"),
+        )
+    )
+    prior = store.get_command("command.start")
+    assert prior is not None and prior.outcome == "UNKNOWN" and prior.acknowledged_by == identity
+    recovered = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.recover-abandoned",
+            runtime_id="runtime.test",
+            expected_revision=3,
+            operation=RecoverAbandoned(
+                expected_owner_identity=identity,
+                observer_process=observer,
+                state="RECOVERY_REQUIRED",
+                reason="observer cannot confirm startup",
+            ),
+        )
+    )
+
+    current = store.get_command("command.start")
+    history = store.get_command_revision("command.start", 3)
+    assert recovered.command_refs
+    assert current is not None and current.outcome == "UNKNOWN"
+    assert current.acknowledged_by is None and current.runtime_state is None
+    assert history is not None and history.acknowledged_by == identity
+
+
+def test_terminal_abandoned_recovery_allows_only_a_later_generation(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="c" * 64)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=10, start_time_ticks=1
+                ),
+            ),
+        )
+    )
+    recovered = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.recover",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=RecoverAbandoned(
+                expected_owner_identity=identity,
+                observer_process=LocalProcessIdentity(
+                    boot_id="fedcba98-7654-3210-fedc-ba9876543210", pid=11, start_time_ticks=2
+                ),
+                state="STOPPED",
+                reason="empty owner reconciled",
+            ),
+        )
+    )
+
+    assert recovered.owner_ref is not None and len(recovered.command_refs) == 1
+    saved_owner = store.get_head().owner
+    old_command = store.get_command("command.start")
+    assert saved_owner is not None and saved_owner.state == "STOPPED"
+    assert old_command is not None and old_command.outcome == "UNKNOWN"
+    next_command = RuntimeCommand(
+        command_id="command.next",
+        runtime_id="runtime.test",
+        actor_ref="actor.test",
+        operation="START",
+        target_generation=1,
+        requested_at=now,
+        deadline=now + timedelta(seconds=60),
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.next",
+            runtime_id="runtime.test",
+            expected_revision=3,
+            operation=RegisterCommand(command=next_command),
+        )
+    )
+    next_identity = RuntimeOwnerIdentity(
+        runtime_id="runtime.test", generation=2, owner_token="d" * 64
+    )
+    bad_identity = RuntimeOwnerIdentity(
+        runtime_id="runtime.test", generation=2, owner_token=identity.owner_token
+    )
+    bad_claim = RuntimeControlWriteRequest(
+        write_id="write.claim.next",
+        runtime_id="runtime.test",
+        expected_revision=4,
+        operation=ClaimStart(
+            command_id="command.next",
+            owner_identity=bad_identity,
+            process_identity=LocalProcessIdentity(
+                boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=12, start_time_ticks=3
+            ),
+        ),
+    )
+    with pytest.raises(RuntimeControlStoreConflict):
+        store.apply(bad_claim)
+    claimed = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim.next",
+            runtime_id="runtime.test",
+            expected_revision=4,
+            operation=ClaimStart(
+                command_id="command.next",
+                owner_identity=next_identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=12, start_time_ticks=3
+                ),
+            ),
+        )
+    )
+
+    assert claimed.owner_ref is not None
+    assert claimed.owner_ref.entity_id == "generation.2"
+    assert store.get_head().recovery_only is False
+
+
+def test_fail_start_and_explicit_command_rejection_close_only_their_bindings(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="f" * 64)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.start",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=10, start_time_ticks=1
+                ),
+            ),
+        )
+    )
+    failed = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.fail-start",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=FailStart(
+                command_id="command.start", owner_identity=identity, reason="process exited"
+            ),
+        )
+    )
+    reject_cmd = RuntimeCommand(
+        command_id="command.reject",
+        runtime_id="runtime.test",
+        actor_ref="actor.test",
+        operation="START",
+        target_generation=1,
+        requested_at=now,
+        deadline=now + timedelta(seconds=60),
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.reject",
+            runtime_id="runtime.test",
+            expected_revision=3,
+            operation=RegisterCommand(command=reject_cmd),
+        )
+    )
+    rejected = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.reject",
+            runtime_id="runtime.test",
+            expected_revision=4,
+            operation=RejectCommand(command_id="command.reject", reason="policy denied"),
+        )
+    )
+
+    assert failed.owner_ref is not None and failed.command_refs
+    terminal = store.get_head().owner
+    failed_command = store.get_command("command.start")
+    rejected_command = store.get_command("command.reject")
+    assert terminal is not None and terminal.state == "FAILED"
+    assert failed_command is not None and failed_command.outcome == "FAILED"
+    assert rejected.command_refs
+    assert rejected_command is not None and rejected_command.outcome == "REJECTED"
+
+
+def test_canonical_request_storage_uses_ascii_escapes_for_unicode_reason(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    path = tmp_path / "runtime.sqlite"
+    store = SQLiteRuntimeControlStore(path, "runtime.test", clock=lambda: now)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.reject",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=RejectCommand(command_id="command.start", reason="policy denied: \u03bb"),
+        )
+    )
+    db = sqlite3.connect(path)
+    try:
+        request = db.execute(
+            "SELECT request_json FROM write_receipts WHERE write_id='write.reject'"
+        ).fetchone()[0]
+    finally:
+        db.close()
+
+    encoded = request.encode("ascii")
+    assert b"\\u03bb" in encoded
+
+
+def test_clock_rollback_and_changed_write_identity_do_not_mutate(tmp_path: Path) -> None:
+    now = [datetime(2026, 10, 25, tzinfo=UTC)]
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: now[0]
+    )
+    first = RuntimeControlWriteRequest(
+        write_id="write.register",
+        runtime_id="runtime.test",
+        expected_revision=0,
+        operation=RegisterCommand(command=command()),
+    )
+    store.apply(first)
+    changed = RuntimeControlWriteRequest(
+        write_id="write.register",
+        runtime_id="runtime.test",
+        expected_revision=1,
+        operation=RegisterCommand(
+            command=RuntimeCommand(
+                command_id="command.changed",
+                runtime_id="runtime.test",
+                actor_ref="actor.test",
+                operation="START",
+                target_generation=0,
+                requested_at=now[0],
+                deadline=now[0] + timedelta(seconds=60),
+            )
+        ),
+    )
+    with pytest.raises(RuntimeControlStoreConflict):
+        store.apply(changed)
+    now[0] -= timedelta(seconds=1)
+    later_write = RuntimeControlWriteRequest(
+        write_id="write.reject",
+        runtime_id="runtime.test",
+        expected_revision=1,
+        operation=RejectCommand(command_id="command.start", reason="denied"),
+    )
+
+    with pytest.raises(RuntimeControlStoreConflict):
+        store.apply(later_write)
+
+    assert store.get_head().revision == 1
+    assert store.get_receipt("write.reject") is None
+
+
+def test_busy_database_is_reported_as_unavailable_with_cause(tmp_path: Path) -> None:
+    path = tmp_path / "runtime.sqlite"
+    store = SQLiteRuntimeControlStore(path, "runtime.test", timeout=0.02)
+    blocker = sqlite3.connect(path, isolation_level=None)
+    blocker.execute("BEGIN EXCLUSIVE")
+    request = RuntimeControlWriteRequest(
+        write_id="write.register",
+        runtime_id="runtime.test",
+        expected_revision=0,
+        operation=RegisterCommand(command=command()),
+    )
+    try:
+        with pytest.raises(StorageUnavailable) as error:
+            store.apply(request)
+    finally:
+        blocker.rollback()
+        blocker.close()
+    assert isinstance(error.value.__cause__, sqlite3.OperationalError)
+
+
+def test_full_database_is_reported_as_unavailable_with_cause(tmp_path: Path) -> None:
+    path = tmp_path / "runtime.sqlite"
+    store = SQLiteRuntimeControlStore(path, "runtime.test")
+    with store._connection() as db:
+        page_count = db.execute("PRAGMA page_count").fetchone()[0]
+    original_connection = store._connection
+
+    @contextmanager
+    def full_connection(*, validate: bool = True) -> Iterator[sqlite3.Connection]:
+        with original_connection(validate=validate) as db:
+            db.execute(f"PRAGMA max_page_count={page_count}")
+            yield db
+
+    store._connection = full_connection  # type: ignore[method-assign]
+    error = None
+    for index in range(300):
+        now = datetime(2026, 10, 25, tzinfo=UTC)
+        cmd = RuntimeCommand(
+            command_id=f"command.full.{index}",
+            runtime_id="runtime.test",
+            actor_ref="actor.test",
+            operation="START",
+            target_generation=0,
+            requested_at=now,
+            deadline=now + timedelta(seconds=60),
+        )
+        request = RuntimeControlWriteRequest(
+            write_id=f"write.full.{index}",
+            runtime_id="runtime.test",
+            expected_revision=store.get_head().revision,
+            operation=RegisterCommand(command=cmd),
+        )
+        try:
+            store.apply(request)
+        except StorageUnavailable as caught:
+            error = caught
+            break
+    assert error is not None
+
+    assert isinstance(error.__cause__, sqlite3.OperationalError)
+    assert error.__cause__.sqlite_errorcode & 0xFF == sqlite3.SQLITE_FULL
+
+
+def test_corrupt_oversized_payload_is_rejected_from_metadata_before_decode(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "runtime.sqlite"
+    store = SQLiteRuntimeControlStore(
+        path, "runtime.test", clock=lambda: datetime(2026, 10, 25, tzinfo=UTC)
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    db = sqlite3.connect(path)
+    try:
+        db.execute("PRAGMA ignore_check_constraints=ON")
+        db.execute(
+            "UPDATE command_revisions SET payload=? WHERE command_id='command.start'",
+            ("x" * 65537,),
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    with pytest.raises(StorageCorruptionError):
+        store.get_command("command.start")
+
+
+def test_owner_chain_capacity_and_global_revision_overflow_fail_closed(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    path = tmp_path / "runtime.sqlite"
+    store = SQLiteRuntimeControlStore(path, "runtime.test", clock=lambda: now)
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="8" * 64)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=10, start_time_ticks=1
+                ),
+            ),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.ready",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=Ready(command_id="command.start", owner_identity=identity),
+        )
+    )
+    revision = 3
+    for index in range(30):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id=f"write.recover.{index}",
+                runtime_id="runtime.test",
+                expected_revision=revision,
+                operation=RequireRecovery(owner_identity=identity, reason=f"reconcile {index}"),
+            )
+        )
+        revision += 1
+    before = store.get_head().revision
+    with pytest.raises(StorageUnavailable):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.recover.exhausted",
+                runtime_id="runtime.test",
+                expected_revision=before,
+                operation=RequireRecovery(owner_identity=identity, reason="exhausted"),
+            )
+        )
+    assert store.get_head().revision == before
+
+    db = sqlite3.connect(path)
+    try:
+        db.execute("UPDATE control_head SET revision=? WHERE singleton=1", (2**63 - 1,))
+        db.commit()
+    finally:
+        db.close()
+    with pytest.raises(StorageUnavailable):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.overflow",
+                runtime_id="runtime.test",
+                expected_revision=2**63 - 1,
+                operation=RequireRecovery(owner_identity=identity, reason="overflow"),
+            )
+        )
+
+
+def test_expire_bound_stop_requires_exact_owner_and_preserves_late_confirmation(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    current = [now]
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "runtime.sqlite", "runtime.test", clock=lambda: current[0]
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="9" * 64)
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.start",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=10, start_time_ticks=1
+                ),
+            ),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.ready",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=Ready(command_id="command.start", owner_identity=identity),
+        )
+    )
+    stop = RuntimeCommand(
+        command_id="command.stop",
+        runtime_id="runtime.test",
+        actor_ref="actor.test",
+        operation="STOP",
+        target_generation=1,
+        requested_at=now,
+        deadline=now + timedelta(seconds=10),
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.stop",
+            runtime_id="runtime.test",
+            expected_revision=3,
+            operation=RegisterCommand(command=stop),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.begin-stop",
+            runtime_id="runtime.test",
+            expected_revision=4,
+            operation=BeginStop(command_id="command.stop", owner_identity=identity),
+        )
+    )
+    current[0] = now + timedelta(seconds=10)
+    expired = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.expire",
+            runtime_id="runtime.test",
+            expected_revision=5,
+            operation=ExpireCommand(command_id="command.stop", owner_identity=identity),
+        )
+    )
+    current[0] = now + timedelta(seconds=20)
+    confirmed = store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.confirm-late",
+            runtime_id="runtime.test",
+            expected_revision=6,
+            operation=ConfirmStop(command_id="command.stop", owner_identity=identity),
+        )
+    )
+
+    assert expired.command_refs
+    stopped_command = store.get_command("command.stop")
+    assert stopped_command is not None and stopped_command.outcome == "SUCCEEDED"
+    assert confirmed.owner_ref is not None
+
+
+def test_concurrent_initialization_and_start_claim_have_one_winner(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    path = tmp_path / "runtime.sqlite"
+    barrier = Barrier(2)
+
+    def initialize() -> SQLiteRuntimeControlStore:
+        barrier.wait()
+        return SQLiteRuntimeControlStore(path, "runtime.test", clock=lambda: now)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        stores = list(pool.map(lambda _: initialize(), range(2)))
+    stores[0].apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    claim_barrier = Barrier(2)
+
+    def claim(index: int) -> str:
+        identity = RuntimeOwnerIdentity(
+            runtime_id="runtime.test", generation=1, owner_token=str(index + 1) * 64
+        )
+        request = RuntimeControlWriteRequest(
+            write_id=f"write.claim.{index}",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef",
+                    pid=index + 20,
+                    start_time_ticks=index,
+                ),
+            ),
+        )
+        claim_barrier.wait()
+        try:
+            stores[index].apply(request)
+        except RuntimeControlStoreConflict:
+            return "conflict"
+        return "claimed"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(claim, range(2)))
+
+    assert sorted(outcomes) == ["claimed", "conflict"]
+    assert stores[0].get_head().revision == 2
+    assert stores[0].get_head().owner is not None
+
+
+def _prepare_crash_request(
+    path: Path, operation: str
+) -> tuple[SQLiteRuntimeControlStore, RuntimeControlWriteRequest, int, str | None]:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(path, "runtime.test", clock=lambda: now)
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="e" * 64)
+    revision = 0
+    if operation == "REGISTER_COMMAND":
+        request = RuntimeControlWriteRequest(
+            write_id="crash.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+        return store, request, revision, None
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="seed.register.start",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=command()),
+        )
+    )
+    revision = 1
+    if operation == "CLAIM_START":
+        return (
+            store,
+            RuntimeControlWriteRequest(
+                write_id="crash.claim",
+                runtime_id="runtime.test",
+                expected_revision=revision,
+                operation=ClaimStart(
+                    command_id="command.start",
+                    owner_identity=identity,
+                    process_identity=LocalProcessIdentity(
+                        boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=30, start_time_ticks=1
+                    ),
+                ),
+            ),
+            revision,
+            "STARTING",
+        )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="seed.claim",
+            runtime_id="runtime.test",
+            expected_revision=revision,
+            operation=ClaimStart(
+                command_id="command.start",
+                owner_identity=identity,
+                process_identity=LocalProcessIdentity(
+                    boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=30, start_time_ticks=1
+                ),
+            ),
+        )
+    )
+    revision = 2
+    if operation == "BEGIN_STOP_STARTING":
+        stop = RuntimeCommand(
+            command_id="command.stop",
+            runtime_id="runtime.test",
+            actor_ref="actor.test",
+            operation="STOP",
+            target_generation=1,
+            requested_at=now,
+            deadline=now + timedelta(seconds=60),
+        )
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="seed.register.stop",
+                runtime_id="runtime.test",
+                expected_revision=revision,
+                operation=RegisterCommand(command=stop),
+            )
+        )
+        revision += 1
+        return (
+            store,
+            RuntimeControlWriteRequest(
+                write_id="crash.begin-stop-starting",
+                runtime_id="runtime.test",
+                expected_revision=revision,
+                operation=BeginStop(command_id="command.stop", owner_identity=identity),
+            ),
+            revision,
+            "STOPPING",
+        )
+    if operation == "READY":
+        return (
+            store,
+            RuntimeControlWriteRequest(
+                write_id="crash.ready",
+                runtime_id="runtime.test",
+                expected_revision=revision,
+                operation=Ready(command_id="command.start", owner_identity=identity),
+            ),
+            revision,
+            "RUNNING",
+        )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="seed.ready",
+            runtime_id="runtime.test",
+            expected_revision=revision,
+            operation=Ready(command_id="command.start", owner_identity=identity),
+        )
+    )
+    revision = 3
+    if operation in ("BEGIN_STOP", "CONFIRM_STOP", "RECOVER_ABANDONED"):
+        stop = RuntimeCommand(
+            command_id="command.stop",
+            runtime_id="runtime.test",
+            actor_ref="actor.test",
+            operation="STOP",
+            target_generation=1,
+            requested_at=now,
+            deadline=now + timedelta(seconds=60),
+        )
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="seed.register.stop",
+                runtime_id="runtime.test",
+                expected_revision=revision,
+                operation=RegisterCommand(command=stop),
+            )
+        )
+        revision = 4
+        if operation == "BEGIN_STOP":
+            return (
+                store,
+                RuntimeControlWriteRequest(
+                    write_id="crash.begin-stop",
+                    runtime_id="runtime.test",
+                    expected_revision=revision,
+                    operation=BeginStop(command_id="command.stop", owner_identity=identity),
+                ),
+                revision,
+                "STOPPING",
+            )
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="seed.begin-stop",
+                runtime_id="runtime.test",
+                expected_revision=revision,
+                operation=BeginStop(command_id="command.stop", owner_identity=identity),
+            )
+        )
+        revision = 5
+        if operation == "CONFIRM_STOP":
+            return (
+                store,
+                RuntimeControlWriteRequest(
+                    write_id="crash.confirm-stop",
+                    runtime_id="runtime.test",
+                    expected_revision=revision,
+                    operation=ConfirmStop(command_id="command.stop", owner_identity=identity),
+                ),
+                revision,
+                "STOPPED",
+            )
+        return (
+            store,
+            RuntimeControlWriteRequest(
+                write_id="crash.recovery",
+                runtime_id="runtime.test",
+                expected_revision=revision,
+                operation=RecoverAbandoned(
+                    expected_owner_identity=identity,
+                    observer_process=LocalProcessIdentity(
+                        boot_id="fedcba98-7654-3210-fedc-ba9876543210", pid=31, start_time_ticks=2
+                    ),
+                    state="STOPPED",
+                    reason="empty owner reconciled",
+                ),
+            ),
+            revision,
+            "STOPPED",
+        )
+    raise AssertionError("unsupported crash operation")
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "REGISTER_COMMAND",
+        "CLAIM_START",
+        "READY",
+        "BEGIN_STOP",
+        "BEGIN_STOP_STARTING",
+        "CONFIRM_STOP",
+        "RECOVER_ABANDONED",
+    ],
+)
+@pytest.mark.parametrize("phase,exit_code", [("before", 71), ("after", 72)])
+def test_child_exit_at_commit_boundary_leaves_none_or_complete_receipt(
+    tmp_path: Path, operation: str, phase: str, exit_code: int
+) -> None:
+    path = tmp_path / f"runtime-{operation}-{phase}.sqlite"
+    store, request, revision, expected_state = _prepare_crash_request(path, operation)
+    process = get_context("fork").Process(
+        target=_crash_write, args=(str(path), request.model_dump_json(), phase)
+    )
+    process.start()
+    process.join(timeout=10)
+
+    if process.is_alive():
+        process.kill()
+        process.join()
+    assert process.exitcode == exit_code
+    reopened = SQLiteRuntimeControlStore(
+        path, "runtime.test", clock=lambda: datetime(2026, 10, 25, tzinfo=UTC)
+    )
+    receipt = reopened.get_receipt(request.write_id)
+    expected_committed = phase == "after"
+    assert (receipt is not None) is expected_committed
+    if expected_committed:
+        assert reopened.apply(request) == receipt
+        expected_command = operation == "REGISTER_COMMAND"
+        assert not expected_command or len(receipt.command_refs) == 1
+    else:
+        receipt = reopened.apply(request)
+    assert receipt is not None
+    head = reopened.get_head()
+    assert head.revision == revision + 1
+    for reference in receipt.command_refs:
+        assert reopened.get_command_revision(reference.entity_id, reference.revision) is not None
+    if receipt.owner_ref is not None:
+        generation = int(receipt.owner_ref.entity_id.removeprefix("generation."))
+        assert reopened.get_owner_revision(generation, receipt.owner_ref.revision) is not None
+    if expected_state is not None:
+        state = expected_state
+        if state == "None":
+            assert head.owner is None
+        else:
+            assert head.owner is not None and head.owner.state == state
+    if operation == "REGISTER_COMMAND":
+        record = reopened.get_command("command.start")
+        assert record is not None and record.outcome == "PENDING"
+    elif operation == "CLAIM_START":
+        assert head.owner is not None and head.owner.state == "STARTING"
+        assert head.start_command is not None and head.start_command.outcome == "PENDING"
+    elif operation == "READY":
+        record = reopened.get_command("command.start")
+        assert record is not None and record.outcome == "SUCCEEDED"
+        assert head.start_command is None
+    elif operation in ("BEGIN_STOP", "BEGIN_STOP_STARTING"):
+        stop_record = reopened.get_command("command.stop")
+        assert stop_record is not None and stop_record.outcome == "PENDING"
+        assert head.stop_command is not None
+        if operation == "BEGIN_STOP_STARTING":
+            start_record = reopened.get_command("command.start")
+            assert start_record is not None and start_record.outcome == "FAILED"
+            assert len(receipt.command_refs) == 2
+    elif operation == "CONFIRM_STOP":
+        stop_record = reopened.get_command("command.stop")
+        assert stop_record is not None and stop_record.outcome == "SUCCEEDED"
+        assert head.stop_command is None
+    elif operation == "RECOVER_ABANDONED":
+        stop_record = reopened.get_command("command.stop")
+        assert stop_record is not None and stop_record.outcome == "UNKNOWN"
+        assert head.stop_command is None and head.recovery_only is True
+
+
+def _state_before(operation: str) -> str:
+    return {
+        "CLAIM_START": "None",
+        "READY": "STARTING",
+        "BEGIN_STOP": "RUNNING",
+        "BEGIN_STOP_STARTING": "STARTING",
+        "CONFIRM_STOP": "STOPPING",
+        "RECOVER_ABANDONED": "STOPPING",
+    }[operation]

@@ -39,12 +39,24 @@ from agent_harness.state.invocations import (
     ProviderInvocationRecord,
     ProviderInvocationStore,
 )
+from agent_harness.state.runtime_control import (
+    RuntimeControlCommandCursor,
+    RuntimeControlCommandPage,
+    RuntimeControlCommandRevision,
+    RuntimeControlHead,
+    RuntimeControlReceipt,
+    RuntimeControlStore,
+    RuntimeControlStoreConflict,
+    RuntimeControlWriteRequest,
+    RuntimeEntityRevisionRef,
+)
 from agent_harness.state.sqlite_artifacts import (
     SQLiteArtifactContentStore,
 )
 from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
 from agent_harness.state.sqlite_execution import SQLiteExecutionStore
 from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
+from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
 from agent_harness.state.sqlite_tasks import SQLiteTaskStore
 from agent_harness.state.tasks import (
     StoredTaskRecord,
@@ -84,6 +96,16 @@ __all__ = [
     "SQLiteExecutionStore",
     "SQLiteProviderInvocationStore",
     "SQLiteTaskStore",
+    "SQLiteRuntimeControlStore",
+    "RuntimeControlHead",
+    "RuntimeControlCommandPage",
+    "RuntimeControlCommandCursor",
+    "RuntimeControlCommandRevision",
+    "RuntimeControlReceipt",
+    "RuntimeControlStore",
+    "RuntimeControlStoreConflict",
+    "RuntimeControlWriteRequest",
+    "RuntimeEntityRevisionRef",
     "StoredTaskRecord",
     "TaskClosureEvaluation",
     "TaskClosureEvidence",
