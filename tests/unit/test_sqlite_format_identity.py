@@ -11,6 +11,7 @@ from agent_harness.contracts import ArtifactRecord, RunScope
 from agent_harness.core import OfflineRunDriver
 from agent_harness.state import (
     SQLiteArtifactContentStore,
+    SQLiteRuntimeControlStore,
     SQLiteTaskStore,
     UnsupportedStorageFormat,
     artifact_locator,
@@ -20,6 +21,7 @@ _FORMER_ARTIFACT_APPLICATION_ID = 1096111175
 _CURRENT_ARTIFACT_APPLICATION_ID = 1096111176
 _TASK_APPLICATION_ID = 1096111177
 _TASK_GRAPH_APPLICATION_ID = 1096111178
+_RUNTIME_CONTROL_APPLICATION_ID = 1096111179
 
 
 def artifact(content: bytes = b"format identity") -> ArtifactRecord:
@@ -53,6 +55,8 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
     SQLiteArtifactContentStore(artifact_store_path)
     task_store_path = root / "tasks.sqlite"
     SQLiteTaskStore(task_store_path, driver.configuration_store, driver.execution_store)
+    runtime_control_path = root / "runtime-control.sqlite"
+    SQLiteRuntimeControlStore(runtime_control_path, "runtime.identity")
 
     paths = {
         "configuration": root / "configuration.sqlite",
@@ -61,12 +65,14 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
         "graph": root / "graph.sqlite",
         "artifact": artifact_store_path,
         "task": task_store_path,
+        "runtime_control": runtime_control_path,
     }
     headers = {name: application_id(path) for name, path in paths.items()}
 
     assert headers["artifact"] == _CURRENT_ARTIFACT_APPLICATION_ID
     assert headers["task"] == _TASK_APPLICATION_ID
-    assert len(set(headers.values())) == 6
+    assert headers["runtime_control"] == _RUNTIME_CONTROL_APPLICATION_ID
+    assert len(set(headers.values())) == 7
 
 
 def test_graph_database_is_rejected_as_artifact_without_mutation(tmp_path: Path) -> None:
@@ -149,6 +155,8 @@ def test_task_graph_header_is_unique_across_every_database_the_runner_owns(
     root = tmp_path / "runner-state"
     root.mkdir()
     assert run_spec(make_spec(), root, LedgerAdapter()).status == "CLOSED"
+    runtime_control_path = root / "runtime-control.sqlite"
+    SQLiteRuntimeControlStore(runtime_control_path, "runtime.identity")
 
     paths = {
         "configuration": root / "configuration.sqlite",
@@ -158,12 +166,14 @@ def test_task_graph_header_is_unique_across_every_database_the_runner_owns(
         "artifact": root / "artifacts.sqlite",
         "task": root / "tasks.sqlite",
         "task_graph": root / "task_graph.sqlite",
+        "runtime_control": runtime_control_path,
     }
     headers = {name: application_id(path) for name, path in paths.items()}
 
     assert headers["graph"] == 1096111175
     assert headers["task_graph"] == _TASK_GRAPH_APPLICATION_ID
-    assert len(set(headers.values())) == 7
+    assert headers["runtime_control"] == _RUNTIME_CONTROL_APPLICATION_ID
+    assert len(set(headers.values())) == 8
     connection = sqlite3.connect(paths["task_graph"])
     try:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
@@ -193,6 +203,85 @@ def test_task_graph_database_is_rejected_as_the_bridge_graph_without_mutation(
 
     assert graph_path.read_bytes() == before
     assert application_id(graph_path) == _TASK_GRAPH_APPLICATION_ID
+
+
+def test_runtime_control_database_is_rejected_by_other_store_without_mutation(
+    tmp_path: Path,
+) -> None:
+    runtime_path = tmp_path / "runtime-control.sqlite"
+    SQLiteRuntimeControlStore(runtime_path, "runtime.identity")
+    before = runtime_path.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteArtifactContentStore(runtime_path)
+
+    assert runtime_path.read_bytes() == before
+    assert application_id(runtime_path) == _RUNTIME_CONTROL_APPLICATION_ID
+
+
+@pytest.mark.parametrize("kind", ["foreign", "newer", "partial"])
+def test_runtime_control_refuses_foreign_newer_and_partial_files_without_mutation(
+    tmp_path: Path, kind: str
+) -> None:
+    path = tmp_path / f"{kind}.sqlite"
+    db = sqlite3.connect(path)
+    if kind == "foreign":
+        db.execute("PRAGMA application_id=1096111178")
+        db.execute("PRAGMA user_version=1")
+    elif kind == "newer":
+        db.execute(f"PRAGMA application_id={_RUNTIME_CONTROL_APPLICATION_ID}")
+        db.execute("PRAGMA user_version=2")
+    else:
+        db.execute("CREATE TABLE partial (value TEXT)")
+    db.commit()
+    db.close()
+    before = path.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteRuntimeControlStore(path, "runtime.identity")
+
+    assert path.read_bytes() == before
+
+
+def test_runtime_control_refuses_symlink_without_touching_target(tmp_path: Path) -> None:
+    target = tmp_path / "target.sqlite"
+    target.write_bytes(b"caller-owned")
+    link = tmp_path / "runtime.sqlite"
+    link.symlink_to(target)
+    before = target.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteRuntimeControlStore(link, "runtime.identity")
+
+    assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "donor",
+    [
+        "configuration.sqlite",
+        "execution.sqlite",
+        "invocations.sqlite",
+        "graph.sqlite",
+        "artifacts.sqlite",
+        "tasks.sqlite",
+        "task_graph.sqlite",
+    ],
+)
+def test_every_other_owned_format_is_rejected_as_runtime_control_without_mutation(
+    tmp_path: Path, donor: str
+) -> None:
+    source = tmp_path / "donor-state"
+    source.mkdir()
+    assert run_spec(make_spec(), source, LedgerAdapter()).status == "CLOSED"
+    target = tmp_path / "runtime-control.sqlite"
+    shutil.copyfile(source / donor, target)
+    before = target.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteRuntimeControlStore(target, "runtime.identity")
+
+    assert target.read_bytes() == before
 
 
 @pytest.mark.parametrize("donor", ["graph.sqlite", "artifacts.sqlite", "tasks.sqlite"])
