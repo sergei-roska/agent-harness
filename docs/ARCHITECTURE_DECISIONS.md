@@ -313,11 +313,19 @@ Evidence: 54 focused catalog/header tests and 955 full-suite tests, real process
 
 ### VALIDATED FIXTURE REGISTRATION FACADE PROTOCOL - M1-05e3a
 
-Status: independently accepted decision on 2026-10-25; implementation is next.
+Status: independently accepted decision on 2026-10-25; the bounded facade implementation is also independently accepted.
 
 Decision: separate e3a full-spec/selected-configuration validation and retained registration from e3b per-Task history preparation. The new facade will receive an explicit ConfigurationStore read port and own only a lazily provisioned fixed submissions.sqlite path under a pinned safe local root. Structural spec/scope/digest checks precede exact lookup; an exact original is acknowledged before any clock/source read, including after clock rollback. New registrations additionally check current-time eligibility and exact source Project/snapshot equality. Direct opaque e2 entries still exist, so no registration receipt is a durable validation marker or Task permission.
 
 Evidence: independent decision and repository consistency review accepted the retry ordering, read-only source call set, fixed-path/file identity and typed error boundaries. ASCII/local-link/diff checks passed; no application tests or new facade behavior are claimed. e3b needs a separate owned mapping, bounded history and partial-root/locking protocol; e4/e5 remain gated. See [Fixture Submission Service Protocol](FIXTURE_SUBMISSION_SERVICE_PROTOCOL.md).
+
+### VALIDATED FIXTURE REGISTRATION FACADE - M1-05e3a
+
+Status: independently accepted on 2026-10-25, source `9f099b6`; no Task preparation or dispatch.
+
+Decision: implement the accepted full-spec/source validation boundary over the unchanged opaque catalog, using explicit injected exact configuration reads and a lazy safe fixed-file mapping. Exact structural originals return before clock/source access. New IDs check full canonical identity, time eligibility and exact source Project/snapshot equality; cached use revalidates root and catalog identity. Defensive request/cursor dumps suppress serializer warnings so malformed escaped input cannot leak into normal warning output. Receipts and opaque inspection remain catalog facts, including for direct e2 entries.
+
+Evidence: 37 focused and 992 final-source full-suite tests (730.91 s), locked tools/build, both mypy modes, source-external isolated wheel flow at selected revisions 1/2 with 47 exact runtime pins, unchanged 196 public exports/83 schemas, path-replacement/source/race/failure evidence, ASCII/link/diff and independent risk review passed. No existing schema/store/owner/operator/runner behavior changed. e3b per-Task history preparation remains separately gated. See [Fixture Submission Service](FIXTURE_SUBMISSION_SERVICE.md).
 
 ### LOCAL DEVELOPMENT BOOTSTRAP
 

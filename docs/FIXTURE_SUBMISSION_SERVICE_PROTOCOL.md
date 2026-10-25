@@ -1,6 +1,7 @@
 # M1-05e3a validated fixture submission facade protocol
 
-Status: independently accepted e3a decision on 2026-10-25; implementation is next.
+Status: independently accepted e3a decision on 2026-10-25; the
+[facade implementation](FIXTURE_SUBMISSION_SERVICE.md) is also independently accepted.
 The accepted [e1 envelope](SUBMISSION_CONTRACTS.md) and
 [e2 catalog](FIXTURE_SUBMISSION_CATALOG.md) are prerequisites. This approves neither Task preparation nor dispatch.
 
