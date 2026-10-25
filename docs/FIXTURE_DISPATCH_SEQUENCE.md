@@ -3,7 +3,7 @@
 Status: independently accepted e4b1 decision on 2026-10-25. The accepted
 [e4a journal mode](FIXTURE_RUNTIME_MODE.md) supplies immutable journal identity,
 and [e3b preparation](FIXTURE_TASK_PREPARATION.md) supplies configuration only.
-The [pure intent model](DISPATCH_INTENT_CONTRACTS.md) is independently accepted. No dispatch journal, fixture owner or Task consumer exists.
+The [pure intent model](DISPATCH_INTENT_CONTRACTS.md) is independently accepted. Immutable intent retention exists; no observation history, fixture owner or Task consumer exists.
 
 ## Ordered boundary
 
@@ -12,11 +12,11 @@ Separate e4b into three checkable slices:
 | Slice | Outcome | Gate |
 | --- | --- | --- |
 | e4b1 | Pure immutable dispatch-intent data | The exact contract below; no IO, clock, store, claim or permission |
-| e4b2 | Standalone durable intent/observation journal | Separate exact schema, immutable attempt identity, CAS/replay, original receipts, bounded discovery, capacity and process-crash protocol |
-| e4b3 | Journal integration acceptance | Exact catalog/preparation/control binding and retained attempt/observation facts tested with real accepted stores; no owner process or graph dispatch |
+| e4b2 | Standalone immutable intent retention and caller-reported runner-return history | Accepted e4b2a/e4b2b protocols: original identity/receipt replay, context binding, bounded discovery/capacity and process-crash evidence; no mutable attempt or settlement authority |
+| e4b3 | Journal integration acceptance | Exact catalog/preparation/control binding and retained intent/observation facts tested with real accepted stores; no owner process or graph dispatch |
 
-This document approves implementation of e4b1 only. e4b2/3 require their own
-concrete decision review. e4c remains the separate fixture-owner/controller
+The first contract below approves e4b1 only. Separate e4b2a/e4b2b decisions
+approve their bounded implementations; e4b3 still needs concrete decision review. e4c remains the separate fixture-owner/controller
 and dispatch/draining protocol; e4d remains whole-path Runtime acceptance.
 e5 operator transport and M1-05f cancellation/never-dispatched closure are open.
 No product Role, live provider, external action, new process or command is added.
@@ -28,6 +28,13 @@ separates immutable original intent/receipt retention from e4b2b observations
 and recovery semantics. It passed independent decision review; the [standalone backend](DISPATCH_INTENT_STORAGE.md)
 is independently accepted. No retention record substitutes for actual catalog, source,
 control or Task facts; e4b3/e4c must revalidate them before actions.
+
+
+The [e4b2b observation protocol](DISPATCH_OBSERVATION_PROTOCOL.md)
+is independently accepted. It separates original intent data from
+later observer claims and specifies a standalone bounded report format without
+Task settlement, retry authority or any runner call. No observation model or
+backend is implemented.
 
 ## e4b1 pure data model
 
@@ -88,8 +95,8 @@ selection appears in this envelope. Saving a result/path is not a retained lease
 
 ## Required e4b2/3 decisions before a journal
 
-The backend must revalidate the complete intent through warning-free supported
-model ingestion. It must bind the exact retained catalog request/receipt,
+The e4b2a backend revalidates complete intent claims through warning-free
+supported ingestion. The separately gated e4b3 integration must bind the exact retained catalog request/receipt,
 matching scope/spec/request identities, immutable selected configuration/history
 and original owner/control observations without claiming one cross-store
 transaction. No registration or report may itself grant Runtime authority.
@@ -104,7 +111,7 @@ An unreported intent does not prove that the runner was called or that an
 invocation was absent. A caller-reported runner observation is not independently
 verified Task acceptance or permission to replay. Decide exact report/terminal
 journal semantics, chronology, compare-and-swap boundaries, per-Task/global
-capacity, unknown outcomes and corruption checks before implementing storage.
+capacity, unknown outcomes and corruption checks at the appropriate standalone storage or integration boundary.
 Do not fabricate provider receipts or infer Task outcome from file presence.
 
 A discovery cursor is not a consumption marker. The existing catalog remains
