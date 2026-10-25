@@ -1,8 +1,10 @@
 # Validated fixture intent retention context
 
 Status: independently accepted e4b3b decision on 2026-10-25. The accepted [historical control protocol](RUNTIME_CONTROL_HISTORY_PROTOCOL.md)
-and its independently accepted implementation are prerequisites. No implementation, fixture
-owner or dispatch is accepted by this protocol-only decision.
+is a prerequisite. Its implementation must independently pass acceptance before
+any binder implementation assignment; that acceptance is still pending at this
+protocol decision. No binding implementation, fixture owner or dispatch is
+accepted by this protocol-only decision.
 
 ## Outcome and limits
 
