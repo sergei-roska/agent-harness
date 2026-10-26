@@ -532,22 +532,30 @@ lifetime-risk acceptance passed. Existing schemas/exports/formats and the
 other 49 production source files are unchanged. There is no bounded hard-stop
 guarantee, Runtime owner/STOP/dispatch or inferred Task cancellation closure.
 
-### FIXED FIXTURE RUNTIME RESOURCES - M1-05e4c1 PROTOCOL
+### FIXED FIXTURE RUNTIME RESOURCES - M1-05e4c1
 
-Status: independently accepted decision on 2026-10-26; no implementation.
+Status: protocol and [factory implementation](FIXTURE_RUNTIME_RESOURCES.md)
+independently accepted on 2026-10-26, source `3ab92b0`.
 
 The [protocol](FIXTURE_RUNTIME_RESOURCES_PROTOCOL.md) fixes the Runtime source,
 control, catalog, intent and report database paths before ownership/dispatch.
-An explicit fixture-only factory will require all five files already provisioned,
-preflight safe metadata and existing SQLite header identities before constructors,
-compose the accepted backends/preparer/binder, and recheck root/file identities.
+The explicit fixture-only factory requires all five files already provisioned,
+preflights safe metadata and existing SQLite header identities before constructors,
+composes the accepted backends/preparer/binder, and rechecks root/file identities.
 It authorizes no creation, repair, owner lock, process or Task execution.
 
-Actual source/API/header checks, ASCII/local links/diff and independent decision
-review passed; no application test or factory behavior is claimed. Namespace
-checks detect replacement at validation points and do not eliminate SQLite path
-TOCTOU against a concurrent malicious same-UID actor. Later e4c2 owner/process
-and e4c3 dispatch/live-action/drain protocols remain required before e4d.
+The protocol passed source/API/header and independent decision review. Its
+implementation passed 40 focused and 1332 frozen full-suite tests (431.75 s),
+locked sync, Ruff lint/format, standard and clean mypy (108 files), wheel/sdist,
+source-external fixed-root preparation/binding/BUSY-report audit at selected
+source revisions 1/2 with 47 exact runtime pins, preservation of all 203 package
+exports/85 public schema exposures/118 direct schemas and 50 existing source
+files, structural checks and independent filesystem/composition acceptance.
+Review corrected retained-root disappearance classification; actual busy and
+root-replacement probes passed. Namespace checks detect replacement at
+validation points and do not eliminate SQLite path TOCTOU against a concurrent
+malicious same-UID actor. Later e4c2 owner/process and e4c3 dispatch/live-action/
+drain protocols remain required before e4d.
 
 ## 2. Proposed implementation mechanisms
 

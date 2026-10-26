@@ -1,6 +1,8 @@
 # Fixture Runtime resource binding
 
-Status: independently accepted e4c1 decision on 2026-10-26. Baseline develop
+Status: independently accepted e4c1 decision on 2026-10-26; its
+[factory implementation](FIXTURE_RUNTIME_RESOURCES.md) is subsequently independently
+accepted without owner or dispatch authority. Baseline develop
 `89b33e4` has accepted e4b3 data integration and F05 whole-run cancellation
 draining. This first e4c slice fixes resource paths before owner/process/dispatch
 implementation. It creates no Runtime ownership or execution authority.
