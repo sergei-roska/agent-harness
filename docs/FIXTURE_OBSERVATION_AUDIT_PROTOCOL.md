@@ -4,10 +4,12 @@ Status: independently accepted e4b3c decision on 2026-10-25. The
 [historical control read](RUNTIME_CONTROL_HISTORY.md) is accepted. The
 [binding implementation](FIXTURE_INTENT_BINDING_PROTOCOL.md) must independently
 pass acceptance before audit implementation assignment; it is still pending
-at this protocol decision. No audit, settlement or dispatch behavior is accepted.
+at this protocol decision. That decision introduced no audit, settlement or dispatch behavior.
 
 The [binding context](FIXTURE_INTENT_BINDING.md) has subsequently passed
-independent acceptance. Audit implementation remains unstarted and quota-gated.
+independent acceptance. The [read-only audit implementation](FIXTURE_OBSERVATION_AUDIT.md)
+subsequently passed independent acceptance on 2026-10-26. Combined e4b3
+integration and e4c/d fixture owner/dispatch remain separately gated.
 
 ## Outcome and authority boundary
 

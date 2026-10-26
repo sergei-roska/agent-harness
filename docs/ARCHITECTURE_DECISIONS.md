@@ -467,7 +467,32 @@ There is no new durable format, validation authority marker or dispatch.
 147 combined focused and 1235 frozen combined full-suite tests (425.43 s), locked sync, Ruff lint/format, both mypy modes (103 files), wheel/sdist, source-external real binding/replay/refusal/lease smoke at selected revisions 1/2 with 47 exact runtime pins, unchanged prior package exports/schemas and direct-module schemas, structural checks and independent risk acceptance passed.
 The test-only helper repair fixes observed exists-before-content readiness
 publication without changing product code. The observation-audit protocol is
-independently accepted; its implementation remains open.
+independently accepted; its read-only implementation is independently accepted.
+
+### FIXTURE OBSERVATION FACT AUDIT - M1-05e4b3c
+
+Status: independently accepted on 2026-10-26.
+
+The [read-only audit](FIXTURE_OBSERVATION_AUDIT.md) implements the accepted
+[protocol](FIXTURE_OBSERVATION_AUDIT_PROTOCOL.md) within a live validated binding
+context. It matches normalized retained original/report/observer identities,
+exact initial and selected Task/Run inputs and immutable fixture execution pins.
+CLOSED support also requires journal-verified closure and the matching exact
+pinned Run and retained invocation fingerprint. Later claimed Run revisions
+may exceed the closure pin while preserving the fixture pins.
+
+BUSY remains caller-only and needs no execution ports. Waiting and pre-dispatch
+cancellation reports receive scoped-revision support without certifying their
+historical transient status. The audit creates no store or durable format,
+samples no clock, performs no new writes or execution, and grants no retry or
+dispatch authority. Existing bound/store validation retains its normal IO.
+47 focused and 1282 frozen full-suite tests (364.63 s), locked sync, Ruff
+lint/format, both mypy modes (105 files), wheel/sdist, source-external real
+bound/report/closure/BUSY/refusal smoke at selected revisions 1/2 with all 47
+exact runtime pins, preserved 203 package exports/85 schema exposures, 117 prior
+direct schemas and all 49 existing source files, structural checks and
+independent risk acceptance passed. The smoke uses development test helpers.
+Combined e4b3 integration and e4c/d fixture owner/dispatch remain separately gated.
 
 ## 2. Proposed implementation mechanisms
 

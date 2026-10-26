@@ -21,13 +21,14 @@ defines the accepted preparation/control/retention context. The
 [e4b3c observation audit protocol](FIXTURE_OBSERVATION_AUDIT_PROTOCOL.md) defines
 exact-revision and closure support without upgrading transient caller claims.
 The [binding context](FIXTURE_INTENT_BINDING.md) is independently accepted;
-report-audit implementation remains gated. Existing entity ordinals are not
-global control revisions. The historical read and binding context exist; no report audit or fixture
-owner/dispatch is implemented.
+the [read-only report audit](FIXTURE_OBSERVATION_AUDIT.md) is independently
+accepted. Existing entity ordinals are not global control revisions. The
+historical read, binding context and report audit exist; no fixture owner/dispatch
+is implemented.
 
 The first contract below approves e4b1 only. Separate e4b2a/e4b2b decisions
-approve their bounded implementations. The e4b3 decisions are accepted; report
-auditing and combined integration acceptance remain open. e4c remains the
+approve their bounded implementations. The e4b3 decisions and individual
+implementations are accepted; combined integration acceptance remains open. e4c remains the
 separate fixture-owner/controller and dispatch/draining protocol; e4d remains
 whole-path Runtime acceptance.
 e5 operator transport and M1-05f cancellation/never-dispatched closure are open.
