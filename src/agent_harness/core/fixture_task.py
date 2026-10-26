@@ -50,9 +50,11 @@ from agent_harness.core.offline_run import (
     OfflineRunDriver,
     OfflineRunObservation,
     _digest_json,
+    _drain_owned_task,
     _GraphFormat,
     _initialize_graph_format,
     _preflight_graph_database,
+    _relay_cancellation,
     _root_lock,
     _validate_graph_file,
 )
@@ -408,7 +410,33 @@ async def run_fixture_task(
     digest = valid.digest
     try:
         with _root_lock(root, _RUNNER_LOCK_NAME):
-            return await _run_locked(valid, digest, root, adapter, authorizer, cancellation)
+            cooperative_cancel = asyncio.Event()
+
+            async def owned_run() -> FixtureTaskObservation:
+                monitor: asyncio.Task[None] | None = None
+                if cancellation is not None:
+                    if cancellation.is_set():
+                        cooperative_cancel.set()
+                    else:
+                        monitor = asyncio.create_task(
+                            _relay_cancellation(cancellation, cooperative_cancel)
+                        )
+                try:
+                    return await _run_locked(
+                        valid, digest, root, adapter, authorizer, cooperative_cancel
+                    )
+                finally:
+                    if monitor is not None:
+                        monitor.cancel()
+                        await _drain_owned_task(monitor)
+
+            worker = asyncio.create_task(owned_run())
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                cooperative_cancel.set()
+                await _drain_owned_task(worker)
+                raise
     except DriverBusyError:
         return FixtureTaskObservation(spec_digest=digest, status="BUSY")
 

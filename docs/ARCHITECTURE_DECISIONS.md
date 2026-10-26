@@ -511,6 +511,27 @@ passed. No new application run or owner/process/drain behavior is claimed.
 e4c still needs its separate fixed-root, live-action, recovery and drain protocol;
 e4d, e5, cancellation, UI, Roles and live providers remain gated.
 
+### WHOLE-FIXTURE-RUN CANCELLATION DRAIN - F05
+
+Status: independently accepted on 2026-10-26.
+
+A real blocked `_create_task` write showed caller cancellation could release
+the runner lock before an offloaded SQLite write finished. The
+[runner](FIXTURE_TASK_RUNNER.md#cancellation-drain) now shields one owned asyncio
+Task covering the complete awaited run and cancellation-relay cleanup while
+retaining that lock. Caller cancellation signals an internal cooperative event,
+drains owned work even under repeated cancellation, then propagates
+`CancelledError`. Caller events are never mutated; initialization occurs when
+the owned Task starts so an event set while it was queued is preserved.
+
+10 new cancellation cases, 134 frozen focused and 1292 frozen full-suite tests
+(385.22 s), locked sync, Ruff lint/format, both mypy modes (106 files), wheel/sdist,
+source-external installed-wheel blocked-write/BUSY/cancel/drain/re-entry smoke
+with 47 exact runtime pins, preservation/structural checks and independent
+lifetime-risk acceptance passed. Existing schemas/exports/formats and the
+other 49 production source files are unchanged. There is no bounded hard-stop
+guarantee, Runtime owner/STOP/dispatch or inferred Task cancellation closure.
+
 ## 2. Proposed implementation mechanisms
 
 These are concrete starting designs, not additional accepted product scope. Each proposal maps to Section 15 of the specification, whose numbered gates are referenced below as G1 through G10.
