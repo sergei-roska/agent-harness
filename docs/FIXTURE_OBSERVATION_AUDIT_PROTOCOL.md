@@ -8,8 +8,9 @@ at this protocol decision. That decision introduced no audit, settlement or disp
 
 The [binding context](FIXTURE_INTENT_BINDING.md) has subsequently passed
 independent acceptance. The [read-only audit implementation](FIXTURE_OBSERVATION_AUDIT.md)
-subsequently passed independent acceptance on 2026-10-26. Combined e4b3
-integration and e4c/d fixture owner/dispatch remain separately gated.
+subsequently passed independent acceptance on 2026-10-26. The
+[combined e4b3 data-integration gate](M1_05_E4B3_ACCEPTANCE.md) is independently
+accepted; e4c/d fixture owner/dispatch remain separately gated.
 
 ## Outcome and authority boundary
 

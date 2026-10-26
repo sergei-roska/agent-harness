@@ -492,7 +492,24 @@ bound/report/closure/BUSY/refusal smoke at selected revisions 1/2 with all 47
 exact runtime pins, preserved 203 package exports/85 schema exposures, 117 prior
 direct schemas and all 49 existing source files, structural checks and
 independent risk acceptance passed. The smoke uses development test helpers.
-Combined e4b3 integration and e4c/d fixture owner/dispatch remain separately gated.
+The combined e4b3 data-integration gate is subsequently independently accepted; e4c/d fixture owner/dispatch remain gated.
+
+### FIXTURE JOURNAL DATA INTEGRATION - M1-05e4b3
+
+Status: independently accepted on 2026-10-26.
+
+The [combined gate](M1_05_E4B3_ACCEPTANCE.md) accepts the composed actual
+catalog/preparation/configuration/control/intent/report boundary over the
+individually accepted historical read, binder and audit. Original and observer
+identities remain distinct; exact scoped revision and journal closure support
+remain data, not current ownership, retry or dispatch authority.
+
+The documentation-only acceptance reused unchanged-source 1282-test, locked
+tool/build, external installed-wheel and preservation evidence from the audit.
+Source/test/lock equality, structural checks and independent integration review
+passed. No new application run or owner/process/drain behavior is claimed.
+e4c still needs its separate fixed-root, live-action, recovery and drain protocol;
+e4d, e5, cancellation, UI, Roles and live providers remain gated.
 
 ## 2. Proposed implementation mechanisms
 

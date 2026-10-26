@@ -13,7 +13,7 @@ Separate e4b into three checkable slices:
 | --- | --- | --- |
 | e4b1 | Pure immutable dispatch-intent data | The exact contract below; no IO, clock, store, claim or permission |
 | e4b2 | Standalone immutable intent retention and caller-reported runner-return history | Accepted e4b2a/e4b2b protocols: original identity/receipt replay, context binding, bounded discovery/capacity and process-crash evidence; no mutable attempt or settlement authority |
-| e4b3 | Journal integration acceptance | Exact catalog/preparation/control binding and retained intent/observation facts tested with real accepted stores; no owner process or graph dispatch |
+| e4b3 | Journal integration acceptance (complete) | Exact catalog/preparation/control binding and retained intent/observation facts tested with real accepted stores; no owner process or graph dispatch |
 
 The accepted [e4b3a historical control-fact protocol](RUNTIME_CONTROL_HISTORY_PROTOCOL.md)
 provides the missing global-cutoff read. The [e4b3b binding protocol](FIXTURE_INTENT_BINDING_PROTOCOL.md)
@@ -28,7 +28,8 @@ is implemented.
 
 The first contract below approves e4b1 only. Separate e4b2a/e4b2b decisions
 approve their bounded implementations. The e4b3 decisions and individual
-implementations are accepted; combined integration acceptance remains open. e4c remains the
+implementations and [combined data-integration acceptance](M1_05_E4B3_ACCEPTANCE.md)
+are accepted. e4c remains the
 separate fixture-owner/controller and dispatch/draining protocol; e4d remains
 whole-path Runtime acceptance.
 e5 operator transport and M1-05f cancellation/never-dispatched closure are open.
