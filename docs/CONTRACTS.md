@@ -244,4 +244,17 @@ configuration before retaining an intent. Its handle retains the existing child
 lease through caller use and refuses access after exit. Normalized models cross
 the boundary; no new durable format or authority marker is added. It creates
 no Task, Run, report, process or dispatch permission. The separately accepted
-[observation audit protocol](FIXTURE_OBSERVATION_AUDIT_PROTOCOL.md) is unimplemented.
+[observation audit protocol](FIXTURE_OBSERVATION_AUDIT_PROTOCOL.md) now has an
+[independently accepted implementation](FIXTURE_OBSERVATION_AUDIT.md).
+
+## Fixture observation support (M1-05e4b3c)
+
+The direct-module frozen `FixtureObservationAudit` classifies a retained caller
+report as `JOURNAL_CLOSURE`, `SCOPED_REVISIONS` or `CALLER_REPORT_ONLY`. Strict
+support/status/revision/state relationships constrain its shape; constructing
+the model alone certifies no facts. The audit function requires an open bound
+intent, fixture opt-in and explicit fixture-mode control store. Non-BUSY reports
+also require exact Task/Run/invocation reads; CLOSED additionally matches the
+Task journal's independently verified closure. The existing package exports,
+schemas and storage formats are unchanged. Transient caller statuses grant no
+retry or execution authority; the implementation is independently accepted.
