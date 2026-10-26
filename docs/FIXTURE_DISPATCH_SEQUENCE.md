@@ -30,7 +30,10 @@ The first contract below approves e4b1 only. Separate e4b2a/e4b2b decisions
 approve their bounded implementations. The e4b3 decisions and individual
 implementations and [combined data-integration acceptance](M1_05_E4B3_ACCEPTANCE.md)
 are accepted. e4c remains the
-separate fixture-owner/controller and dispatch/draining protocol; e4d remains
+separate fixture-owner/controller and dispatch/draining gate. Its
+[first e4c1 resource-binding protocol](FIXTURE_RUNTIME_RESOURCES_PROTOCOL.md) is
+accepted without implementation; e4c2 owner/process and e4c3 dispatch/live-check/
+drain need separate protocols. e4d remains
 whole-path Runtime acceptance.
 e5 operator transport and M1-05f cancellation/never-dispatched closure are open.
 No product Role, live provider, external action, new process or command is added.

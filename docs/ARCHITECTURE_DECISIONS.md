@@ -532,6 +532,23 @@ lifetime-risk acceptance passed. Existing schemas/exports/formats and the
 other 49 production source files are unchanged. There is no bounded hard-stop
 guarantee, Runtime owner/STOP/dispatch or inferred Task cancellation closure.
 
+### FIXED FIXTURE RUNTIME RESOURCES - M1-05e4c1 PROTOCOL
+
+Status: independently accepted decision on 2026-10-26; no implementation.
+
+The [protocol](FIXTURE_RUNTIME_RESOURCES_PROTOCOL.md) fixes the Runtime source,
+control, catalog, intent and report database paths before ownership/dispatch.
+An explicit fixture-only factory will require all five files already provisioned,
+preflight safe metadata and existing SQLite header identities before constructors,
+compose the accepted backends/preparer/binder, and recheck root/file identities.
+It authorizes no creation, repair, owner lock, process or Task execution.
+
+Actual source/API/header checks, ASCII/local links/diff and independent decision
+review passed; no application test or factory behavior is claimed. Namespace
+checks detect replacement at validation points and do not eliminate SQLite path
+TOCTOU against a concurrent malicious same-UID actor. Later e4c2 owner/process
+and e4c3 dispatch/live-action/drain protocols remain required before e4d.
+
 ## 2. Proposed implementation mechanisms
 
 These are concrete starting designs, not additional accepted product scope. Each proposal maps to Section 15 of the specification, whose numbered gates are referenced below as G1 through G10.

@@ -40,6 +40,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Standalone empty owner process](docs/EMPTY_OWNER_PROCESS.md) | Independently accepted local control-only START/STOP API and bounded process entry |
 | [Local control service design](docs/LOCAL_CONTROL_SERVICE_DESIGN.md) | Accepted independent configuration/control Python facade contract |
 | [Validated intent-binding context](docs/FIXTURE_INTENT_BINDING.md) | Independently accepted actual preparation/control binding with retained child lease; no dispatch |
+| [Fixture Runtime resource protocol](docs/FIXTURE_RUNTIME_RESOURCES_PROTOCOL.md) | Accepted e4c1 fixed existing-resource protocol; implementation pending, no provisioning or ownership |
 | [Fixture journal integration acceptance](docs/M1_05_E4B3_ACCEPTANCE.md) | Independently accepted combined e4b3 data integration; no owner or dispatch authority |
 | [Observation fact audit](docs/FIXTURE_OBSERVATION_AUDIT.md) | Independently accepted exact-revision and journal-closure support classification; no execution authority |
 | [Observation fact-audit protocol](docs/FIXTURE_OBSERVATION_AUDIT_PROTOCOL.md) | Accepted exact-revision/closure support protocol with honest caller-only transient statuses; implementation independently accepted |
