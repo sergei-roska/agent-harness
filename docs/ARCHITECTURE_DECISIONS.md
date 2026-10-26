@@ -554,8 +554,31 @@ files, structural checks and independent filesystem/composition acceptance.
 Review corrected retained-root disappearance classification; actual busy and
 root-replacement probes passed. Namespace checks detect replacement at
 validation points and do not eliminate SQLite path TOCTOU against a concurrent
-malicious same-UID actor. Later e4c2 owner/process and e4c3 dispatch/live-action/
-drain protocols remain required before e4d.
+malicious same-UID actor. The e4c2 owner/process protocol is subsequently accepted below; its implementation
+and the e4c3 dispatch/live-action/drain protocol remain required before e4d.
+
+### FIXTURE OWNER CONTROL PROCESS - M1-05e4c2 PROTOCOL
+
+Status: independently accepted decision on 2026-10-26; no implementation.
+
+The [protocol](FIXTURE_OWNER_PROCESS_PROTOCOL.md) defines a separate control-only
+FIXTURE_DISPATCH owner over accepted fixed existing resources. An ephemeral
+root/primary identity fingerprint binds parent registration to a fixed installed
+isolated child. The child holds the real lease through current generation/
+process/control checks, bounded discovery, eligible STOP and final cleanup.
+It never dispatches Tasks or adopts empty-owner abandoned recovery policy.
+
+Prior nonterminal owners block takeover even if their process is definitely
+dead; terminal live/unknown process and retained intent/report journals also
+block a new claim. Independent gate reads are checkpointed, not atomic or
+execution authority. Pending submissions/configuration remain available.
+Separate e4c3 execution/reconciliation acceptance must replace the deliberately
+empty execution-journal startup gate before dispatch can exist.
+
+Actual resource/control/list/process APIs, CAS/budget/STOP-proof semantics,
+source/format preservation, ASCII/local links/diff and independent decision
+review passed. No application test, fixture process, manual repair or Task
+settlement is claimed. EMPTY_OWNER_ONLY behavior remains unchanged.
 
 ## 2. Proposed implementation mechanisms
 
