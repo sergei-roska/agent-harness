@@ -23,7 +23,8 @@ async run_fixture_task(spec, state_directory, adapter, *, authorizer=None,
 
 `fixture_test_only` must be the boolean `True` (else `EvaluationValidationError`); the gate, the
 type checks, the spec validation and the "timestamps are in the past" check run before any store
-or file access. `cancellation` is an `asyncio.Event` passed to the bridge. The returned
+or file access. `cancellation` is an `asyncio.Event` relayed through an internal cooperative
+event to the bridge; the caller's event is not mutated. The returned
 `FixtureTaskObservation` is frozen: `spec_digest`, `status` (`CLOSED`, `WAITING_RECONCILIATION`,
 `CANCELLED_BEFORE_DISPATCH` or `BUSY`), the terminal `task_state` when closed, and the Task and
 Run storage revisions read from the stores (none for `BUSY`). It is an observation, not an
@@ -192,6 +193,28 @@ Commands: `uv sync --locked`, `uv run --locked pytest -q`, `uv run --locked ruff
 `uv run --locked ruff format --check .`, `uv run --locked mypy src tests` and
 `uv build --wheel --sdist --out-dir <dir outside the repository>`. Crash-matrix child processes
 run with a maximum concurrency of twelve.
+
+## Cancellation drain
+
+Status: F05 independently accepted on 2026-10-26. The runner holds its fixed
+`.agent-harness-fixture-task.lock` while an owned task completes the entire `_run_locked`
+operation, including preflight, graph nodes, saver cleanup and final observation. Cancelling the
+caller signals a separate cooperative event, drains the owned task and cancellation relay, then
+propagates `CancelledError`. Repeated caller cancellation does not release the lock during drain.
+A supplied cancellation event is relayed without being mutated; an event already set at entry is
+preserved before worker dispatch. Cancellation is cooperative: a callback that does not respond
+can delay return, and this runner does not claim a bounded hard stop. It does not infer a provider
+receipt or Task terminal state from caller cancellation.
+
+`tests/unit/test_fixture_task_cancellation.py` uses real offloaded Task writes, explicit thread
+entry/release/completion events, and real competing runner calls. It checks pending cancellation
+and `BUSY` while an early or late write is blocked, repeated cancellation, preflight/final
+observation ownership, caller-event relay and immutability, pre-dispatch cancellation, adapter
+drain, cleanup-window cancellation, a queued-start source-event race and lock reuse after drain.
+Final verification passed 10 new cancellation cases, 134 focused runner/bridge/cancellation tests
+and 1292 frozen full-suite tests (385.22 s), locked sync, Ruff lint/format, both mypy modes
+(106 files), wheel/sdist, external installed-wheel cancellation/lock/re-entry smoke with all 47
+exact runtime pins, schema/export/format preservation, structural checks and independent review.
 
 ## Limits
 
