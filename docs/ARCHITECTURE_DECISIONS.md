@@ -555,11 +555,11 @@ Review corrected retained-root disappearance classification; actual busy and
 root-replacement probes passed. Namespace checks detect replacement at
 validation points and do not eliminate SQLite path TOCTOU against a concurrent
 malicious same-UID actor. The e4c2 owner/process protocol is subsequently accepted below; its implementation
-and the e4c3 dispatch/live-action/drain protocol remain required before e4d.
+is independently accepted below. The e4c3 dispatch/live-action/drain protocol remains required before e4d.
 
 ### FIXTURE OWNER CONTROL PROCESS - M1-05e4c2 PROTOCOL
 
-Status: independently accepted decision on 2026-10-26; no implementation.
+Status: independently accepted decision on 2026-10-26; implementation tracked below.
 
 The [protocol](FIXTURE_OWNER_PROCESS_PROTOCOL.md) defines a separate control-only
 FIXTURE_DISPATCH owner over accepted fixed existing resources. An ephemeral
@@ -579,6 +579,36 @@ Actual resource/control/list/process APIs, CAS/budget/STOP-proof semantics,
 source/format preservation, ASCII/local links/diff and independent decision
 review passed. No application test, fixture process, manual repair or Task
 settlement is claimed. EMPTY_OWNER_ONLY behavior remains unchanged.
+
+### FIXTURE OWNER CONTROL PROCESS - M1-05e4c2 IMPLEMENTATION
+
+Status: independently accepted on 2026-10-27; control-only fixture ownership.
+
+The [direct-module controller](FIXTURE_OWNER_PROCESS.md) opens accepted fixed
+existing fixture resources and registers immutable START/STOP commands before
+launch or observation. Only an eligible START may launch the fixed installed
+isolated Python child. The child checks the root/primary-file fingerprint,
+retains the real owner lease and rechecks current generation, process, command
+and resource identity at transition/retry boundaries. STOP holds that lease
+through durable confirmation and synchronous cleanup; signal or uncertainty
+uses conservative recovery facts while a safe write remains possible.
+
+No prior nonterminal fixture owner is taken over, even with an absent process.
+Terminal live/unknown processes and retained intent/report history also block
+claim. The implementation never consumes pending submissions or invokes Task
+preparation, execution, providers or models. Existing EMPTY_OWNER_ONLY policy,
+formats, public exports and supported operator commands are unchanged. e4c3
+execution/reconciliation/drain, e4d acceptance and M1-05f remain separately gated.
+
+Evidence: 39 focused and 1371 frozen full-suite tests (360.72 s), locked sync,
+Ruff lint/format, standard and clean mypy (110 files), wheel/sdist and a
+source-external runtime-only installed-wheel lifecycle/replay/restart/refusal
+smoke with 47 exact locked runtime pins passed. All 203 prior package exports,
+85 public schema exposures, 118 direct schemas and 51 source files are preserved.
+Independent process/lifetime/authority acceptance and structural checks passed.
+Review corrected late confirmation of an exact retained eligible BEGIN_STOP
+proof after deadline; an explicit regression verifies the actual journal path.
+Early STOP before READY and malformed escaped-command pre-IO probes passed.
 
 ## 2. Proposed implementation mechanisms
 

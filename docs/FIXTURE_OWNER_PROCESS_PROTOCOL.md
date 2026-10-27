@@ -1,6 +1,7 @@
 # Fixture owner control process
 
-Status: independently accepted e4c2 decision on 2026-10-26; no implementation. Baseline
+Status: independently accepted e4c2 decision on 2026-10-26. The separate
+[implementation](FIXTURE_OWNER_PROCESS.md) is independently accepted on 2026-10-27. Baseline
 `e895c50` has the independently accepted [fixed resource factory](FIXTURE_RUNTIME_RESOURCES.md),
 [e4b3 data integration](M1_05_E4B3_ACCEPTANCE.md) and [F05 cancellation drain](FIXTURE_TASK_RUNNER.md#cancellation-drain).
 This slice establishes fixture-mode process ownership only. No Task dispatch,
