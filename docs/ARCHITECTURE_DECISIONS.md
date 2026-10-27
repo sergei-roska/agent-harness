@@ -610,6 +610,26 @@ Review corrected late confirmation of an exact retained eligible BEGIN_STOP
 proof after deadline; an explicit regression verifies the actual journal path.
 Early STOP before READY and malformed escaped-command pre-IO probes passed.
 
+### FIXTURE DISPATCH INTEGRATION - M1-05e4c3 SEQUENCE / e4c3a PROTOCOL
+
+Status: independently accepted sequence and e4c3a decision on 2026-10-27; no implementation.
+
+The [sequence](FIXTURE_DISPATCH_INTEGRATION_SEQUENCE.md) separates safe existing
+per-Task audit resources, one owned asynchronous visit and installed owner
+integration. Ordinary store constructors can initialize absent files, while
+OfflineRunDriver also opens checkpoint state. Neither is an absence/closure
+probe. The exact [e4c3a resource contract](FIXTURE_TASK_RESOURCES_PROTOCOL.md)
+therefore requires a live preparation context and all-file preflight before
+opening the five existing business backends. It adds no Task/Run/report write,
+Runtime ownership, dispatch or takeover authority. Later visit/invocation/action
+checks and STOP with complete lifetime draining need separate protocols.
+
+Actual store/format/helper APIs, strict live-handle pins, complete preflight,
+constructor wiring and accepted preparation-error precedence passed independent
+decision review. Source/tests/lock/toolchain remain unchanged; structural
+ASCII/local-link/diff checks passed. No application test or execution behavior
+is claimed. Only e4c3a implementation may be assigned from this decision.
+
 ## 2. Proposed implementation mechanisms
 
 These are concrete starting designs, not additional accepted product scope. Each proposal maps to Section 15 of the specification, whose numbered gates are referenced below as G1 through G10.
