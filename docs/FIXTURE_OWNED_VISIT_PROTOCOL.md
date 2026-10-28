@@ -95,12 +95,13 @@ when all of the following hold:
 - `lease.validate()` and `resources.validate()` succeed;
 - the head from `resources.control.get_head()` is not recovery_only and has no
   bound STOP command;
-- the head owner record identity equals `owner` and its state is RUNNING;
-- the head START command record satisfies the same predicate the accepted
-  audit's `_verify_observer` applies to its historical fact: command runtime_id
-  equals the owner runtime, operation START, target_generation + 1 equals the
-  owner generation, outcome SUCCEEDED, acknowledged by `owner`, runtime_state
-  RUNNING.
+- the head owner record identity equals `owner` and its state is RUNNING.
+
+The head carries no START command after READY: `get_head()` accepts an active
+START only while it is PENDING or UNKNOWN, and READY clears it. The START fact
+is therefore checked once, at boundary 1, against immutable history (see Visit
+order step 4), not by `check()`. Because a SUCCEEDED START is immutable,
+boundaries 2 and 3 rely on the live owner identity and RUNNING state only.
 
 A definitive negative (latched, lease not held or not exclusive, a predicate
 above false) latches the admission closed. A storage or resource exception
@@ -154,9 +155,18 @@ for this exact `resources` object. Everything else runs inside one owned task:
    row is Conflict before the runner: the visit samples a fresh timestamp, so
    it never replays an observation ID. Identical replay exists only at the
    store level.
-4. Boundary 1: `check()`. None is NotAdmitted. No runner call, Task file
-   access or record write happens on any refusal in steps 2 to 4. Retain the
-   head revision and START command ID as this visit's observer
+4. Boundary 1: `check()`. None is NotAdmitted. Then read
+   `resources.control.get_history_at(head.revision,
+   owner_generation=owner.generation,
+   command_id=bound.original.intent.start_command_id)` and apply exactly the
+   accepted audit's `_verify_observer` predicate with this visit's observer:
+   history runtime/revision/generation/command match, owner record identity
+   equals `owner`, START command runtime equals the owner runtime,
+   target_generation + 1 equals the owner generation, outcome SUCCEEDED,
+   acknowledged by `owner`, runtime_state RUNNING. Missing or failing history
+   is NotAdmitted and does not latch. No runner call, Task file access or
+   record write happens on any refusal in steps 2 to 4. Retain head.revision
+   and the original's start_command_id as this visit's observer
    control_revision and start_command_id.
 5. Run `run_fixture_task(bound.preparation.spec,
    bound.preparation.state_directory, wrapper, authorizer=fixed_authorizer,
@@ -317,3 +327,11 @@ predicate and observation store APIs. Two non-blocking clarifications
 (CancelledError propagation, one transient re-check) were applied afterwards.
 Only e4c3b implementation may be assigned from this decision, after e4c3a
 implementation acceptance; e4c3c remains unapproved.
+
+Lead amendment on 2026-10-28, from implementation evidence: the accepted text
+required a SUCCEEDED START in the live head, which `get_head()` never returns
+after READY (a real RUNNING head has no start_command). The START predicate now
+applies once at boundary 1 to `get_history_at` at the head revision, using the
+original intent's START command, exactly as the audit verifies observers.
+Admission, lifetime, wrapper and error rules are otherwise unchanged; the
+implementation acceptance review covers this amendment.
