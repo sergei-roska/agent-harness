@@ -1,7 +1,8 @@
 # Owned fixture visit protocol
 
 Status: independently accepted e4c3b decision on 2026-10-28, baseline develop
-`597b91a`. This is the second [e4c3 integration gate](FIXTURE_DISPATCH_INTEGRATION_SEQUENCE.md).
+`597b91a`; the [implementation](FIXTURE_OWNED_VISIT.md) is independently
+accepted on 2026-10-28. This is the second [e4c3 integration gate](FIXTURE_DISPATCH_INTEGRATION_SEQUENCE.md).
 Implementation additionally requires the accepted e4c3a
 [existing Task resource](FIXTURE_TASK_RESOURCES_PROTOCOL.md) implementation.
 It adds no installed owner dispatch, discovery, restart, takeover, reconciliation,
