@@ -63,7 +63,13 @@ identity helpers are reused, with local root, file and companion checks.
 
 Focused check: `uv run --locked pytest -q tests/unit/test_fixture_task_resources.py`.
 
-Evidence on frozen source and tests (acceptance is pending independent review):
+Acceptance: independently accepted on 2026-10-28 after filesystem, lifetime
+and composition review. Review found only an untested canonical-root check;
+a test-only follow-up now covers symlinked-parent and `..` roots and kills the
+corresponding mutant. Final focused run: 137 tests; the full-suite evidence
+below predates that test-only addition.
+
+Evidence on frozen source and tests:
 
 - 136 focused tests (about 57 seconds) and 1507 full-suite tests (475.13
   seconds) passed; locked sync, Ruff lint/format, standard and clean mypy over

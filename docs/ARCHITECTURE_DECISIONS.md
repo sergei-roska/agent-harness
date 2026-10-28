@@ -612,7 +612,9 @@ Early STOP before READY and malformed escaped-command pre-IO probes passed.
 
 ### FIXTURE DISPATCH INTEGRATION - M1-05e4c3 SEQUENCE / e4c3a PROTOCOL
 
-Status: independently accepted sequence and e4c3a decision on 2026-10-27; no implementation.
+Status: independently accepted sequence and e4c3a decision on 2026-10-27; the
+[e4c3a implementation](FIXTURE_TASK_RESOURCES.md) is independently accepted on
+2026-10-28.
 
 The [sequence](FIXTURE_DISPATCH_INTEGRATION_SEQUENCE.md) separates safe existing
 per-Task audit resources, one owned asynchronous visit and installed owner

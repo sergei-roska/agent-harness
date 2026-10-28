@@ -1,7 +1,8 @@
 # Existing fixture Task resource protocol
 
 Status: independently accepted e4c3a decision on 2026-10-27, baseline develop
-`66763d2`. Implementation remains separately gated by its own acceptance.
+`66763d2`. The [implementation](FIXTURE_TASK_RESOURCES.md) is independently
+accepted on 2026-10-28.
 This is the first [e4c3 integration gate](FIXTURE_DISPATCH_INTEGRATION_SEQUENCE.md).
 It adds no owner, dispatch, Task transition, report or recovery authority.
 
