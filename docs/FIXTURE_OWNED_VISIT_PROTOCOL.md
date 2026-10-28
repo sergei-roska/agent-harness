@@ -49,7 +49,9 @@ Add runtime/fixture_visit.py, direct-module exports only:
 class FixtureDispatchAdmission:
     def __init__(
         self, resources: FixtureRuntimeResources, lease: LocalOwnerLock,
-        owner: RuntimeOwnerIdentity, *, fixture_test_only: bool = False,
+        owner: RuntimeOwnerIdentity, *,
+        control_lock: threading.Lock | None = None,
+        fixture_test_only: bool = False,
     ) -> None: ...
     @property
     def closed(self) -> bool: ...
@@ -87,6 +89,17 @@ no IO. `lease` must be the caller's acquired Runtime root lease of
 resources.state_root; LocalOwnerLock exposes no public root, so this is a
 caller contract that the visit does not verify and must not verify by reading
 private attributes.
+
+`control_lock`, when supplied, must be an actual `threading.Lock`. `check()`
+holds it (blocking acquire, in its worker thread) around its
+`resources.validate()` and `get_head()` calls, and the visit holds it around
+the boundary 1 `get_history_at` read. The owner process that shares the
+control store in-process holds the same lock around each of its own individual
+control-store calls, never across a sleep or retry, so its own writes cannot
+make a boundary 2 or 3 head read BUSY. Writers in other processes are not
+serialized by it; their contention remains the accepted transient-BUSY cost.
+The latch lock and `control_lock` are distinct; `close()` never takes
+`control_lock`.
 
 `check()` is synchronous and never raises. It returns the observed head only
 when all of the following hold:
@@ -335,3 +348,9 @@ applies once at boundary 1 to `get_history_at` at the head revision, using the
 original intent's START command, exactly as the audit verifies observers.
 Admission, lifetime, wrapper and error rules are otherwise unchanged; the
 implementation acceptance review covers this amendment.
+
+Second lead amendment on 2026-10-28, from e4c3c design: the optional
+`control_lock` keyword lets the installed owner serialize its own control-store
+calls with admission reads. Without it, an owner write committing during a
+boundary 2 or 3 check could make the head read BUSY and, across the single
+re-check, cancel an admitted Task through the accepted transient-BUSY path.
