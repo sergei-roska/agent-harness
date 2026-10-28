@@ -634,7 +634,9 @@ is claimed. Only e4c3a implementation may be assigned from this decision.
 
 ### FIXTURE OWNED VISIT - M1-05e4c3b PROTOCOL
 
-Status: independently accepted decision on 2026-10-28; no implementation.
+Status: independently accepted decision on 2026-10-28, amended twice by the
+lead (START fact from control history; optional owner control lock); the
+[implementation](FIXTURE_OWNED_VISIT.md) is independently accepted on 2026-10-28.
 
 The [owned visit protocol](FIXTURE_OWNED_VISIT_PROTOCOL.md) composes the
 existing runner without changing it. Because the bridge marks an invocation
