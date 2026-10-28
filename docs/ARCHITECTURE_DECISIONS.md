@@ -648,6 +648,21 @@ only same-owner originals and unused observation IDs, retries nothing and
 resolves no ambiguity. A post-mark STOP therefore closes the Task as CANCELLED
 through a genuine receipt; M1-05f must revisit that before live providers.
 
+### FIXTURE OWNER DISPATCH - M1-05e4c3c PROTOCOL
+
+Status: independently accepted decision on 2026-10-28; no implementation.
+
+The [owner dispatch protocol](FIXTURE_OWNER_DISPATCH_PROTOCOL.md) keeps the
+installed owner synchronous and adds one dispatch lane: a single worker thread
+that mints or reuses its own original, binds it and runs one visit on an event
+loop and executor it owns and shuts down without timeout. STOP commits
+BEGIN_STOP, closes admission, drains the worker without deadline, then
+confirms; signals and failures drain before REQUIRE_RECOVERY and lease
+release. Dispatch is single-generation: the empty-journal START gate stays,
+and retained-history restart with abandoned-generation recovery is a new e4c4
+gate required before e4d. Discovery rescans the catalog with an in-memory
+ledger; transient storage contention never forces recovery.
+
 ## 2. Proposed implementation mechanisms
 
 These are concrete starting designs, not additional accepted product scope. Each proposal maps to Section 15 of the specification, whose numbered gates are referenced below as G1 through G10.

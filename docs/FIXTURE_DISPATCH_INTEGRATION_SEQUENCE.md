@@ -34,9 +34,12 @@ Inspection of the current implementations identifies three separate needs:
 | --- | --- | --- |
 | e4c3a | Fixed existing per-Task resource composition for audits | Exact [resource protocol](FIXTURE_TASK_RESOURCES_PROTOCOL.md), independent filesystem/composition decision review |
 | e4c3b | One explicitly owned fixture visit with exact intent/report binding | Separate concrete API, live admission/invocation/action checks, retry/ambiguity and complete asynchronous lifetime protocol; accepted e4c3a implementation |
-| e4c3c | Installed owner dispatch and STOP/drain integration | Separate process/control/discovery/restart protocol; accepted e4c3b implementation |
+| e4c3c | Installed owner dispatch and STOP/drain integration, single generation | Separate [process/control/discovery protocol](FIXTURE_OWNER_DISPATCH_PROTOCOL.md); accepted e4c3b implementation |
+| e4c4 | Retained-history restart and abandoned-generation recovery | Separate closure-audited START, parked/unresolved original and crashed-owner protocol; accepted e4c3c implementation; required before e4d |
 
-These are implementation gates within e4c3. Only the e4c3a contract is concrete
+These are implementation gates within e4c3, plus e4c4, added on 2026-10-28
+when the e4c3c decision kept the empty-journal START gate and moved restart
+with retained history out of e4c3c. Only the e4c3a contract is concrete
 enough for assignment after its decision review. The later descriptions below
 are constraints for future protocols, not accepted signatures or permission to
 implement them. e4d still owns whole-path Runtime acceptance; e5 transport and
