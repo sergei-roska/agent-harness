@@ -630,6 +630,22 @@ decision review. Source/tests/lock/toolchain remain unchanged; structural
 ASCII/local-link/diff checks passed. No application test or execution behavior
 is claimed. Only e4c3a implementation may be assigned from this decision.
 
+### FIXTURE OWNED VISIT - M1-05e4c3b PROTOCOL
+
+Status: independently accepted decision on 2026-10-28; no implementation.
+
+The [owned visit protocol](FIXTURE_OWNED_VISIT_PROTOCOL.md) composes the
+existing runner without changing it. Because the bridge marks an invocation
+DISPATCHED before calling the adapter, a refusal raised there would create an
+unresolvable reconciliation state. A closed admission at the adapter or action
+boundary is instead delivered as cooperative cancellation to the actual fake
+adapter, whose own CANCELLED result is recorded. A one-way admission latch,
+registered private events and a shielded offload primitive keep every check,
+registration and audit inside the visit's drained lifetime. The visit accepts
+only same-owner originals and unused observation IDs, retries nothing and
+resolves no ambiguity. A post-mark STOP therefore closes the Task as CANCELLED
+through a genuine receipt; M1-05f must revisit that before live providers.
+
 ## 2. Proposed implementation mechanisms
 
 These are concrete starting designs, not additional accepted product scope. Each proposal maps to Section 15 of the specification, whose numbered gates are referenced below as G1 through G10.

@@ -4,6 +4,8 @@ Status: independently accepted e4c3 sequence decision on 2026-10-27, baseline
 develop `66763d2`.
 The [e4c2 control-only owner](FIXTURE_OWNER_PROCESS.md) is independently
 accepted. This sequence introduces no dispatch implementation or authority.
+The [e4c3b owned visit protocol](FIXTURE_OWNED_VISIT_PROTOCOL.md) is
+independently accepted on 2026-10-28 without implementation.
 
 ## Required boundary
 
