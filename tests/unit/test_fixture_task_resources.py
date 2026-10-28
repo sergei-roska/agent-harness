@@ -855,6 +855,31 @@ def test_own_root_checks_refuse_unsafe_foreign_and_non_canonical_roots(
             task.open()
 
 
+def test_own_canonical_root_check_refuses_symlinked_parent_and_dot_dot_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with closed_task(tmp_path, monkeypatch) as task:
+        no_validate(task, monkeypatch)
+        forbid_constructors(monkeypatch)
+        root = task.root
+        linked_parent = tmp_path / "linked-parent"
+        linked_parent.symlink_to(root.parent, target_is_directory=True)
+        for bad in (linked_parent / root.name, root / ".." / root.name):
+            # The final component is a safe, owned directory, so only the canonical-path
+            # comparison can refuse these.
+            info = bad.lstat()
+            assert stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            assert info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) == 0
+            assert bad.resolve(strict=True) != bad
+            before = sorted(tmp_path.rglob("*"))
+            task.prepared._state_directory = bad
+            with pytest.raises(FixtureTaskResourcePathError) as error:
+                task.open()
+            sanitized(error.value, tmp_path)
+            assert str(error.value) == "Task root metadata is unsafe"
+            assert sorted(tmp_path.rglob("*")) == before
+
+
 def test_os_errors_are_sanitized_path_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
