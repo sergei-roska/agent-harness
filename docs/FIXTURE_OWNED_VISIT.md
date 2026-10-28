@@ -27,7 +27,10 @@ admission = FixtureDispatchAdmission(
 )
 with resources.binder.bind(intent, fixture_test_only=True) as bound:
     visit = await visit_bound_fixture_dispatch(
-        bound, "observation.one", resources=resources, admission=admission,
+        bound,
+        "observation.one",
+        resources=resources,
+        admission=admission,
         fixture_test_only=True,
     )
 # visit.runner_observation, visit.observation (stored), visit.audit
@@ -104,7 +107,12 @@ behavior.
 
 Focused check: `uv run --locked pytest -q tests/unit/test_fixture_visit.py`.
 
-Acceptance: pending independent lifetime, authority and concurrency review.
+Acceptance: independently accepted on 2026-10-28 after lifetime, authority and
+concurrency review. The reviewer reran the focused module five times and once
+under 16 CPU burners (106 passed each), ruff and both mypy modes, and confirmed
+neither timing-sensitive test can fail spuriously. The only finding was this
+note's example call failing `ruff format --check`; the lead reformatted it
+(doc-only) and the check now passes.
 
 Evidence on frozen source and tests (implementation, not acceptance):
 
