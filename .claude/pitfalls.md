@@ -6,4 +6,5 @@
 - Settlement checks that use Run-level fields (such as checkpoint_ref) assume the one-Attempt offline bridge; revisit them when the Attempt model changes.
 - When adding a LangGraph graph or checkpointer, name its single writer (a lock) and scope tracing suppression explicitly; LangGraph enforces neither.
 - Runtime control head keeps only active (PENDING/UNKNOWN) commands; after READY the START lives only in history. Check settled command facts with get_history_at, never on the live head.
+- Ruff format also checks Python code blocks in Markdown docs; run `ruff format --check .` after editing a doc with code samples.
 - "Same final state" acceptance must exclude wall-clock fields stamped by adapters and must name the fail-closed crash windows that legitimately end elsewhere.
