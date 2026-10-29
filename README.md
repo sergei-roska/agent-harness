@@ -20,6 +20,8 @@ Development resumed on 2026-10-25 after a supported read-only Codex CLI `account
 
 Scoped provider feasibility (M0-04) and visual review (M0-07) remain open. The M0-06 local lifecycle and [M1-05 implementation design](docs/RUNTIME_CONTROL_DESIGN.md) are accepted; M1-05a pure START/STOP and owner contracts are independently accepted. The standalone empty-owner process and combined c1/c2 ownership gate are independently accepted; M1-05d1 service wiring is accepted; M1-05d2 local operator commands are accepted; M1-05e/f submission/dispatch/cancellation remain open. SQLite configuration persistence passed acceptance; Execution-store interfaces and the M1-03 offline fake boundary passed acceptance; the per-Run execution backend is implemented; the provider invocation journal is independently accepted; the bounded offline graph bridge is independently accepted; artifact and evaluation-report publication, terminal Run projection, journal-verified closure evidence, the closure coordinator and the fixture Task graph are independently accepted. The M1-04 offline milestone passed independent acceptance. Production persistence and recovery still require the M1 integration work. These schema checks do not claim provider isolation, authentication, quota handling, or spending controls work.
 
+An [unapproved interactive UI proposal](docs/ui-review/README.md) is available for M0-07 visual review, including both themes and fixture states. It is a standalone design artifact, not the product UI.
+
 ## Start here
 
 Humans and development agents should read this README first. Agents must then read [AGENTS.md](AGENTS.md) before making changes.

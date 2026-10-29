@@ -1,6 +1,6 @@
 # Agent Harness - UI Design Brief
 
-Status: requirements and review plan. No screens, design tokens, or frontend implementation have been accepted or implemented yet.
+Status: requirements and review plan. An [unapproved standalone review prototype](ui-review/README.md) now proposes tokens, navigation and representative light/dark states. No visual direction or product frontend implementation has been accepted.
 
 ## 1. Required direction
 
