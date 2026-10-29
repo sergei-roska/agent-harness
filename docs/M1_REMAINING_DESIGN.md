@@ -64,16 +64,30 @@ M1 scope.
 
 The accepted e4c4 gate is amended. Assessment keeps its exact inventory,
 binding, integrity and closure checks and its no-mutation rule. It now
-classifies every original as SETTLED (journal closure, unchanged rules) or
-UNRESOLVED (consistent facts without journal closure: missing Task store,
-nonterminal Task, PLANNED or DISPATCHED invocation without receipt, unsettled
-receipt, CANCELLED_BEFORE_DISPATCH or WAITING_RECONCILIATION observations).
+classifies every original into exactly one of three classes; the current
+combined "closure incomplete" predicate must be split accordingly:
+
+- SETTLED: journal closure, unchanged rules.
+- UNRESOLVED: every fact that is present matches the spec and its pins, and
+  closure is merely absent. Allowed shapes: no Task database, or a zero-length
+  Task database with no header and only safe companion files (a crash during
+  first store initialization); a Task that is PENDING or RUNNING with inputs,
+  evaluation plan, snapshot and Run equal to the spec; an invocation that is
+  absent, PLANNED, DISPATCHED without receipt, or RECEIVED with an unsettled
+  receipt, whose plan matches the spec; observations that are audited and
+  report CANCELLED_BEFORE_DISPATCH or WAITING_RECONCILIATION.
+- CONFLICT: anything else, including any spec or pin mismatch (invocation
+  plan, snapshot, Task inputs, evaluation plan, initial Run), a terminal Task
+  whose closure disagrees with its Run or receipt, a settled receipt on a Task
+  that disagrees with it, a non-empty store with a foreign or corrupt header,
+  forged, orphan or unaudited observations, head/receipt disagreement and any
+  inventory, revision or identity change between passes.
+
 UNRESOLVED originals no longer refuse START when the existing predecessor
 rules already hold: a terminal previous owner, or a nonterminal one that is
 observed ABSENT or DIFFERENT_IDENTITY and reconciled through
-RECOVER_ABANDONED. Conflicts (corrupt or foreign stores, wrong spec, forged or
-orphan observations, head/receipt disagreement, inventory or identity changes
-between passes) and BUSY keep their current refusal or retry behavior. The
+RECOVER_ABANDONED. CONFLICT keeps refusing START and BUSY keeps its retry
+behavior. The
 fixture provider runs inside the owner process, so a verified-absent owner
 leaves no live fixture execution; this argument is fixture-only and does not
 extend to a future child-process provider without containment evidence.
@@ -83,10 +97,12 @@ parks them as foreign and never visits, binds or invokes them. No fact is
 deleted or rewritten. The assessment result exposes the unresolved
 submission IDs as data for status reads; it is not authority. Evidence: real
 crash during an adapter gate (DISPATCHED without receipt), after intent
-before visit and before the mark each allow the next START, leave every old
-fact byte-identical, never re-invoke, and dispatch a new submission in the
-new generation; each conflict class still refuses; the protocol text and the
-implementation note are amended in the same change.
+before visit, before the mark and during first Task store initialization
+(zero-length database) each allow the next START, leave every old fact
+byte-identical, never re-invoke, and dispatch a new submission in the new
+generation; each conflict class, including an invocation plan mismatch and a
+closure that disagrees with its receipt, still refuses; the protocol text and
+the implementation note are amended in the same change.
 
 ## A - fixture authoring core
 
