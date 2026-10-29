@@ -7,7 +7,7 @@ accepted [e4c3b visit](FIXTURE_OWNED_VISIT.md), and a STOP/signal/failure drain.
 This note records the implementation. It is the third and last gate of the
 [e4c3 integration sequence](FIXTURE_DISPATCH_INTEGRATION_SEQUENCE.md); e4c4
 (retained-history restart and abandoned-generation recovery) and the e4d
-whole-path acceptance remain open. Acceptance of this implementation is pending.
+whole-path acceptance remain open. The implementation passed independent process/lifetime/authority acceptance on 2026-10-29, source `d784118`.
 
 `runtime.fixture_dispatch_lane` is imported only by `runtime.fixture_owner`. It
 adds no package-level export, database format, schema, dependency, operator
@@ -111,9 +111,9 @@ proved.
 Focused check:
 `uv run --locked pytest -q tests/unit/test_fixture_dispatch_lane.py tests/unit/test_fixture_owner.py tests/unit/test_fixture_visit.py`.
 
-Acceptance: pending independent process/lifetime/authority review.
+Acceptance: independently approved against all 14 protocol evidence criteria on 2026-10-29. Fresh reproduction passed 187 independent focused tests and 1656 frozen full-suite tests (736.39 seconds), locked sync/Ruff, standard and clean mypy (116 files), wheel/sdist and a source-external installed-child smoke with all 47 applicable exact runtime pins. No baseline flake occurred in that full run. Source and tests remained frozen.
 
-Evidence on frozen source and tests (implementation, not acceptance):
+Original implementation evidence on frozen source and tests (subsequently reproduced for acceptance above):
 
 - 42 new focused tests (`tests/unit/test_fixture_dispatch_lane.py`, about 35
   seconds) plus the unchanged 39 owner and 106 visit tests: 187 passed in three
@@ -148,9 +148,9 @@ Evidence on frozen source and tests (implementation, not acceptance):
   revisions 1 and 2, controller START, automatic dispatch to audited CLOSED, STOP
   to STOPPED and a refused START. The smoke uses copied development helpers and
   the locked test packages.
-- The 54 baseline `.py` source files (55 with the lane module), 203 package
-  exports and 85 public schema exposures are unchanged; only this note, the lane
-  module, its test file and the scoped `fixture_owner.py` edits differ.
+- All baseline source files except the scoped `fixture_owner.py` edits, 203
+  package exports and 85 public schema exposures are unchanged. The lane module,
+  its test file and this note are additive.
 - Baseline note: `test_simultaneous_start_candidates_never_allocate_two_generations`
   is a pre-existing load flake. Under eight CPU burners the unmodified develop
   commit `58f9ba2` failed it in 5 of 40 isolated runs with transient
