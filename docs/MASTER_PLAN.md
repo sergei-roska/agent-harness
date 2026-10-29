@@ -973,3 +973,12 @@ Session direction: the user requested continuous authorized work while developme
 - Initial independent R review rejected two real unsafe classifications: a missing Task store bypassed validation of retained/corrupt Run and invocation data, and an orphan report with fabricated observed values was accepted without result references. The original fixed-budget liveness issue is corrected, but R remains unaccepted until these defects and relevant positive/negative cases pass.
 - The same junior worker owns the scoped helper/test corrections. The accepted design is clarified: BUSY is an audited non-fact claim only; missing Task permits only other provably empty valid stores; report derivation must match actual verified results. Read-only recomputation grants no mutation, closure, retry or execution authority.
 - No new product decision or broader recovery scope is introduced. Interrupted consistent work remains parked; corruption or unsupported facts still refuse startup.
+
+
+## 88. M1-06b UI integration implementation
+
+- Objective: connect the approved shell to the source-reviewed T API: actual Project configuration/revisions, seven-layer saved-context preview, scoped Task submission/list/detail/result/evaluation/cancellation, Runtime lifecycle and honest unknown/busy/pending/unresolved states.
+- Worktree: `../agent-harness-worktrees/m1-ui-integration`, branch `feat/m1-ui-integration`, based on develop plus reviewed T and A interfaces. Lead owns Git/status; junior owns package web assets and focused UI tests/note.
+- Gate: backend writes/scenario execution in previews remain disabled until reviewed R/F1/A/F2 are integrated. UI development may use scratch route mocks for interaction checks, but no fake records or outcomes are embedded in product assets and mocks never count as milestone evidence. Final acceptance requires the actual installed API/owner path.
+- Acceptance: exact actual API contracts/write header, scoped drafts and CAS conflict handling, stable submission identity across ambiguous HTTP retries, no synthetic terminal/cancellation/runtime outcome, verified results distinguished from caller claims, safe text rendering, both themes/focus/narrow navigation.
+- Status: implementation in progress; T final dependency/cancellation wiring and R corrections remain open.

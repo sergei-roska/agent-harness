@@ -16,7 +16,7 @@ def test_ui_routes_serve_package_shell_and_assets() -> None:
     assert root.headers["location"] == "/ui/"
     assert ui.status_code == 200
     assert ui.headers["content-type"].startswith("text/html")
-    assert b"Control Plane overview" in ui.content
+    assert b'id="app"' in ui.content
     assert b"/ui/styles.css" in ui.content
     assert b"/ui/app.js" in ui.content
     theme_bootstrap = ui.text.index("localStorage.getItem('harness-ui-theme')")
@@ -27,26 +27,38 @@ def test_ui_routes_serve_package_shell_and_assets() -> None:
     assert b"--canvas:" in stylesheet.content
     assert script.status_code == 200
     assert script.headers["content-type"].startswith("text/javascript")
-    assert b"fetch('/health'" in script.content
+    assert b"'/status'" in script.content
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
     assert docs.status_code == 200
 
 
-def test_ui_shell_does_not_claim_fixture_product_records_or_runtime_state() -> None:
+def test_ui_shell_connects_only_to_project_scoped_fixture_routes() -> None:
     with TestClient(app) as client:
         html = client.get("/ui/").text
         script = client.get("/ui/app.js").text
 
-    for unsupported_claim in ("TASK-104", "Good morning, Alex", "Project pulse", "Start Runtime"):
+    for unsupported_claim in ("TASK-104", "Good morning, Alex", "Project pulse"):
         assert unsupported_claim not in html
-    assert "Task records are unavailable" in html
-    assert "Project selection is not connected yet" in html
-    assert "process liveness only" in script
-    assert "Runtime status remains unknown" in script
-    assert "localStorage.setItem('harness-ui-instruction-draft'" in script
-    assert "fetch('/health'" in script
+    assert "'/api/v1'" in script
+    assert "X-Agent-Harness" in script
+    assert "stale_revision" in script
+    assert "client_request_id" in script
+    assert "FINISHED_FIRST" in script
+    assert "UNRESOLVED" in script
+    assert "innerHTML" not in script
     assert "fetch('http" not in script
+
+
+def test_ui_uses_saved_preview_revision_and_distinguishes_report_claims() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "revision: String(project.revision)" in script
+    assert "result.revision !== project.revision" in script
+    assert "Caller report" in script
+    assert "journal-verified" not in script
+    assert "outcome may be unknown" in script
 
 
 def test_ui_routes_do_not_expose_arbitrary_files() -> None:
