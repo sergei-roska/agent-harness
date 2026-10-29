@@ -9,6 +9,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -25,6 +26,10 @@ from agent_harness.contracts.runtime import (
     RuntimeCommand,
     RuntimeCommandRecord,
     RuntimeOwnerIdentity,
+)
+from agent_harness.runtime.fixture_dispatch_lane import (
+    FixtureDispatchLane,
+    FixtureDispatchLaneSeam,
 )
 from agent_harness.runtime.fixture_resources import (
     FixtureRuntimeResources,
@@ -50,6 +55,7 @@ from agent_harness.state.runtime_control import (
     RejectCommand,
     RequireRecovery,
     RuntimeControlCommandCursor,
+    RuntimeControlCommandPage,
     RuntimeControlCommandRevision,
     RuntimeControlHead,
     RuntimeControlOperation,
@@ -57,6 +63,7 @@ from agent_harness.state.runtime_control import (
     RuntimeControlStoreConflict,
     RuntimeControlWriteRequest,
 )
+from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
 
 _ID = TypeAdapter(OpaqueId)
 _REGISTER_SECONDS = 1.0
@@ -113,6 +120,36 @@ class _DeadlineRejected(Exception):
     """The journal rejected a transition because its exact command expired."""
 
 
+class _LockedControl:
+    """The owner's own control-store calls, each serialized by the shared control lock."""
+
+    def __init__(self, store: SQLiteRuntimeControlStore, lock: threading.Lock) -> None:
+        self._store = store
+        self._lock = lock
+
+    def get_head(self) -> RuntimeControlHead:
+        with self._lock:
+            return self._store.get_head()
+
+    def get_command(self, command_id: str) -> RuntimeCommandRecord | None:
+        with self._lock:
+            return self._store.get_command(command_id)
+
+    def get_receipt(self, write_id: str) -> RuntimeControlReceipt | None:
+        with self._lock:
+            return self._store.get_receipt(write_id)
+
+    def list_commands(
+        self, *, after: RuntimeControlCommandCursor | None = None, limit: int = 64
+    ) -> RuntimeControlCommandPage:
+        with self._lock:
+            return self._store.list_commands(after=after, limit=limit)
+
+    def apply(self, request: RuntimeControlWriteRequest) -> RuntimeControlReceipt:
+        with self._lock:
+            return self._store.apply(request)
+
+
 class _OwnerCandidate:
     def __init__(
         self,
@@ -122,9 +159,14 @@ class _OwnerCandidate:
             [RuntimeControlOperation, str, RuntimeControlReceipt | None], None
         ]
         | None,
+        *,
+        lane_test_seam: FixtureDispatchLaneSeam | None = None,
     ) -> None:
         self.resources = resources
-        self.control = resources.control
+        self.control_lock = threading.Lock()
+        self.control = _LockedControl(resources.control, self.control_lock)
+        self.lane: FixtureDispatchLane | None = None
+        self.lane_test_seam = lane_test_seam
         self.lease: LocalOwnerLock | None = None
         self.signal_pending = signal_pending
         self.transition_hook = transition_hook
@@ -135,7 +177,7 @@ class _OwnerCandidate:
         return self._run(command_id)
 
     def _run(self, command_id: str) -> int:
-        self.resources.validate()
+        self._validate_resources()
         if self.signal_pending():
             return 2
         try:
@@ -154,8 +196,11 @@ class _OwnerCandidate:
                     self._require_recovery("fixture owner could not safely continue")
                 return 2
         finally:
-            self.lease = None
-            lease.close()
+            try:
+                self._drain_lane()
+            finally:
+                self.lease = None
+                lease.close()
 
     def _run_locked(self, command_id: str) -> int:
         self._check_boundary(None)
@@ -270,6 +315,7 @@ class _OwnerCandidate:
                 except _DeadlineRejected:
                     self._expire_bound_start(command_id)
                     return 2
+                self._start_lane(command_id)
                 continue
             if head.owner.state == "STOPPING":
                 stop = head.stop_command
@@ -277,6 +323,10 @@ class _OwnerCandidate:
                     raise FixtureOwnerError("bound STOP disappeared")
                 if self._settle_stop(stop.command.command_id) == "STOPPED":
                     return 0
+            elif self.lane is not None and head.owner.state == "RUNNING":
+                self.lane.step()
+                if self.lane.failure is not None:
+                    raise FixtureOwnerError("fixture dispatch lane failed")
             _sleep_bounded(None)
 
     def _process_page(
@@ -355,6 +405,7 @@ class _OwnerCandidate:
             except _DeadlineRejected:
                 self._expire_unbound_stop(command_id)
                 return "EXPIRED"
+        self._drain_lane()
         settled_at = time.monotonic()
         confirm = ConfirmStop(command_id=command_id, owner_identity=self.identity)
         self._mutate(
@@ -584,8 +635,13 @@ class _OwnerCandidate:
         if not bound and owner_identity is not None:
             raise FixtureOwnerError("unbound expiry cannot claim an owner")
 
+    def _validate_resources(self) -> None:
+        # resources.validate() reads the control head, so it is a control-store call too.
+        with self.control_lock:
+            self.resources.validate()
+
     def _check_boundary(self, owner_identity: RuntimeOwnerIdentity | None) -> None:
-        self.resources.validate()
+        self._validate_resources()
         if self.lease is not None:
             self.lease.validate()
             if (
@@ -695,7 +751,25 @@ class _OwnerCandidate:
         if self.transition_hook is not None:
             self.transition_hook(operation, "after", receipt)
 
+    def _start_lane(self, command_id: str) -> None:
+        if self.identity is None or self.lease is None:
+            raise FixtureOwnerError("fixture dispatch lane needs a claimed owner")
+        self.lane = FixtureDispatchLane(
+            self.resources,
+            self.lease,
+            self.identity,
+            command_id,
+            self.control_lock,
+            seam=self.lane_test_seam,
+        )
+
+    def _drain_lane(self) -> None:
+        lane = self.lane
+        if lane is not None:
+            lane.drain()
+
     def _require_recovery(self, reason: str) -> None:
+        self._drain_lane()
         identity = self.identity
         if identity is None or self.lease is None:
             return

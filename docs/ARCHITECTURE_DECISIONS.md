@@ -665,6 +665,18 @@ and retained-history restart with abandoned-generation recovery is a new e4c4
 gate required before e4d. Discovery rescans the catalog with an in-memory
 ledger; transient storage contention never forces recovery.
 
+### FIXTURE OWNER DISPATCH - M1-05e4c3c IMPLEMENTATION
+
+Status: independently accepted on 2026-10-29, source `d784118`. The
+[implementation](FIXTURE_OWNER_DISPATCH.md) composes the accepted owned visit
+inside the installed owner with one dispatch lane, bounded discovery, an
+in-memory retry ledger and complete drain before STOP/recovery/lease release.
+Independent focused checks passed 187 tests; the frozen full suite passed
+1656 tests (736.39 seconds). Locked tools, both mypy modes, build and an
+external installed-child smoke with all 47 exact runtime pins passed.
+The empty-history START/READY gates remain: retained-history restart and
+abandoned-generation handling require e4c4 before e4d acceptance.
+
 ## 2. Proposed implementation mechanisms
 
 These are concrete starting designs, not additional accepted product scope. Each proposal maps to Section 15 of the specification, whose numbered gates are referenced below as G1 through G10.
