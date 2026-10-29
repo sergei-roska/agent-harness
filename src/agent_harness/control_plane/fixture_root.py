@@ -26,6 +26,7 @@ from agent_harness.state.interfaces import (
     StorageUnavailable,
     UnsupportedStorageFormat,
 )
+from agent_harness.state.sqlite_cancellations import SQLiteFixtureCancellationStore
 from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
 from agent_harness.state.sqlite_dispatch_intents import SQLiteFixtureDispatchIntentStore
 from agent_harness.state.sqlite_dispatch_observations import (
@@ -102,6 +103,7 @@ def _provision(root: Path) -> None:
         SQLiteFixtureDispatchObservationStore(
             root / "dispatch-observations.sqlite", FIXTURE_RUNTIME_ID
         )
+        SQLiteFixtureCancellationStore(root / "cancellations.sqlite", FIXTURE_RUNTIME_ID)
     except (StorageError, OSError, ValueError) as error:
         raise FixtureRootError(
             "the fixture root could not be provisioned; remove it before retrying"

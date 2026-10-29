@@ -10,6 +10,7 @@ import uvicorn
 
 from agent_harness.control_plane.app import create_app
 from agent_harness.control_plane.fixture_root import FixtureRootError
+from agent_harness.core.fixture_scenario import FIXTURE_SCENARIOS
 
 LOOPBACK_HOST = "127.0.0.1"
 
@@ -43,7 +44,8 @@ def main(argv: list[str] | None = None) -> int:
             print("Error: --fixture-root must be an absolute path.", file=sys.stderr)
             return 2
     try:
-        application = create_app(root, port=arguments.port)
+        enabled_scenarios = FIXTURE_SCENARIOS if root is not None else ("SUCCESS",)
+        application = create_app(root, port=arguments.port, enabled_scenarios=enabled_scenarios)
     except FixtureRootError as error:
         print(f"Error: {error}.", file=sys.stderr)
         return 2

@@ -49,6 +49,7 @@ BASE = f"http://127.0.0.1:{PORT}"
 WRITE = {"X-Agent-Harness": "1"}
 API = "/api/v1"
 STORES = (
+    "cancellations.sqlite",
     "configuration.sqlite",
     "dispatch-intents.sqlite",
     "dispatch-observations.sqlite",
@@ -662,7 +663,7 @@ def test_installed_owner_dispatches_the_task_to_a_verified_completed_closure(
         "basis": "journal-verified Task closure",
         "verified": True,
         "cancellation": None,
-        "cancellation_read": "UNAVAILABLE",
+        "cancellation_read": "NONE",
     }
     assert detail["task"]["task_state"] == "COMPLETED"
     assert detail["task"]["run_state"] == "COMPLETED"
@@ -936,25 +937,11 @@ class FakeCancellations:
         return created
 
 
-def test_cancel_route_is_not_implemented_without_the_cancellation_facade(
-    client: TestClient,
-) -> None:
-    project_id = create_project(client)["project_id"]
-    submission_id = submit(client, project_id).json()["submission"]["submission_id"]
-
-    response = client.post(
-        f"{API}/projects/{project_id}/tasks/{submission_id}/cancel", json={}, headers=WRITE
-    )
-
-    assert response.status_code == 501
-    assert response.json()["error"]["code"] == "cancellation_unavailable"
-
-
-def test_cancel_before_dispatch_reports_not_dispatched_and_is_project_scoped(
+def test_cancel_before_dispatch_uses_durable_facade_and_is_project_scoped(
     tmp_path: Path,
 ) -> None:
-    port = FakeCancellations()
-    with make_client(tmp_path / "root", cancellations=port) as client:
+    root = tmp_path / "root"
+    with make_client(root) as client:
         project_id = create_project(client)["project_id"]
         other_id = create_project(client, "Other")["project_id"]
         submission_id = submit(client, project_id).json()["submission"]["submission_id"]
@@ -968,8 +955,23 @@ def test_cancel_before_dispatch_reports_not_dispatched_and_is_project_scoped(
             f"{API}/projects/{project_id}/tasks/{submission_id}/cancel", json={}, headers=WRITE
         )
         row = client.get(f"{API}/projects/{project_id}/tasks").json()["tasks"][0]
+        missing = client.post(
+            f"{API}/projects/{project_id}/tasks/submission.missing/cancel",
+            json={},
+            headers=WRITE,
+        )
+        service: FixtureApplicationService = client.app.state.fixture_service  # type: ignore[attr-defined]
+        retained = service._resources.cancellations.get_request(submission_id)
+        submission_bytes = (root / "submissions.sqlite").read_bytes()
+        assert not (root / "fixture-tasks-v1").exists()
+
+    with make_client(root) as restarted:
+        replayed_status = restarted.get(
+            f"{API}/projects/{project_id}/tasks/{submission_id}"
+        ).json()["status"]
 
     assert foreign.status_code == 404
+    assert missing.status_code == 404
     assert first.status_code == 202 and first.json()["created"] is True
     assert again.status_code == 200 and again.json()["created"] is False
     status = first.json()["task"]["status"]
@@ -977,6 +979,12 @@ def test_cancel_before_dispatch_reports_not_dispatched_and_is_project_scoped(
     assert status["cancellation"] == "NOT_DISPATCHED"
     assert row["status"] == "NOT_DISPATCHED"
     assert row["cancellation"] == "NOT_DISPATCHED"
+    assert retained is not None
+    assert retained.request.actor_ref == "operator.local"
+    assert replayed_status["status"] == "NOT_DISPATCHED"
+    assert replayed_status["cancellation_read"] == "REQUESTED"
+    assert (root / "submissions.sqlite").read_bytes() == submission_bytes
+    assert not (root / "fixture-tasks-v1").exists()
 
 
 def test_failed_cancellation_read_is_busy_not_queued(tmp_path: Path) -> None:
@@ -992,6 +1000,22 @@ def test_failed_cancellation_read_is_busy_not_queued(tmp_path: Path) -> None:
 
     assert row["status"] == "BUSY"
     assert row["verified"] is False
+
+
+def test_cancel_write_store_busy_returns_retryable_503(tmp_path: Path) -> None:
+    class Failing(FakeCancellations):
+        def request(self, project_id: str, submission_id: str, actor_ref: str) -> bool:
+            raise StorageUnavailable("busy")
+
+    with make_client(tmp_path / "root", cancellations=Failing()) as client:
+        project_id = create_project(client)["project_id"]
+        submission_id = submit(client, project_id).json()["submission"]["submission_id"]
+        response = client.post(
+            f"{API}/projects/{project_id}/tasks/{submission_id}/cancel", json={}, headers=WRITE
+        )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "storage_busy"
 
 
 # ------------------------------------------------------------------------ isolation

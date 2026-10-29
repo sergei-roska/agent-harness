@@ -2,11 +2,13 @@
 
 Status: implemented on branch `feat/fixture-transport` (baseline `develop` `514d6e2`
 merged with slice A `4db43ad`), with initial source/security corrections independently
-reviewed at `b643ce3`; final dependency integration and acceptance remain pending. This is slice T (M1-05e5) of the
+reviewed at `b643ce3`; F1/F2 dependencies are wired in the current candidate, with final
+source review and acceptance pending. This is slice T (M1-05e5) of the
 [M1 remaining design](M1_REMAINING_DESIGN.md) section "T - fixture application service and loopback
 API". It is test-only, offline and fake-provider only: it gives the local UI (slice U) a protected
 JSON API over the accepted fixture components. There is no product Runtime, no product Role and no
-live provider. The cancel route is wired but returns 501 until the F1 cancellation facade is merged.
+live provider. An explicit fixture root enables the accepted fake-provider scenarios and the
+durable F1 cancellation facade.
 
 ## Serving
 
@@ -17,7 +19,9 @@ the root as an argument, never an environment variable. The app is built by
 `create_app(fixture_root, *, port=None, enabled_scenarios=("SUCCESS",), cancellations=None)` in
 `control_plane/app.py`. The module-level `app` is `create_app(None)`: `/health`, `/ui/*` and `/docs`
 behave as before and `/api/v1/status` answers; every other `/api/v1` route returns 503 with the fixed
-message `fixture runtime not configured`.
+message `fixture runtime not configured`. Direct `create_app(root)` keeps the SUCCESS-only default;
+the production `serve` entry point enables every accepted F2 scenario only when `--fixture-root` is
+explicitly supplied.
 
 ## Fixture root
 
@@ -26,9 +30,10 @@ Runtime ID `runtime.fixture`.
 - Absent path: the parent must exist, be canonical, owned by the current UID, not a symlink and not
   group- or world-writable. The root is created with mode 0700 and holds `runtime-control.sqlite`
   (FIXTURE_DISPATCH mode), `configuration.sqlite`, `submissions.sqlite`,
-  `dispatch-intents.sqlite` and `dispatch-observations.sqlite`, created through the accepted store
-  constructors, then validated with `open_fixture_runtime_resources`. A failure after the directory
-  exists leaves it in place with a fixed "remove it before retrying" message.
+  `dispatch-intents.sqlite`, `dispatch-observations.sqlite` and `cancellations.sqlite`, created
+  through the accepted store constructors, then validated with `open_fixture_runtime_resources`. A
+  failure after the directory exists leaves it in place with a fixed "remove it before retrying"
+  message.
 - Existing path: only validated. It is never repaired, chmodded or completed; a missing store, an
   unsafe mode or owner, a symlink, a foreign or corrupt format or a changed identity refuses startup
   with a fixed message that contains no path.
@@ -36,7 +41,8 @@ Runtime ID `runtime.fixture`.
   `FixtureOwnerController.inspect()`. Startup calls it once so that no later GET creates a file; if
   the file disappears while the server runs, the Runtime status reports lock `MISSING` instead of
   recreating it. A root without the lock file is therefore valid input and gains it at startup.
-- Cancellation store (`cancellations.sqlite`) joins the fixed set when F1 is merged.
+- Existing roots must already contain the fixed `cancellations.sqlite` store; it is never repaired
+  or provisioned during a read.
 
 ## Service
 
@@ -80,7 +86,7 @@ path-like input locations are not echoed.
 | POST `/projects/{id}/tasks` | submit a fixture Task | 201 created, 200 replay | 409 `stale_revision`, 409 `client_request_conflict`, 422 `preflight_failed` with `failed_checks`, 422 `scenario_unavailable`, 404 |
 | GET `/projects/{id}/tasks?limit=&before_sequence=` | Tasks of one project, newest first, with status | 200 | 404, 422 |
 | GET `/projects/{id}/tasks/{submission_id}` | detail with verified reads | 200 | 404 (also for another project's Task) |
-| POST `/projects/{id}/tasks/{submission_id}/cancel` | register a cancellation | 202 created, 200 repeat | 501 until F1, 404 |
+| POST `/projects/{id}/tasks/{submission_id}/cancel` | register a cancellation | 202 created, 200 replay | 404 (including another Project), 503 busy/unavailable |
 | GET `/runtime` | Runtime projection | 200 | 503 |
 | POST `/runtime/start` | server-built START command | 200 succeeded, 202 pending | 409 rejected/failed/unknown with `reason`, 503 |
 | POST `/runtime/stop` | server-built STOP command | 200, 202 | 409 `runtime_not_started`, 409 rejected, 503 |
@@ -99,9 +105,11 @@ Projects enable exactly the fixture Role and Agent at revision 1 with `workspace
 seconds and the facade refuses future times; a snapshot missing after a partial failure is saved
 lazily at the next submission. A project holds at most 64 revisions, the e3a preparation bound.
 
-Scenarios: only `SUCCESS` is enabled by default. `HOLD`, `UNSAFE_ACTION` and `PROVIDER_AUTH_ERROR`
-are known but refused with `scenario_unavailable` until the F2 slice makes the lane consume them; an
-`UNSAFE_ACTION` spec must not become submittable before runtime enforcement.
+Scenarios: direct `create_app(root)` enables only `SUCCESS` unless its caller explicitly selects
+more. The production launcher with an explicit fixture root enables `SUCCESS`, `HOLD`,
+`UNSAFE_ACTION` and `PROVIDER_AUTH_ERROR`, which the accepted F2 lane consumes and enforces. Without
+an explicit fixture root, the application remains unconfigured and exposes no scenario submission
+route.
 
 ## Idempotency
 
@@ -145,7 +153,9 @@ list.
 Observation reports are listed as `caller report` with their audit result for the newest report;
 they never produce a stronger status by themselves. Cancellation sub-status (when a request exists):
 `NOT_DISPATCHED`, `CANCELLED`, `FINISHED_FIRST` (closed COMPLETED or FAILED), `UNRESOLVED`, else
-`REQUESTED`; without the F1 facade the fact is `UNAVAILABLE` and treated as no request.
+`REQUESTED`. The configured service reads the immutable request from `cancellations.sqlite`; outcomes
+are projected from the request, intent, audited reports and journal-verified Task closure, never
+stored as claims.
 
 The list uses cheap reads (catalog, intent, observation summaries, control head, process
 observation, cancellation) and verifies Task closure for at most 16 rows per call, only for a
@@ -187,8 +197,9 @@ therefore reads only the control head and reports lock `NOT_PROBED`.
 
 - Fixture-only, loopback-only, single user; no authentication beyond the loopback/Host/header
   checks.
-- The cancel route needs F1; restart after a STOP is refused by the control journal until R and
-  e4c4 land (a rejected START is a 409 with the journal reason).
+- Cancellation records a request only; it does not write Task, Run, invocation, intent or observation
+  records. Restart after a STOP is refused by the control journal until R and e4c4 land (a rejected
+  START is a 409 with the journal reason).
 - A START that registers but fails to spawn (unsupported Python, missing installed package) stays
   PENDING until its 600-second deadline and a new START may be rejected meanwhile.
 - A Task database that is zero length (a crash during first store initialization) reads as UNKNOWN,
@@ -204,6 +215,7 @@ refusal of unsafe or partial roots, project create/revise/conflict/limit/validat
 preflight, submit, replay, conflict, stale revision and preflight refusal, QUEUED list and detail,
 a real installed owner START dispatching a Task to a verified COMPLETED closure with artifact text,
 hash and evaluation, then STOP, BUSY under a held lease, UNRESOLVED after a real SIGKILL crash window,
-PENDING and refused Runtime commands, cancellation wiring with a fake port, Project isolation,
-GET purity by tree comparison, and the write-protection matrix) and `tests/unit/test_launcher.py`
-(argument handling, a real launcher run with a fixture root, refusal of an unsafe root).
+PENDING and refused Runtime commands, durable first-wins cancellation and restart reads, Project
+isolation, GET purity by tree comparison, and the write-protection matrix) and
+`tests/unit/test_launcher.py` (argument handling, a real launcher run with a fixture root that
+advertises the supported F2 scenarios, refusal of an unsafe root).

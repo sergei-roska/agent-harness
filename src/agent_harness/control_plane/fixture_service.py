@@ -33,6 +33,12 @@ from agent_harness.contracts import (
 from agent_harness.contracts.common import OpaqueId
 from agent_harness.contracts.runtime import RuntimeCommand
 from agent_harness.contracts.submission import FixtureSubmissionRequest
+from agent_harness.control_plane.fixture_cancellations import (
+    FixtureCancellationMismatch,
+    FixtureCancellationService,
+    FixtureCancellationServiceInvalidInput,
+    FixtureCancellationSubmissionAbsent,
+)
 from agent_harness.control_plane.fixture_dispatch_binding import BoundFixtureDispatchIntent
 from agent_harness.control_plane.fixture_observation_audit import (
     audit_fixture_dispatch_observation,
@@ -171,9 +177,28 @@ class CancellationPort(Protocol):
 
     def is_requested(self, submission_id: str) -> bool: ...
 
+    def request(self, project_id: str, submission_id: str, actor_ref: str) -> bool: ...
+
+
+class _CancellationFacadePort:
+    """Adapt the accepted F1 facade to the narrow control-plane port."""
+
+    def __init__(self, facade: FixtureCancellationService, resources: FixtureRuntimeResources):
+        self._facade = facade
+        self._resources = resources
+
+    def is_requested(self, submission_id: str) -> bool:
+        return self._facade.get_request(submission_id) is not None
+
     def request(self, project_id: str, submission_id: str, actor_ref: str) -> bool:
-        """Register a cancellation; return True when this call created the request."""
-        ...
+        stored = self._resources.submissions.get_submission(submission_id)
+        if stored is None:
+            raise FixtureCancellationSubmissionAbsent("submission is not in the catalog")
+        if stored.request.scope.project_id != project_id:
+            raise FixtureCancellationMismatch("submission Project does not match")
+        return self._facade.request_cancellation(
+            submission_id, stored.request.scope, actor_ref
+        ).created
 
 
 @dataclass(frozen=True)
@@ -267,6 +292,17 @@ class FixtureApplicationService:
         if type(fixture_test_only) is not bool or fixture_test_only is not True:
             raise ValueError("fixture_test_only must be True")
         resources = provision_or_validate_fixture_root(root)
+        cancellation_service = cancellations
+        if cancellation_service is None:
+            cancellation_service = _CancellationFacadePort(
+                FixtureCancellationService(
+                    resources.submissions,
+                    resources.cancellations,
+                    FIXTURE_RUNTIME_ID,
+                    fixture_test_only=True,
+                ),
+                resources,
+            )
         controller = FixtureOwnerController(root, FIXTURE_RUNTIME_ID, fixture_test_only=True)
         # The accepted controller creates its fixed owner lock file on first inspection; doing it
         # here keeps every later read-only request from creating a file.
@@ -277,7 +313,7 @@ class FixtureApplicationService:
             controller,
             fixture_test_only=True,
             enabled_scenarios=enabled_scenarios,
-            cancellations=cancellations,
+            cancellations=cancellation_service,
         )
 
     @property
@@ -877,6 +913,12 @@ class FixtureApplicationService:
             raise ServiceError(404, "task_not_found", "the task does not exist in this project")
         try:
             created = self._cancellations.request(identifier, sid, ACTOR_REF)
+        except (FixtureCancellationSubmissionAbsent, FixtureCancellationMismatch) as error:
+            raise ServiceError(
+                404, "task_not_found", "the task does not exist in this project"
+            ) from error
+        except FixtureCancellationServiceInvalidInput as error:
+            raise _invalid("the cancellation request is invalid") from error
         except StorageUnavailable as error:
             raise _busy() from error
         except StorageError as error:
@@ -954,7 +996,7 @@ class FixtureApplicationService:
             return "REQUESTED" if self._cancellations.is_requested(submission_id) else "NONE"
         except StorageUnavailable:
             return "BUSY"
-        except Exception:
+        except (FixtureCancellationServiceInvalidInput, StorageError):
             return "UNKNOWN"
 
     def _read_task(

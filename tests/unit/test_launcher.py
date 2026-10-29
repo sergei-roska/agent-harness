@@ -13,6 +13,7 @@ from urllib.request import ProxyHandler, build_opener
 from fastapi.testclient import TestClient
 
 from agent_harness.control_plane.app import app
+from agent_harness.core.fixture_scenario import FIXTURE_SCENARIOS
 
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / "launcher.sh"
@@ -253,6 +254,7 @@ def test_launcher_serves_the_fixture_api_for_an_explicit_root(tmp_path: Path) ->
         with opener.open(f"{base}/status", timeout=5) as response:
             status = json.loads(response.read())
         assert status["fixture_runtime_configured"] is True
+        assert status["enabled_scenarios"] == list(FIXTURE_SCENARIOS)
         assert status["runtime"]["state"] == "NOT_STARTED"
         assert root.is_dir() and (root.stat().st_mode & 0o777) == 0o700
 
@@ -266,6 +268,25 @@ def test_launcher_serves_the_fixture_api_for_an_explicit_root(tmp_path: Path) ->
         )
         with opener.open(write, timeout=5) as response:
             assert response.status == 201
+            project_id = json.loads(response.read())["project_id"]
+        for scenario in FIXTURE_SCENARIOS:
+            task_request = Request(
+                f"{base}/projects/{project_id}/tasks",
+                data=json.dumps(
+                    {
+                        "expected_revision": 1,
+                        "goal": f"Exercise {scenario}",
+                        "scenario": scenario,
+                        "client_request_id": f"request.launcher.{scenario.lower()}",
+                    }
+                ).encode("ascii"),
+                headers={"Content-Type": "application/json", "X-Agent-Harness": "1"},
+                method="POST",
+            )
+            with opener.open(task_request, timeout=5) as response:
+                assert response.status == 201
+                submitted = json.loads(response.read())
+            assert submitted["submission"]["scenario"] == scenario
         unprotected = Request(
             f"{base}/projects",
             data=b'{"name": "No header"}',
