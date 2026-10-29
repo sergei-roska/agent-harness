@@ -1,6 +1,6 @@
 # Agent Harness - UI Design Brief
 
-Status: requirements and review plan. An [unapproved standalone review prototype](ui-review/README.md) now proposes tokens, navigation and representative light/dark states. No visual direction or product frontend implementation has been accepted.
+Status: the user accepted the [review prototype](ui-review/README.md) as the visual and navigation basis for M1 on 2026-10-29. This approves its soft raised/inset surfaces, light/dark token direction and project-scoped sidebar navigation. Product frontend behavior remains unimplemented and needs separate verification; the prototype is fixture data.
 
 ## 1. Required direction
 
