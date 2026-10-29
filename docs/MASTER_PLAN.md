@@ -172,7 +172,7 @@ The completion target is the M1 exit in section 5, including the fake-provider U
 | 5 | M0-07 visual review and M1-06 application | Prepare semantic tokens and representative light/dark screens for user review before substantial frontend work; implement configuration/context preview, task/result/cancel and truthful Runtime controls |
 | 6 | M1 independent acceptance | Demonstrate submission, inspection, cancellation and recovery through the UI with project isolation and unsafe simulated-action refusal; update setup/operation/status evidence |
 
-The [standalone UI review prototype](ui-review/README.md) proposes light/dark tokens, navigation, project/context forms and six task states. Browser interaction and contrast checks passed; user visual review is pending. This is a fixture design artifact, not M1-06 implementation.
+The [standalone UI review prototype](ui-review/README.md) proposes light/dark tokens, navigation, project/context forms and six task states. Browser interaction and contrast checks passed; the user accepted the visual direction and navigation as the M1 basis on 2026-10-29. This is a fixture design artifact, not M1-06 implementation.
 
 Runtime work can continue while visual review is pending. The user's visual review is still required; no screenshot or style proposal counts as approved by elapsed time. Each implementation remains a separate cohesive reviewed change. All default execution stays offline and fixture-only.
 
@@ -908,7 +908,7 @@ Session direction: the user requested continuous authorized work while developme
 - Candidate: `d784118`, branch `feat/fixture-owner-dispatch`, worktree `../agent-harness-worktrees/fixture-owner-dispatch-impl`, baseline `58f9ba2`. The completed candidate was recovered from the prior quota pause without rewriting source/tests.
 - Acceptance: all 14 [protocol](FIXTURE_OWNER_DISPATCH_PROTOCOL.md) implementation criteria passed independent process/lifetime/authority review on 2026-10-29. Independent focused checks passed 187 tests; fresh frozen full checks passed 1656 tests (736.39 seconds), locked sync/Ruff, standard and clean mypy (116 files), wheel/sdist and source-external installed-child dispatch/audit/STOP/refused-restart smoke with all 47 applicable exact runtime pins. No baseline flake occurred. Existing package schemas/exports, dependencies and accepted owner/visit tests are unchanged.
 - Boundaries: fixture-only single-generation dispatch; no retained-history restart or abandoned takeover, new operator command, general Task cancellation, live provider or product Role. M1 remains open.
-- Status: complete after independent acceptance. e4c4 protocol/implementation, e4d whole-path acceptance, e5 transport, M1-05f cancellation and M1-06 UI remain required. The [UI review proposal](ui-review/README.md) is unapproved pending user visual review.
+- Status: complete after independent acceptance. e4c4 protocol/implementation, e4d whole-path acceptance, e5 transport, M1-05f cancellation and M1-06 UI remain required. The [UI review prototype](ui-review/README.md) was subsequently accepted by the user as the M1 visual/navigation basis on 2026-10-29; product UI behavior is not implemented.
 
 
 ## 81. M1-05e4c4 retained-history restart and abandoned-owner protocol
@@ -928,3 +928,10 @@ Session direction: the user requested continuous authorized work while developme
 - Acceptance: every protocol implementation-evidence item, including direct closure without caller observation, exact inventory/spec/history/receipt validation, no execution mutations, live context final rechecks, BUSY/refusal preservation, actual process absence/identity, abandoned recovery with old UNKNOWN command and next-generation claim, deadline/signal/CAS and installed restart/new-task behavior.
 - Verification sequence: focused tests and locked tools first; independent source review, then frozen full suite/build/source-external exact-lock smoke and final independent acceptance. Reuse valid evidence and repeat only after a relevant change or unresolved risk.
 - Status: implementation in progress; no new restart behavior is accepted yet. M1/e4d/e5/Task cancellation and UI acceptance remain open.
+
+
+## 83. M0-07 visual direction and M1 UI foundation
+
+- Decision: on 2026-10-29 the user explicitly accepted the [interactive prototype](ui-review/README.md), source `1eda7ca`, as the M1 style and navigation basis. This accepts soft raised/inset surfaces, sidebar/project navigation and both theme directions; it does not accept fixture interactions as implemented product behavior.
+- Evidence: representative light overview, dark recovery detail and narrow detail screens; browser theme/system/persistence, Back/Forward, focus, narrow overflow, separate drafts, six truthful fixture states and zero external requests passed. Measured normal-text contrast minima were 4.59:1 light and 4.76:1 dark. No application suite was run for the standalone design artifact.
+- Next: implement a representative package-owned local application shell using these tokens, actual health/capability information and honest unavailable/empty states. Backend submission/status/cancellation wiring and full M1-06 acceptance remain separately required.

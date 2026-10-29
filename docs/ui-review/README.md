@@ -1,6 +1,6 @@
 # M1 UI design preview
 
-Status: unapproved visual and navigation proposal for M0-07 review. This artifact is a static fixture, not the product UI, a backend, or an accepted design. It does not execute Tasks, call a provider, save project configuration, or contact a service.
+Status: the user accepted this visual direction and navigation as the basis for M1 on 2026-10-29. The reviewed source is `1eda7ca`. This artifact remains a static fixture, not the product UI or a backend. It does not execute Tasks, call a provider, save project configuration, or contact a service. Product implementation and operating behavior need separate acceptance.
 
 ## Review
 
