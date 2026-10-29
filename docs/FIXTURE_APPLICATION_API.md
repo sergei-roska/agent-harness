@@ -1,7 +1,8 @@
 # Fixture application service and loopback API
 
 Status: implemented on branch `feat/fixture-transport` (baseline `develop` `514d6e2`
-merged with slice A `4db43ad`), pending independent review. This is slice T (M1-05e5) of the
+merged with slice A `4db43ad`), with initial source/security corrections independently
+reviewed at `b643ce3`; final dependency integration and acceptance remain pending. This is slice T (M1-05e5) of the
 [M1 remaining design](M1_REMAINING_DESIGN.md) section "T - fixture application service and loopback
 API". It is test-only, offline and fake-provider only: it gives the local UI (slice U) a protected
 JSON API over the accepted fixture components. There is no product Runtime, no product Role and no
@@ -48,6 +49,22 @@ invocation, intent or observation records. HTTP handlers call it through
 by a lock and one controller instance keeps its child process handles.
 
 Provisioning is the classmethod `FixtureApplicationService.provision`, used at startup only.
+
+Every public service operation validates its pinned Runtime resources before
+reading and before publishing its result, including cache-backed projections.
+Missing, replaced or cross-root symlink resources fail closed without a GET
+provisioning path. Task reads use `FixtureTaskPreparer.read_existing(stored)`,
+which validates the existing mapping, manifest, configuration and lock identities
+and retains an existing-only lease. `LocalOwnerLock(existing_only=True)` opens
+without O_CREAT; writable acquisition defaults remain unchanged. The read context
+never calls preparation, mkdir, configuration projection or binding repair.
+Missing Task paths/required files report unknown and unverified; expected
+pre-graph interrupted facts can still be classified unresolved. Namespace safety
+uses the existing before/after identity checks, not a claim of race-free
+containment against another process of the same UID.
+
+Validation errors expose only safe known field labels; arbitrary unknown keys or
+path-like input locations are not echoed.
 
 ## Routes (`/api/v1`)
 
