@@ -20,6 +20,7 @@ from agent_harness.control_plane.fixture_preparation import (
     FixturePreparationResult,
 )
 from agent_harness.core import FixtureTaskSpec
+from agent_harness.core.fixture_scenario import FIXTURE_HOLD_SECONDS, FixtureScenario
 from agent_harness.providers.fake import FakeScenario
 from agent_harness.runtime.fixture_resources import FixtureRuntimeResources
 from agent_harness.runtime.fixture_visit import (
@@ -59,7 +60,7 @@ OutcomeKind = Literal["RESOLVED", "PARKED", "COUNTED", "UNCOUNTED"]
 class FixtureDispatchLaneSeam:
     """Private test seam: the fixed fake scenario and an optional execution gate."""
 
-    scenario: FakeScenario = "SUCCESS"
+    scenario: FakeScenario | None = None
     execution_gate: asyncio.Event | None = None
 
 
@@ -450,18 +451,39 @@ class FixtureDispatchLane:
             async def run() -> FixtureDispatchVisit:
                 user_event = asyncio.Event()
                 latch.register(user_event, asyncio.get_running_loop())
+                loop = asyncio.get_running_loop()
+                scenario = self._seam.scenario
+                spec_scenario: FixtureScenario = "SUCCESS"
+                if scenario is None:
+                    try:
+                        spec_scenario = bound.preparation.spec.fixture_scenario
+                    except AttributeError:
+                        # A private drain-test seam can supply a dummy bound value.
+                        spec_scenario = "SUCCESS"
+                    scenario = _fake_scenario(spec_scenario)
+                execution_gate = self._seam.execution_gate
+                hold_timer: asyncio.TimerHandle | None = None
+                if (
+                    execution_gate is None
+                    and spec_scenario == "HOLD"
+                    and self._seam.scenario is None
+                ):
+                    execution_gate = asyncio.Event()
+                    hold_timer = loop.call_later(FIXTURE_HOLD_SECONDS, execution_gate.set)
                 try:
                     return await visit_bound_fixture_dispatch(
                         bound,
                         observation_id,
                         resources=self._resources,
                         admission=self._admission,
-                        scenario=self._seam.scenario,
-                        execution_gate=self._seam.execution_gate,
+                        scenario=scenario,
+                        execution_gate=execution_gate,
                         user_cancellation=user_event,
                         fixture_test_only=True,
                     )
                 finally:
+                    if hold_timer is not None:
+                        hold_timer.cancel()
                     latch.deregister()
 
             return loop.run_until_complete(run())
@@ -519,6 +541,13 @@ def _cancel_remaining(loop: asyncio.AbstractEventLoop) -> None:
         task.cancel()
     if tasks:
         loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+
+
+def _fake_scenario(scenario: FixtureScenario) -> FakeScenario:
+    """Map an immutable Task scenario onto the supported fake adapter behavior."""
+    if scenario == "PROVIDER_AUTH_ERROR":
+        return "AUTHENTICATION"
+    return "SUCCESS"
 
 
 __all__ = [

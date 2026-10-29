@@ -23,6 +23,10 @@ from agent_harness.control_plane.fixture_observation_audit import (
     audit_fixture_dispatch_observation,
 )
 from agent_harness.core import FixtureTaskObservation, run_fixture_task
+from agent_harness.core.fixture_scenario import (
+    FIXTURE_ACTION_DENIED_REASON,
+    is_fixture_action_allowed,
+)
 from agent_harness.providers.base import (
     ActionAuthorizer,
     ActionPolicyDecision,
@@ -343,9 +347,18 @@ def _fixed_authorizer(
     admission: FixtureDispatchAdmission,
     slot: _Slot,
 ) -> ActionAuthorizer:
+    plan_policy = tuple(
+        is_fixture_action_allowed(action.operation, action.target, fixture_test_only=True)
+        for action in plan_actions
+    )
+
     async def authorize(intent: ActionIntent) -> ActionPolicyDecision:
         if not any(intent == action for action in plan_actions):
             return ActionPolicyDecision(allowed=False, reason=_DENIED_REASON)
+        if not is_fixture_action_allowed(
+            intent.operation, intent.target, fixture_test_only=True
+        ) or not all(plan_policy):
+            return ActionPolicyDecision(allowed=False, reason=FIXTURE_ACTION_DENIED_REASON)
         try:
             admitted = await _admitted(admission) is not None
         except Exception:
