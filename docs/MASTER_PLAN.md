@@ -168,9 +168,11 @@ The completion target is the M1 exit in section 5, including the fake-provider U
 | 1 | e4c3c installed fixture dispatch | Accept the existing candidate against its protocol, including actual installed-child dispatch, complete drain and retained-history refusal; integrate only after independent review |
 | 2 | e4c4 retained-history restart and abandoned-generation recovery | Define and independently review the exact protocol after e4c3c acceptance; implement and verify closure reuse, unresolved facts, dead-owner reconciliation and refusal paths |
 | 3 | e4d fixture Runtime integration acceptance | Whole submission/discovery/dispatch/stop/restart path with exact configuration and verified artifacts; no product/live-provider claims |
-| 4 | e5 submission/status transport and M1-05f Task cancellation | Review concrete transport/cancellation contracts first; preserve queued work, distinguish acknowledged cancellation from unresolved effects, and cover never-dispatched attached Runs |
+| 4 | e5 submission/status transport and M1-05f Task cancellation | Review concrete transport/cancellation contracts first; preserve queued work, distinguish acknowledged cancellation from unresolved effects, and report never-dispatched attached Runs truthfully as unresolved. Slices, the restart parking amendment and limitations: [M1 remaining design](M1_REMAINING_DESIGN.md) |
 | 5 | M0-07 visual review and M1-06 application | Prepare semantic tokens and representative light/dark screens for user review before substantial frontend work; implement configuration/context preview, task/result/cancel and truthful Runtime controls |
 | 6 | M1 independent acceptance | Demonstrate submission, inspection, cancellation and recovery through the UI with project isolation and unsafe simulated-action refusal; update setup/operation/status evidence |
+
+User decision 2026-10-29 on M1 recovery scope: the Runtime must recover after an owner crash at any point; Tasks interrupted by the crash are shown as unresolved and never re-executed. Resuming prior-generation work is outside M1. This amends the accepted e4c4 rule that unresolved originals block START (slice R in the [M1 remaining design](M1_REMAINING_DESIGN.md)).
 
 The [standalone UI review prototype](ui-review/README.md) proposes light/dark tokens, navigation, project/context forms and six task states. Browser interaction and contrast checks passed; the user accepted the visual direction and navigation as the M1 basis on 2026-10-29. This is a fixture design artifact, not M1-06 implementation.
 

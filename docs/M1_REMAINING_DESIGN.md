@@ -41,15 +41,52 @@ offline, fake-provider and fixture-only; no product Role, live provider or
 | ID | Outcome | Depends on |
 | --- | --- | --- |
 | e4c4 + e4d | Restart implementation acceptance, combined with whole-path fixture Runtime acceptance | Current candidate |
+| R | Restart parks consistent unresolved originals of a dead or drained predecessor instead of refusing START | e4c4 merged |
 | A | Fixture authoring core: test-only catalog, snapshot and spec builders, scenario field, fixed action predicate, effective-context preview and preflight | develop |
 | F1 (M1-05f) | Durable Task cancellation requests, delivered before intent or at the adapter boundary | e4c4 merged |
 | F2 | Lane/visit consumption of the spec scenario and the fixed fixture action policy | A, F1 |
-| T (M1-05e5) | Fixture application service and protected loopback JSON API | A, F1 (cancel endpoint), F2 for scenario evidence |
+| T (M1-05e5) | Fixture application service and protected loopback JSON API | A, F1 (cancel endpoint), F2 for scenario evidence, R for status categories |
 | U (M1-06b) | UI wired to the API: projects, context preview, task submit/list/detail/cancel, Runtime controls | T |
 | M1 | Independent milestone acceptance through the UI and installed package | all |
 
-A and F1 have disjoint files and may run in parallel. F1 and F2 change the
-same lane/visit files and run sequentially in one worktree.
+A, F1 and R have disjoint source files and may run in parallel; shared test
+provisioning helpers are reconciled at merge. F1 and F2 change the same
+lane/visit files and run sequentially in one worktree. A is merged together
+with F2, never alone: until F2 the lane allows every planned action, so an
+UNSAFE_ACTION spec must not become submittable before runtime enforcement.
+
+## R - parking unresolved originals at restart
+
+User decision on 2026-10-29: M1 recovery means the Runtime recovers after an
+owner crash at any point; a Task whose execution was interrupted is shown as
+unresolved and is never re-executed. Resuming prior-generation work is out of
+M1 scope.
+
+The accepted e4c4 gate is amended. Assessment keeps its exact inventory,
+binding, integrity and closure checks and its no-mutation rule. It now
+classifies every original as SETTLED (journal closure, unchanged rules) or
+UNRESOLVED (consistent facts without journal closure: missing Task store,
+nonterminal Task, PLANNED or DISPATCHED invocation without receipt, unsettled
+receipt, CANCELLED_BEFORE_DISPATCH or WAITING_RECONCILIATION observations).
+UNRESOLVED originals no longer refuse START when the existing predecessor
+rules already hold: a terminal previous owner, or a nonterminal one that is
+observed ABSENT or DIFFERENT_IDENTITY and reconciled through
+RECOVER_ABANDONED. Conflicts (corrupt or foreign stores, wrong spec, forged or
+orphan observations, head/receipt disagreement, inventory or identity changes
+between passes) and BUSY keep their current refusal or retry behavior. The
+fixture provider runs inside the owner process, so a verified-absent owner
+leaves no live fixture execution; this argument is fixture-only and does not
+extend to a future child-process provider without containment evidence.
+
+UNRESOLVED originals belong to an earlier generation, so the unchanged lane
+parks them as foreign and never visits, binds or invokes them. No fact is
+deleted or rewritten. The assessment result exposes the unresolved
+submission IDs as data for status reads; it is not authority. Evidence: real
+crash during an adapter gate (DISPATCHED without receipt), after intent
+before visit and before the mark each allow the next START, leave every old
+fact byte-identical, never re-invoke, and dispatch a new submission in the
+new generation; each conflict class still refuses; the protocol text and the
+implementation note are amended in the same change.
 
 ## A - fixture authoring core
 
@@ -98,10 +135,20 @@ genuine CANCELLED receipt. A STOP keeps its accepted admission-close behavior
 unchanged. Rationale: (a) needs no execution facts and (b) produces
 journal-verified closure that restart accepts. Delivering the request to the
 pre-mark checks would create the unresolved RUNNING/PLANNED state that no
-accepted path closes. The adapter is not called to manufacture evidence: the
-visit was already admitted and reaches the adapter as part of its normal
-dispatch, and the adapter's own pre-start cancellation check is the accepted
-e4c3b mark-then-close mechanism.
+accepted path closes.
+
+This amends the rule in [Runtime control design](RUNTIME_CONTROL_DESIGN.md)
+against calling a fake provider to manufacture closure evidence, which is
+updated in the same change. A request that is already known when an admitted
+visit starts still lets that visit mark DISPATCHED and call the adapter, which
+returns its own pre-start CANCELLED receipt without starting the provider
+action. This is permitted only for an explicit user cancellation of a visit
+that was admitted before or concurrently with the request, never to close an
+earlier unresolved original. Adapter-contract requirement: an adapter used on
+this path must return CANCELLED before launching any process or effect when
+the cancellation is already set at entry; an adapter that cannot guarantee
+this is unsupported for user cancellation. The fake satisfies it
+(`providers/fake.py` pre-start check).
 
 1. Store: a new standalone Runtime-pinned SQLite cancellation-request store
    (`cancellations.sqlite`), modelled on the submission catalog: owned format
@@ -118,26 +165,31 @@ e4c3b mark-then-close mechanism.
    a required file; provisioning helpers create it.
 4. Lane before intent: in `_attempt`, for a job without an original, check the
    store before minting. A request resolves the entry in memory without
-   minting, preparing or visiting. Every later generation repeats the check, so
-   a submission cancelled before its intent never gets one. A request
-   registered after this check races only with the intent registration that
-   follows and is handled as (5).
+   minting, preparing or visiting. BUSY or unavailable reads fail closed: the
+   attempt is UNCOUNTED and nothing is minted. Every later generation repeats
+   the check, so a submission cancelled before its intent never gets one. A
+   request registered after this check races only with the intent registration
+   that follows and is handled as (5).
 5. Lane during a visit: check the store immediately before a visit starts and
    then on owner-loop steps while the worker is alive (bounded to the existing
-   scan interval). On a request, set a per-visit user-cancellation event in the
-   visit loop through `call_soon_threadsafe`. The visit adds that event only to
+   scan interval). On a request, latch it on the job; when the visit loop and
+   its per-visit user-cancellation event are registered, a latched request is
+   applied at registration, and later requests use `call_soon_threadsafe`,
+   tolerating a loop that has already closed. The visit adds that event only to
    the `_FixedAdapter` combined sources, never to the private graph event.
-   Store errors during polling are not cancellation and do not fail the lane;
-   they are retried on the next step.
-6. Outcomes, derived by status reads, not stored: REQUESTED (no decision yet),
+   Polling errors are caught inside the poll: they are not cancellation, never
+   reach the lane failure handler (which would close admission) and are
+   retried on the next step.
+6. Outcomes, derived by status reads from durable facts, not stored:
    NOT_DISPATCHED (request and no intent), CANCELLED (Task closed CANCELLED by
-   journal closure), FINISHED_FIRST (Task closed COMPLETED or FAILED), and
-   UNRESOLVED (intent without journal closure, including a pre-existing
-   CANCELLED_BEFORE_DISPATCH or parked original). NOT_DISPATCHED is reported as
-   "not dispatched", which is truthful even if a racing intent appears later.
+   journal closure), FINISHED_FIRST (Task closed COMPLETED or FAILED),
+   UNRESOLVED (a CANCELLED_BEFORE_DISPATCH or WAITING_RECONCILIATION
+   observation, or an intent of a non-current generation without journal
+   closure), otherwise REQUESTED. NOT_DISPATCHED is reported as "not
+   dispatched", which is truthful even if a racing intent appears later.
 7. Restart: requests are not execution facts. A cancelled queued submission
    never blocks restart; a cancelled visited submission is closed and passes
-   the e4c4 gate.
+   the restart gate.
 
 Evidence: store unit/concurrency/format tests; cancel while stopped then START
 never mints; cancel during a gated visit gives a genuine CANCELLED receipt,
@@ -155,8 +207,10 @@ PROVIDER_AUTH_ERROR map to the fake's SUCCESS and AUTHENTICATION scenarios.
 HOLD uses SUCCESS with an execution gate set by `call_later` after a fixed
 duration (15 s), so a user cancellation can arrive at the gate. The fixed visit
 authorizer also applies A's predicate to every planned action and denies
-disallowed operations with a fixed reason, so UNSAFE_ACTION ends FAILED with
-the denied action recorded and no effect. Every scenario must end with journal
+disallowed operations with a fixed reason. UNSAFE_ACTION specs plan the
+disallowed action first, so the run ends FAILED with the denied action
+recorded and no simulated effect. A's allowlist covers every operation used by
+existing accepted test specs, so their outcomes do not change. Every scenario must end with journal
 closure that the observation audit and restart assessment accept; any
 scenario that cannot is removed rather than shown as working.
 
@@ -182,11 +236,16 @@ scenario that cannot is removed rather than shown as working.
    Runtime start/stop (server-built commands with bounded deadlines; PENDING is
    reported as pending).
 4. Idempotency: the client request ID deterministically derives submission,
-   Task and Run IDs; an existing submission is returned without rebuilding the
-   spec. Project revisions use expected-revision CAS and report conflicts.
+   Task and Run IDs. A repeat with the same Project, revision, goal and
+   scenario returns the existing submission without rebuilding the spec; a
+   repeat with a different body is a conflict. Project revisions use
+   expected-revision CAS and report conflicts.
 5. Truthful status: a BUSY or unavailable store read is reported as busy or
    unknown, never as an empty list or a state. Status categories come from the
-   catalog, intents, audited observations, Task/Run heads and F1 outcomes.
+   catalog, intents, audited observations, Task/Run heads, R's unresolved
+   classification and F1 outcomes. No GET path provisions or creates any file
+   (`list_submissions` and `get_submission` provision an absent catalog, so
+   reads run only after the root is validated as fully provisioned).
 6. Write protection: every route checks Host is the bound loopback authority;
    non-GET routes require `Content-Type: application/json`, a fixed custom
    request header and an absent or same-origin `Origin`. No CORS headers.
@@ -214,13 +273,27 @@ browser behavior in both themes), then frozen full suite, wheel/sdist and a
 source-external installed-package check where packaging is touched. M1
 acceptance demonstrates through the UI against an installed package: Project
 configuration and preview, submission, inspection, queued and in-flight
-cancellation, STOP/START with retained history, owner-crash recovery, Project
-isolation and UNSAFE_ACTION refusal.
+cancellation, STOP/START with retained history, owner-crash recovery while
+idle and while a HOLD Task is executing (the interrupted Task shown
+UNRESOLVED, the Runtime restarted and new Tasks executed), Project isolation
+and UNSAFE_ACTION refusal.
 
 ## Known limitations kept honest
 
-- A STOP or crash inside the pre-mark window still leaves an unresolved
-  original that blocks restart; resolving never-dispatched attached Runs needs
-  a separate reviewed closure path after M1.
-- Cancellation after the provider receipt cannot stop publication/closure.
-- Cooperative cancellation only; the fake is not a process boundary.
+Interrupted work is never resumed in M1. These windows leave a permanently
+UNRESOLVED original (visible, never re-executed, not blocking restart under R):
+
+- owner crash after intent registration and before Task closure, at any point:
+  before the Task exists, before the DISPATCHED mark, during adapter execution
+  (DISPATCHED without receipt, including the HOLD gate), and after the receipt
+  before closure;
+- STOP that closes admission before the DISPATCHED mark
+  (CANCELLED_BEFORE_DISPATCH, Task RUNNING, invocation PLANNED);
+- a user cancellation of such an original, which reports UNRESOLVED.
+
+Closing never-dispatched attached Runs and completing receipt-retained work
+under a later generation need a separately reviewed closure/resume path after
+M1. Cancellation after the provider receipt cannot stop publication or
+closure. Cancellation is cooperative; the in-process fake is not a process
+boundary, and the R safety argument does not extend to child-process
+providers.
