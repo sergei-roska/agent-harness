@@ -83,13 +83,24 @@ combined "closure incomplete" predicate must be split accordingly:
   exactly from that receipt, published results and reports match the receipt
   and spec, and only Task closure is missing (crash after the receipt before
   closure); observations that are audited and report
-  CANCELLED_BEFORE_DISPATCH or WAITING_RECONCILIATION.
+  CANCELLED_BEFORE_DISPATCH or WAITING_RECONCILIATION. An independently audited
+  BUSY observation is also permitted solely as a claim carrying no store facts;
+  it cannot settle work or waive any independent consistency check.
 - CONFLICT: anything else, including any spec or pin mismatch (invocation
   plan, snapshot, Task inputs, evaluation plan, initial Run), a terminal Task
   whose closure disagrees with its Run or receipt, a settled receipt on a Task
   that disagrees with it, a non-empty store with a foreign or corrupt header,
   forged, orphan or unaudited observations, head/receipt disagreement and any
   inventory, revision or identity change between passes.
+
+Missing or zero-length Task storage permits only other provably empty, valid
+business stores. Retained Run/invocation or other business records without a
+Task are CONFLICT, even if their headers match. A published evaluation report
+requires all actual result references/bytes to be present and verified; report
+claims alone are insufficient. Read-only recomputation may verify the report's
+observed values, exact spec/plan/receipt binding and timestamp without writing
+execution facts or producing Task closure. These are technical clarifications
+of the accepted consistency boundary, independently reviewed on 2026-10-29.
 
 UNRESOLVED originals no longer refuse START when the existing predecessor
 rules already hold: a terminal previous owner, or a nonterminal one that is

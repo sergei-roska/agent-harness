@@ -966,3 +966,10 @@ Session direction: the user requested continuous authorized work while developme
 - R/e4c4: candidate passed 245 focused checks and locked tools. A real ten-original dead-RUNNING-owner regression exceeded the old two-second assessment budget and reached durable generation 2 without changing old facts. Independent classification/process/coverage review is in progress; this is not final acceptance.
 - T: recorded mypy failures did not reproduce (129 files clean); 122 API/status/launcher focused checks passed. Independent security review then rejected GET-side catalog/Task provisioning and a cross-root configuration symlink read. Existing-only leased reads and pinned-resource validation are being repaired, including narrow compatible preparation/lock read APIs where necessary. Cancellation/dependency integration remains gated.
 - Verification sequence: source/coverage gates per slice first, then frozen integration candidates with explicit separate criteria. A shared complete-suite result may support multiple criteria only when it tests their exact final combined source; it is never described as an unrun standalone check. Missing evidence still prevents acceptance.
+
+
+## 87. R classification review corrections
+
+- Initial independent R review rejected two real unsafe classifications: a missing Task store bypassed validation of retained/corrupt Run and invocation data, and an orphan report with fabricated observed values was accepted without result references. The original fixed-budget liveness issue is corrected, but R remains unaccepted until these defects and relevant positive/negative cases pass.
+- The same junior worker owns the scoped helper/test corrections. The accepted design is clarified: BUSY is an audited non-fact claim only; missing Task permits only other provably empty valid stores; report derivation must match actual verified results. Read-only recomputation grants no mutation, closure, retry or execution authority.
+- No new product decision or broader recovery scope is introduced. Interrupted consistent work remains parked; corruption or unsupported facts still refuse startup.
