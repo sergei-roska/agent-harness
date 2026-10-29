@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
 import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_harness.contracts import ArtifactReference
+from agent_harness.contracts import ArtifactReference, TaskRecord
 from agent_harness.contracts.evaluation import decode_evaluation_report
 from agent_harness.control_plane.fixture_dispatch_binding import (
     BoundFixtureDispatchIntent,
@@ -23,6 +24,7 @@ from agent_harness.control_plane.fixture_preparation import (
     FixturePreparationError,
 )
 from agent_harness.core import FixtureTaskSpec
+from agent_harness.core.evaluation import EvaluationValidationError, evaluate_fixture_task
 from agent_harness.core.run_projection import (
     RunProjectionError,
     is_settled_known_outcome,
@@ -56,6 +58,10 @@ from agent_harness.state.dispatch_observations import (
 from agent_harness.state.execution import ArtifactHistoryError
 from agent_harness.state.interfaces import StorageCorruptionError, UnsupportedStorageFormat
 from agent_harness.state.invocations import ProviderInvocationRecord
+from agent_harness.state.sqlite_artifacts import SQLiteArtifactContentStore
+from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
+from agent_harness.state.sqlite_execution import SQLiteExecutionStore
+from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
 from agent_harness.state.tasks import TaskKey, immutable_task_inputs
 
 _PAGE_SIZE = 64
@@ -314,12 +320,16 @@ def _assess_all(
         try:
             with resources.binder.bind(original.intent, fixture_test_only=True) as bound:
                 task_resources: FixtureTaskResources | None
+                uninitialized_identities: tuple[tuple[str, tuple[int, int]], ...] | None = None
                 try:
                     task_resources = open_existing_fixture_task_resources(
                         bound.preparation, fixture_test_only=True
                     )
                 except (FixtureTaskResourceMissing, UnsupportedStorageFormat) as error:
-                    if not _task_stores_uninitialized(bound.preparation.state_directory):
+                    uninitialized_identities = _task_stores_uninitialized(
+                        bound.preparation.state_directory, bound.preparation.spec
+                    )
+                    if uninitialized_identities is None:
                         raise FixtureRestartConflict(
                             "retained Task stores are incomplete or unsupported"
                         ) from error
@@ -361,14 +371,12 @@ def _assess_all(
                 bound.validate()
                 _validate_boundary(resources, lease)
                 verdicts.append(verdict)
-                identities.append(
-                    (
-                        submission_id,
-                        ()
-                        if task_resources is None
-                        else tuple(sorted(task_resources._identities.items())),
-                    )
-                )
+                if task_resources is None:
+                    assert uninitialized_identities is not None
+                    selected_identities = uninitialized_identities
+                else:
+                    selected_identities = tuple(sorted(task_resources._identities.items()))
+                identities.append((submission_id, selected_identities))
         except FixtureRestartError:
             raise
         except (FixtureDispatchBindingMissing, FixtureDispatchBindingError) as error:
@@ -386,51 +394,210 @@ def _assess_all(
     return tuple(verdicts), tuple(identities)
 
 
-def _task_stores_uninitialized(root: Path) -> bool:
-    """Report, read-only, whether no Task fact can exist in a retained Task root.
+def _task_stores_uninitialized(
+    root: Path, spec: FixtureTaskSpec
+) -> tuple[tuple[str, tuple[int, int]], ...] | None:
+    """Validate a legitimate Task-store initialization prefix without creating any store.
 
-    The fixed Task database is created before any Task, Run or invocation write, so an
-    absent or zero-length (no committed header) Task database means nothing was recorded.
-    Every other fixed file must be absent, zero-length or a database of its own format, and
-    every SQLite companion must be safe; anything else is not a never-initialized store.
+    When tasks.sqlite is absent or zero-length, every initialized predecessor store is
+    opened read-only, checked against its format and the bound spec, and required to have
+    no execution, invocation or artifact facts. Their identities are returned for the
+    assessment's second-pass comparison.
     """
     try:
         info = root.lstat()
     except FileNotFoundError:
-        return True
+        return ()
     except (OSError, ValueError):
-        return False
+        return None
     if not _safety._safe_mode(info, directory=True):
-        return False
-    tasks_initialized = False
-    for name, fmt in _TASK_FORMATS.items():
+        return None
+
+    identities: dict[str, tuple[int, int]] = {".": _safety._identity(info)}
+    paths: dict[str, tuple[Path, int, int]] = {}
+    task_size: int | None = None
+    for name, (application_id, version) in _TASK_FORMATS.items():
         path = root / name
         try:
             info = path.lstat()
         except FileNotFoundError:
             continue
         except (OSError, ValueError):
-            return False
+            return None
         if not _safety._safe_mode(info, directory=False):
-            return False
-        if info.st_size == 0:
+            return None
+        identity = _safety._identity(info)
+        identities[name] = identity
+        if name == "tasks.sqlite":
+            task_size = info.st_size
+            if task_size != 0:
+                return None
             continue
+        if info.st_size == 0:
+            return None
         try:
-            _safety._read_header(path, _safety._identity(info), fmt)
+            _safety._read_header(path, identity, (application_id, version))
         except (UnsupportedStorageFormat, _safety.FixtureRuntimeResourceError):
-            return False
-        tasks_initialized = tasks_initialized or name == "tasks.sqlite"
+            return None
+        paths[name] = (path, application_id, version)
+
+    ordered_predecessors = tuple(name for name in _TASK_FORMATS if name != "tasks.sqlite")
+    present = tuple(name for name in ordered_predecessors if name in paths)
+    if present != ordered_predecessors[: len(present)]:
+        return None
+    if task_size == 0 and present != ordered_predecessors:
+        return None
+
     for name in _TASK_FORMATS:
         for suffix in _safety._COMPANIONS:
+            companion = root / f"{name}{suffix}"
             try:
-                info = (root / f"{name}{suffix}").lstat()
+                info = companion.lstat()
             except FileNotFoundError:
                 continue
             except (OSError, ValueError):
-                return False
+                return None
             if not stat.S_ISREG(info.st_mode) or not _safety._safe_mode(info, directory=False):
-                return False
-    return not tasks_initialized
+                return None
+            identities[f"{name}{suffix}"] = _safety._identity(info)
+
+    try:
+        configuration_present = _validate_uninitialized_configuration(paths, spec)
+        _require_empty_store(paths.get("execution.sqlite"), "write_receipts", "run_heads")
+        _require_empty_store(paths.get("invocations.sqlite"), "invocations")
+        _require_empty_store(paths.get("artifacts.sqlite"), "artifact_contents")
+        if not configuration_present and len(paths) > 1:
+            return None
+    except FixturePreparationBusy:
+        raise
+    except (sqlite3.DatabaseError, StorageCorruptionError, UnsupportedStorageFormat, ValueError):
+        return None
+
+    for name, (path, _application_id, _version) in paths.items():
+        try:
+            current = path.lstat()
+        except (OSError, ValueError):
+            return None
+        if _safety._identity(current) != identities[name] or not _safety._safe_mode(
+            current, directory=False
+        ):
+            return None
+    try:
+        current_root = root.lstat()
+    except (OSError, ValueError):
+        return None
+    if _safety._identity(current_root) != identities["."]:
+        return None
+    return tuple(sorted(identities.items()))
+
+
+def _validate_uninitialized_configuration(
+    paths: dict[str, tuple[Path, int, int]], spec: FixtureTaskSpec
+) -> bool:
+    selected = paths.get("configuration.sqlite")
+    if selected is None:
+        return False
+    path, application_id, version = selected
+    connection = _open_readonly_store(path, application_id, version)
+    try:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        }
+        validator = object.__new__(SQLiteConfigurationStore)
+        validator._validate_existing_schema(connection, tables)
+        project_rows = connection.execute(
+            "SELECT project_id, revision, payload FROM project_revisions"
+        ).fetchall()
+        head_rows = connection.execute("SELECT project_id, revision FROM project_heads").fetchall()
+        snapshot_rows = connection.execute(
+            "SELECT project_id, snapshot_id, revision, payload FROM snapshots"
+        ).fetchall()
+        if (
+            len(project_rows) != spec.project.config_revision
+            or len(head_rows) != 1
+            or len(snapshot_rows) != 1
+        ):
+            raise StorageCorruptionError("retained configuration is not the bound Task snapshot")
+        projects = tuple(
+            SQLiteConfigurationStore._decode_project(payload, project_id, revision)
+            for project_id, revision, payload in project_rows
+        )
+        snapshot_project_id, snapshot_id, snapshot_revision, snapshot_payload = snapshot_rows[0]
+        snapshot = SQLiteConfigurationStore._decode_snapshot(
+            snapshot_payload, snapshot_project_id, snapshot_id, snapshot_revision
+        )
+        if (
+            tuple(project.config_revision for project in projects)
+            != tuple(range(1, spec.project.config_revision + 1))
+            or any(project.project_id != spec.project.project_id for project in projects)
+            or projects[-1] != spec.project
+            or head_rows[0] != (spec.project.project_id, spec.project.config_revision)
+            or snapshot != spec.snapshot
+        ):
+            raise StorageCorruptionError("retained configuration does not match the bound spec")
+        return True
+    finally:
+        connection.close()
+
+
+def _require_empty_store(selected: tuple[Path, int, int] | None, *tables: str) -> None:
+    if selected is None:
+        return
+    path, application_id, version = selected
+    connection = _open_readonly_store(path, application_id, version)
+    try:
+        objects = {
+            (row[0], row[1])
+            for row in connection.execute(
+                "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            )
+        }
+        table_names = {name for kind, name in objects if kind == "table"}
+        data_tables: tuple[str, ...]
+        if path.name == "execution.sqlite":
+            SQLiteExecutionStore._validate_schema(connection, table_names, objects)
+            data_tables = ("write_receipts", "run_heads")
+        elif path.name == "invocations.sqlite":
+            SQLiteProviderInvocationStore._validate_schema(connection, table_names, objects)
+            data_tables = ("invocations",)
+        else:
+            SQLiteArtifactContentStore._validate_schema(connection, table_names, objects)
+            data_tables = ("artifact_contents",)
+        if data_tables != tables:
+            raise StorageCorruptionError("retained store table set is inconsistent")
+        if any(connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in tables):
+            raise StorageCorruptionError("execution facts exist without their Task record")
+    finally:
+        connection.close()
+
+
+def _open_readonly_store(path: Path, application_id: int, version: int) -> sqlite3.Connection:
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0.05)
+        connection.execute("PRAGMA query_only=ON")
+        if (
+            connection.execute("PRAGMA application_id").fetchone()[0] != application_id
+            or connection.execute("PRAGMA user_version").fetchone()[0] != version
+            or connection.execute("PRAGMA quick_check").fetchone()[0] != "ok"
+        ):
+            raise UnsupportedStorageFormat("retained Task store is corrupt or unsupported")
+        return connection
+    except sqlite3.OperationalError as error:
+        if any(token in str(error).lower() for token in ("locked", "busy", "timeout")):
+            if connection is not None:
+                connection.close()
+            raise FixturePreparationBusy("retained Task store is busy") from error
+        if connection is not None:
+            connection.close()
+        raise
+    except Exception:
+        if connection is not None:
+            connection.close()
+        raise
 
 
 _TERMINAL_STATES = ("COMPLETED", "FAILED", "CANCELLED")
@@ -579,7 +746,9 @@ def _classify(
             bundle, invocation
         ):
             raise FixtureRestartConflict("terminal Run is not the projection of its receipt")
-        _require_publication(spec, task, bundle, invocation, task_resources)
+        _require_publication(
+            spec, task, bundle, invocation, task_resources, current_task.storage_revision
+        )
         return unresolved("SETTLED_RECEIPT")
     except FixtureRestartError:
         raise
@@ -617,6 +786,7 @@ def _require_publication(
     bundle: object,
     invocation: ProviderInvocationRecord,
     task_resources: FixtureTaskResources,
+    task_revision: int,
 ) -> None:
     """Published results and report must match the receipt, the spec and verified bytes."""
     from agent_harness.contracts import ExecutionBundle, TaskRecord
@@ -649,6 +819,7 @@ def _require_publication(
         or len(set(published)) != len(published)
         or not set(published) <= {*results, report}
         or not set((*declared, *validated)) <= set(published)
+        or (report in published and (declared != results or not set(results) <= set(published)))
     ):
         raise FixtureRestartConflict("retained published artifacts do not match the spec")
     for artifact, reference in zip(bundle.artifacts, published, strict=True):
@@ -657,7 +828,41 @@ def _require_publication(
         except ArtifactHistoryError as error:
             raise FixtureRestartConflict("retained artifact cannot be verified") from error
         if reference == report:
-            _require_report(spec, artifact.media_type, artifact.created_at, content)
+            if validated:
+                task_key = TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+                evaluation_receipt = task_resources.tasks.get_task_revision(
+                    task_key, task_revision - 1
+                )
+                if evaluation_receipt is None:
+                    raise FixtureRestartConflict(
+                        "retained evaluation report has no preceding result Task revision"
+                    )
+                evaluation_task = evaluation_receipt.stored.task
+                if (
+                    evaluation_receipt.stored.current_run != spec.scope
+                    or evaluation_receipt.stored.evaluation_plan_sha256
+                    != spec.evaluation_plan.plan_sha256
+                    or evaluation_task.result_artifact_refs != results
+                    or evaluation_task.validation_artifact_refs
+                    or immutable_task_inputs(evaluation_task) != immutable_task_inputs(task)
+                ):
+                    raise FixtureRestartConflict(
+                        "retained evaluation report has no matching result Task revision"
+                    )
+            else:
+                if declared != results:
+                    raise FixtureRestartConflict(
+                        "retained evaluation report has no complete result Task revision"
+                    )
+                evaluation_task = task
+            _require_report(
+                spec,
+                evaluation_task,
+                task_resources,
+                artifact.media_type,
+                artifact.created_at,
+                content,
+            )
         else:
             expected = outputs[artifact.artifact_id]
             if artifact != expected.record or content != expected.content:
@@ -665,7 +870,12 @@ def _require_publication(
 
 
 def _require_report(
-    spec: FixtureTaskSpec, media_type: object, created_at: object, content: bytes
+    spec: FixtureTaskSpec,
+    task: TaskRecord,
+    task_resources: FixtureTaskResources,
+    media_type: object,
+    created_at: object,
+    content: bytes,
 ) -> None:
     try:
         report = decode_evaluation_report(content)
@@ -679,8 +889,24 @@ def _require_report(
         or report.project_id != spec.task.project_id
         or report.task_id != spec.task.task_id
         or report.snapshot_id != spec.snapshot.snapshot_id
+        or report.evaluated_at != spec.evaluated_at
     ):
         raise FixtureRestartConflict("retained evaluation report does not match the spec")
+    try:
+        recomputed = evaluate_fixture_task(
+            task,
+            spec.evaluation_plan,
+            task_resources.runs,
+            task_resources.content,
+            evaluated_at=spec.evaluated_at,
+            fixture_test_only=True,
+        )
+    except (EvaluationValidationError, ArtifactHistoryError) as error:
+        raise FixtureRestartConflict(
+            "retained evaluation report cannot be verified from published results"
+        ) from error
+    if report != recomputed:
+        raise FixtureRestartConflict("retained evaluation report does not match verified results")
 
 
 def _intent_watermark(resources: FixtureRuntimeResources) -> int:

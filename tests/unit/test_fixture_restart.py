@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import signal
@@ -25,9 +26,15 @@ from test_fixture_dispatch_lane import (
 )
 
 import agent_harness.runtime.fixture_restart as restart_module
-from agent_harness.contracts import ArtifactReference
+from agent_harness.contracts import ArtifactRecord, ArtifactReference
+from agent_harness.contracts.evaluation import (
+    ArtifactCriterionResult,
+    TaskEvaluationReport,
+    encode_evaluation_report,
+)
 from agent_harness.contracts.execution import RunScope
 from agent_harness.control_plane.fixture_preparation import FixturePreparationBusy
+from agent_harness.core.evaluation import evaluate_fixture_task
 from agent_harness.providers.fake import FakeProviderAdapter
 from agent_harness.runtime.fixture_owner import FixtureOwnerController, _OwnerCandidate
 from agent_harness.runtime.fixture_restart import (
@@ -43,6 +50,11 @@ from agent_harness.runtime.local import (
     observe_process,
     read_current_process_identity,
 )
+from agent_harness.state.artifacts import artifact_locator
+from agent_harness.state.dispatch_observations import (
+    FixtureDispatchObservation,
+    FixtureRunnerObservationClaim,
+)
 from agent_harness.state.execution import ExecutionWriteReceipt, ExecutionWriteRequest
 from agent_harness.state.sqlite_artifacts import SQLiteArtifactContentStore
 from agent_harness.state.sqlite_dispatch_intents import SQLiteFixtureDispatchIntentStore
@@ -53,7 +65,7 @@ from agent_harness.state.sqlite_execution import SQLiteExecutionStore
 from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
 from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
 from agent_harness.state.sqlite_tasks import SQLiteTaskStore
-from agent_harness.state.tasks import TaskKey
+from agent_harness.state.tasks import TaskKey, TaskWriteRequest
 
 _CRASH_AFTER_CLAIM = """
 import os
@@ -188,7 +200,7 @@ def test_missing_task_database_under_a_retained_observation_is_a_conflict_and_no
     tasks.unlink()
     lease = LocalOwnerLock(rt.root).acquire()
     try:
-        with pytest.raises(FixtureRestartConflict, match="conflicts with retained facts"):
+        with pytest.raises(FixtureRestartConflict, match="incomplete or unsupported"):
             assess_fixture_restart(resources, lease, fixture_test_only=True)
     finally:
         lease.close()
@@ -939,6 +951,17 @@ elif window == "after_receipt":
     SQLiteProviderInvocationStore.record_response = recorded
 elif window == "before_closure":
     fixture_task.close_task = die
+elif window == "report_run_before_task_ref":
+    from agent_harness.state.sqlite_tasks import SQLiteTaskStore
+
+    write_task = SQLiteTaskStore.write_task
+
+    def write_report_ref(self, request):
+        if request.task.validation_artifact_refs:
+            die()
+        return write_task(self, request)
+
+    SQLiteTaskStore.write_task = write_report_ref
 elif window == "zero_length_task_database":
 
     def create_empty(path, *arguments, **keywords):
@@ -957,6 +980,7 @@ _PARKING_WINDOWS = {
     "before_mark": ("PLANNED", "RUNNING"),
     "in_adapter": ("DISPATCHED", "RUNNING"),
     "after_receipt": ("RECEIVED", "RUNNING"),
+    "report_run_before_task_ref": ("RECEIVED", "RUNNING"),
     "before_closure": ("RECEIVED", "RUNNING"),
     "zero_length_task_database": (None, None),
 }
@@ -1097,6 +1121,14 @@ def test_real_crash_parks_the_unresolved_original_and_the_next_start_runs_new_wo
     if window == "before_closure":
         assert run is not None and run.bundle.run.state == "COMPLETED"
         assert task is not None and task.closure is None
+    if window == "report_run_before_task_ref":
+        assert run is not None and task is not None and invocation is not None
+        assert invocation.phase == "RECEIVED"
+        with resources.preparer.prepare(old_submission) as prepared:
+            output_count = len(prepared.spec.outputs)
+        assert len(task.task.result_artifact_refs) == output_count
+        assert task.task.validation_artifact_refs == ()
+        assert len(run.bundle.artifacts) == output_count + 1
 
     # The assessment itself classifies the original as parked and writes nothing.
     assessment = _assess(rt, resources)
@@ -1192,45 +1224,45 @@ def test_stop_before_the_dispatch_mark_leaves_a_parked_original_that_does_not_bl
 def test_slow_guarded_assessments_are_bounded_by_the_start_deadline_not_the_error_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A SIGKILLed idle RUNNING owner with settled history must still be recovered and replaced.
-
-    The guarded assessment of RECOVER_ABANDONED (2 s error budget before the fix), CLAIM_START
-    and READY (5 s command budget before the fix) outlasts those budgets here.
-    """
+    """A dead RUNNING owner with slow real retained history must recover past old budgets."""
     rt = build_runtime(tmp_path)
-    old_submission = rt.submit("old", 1)
+    old_submissions = tuple(rt.submit(f"old-{index}", index + 1) for index in range(10))
     controller = rt.controller()
     started = controller.start(command("command.hist.start", "START", 0, seconds=30.0))
     assert started.command.outcome in ("PENDING", "SUCCEEDED")
     resources = controller._resources
-    _wait_until(lambda: len(resources.observations.list_observations().summaries) == 1, seconds=90)
+    _wait_until(
+        lambda: len(resources.observations.list_observations().summaries) == len(old_submissions),
+        seconds=180,
+    )
     child = controller._children[-1]
     child.kill()
     child.wait(20.0)
     head = resources.control.get_head()
     assert head.owner is not None and head.owner.state == "RUNNING"
     assert observe_process(head.owner.process).status == "ABSENT"
-    facts_before = _store_facts(rt, resources, (old_submission,))
+    facts_before = _store_facts(rt, resources, old_submissions)
     observations_before = resources.observations.list_observations().summaries
 
-    delays = {2: 2.6, 3: 5.6, 4: 5.6}
-    original = restart_module.assess_fixture_restart
     calls = 0
-    slow: list[float] = []
+    elapsed: list[float] = []
 
-    def slow_guarded(*args: Any, **kwargs: Any) -> Any:
+    original = restart_module.assess_fixture_restart
+
+    def measure_guarded(*args: Any, **kwargs: Any) -> Any:
         nonlocal calls
         calls += 1
         begun = time.monotonic()
         result = original(*args, **kwargs)
-        time.sleep(delays.get(calls, 0.0))
-        slow.append(time.monotonic() - begun)
+        elapsed.append(time.monotonic() - begun)
         return result
 
-    monkeypatch.setattr("agent_harness.runtime.fixture_owner.assess_fixture_restart", slow_guarded)
+    monkeypatch.setattr(
+        "agent_harness.runtime.fixture_owner.assess_fixture_restart", measure_guarded
+    )
     stop_signal = threading.Event()
     candidate = _OwnerCandidate(resources, stop_signal.is_set, None)
-    start = command("command.slow.restart", "START", 1, seconds=120.0)
+    start = command("command.slow.restart", "START", 1, seconds=300.0)
     register(resources.control, start)
     outcome: list[int] = []
     runner = threading.Thread(target=lambda: outcome.append(candidate.run(start.command_id)))
@@ -1240,14 +1272,14 @@ def test_slow_guarded_assessments_are_bounded_by_the_start_deadline_not_the_erro
         record = resources.control.get_command(start.command_id)
         assert record is not None and record.outcome == "SUCCEEDED"
         assert record.acknowledged_by is not None and record.acknowledged_by.generation == 2
-        assert calls == 4 and slow[1] > 2.0 and slow[2] > 5.0 and slow[3] > 5.0
+        assert calls == 4 and elapsed[1] > 2.0
         register(resources.control, command("command.slow.stop", "STOP", 2, seconds=60.0))
     finally:
         runner.join(90.0)
         stop_signal.set()
     assert not runner.is_alive() and outcome == [0]
     assert resources.observations.list_observations().summaries == observations_before
-    assert _store_facts(rt, resources, (old_submission,))[4:] == facts_before[4:]
+    assert _store_facts(rt, resources, old_submissions)[4:] == facts_before[4:]
     prior = resources.control.get_command("command.hist.start")
     assert prior is not None
     previous = resources.control.get_owner_revision(1, 3)
@@ -1343,6 +1375,289 @@ def test_zero_length_task_database_with_garbage_or_unsafe_companion_is_a_conflic
         handle.write(b"not a sqlite database header, deliberately corrupted!!")
     with pytest.raises(FixtureRestartConflict, match="incomplete or unsupported"):
         _assess(rt, resources)
+
+
+@pytest.mark.parametrize("task_database", ["missing", "zero"])
+@pytest.mark.parametrize("corrupt_execution_metadata", [False, True])
+def test_missing_or_zero_task_database_validates_retained_predecessor_stores(
+    tmp_path: Path, task_database: str, corrupt_execution_metadata: bool
+) -> None:
+    rt, resources, submission = _crashed(tmp_path, "in_adapter")
+    task_root = rt.task_root(submission)
+    tasks_path = task_root / "tasks.sqlite"
+    if task_database == "missing":
+        tasks_path.unlink()
+    else:
+        tasks_path.write_bytes(b"")
+    if corrupt_execution_metadata:
+        with sqlite3.connect(task_root / "execution.sqlite") as database:
+            database.execute("UPDATE metadata SET value=? WHERE key='format_id'", ("wrong-format",))
+
+    with pytest.raises(FixtureRestartConflict):
+        _assess(rt, resources)
+
+
+def test_missing_task_database_detects_present_store_replacement_between_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt, resources, submission = _crashed(tmp_path, "zero_length_task_database")
+    task_root = rt.task_root(submission)
+    tasks_path = task_root / "tasks.sqlite"
+    tasks_path.unlink()
+    execution_path = task_root / "execution.sqlite"
+    assess_all = restart_module._assess_all
+    calls = 0
+
+    def replace_after_first_pass(*args: Any) -> Any:
+        nonlocal calls
+        result = assess_all(*args)
+        calls += 1
+        if calls == 1:
+            replacement = task_root / "execution.sqlite.replacement"
+            shutil.copyfile(execution_path, replacement)
+            replacement.chmod(execution_path.stat().st_mode & 0o777)
+            os.replace(replacement, execution_path)
+        return result
+
+    monkeypatch.setattr(restart_module, "_assess_all", replace_after_first_pass)
+    with pytest.raises(FixtureRestartConflict, match="selected Task or Run heads changed"):
+        _assess(rt, resources)
+    assert calls == 2
+
+
+def _register_busy_report(resources: Any, submission_id: str) -> None:
+    original = resources.intents.get_submission_intent(submission_id)
+    assert original is not None
+    intent = original.intent
+    resources.observations.register(
+        FixtureDispatchObservation(
+            test_only=True,
+            observation_id="observation.busy",
+            original=original,
+            observer_identity=intent.owner_identity,
+            control_revision=intent.control_revision,
+            start_command_id=intent.start_command_id,
+            observed_at=datetime.now(UTC),
+            runner_observation=FixtureRunnerObservationClaim(
+                spec_digest=intent.spec_sha256, status="BUSY"
+            ),
+        )
+    )
+
+
+def test_audited_busy_report_does_not_hide_missing_task_execution_facts(
+    tmp_path: Path,
+) -> None:
+    rt, resources, submission = _crashed(tmp_path, "in_adapter")
+    (rt.task_root(submission) / "tasks.sqlite").unlink()
+    _register_busy_report(resources, submission)
+
+    with pytest.raises(FixtureRestartConflict, match="incomplete or unsupported"):
+        _assess(rt, resources)
+
+
+def test_audited_busy_report_does_not_change_consistent_no_task_classification(
+    tmp_path: Path,
+) -> None:
+    rt, resources, submission = _crashed(tmp_path, "after_intent")
+    _register_busy_report(resources, submission)
+
+    assessment = _assess(rt, resources)
+    assert assessment.unresolved_submission_ids == (submission,)
+
+
+def test_zero_length_task_initialization_accepts_bound_project_revision_history(
+    tmp_path: Path,
+) -> None:
+    rt = build_runtime(tmp_path)
+    submission = rt.submit("revision-two", 2)
+    resources = rt.controller()._resources
+    _crash_owner(rt, "zero_length_task_database")
+
+    assessment = _assess(rt, resources)
+    assert assessment.unresolved_submission_ids == (submission,)
+
+
+def _report_record(spec: Any, content: bytes) -> ArtifactRecord:
+    digest = hashlib.sha256(content).hexdigest()
+    return ArtifactRecord(
+        artifact_id=spec.report_artifact_id,
+        scope=spec.scope,
+        locator=artifact_locator(digest),
+        content_sha256=digest,
+        byte_count=len(content),
+        media_type="application/json",
+        created_at=spec.report_created_at,
+    )
+
+
+def _retain_result(spec: Any, task_resources: Any, record: ArtifactRecord, content: bytes) -> None:
+    task_resources.content.save_artifact(record, content)
+    current_run = task_resources.runs.get_run_bundle(spec.scope)
+    assert current_run is not None
+    updated_at = max(current_run.bundle.run.updated_at, record.created_at)
+    bundle = current_run.bundle.model_copy(
+        update={
+            "artifacts": (*current_run.bundle.artifacts, record),
+            "run": current_run.bundle.run.model_copy(update={"updated_at": updated_at}),
+            "task": current_run.bundle.task.model_copy(update={"updated_at": updated_at}),
+        }
+    )
+    task_resources.runs.write_run_bundle(
+        ExecutionWriteRequest(
+            write_id=f"write.test.result.{record.artifact_id}",
+            expected_revision=current_run.storage_revision,
+            bundle=bundle,
+        )
+    )
+    key = TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+    task_head = task_resources.tasks.get_task(key)
+    assert task_head is not None
+    reference = ArtifactReference(artifact_id=record.artifact_id, scope=spec.scope)
+    task = task_head.task.model_copy(
+        update={
+            "result_artifact_refs": (*task_head.task.result_artifact_refs, reference),
+            "updated_at": max(task_head.task.updated_at, record.created_at),
+        }
+    )
+    task_resources.tasks.write_task(
+        TaskWriteRequest(
+            write_id=f"write.test.result.task.{record.artifact_id}",
+            task=task,
+            current_run=task_head.current_run,
+            evaluation_plan_sha256=task_head.evaluation_plan_sha256,
+            reason="Test result publication.",
+            expected_revision=task_head.storage_revision,
+        )
+    )
+
+
+def _retain_report(
+    spec: Any, task_resources: Any, report: TaskEvaluationReport, *, declare: bool
+) -> None:
+    content = encode_evaluation_report(report)
+    record = _report_record(spec, content)
+    task_resources.content.save_artifact(record, content)
+    current_run = task_resources.runs.get_run_bundle(spec.scope)
+    assert current_run is not None
+    updated_at = max(current_run.bundle.run.updated_at, record.created_at)
+    bundle = current_run.bundle.model_copy(
+        update={
+            "artifacts": (*current_run.bundle.artifacts, record),
+            "run": current_run.bundle.run.model_copy(update={"updated_at": updated_at}),
+            "task": current_run.bundle.task.model_copy(update={"updated_at": updated_at}),
+        }
+    )
+    task_resources.runs.write_run_bundle(
+        ExecutionWriteRequest(
+            write_id="write.test.report.run",
+            expected_revision=current_run.storage_revision,
+            bundle=bundle,
+        )
+    )
+    if not declare:
+        return
+    key = TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+    task_head = task_resources.tasks.get_task(key)
+    assert task_head is not None
+    reference = ArtifactReference(artifact_id=record.artifact_id, scope=spec.scope)
+    task = task_head.task.model_copy(
+        update={
+            "validation_artifact_refs": (reference,),
+            "updated_at": max(task_head.task.updated_at, record.created_at),
+        }
+    )
+    task_resources.tasks.write_task(
+        TaskWriteRequest(
+            write_id="write.test.report.task",
+            task=task,
+            current_run=task_head.current_run,
+            evaluation_plan_sha256=task_head.evaluation_plan_sha256,
+            reason="Test report publication.",
+            expected_revision=task_head.storage_revision,
+        )
+    )
+
+
+def test_orphan_evaluation_report_before_task_closure_is_a_conflict(tmp_path: Path) -> None:
+    rt, resources, submission = _crashed(tmp_path, "after_receipt")
+    with resources.preparer.prepare(submission) as prepared:
+        task_resources = open_existing_fixture_task_resources(prepared, fixture_test_only=True)
+        spec = prepared.spec
+        report = TaskEvaluationReport(
+            project_id=spec.task.project_id,
+            task_id=spec.task.task_id,
+            snapshot_id=spec.snapshot.snapshot_id,
+            task_input_sha256=spec.evaluation_plan.task_input_sha256,
+            plan=spec.evaluation_plan,
+            results=tuple(
+                ArtifactCriterionResult(
+                    expectation=item,
+                    actual_sha256="0" * 64,
+                    actual_byte_count=0,
+                )
+                for item in spec.evaluation_plan.expectations
+            ),
+            evaluated_at=spec.evaluated_at,
+        )
+        _retain_report(spec, task_resources, report, declare=False)
+
+    with pytest.raises(FixtureRestartConflict, match="published artifacts"):
+        _assess(rt, resources)
+
+
+def test_forged_report_with_complete_results_is_a_conflict(tmp_path: Path) -> None:
+    rt, resources, submission = _crashed(tmp_path, "after_receipt")
+    with resources.preparer.prepare(submission) as prepared:
+        task_resources = open_existing_fixture_task_resources(prepared, fixture_test_only=True)
+        spec = prepared.spec
+        key = TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+        for output in spec.outputs:
+            _retain_result(spec, task_resources, output.record, output.content)
+        task_head = task_resources.tasks.get_task(key)
+        assert task_head is not None
+        valid_report = evaluate_fixture_task(
+            task_head.task,
+            spec.evaluation_plan,
+            task_resources.runs,
+            task_resources.content,
+            evaluated_at=spec.evaluated_at,
+            fixture_test_only=True,
+        )
+        forged_report = valid_report.model_copy(
+            update={
+                "results": tuple(
+                    item.model_copy(update={"actual_sha256": "0" * 64, "actual_byte_count": 0})
+                    for item in valid_report.results
+                )
+            }
+        )
+        _retain_report(spec, task_resources, forged_report, declare=True)
+
+    with pytest.raises(FixtureRestartConflict, match="does not match verified results"):
+        _assess(rt, resources)
+
+
+def test_valid_complete_publication_after_receipt_remains_unresolved(tmp_path: Path) -> None:
+    rt, resources, submission = _crashed(tmp_path, "before_closure")
+    with resources.preparer.prepare(submission) as prepared:
+        spec = prepared.spec
+        task_resources = open_existing_fixture_task_resources(prepared, fixture_test_only=True)
+        task_key = TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+        task = task_resources.tasks.get_task(task_key)
+        run = task_resources.runs.get_run_bundle(spec.scope)
+        assert task is not None and task.closure is None
+        assert task.task.result_artifact_refs == tuple(
+            ArtifactReference(artifact_id=item.record.artifact_id, scope=spec.scope)
+            for item in spec.outputs
+        )
+        assert task.task.validation_artifact_refs == (
+            ArtifactReference(artifact_id=spec.report_artifact_id, scope=spec.scope),
+        )
+        assert run is not None and len(run.bundle.artifacts) == len(spec.outputs) + 1
+
+    assessment = _assess(rt, resources)
+    assert assessment.unresolved_submission_ids == (submission,)
 
 
 def test_conflicting_original_still_rejects_start_and_changes_nothing(

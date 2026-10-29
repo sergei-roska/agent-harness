@@ -27,32 +27,44 @@ plan. A terminal Task is SETTLED only with its closure, the exact terminal Run
 revision and snapshot, and the exact RECEIVED invocation and closure fingerprint;
 any disagreement is a CONFLICT. A Task that is PENDING or RUNNING whose present
 facts all match the spec is UNRESOLVED: no Task database (or a zero-length one
-with no header and only safe companion files), no Task yet, an absent, PLANNED,
-DISPATCHED or unsettled invocation with nothing published, or a settled receipt
-with a nonterminal Run or the exact receipt projection and only spec-exact,
-byte-verified published results and report (a crash before Task closure).
+with no header and only safe companion files) only after every present
+predecessor store has been validated read-only against its format and exact
+configuration pins and has no Run, invocation or artifact facts; no Task yet; an
+absent, PLANNED, DISPATCHED or unsettled invocation with nothing published; or a
+settled receipt with a nonterminal Run or the exact receipt projection and only
+spec-exact, byte-verified published results and report (a crash before Task
+closure). A report may be published in the Run before its Task validation
+reference is committed. It requires all result artifacts published and
+declared, and its full contents must match a read-only fixture evaluation from
+those verified bytes, including observed digests, byte counts and evaluated_at.
+A Task validation reference requires the report to be published. The evaluator
+uses the current result-only Task before that reference is committed, or the
+exact preceding result-only Task revision after it is committed.
 Observations that pass audit and report CANCELLED_BEFORE_DISPATCH,
-WAITING_RECONCILIATION or BUSY are consistent with UNRESOLVED; an observation on
-an original with no Task store, or a closure claim without closure, is a CONFLICT. The Task
-store validates the complete receipt chain, including the pinned Run,
-invocation, artifacts and any byte-verified evaluation report. Existing
-observations are independently audited against that same bound context; a
-caller report alone never settles work. No observation is required when direct
-Task/Run/invocation facts establish closure, including a crash after Task
-closure and before observation registration.
+WAITING_RECONCILIATION or BUSY are consistent with UNRESOLVED. BUSY is a
+caller-only non-fact report: it is accepted only after the same independent store
+checks and cannot mask a conflict or change classification. A fact-bearing
+observation on an original with no Task store, or a closure claim without
+closure, is a CONFLICT. The Task store validates the complete receipt chain,
+including the pinned Run, invocation, artifacts and any byte-verified
+evaluation report. Existing observations are independently audited against
+that same bound context; a caller report alone never settles work. No
+observation is required when direct Task/Run/invocation facts establish closure,
+including a crash after Task closure and before observation registration.
 
 After the first pass, the helper rebinds every original and repeats the current
 Task/Run head checks while each context is live. It validates resource and
 lease identities and requires unchanged intent and observation watermarks
 before returning a frozen assessment value. The assessment contains selected
 revision evidence for settled originals and the unresolved submission IDs as
-data only; it is not reusable ownership or execution authority. The only extra
-read is a metadata and header check of the Task root when its stores cannot be
-opened, to tell a never-initialized store from a corrupt one; no store is
-initialized or repaired.
-It does not run a provider, graph, Task mutation, evaluator, or observation
-write. BUSY preparation or storage reads propagate so the candidate leaves the
-exact pending START available for retry.
+data only; it is not reusable ownership or execution authority. If Task stores
+cannot be opened, read-only checks validate every present predecessor store,
+configuration pin and file identity, and prove that no Run, invocation or
+artifact facts exist. No store is initialized or repaired. A published report
+is recomputed read-only from the complete verified result bytes; this does not
+run a provider or graph, mutate a Task, or write an observation. BUSY preparation
+or storage reads propagate so the candidate leaves the exact pending START
+available for retry.
 
 Before a new generation claim, the owner requires the exact requested START to
 remain pending, unbound, unexpired and targeted at the last allocated
@@ -104,7 +116,9 @@ shortcut that skips an assessment to shorten this wait.
 
 Focused implementation tests cover empty inventory, exact opt-in and lease
 binding, settled COMPLETED, FAILED and CANCELLED closures with next-generation
-dispatch, missing, corrupt and wrong-spec Task stores, nonterminal Tasks and mutated
+dispatch, missing, corrupt and wrong-spec Task stores, missing/zero Task
+databases with retained Run/invocation facts and corrupt predecessor stores,
+nonterminal Tasks and mutated
 closure/plan pins, real crashes after intent and after the DISPATCHED mark, BUSY
 inventory and preparation admission, dead STARTING-owner recovery, UNKNOWN and
 live previous-owner processes, a held Runtime lease, stale START targets,
