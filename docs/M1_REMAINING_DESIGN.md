@@ -1,7 +1,11 @@
 # M1 remaining slices design
 
-Status: lead design on 2026-10-29, baseline develop `e41a2dd`, pending
-independent decision review. It defines the remaining work for the
+Status: lead design on 2026-10-29, baseline develop `e41a2dd`, accepted after
+independent decision review. The first draft was rejected for an understated
+restart dead end and an unamended cancellation rule; the user then chose the
+restart parking scope (slice R). Two re-reviews tightened the R
+classification; the last missing UNRESOLVED shape (settled receipt before
+Task closure) was added exactly as the reviewer specified. It defines the remaining work for the
 [M1 completion target](MASTER_PLAN.md#m1-completion-target) after the accepted
 [installed fixture dispatch](FIXTURE_OWNER_DISPATCH.md), the in-progress
 [e4c4 restart](FIXTURE_HISTORY_RESTART_PROTOCOL.md) and the accepted
@@ -74,8 +78,12 @@ combined "closure incomplete" predicate must be split accordingly:
   first store initialization); a Task that is PENDING or RUNNING with inputs,
   evaluation plan, snapshot and Run equal to the spec; an invocation that is
   absent, PLANNED, DISPATCHED without receipt, or RECEIVED with an unsettled
-  receipt, whose plan matches the spec; observations that are audited and
-  report CANCELLED_BEFORE_DISPATCH or WAITING_RECONCILIATION.
+  receipt, whose plan matches the spec; an invocation RECEIVED with a settled
+  receipt matching the plan, where the Run is nonterminal or already projected
+  exactly from that receipt, published results and reports match the receipt
+  and spec, and only Task closure is missing (crash after the receipt before
+  closure); observations that are audited and report
+  CANCELLED_BEFORE_DISPATCH or WAITING_RECONCILIATION.
 - CONFLICT: anything else, including any spec or pin mismatch (invocation
   plan, snapshot, Task inputs, evaluation plan, initial Run), a terminal Task
   whose closure disagrees with its Run or receipt, a settled receipt on a Task
@@ -97,8 +105,9 @@ parks them as foreign and never visits, binds or invokes them. No fact is
 deleted or rewritten. The assessment result exposes the unresolved
 submission IDs as data for status reads; it is not authority. Evidence: real
 crash during an adapter gate (DISPATCHED without receipt), after intent
-before visit, before the mark and during first Task store initialization
-(zero-length database) each allow the next START, leave every old fact
+before visit, before the mark, during first Task store initialization
+(zero-length database) and after a settled receipt before Task closure each
+allow the next START, leave every old fact
 byte-identical, never re-invoke, and dispatch a new submission in the new
 generation; each conflict class, including an invocation plan mismatch and a
 closure that disagrees with its receipt, still refuses; the protocol text and
