@@ -5,20 +5,59 @@ Status: independently accepted e4c4 decision on 2026-10-29, baseline develop `18
 Independent decision review approved the exact protocol; implementation remains open.
 e4d whole-path acceptance still follows e4c4.
 
+Amendment (slice R): the user decision recorded in
+[MASTER_PLAN](MASTER_PLAN.md#m1-completion-target) and the
+[M1 remaining design](M1_REMAINING_DESIGN.md#r---parking-unresolved-originals-at-restart)
+replace the original rule that unresolved originals block START. The amended
+text below governs; the three-class classification replaces the single
+"closure incomplete" predicate.
+
 ## Outcome and limits
 
-Permit a new fixture owner generation when every retained original has a
-journal-verified terminal Task bound to its exact original spec. Also permit
-reconciliation of an absent prior owner before claiming that new generation.
-Never execute a prior-generation original, mint a replacement, infer a result
-from an observation alone, or replay an uncertain invocation.
+Permit a new fixture owner generation when every retained original is either
+SETTLED (a journal-verified terminal Task bound to its exact original spec) or
+UNRESOLVED (every present fact matches the spec and its pins and closure is
+merely absent). Also permit reconciliation of an absent prior owner before
+claiming that new generation. Never execute a prior-generation original, mint a
+replacement, infer a result from an observation alone, or replay an uncertain
+invocation.
 
-Unresolved originals continue to block START. This includes missing Task files,
-nonterminal Tasks, never-dispatched attached Runs and DISPATCHED-without-receipt
-invocations. General Task cancellation and settlement of these cases remain
-M1-05f or a later explicitly reviewed reconciliation change. Recovery here
-means auditing settled work and reconciling control ownership, not converting
-an unknown effect into success or cancellation.
+Classification (each original is exactly one of three classes):
+
+- SETTLED: journal closure, unchanged rules below.
+- UNRESOLVED: no Task database (absent root or file), or a zero-length Task
+  database with no header and only safe companion files while the fixed Task
+  database is the one not initialized; a Task store without a Task; a PENDING or
+  RUNNING Task whose inputs, evaluation plan, snapshot and Run equal the spec; an
+  invocation that is absent, PLANNED, DISPATCHED without receipt, or RECEIVED with
+  an unsettled receipt, with no published artifact or report; an invocation
+  RECEIVED with a settled receipt whose plan matches the spec, where the Run is
+  nonterminal or exactly the projection of that receipt and the published results
+  and report are a spec-exact, byte-verified subset (the crash after the receipt
+  before Task closure); observations that pass audit and report
+  CANCELLED_BEFORE_DISPATCH, WAITING_RECONCILIATION or BUSY (a BUSY report carries
+  no store fact).
+- CONFLICT: anything else, including any spec or pin mismatch (invocation plan,
+  snapshot, Task inputs, evaluation plan, initial Run), a terminal Task whose
+  closure disagrees with its Run or receipt, an invocation or Run that exists
+  without its Task, a non-empty store with a foreign or corrupt header, a missing
+  retained submission or historical control fact, forged, orphan or unaudited
+  observations (including any observation on an original with no Task store),
+  head/receipt disagreement and any inventory, revision, identity or shape change
+  between the two passes.
+
+UNRESOLVED never blocks START: the assessment result lists the unresolved
+submission IDs as data (it is not authority), the unchanged dispatch lane parks
+those originals as foreign (their intent owner generation is not the current one)
+and never binds, visits or invokes them, and no fact is deleted, rewritten or
+closed. The fixture provider runs in the owner process, so a verified-absent
+owner leaves no live fixture execution; this argument does not extend to a
+future child-process provider without containment evidence. CONFLICT keeps
+refusing START with a sanitized reason, and BUSY keeps its retry behavior.
+General Task cancellation and closing or resuming interrupted work remain
+M1-05f or a later explicitly reviewed change. Recovery here means auditing
+settled work, parking interrupted work and reconciling control ownership, not
+converting an unknown effect into success or cancellation.
 
 No new durable format, public schema/export, dependency, command, controller
 method, launch argument, signal escalation or live provider is introduced.
@@ -49,17 +88,17 @@ Add direct-module `runtime/fixture_restart.py`, imported only by fixture_owner.
 Use ordinary internal frozen dataclasses, not new persisted/Pydantic schemas.
 Define `assess_fixture_restart(resources, lease, *, fixture_test_only=False)`
 returning a `FixtureRestartAssessment` containing Runtime ID, exact intent and
-observation watermarks, sorted settled submission IDs, and selected exact
-Task/Run head revisions per original. The value records observations, not
+observation watermarks, sorted settled submission IDs, sorted unresolved
+submission IDs, and selected exact Task/Run head revisions per settled original. The value records observations, not
 reusable execution or ownership authority. Reject invalid opt-in, resource or
 lease objects before IO. Successful calls require explicitly supplied boolean
 True; the default refuses, matching other fixture entry points. Validate the
 actual retained lease belongs to the
 same root; keep it held for the whole assessment.
 
-Define typed direct-module errors for unresolved retained work and conflicting
-facts; propagate storage/resource/preparation errors, including BUSY, rather
-than classifying them as empty or settled. No clock, provider, runner, graph
+Define a typed direct-module error for conflicting facts and expose unresolved
+originals in the frozen result; propagate storage/resource/preparation errors,
+including BUSY, rather than classifying them as empty, settled or unresolved. No clock, provider, runner, graph
 saver, Task/Run write, observation registration or additional Runtime lock is
 allowed in this helper.
 
@@ -81,8 +120,8 @@ preparation; no runner/bridge lock is acquired. The candidate must not hold
    summary/receipt and Runtime. Every observation must name the identical
    retained original; orphan or mismatched observations refuse the assessment.
 3. For each original, bind that original and validate the bound preparation.
-   Open existing Task resources; missing business files mean unresolved work,
-   not absence of execution. Read current Task, Task revision 1, current Run,
+   Open existing Task resources; missing or never-initialized business files mean
+   unresolved work (UNRESOLVED), not absence of execution. Read current Task, Task revision 1, current Run,
    Run revision 1 and the exact invocation for the pinned Attempt.
 4. Require initial Task equal to `spec.task`, its evaluation-plan pin equal to
    `spec.evaluation_plan.plan_sha256`, and initial Run equal to `spec.run`.
@@ -128,9 +167,10 @@ The controller API and existing START/STOP deadlines stay unchanged.
 2. Inspect previous owner process. Only ABSENT or DIFFERENT_IDENTITY permits
    progress, for terminal and nonterminal states alike. MATCH or UNKNOWN
    refuses without recovery or a new claim. Never signal or kill that PID.
-3. Perform complete history assessment. Unresolved/conflicting work rejects
+3. Perform complete history assessment. Conflicting work rejects
    this unbound START with a sanitized reason and leaves the previous owner,
-   old commands and all execution facts unchanged. BUSY/resource failure exits
+   old commands and all execution facts unchanged. Unresolved work does not
+   reject START. BUSY/resource failure exits
    without rejection, recovery or claim so exact pending START can be retried.
 4. If the previous owner is STARTING/RUNNING/STOPPING/RECOVERY_REQUIRED, perform
    `RecoverAbandoned(state="FAILED")` with that exact identity and this
@@ -160,10 +200,12 @@ The controller API and existing START/STOP deadlines stay unchanged.
    new submissions can execute under this generation. New submissions without
    an original are not unresolved execution facts and do not block restart.
 
-`_mutate` retains CAS retries and finite control budgets. A long assessment may
-outlast a command or operation budget: recheck deadline, signal and remaining
-budget immediately after assessment and before `apply`. Timeout is not startup
-permission. Rejecting incompatible START must use a guard that re-establishes
+`_mutate` retains CAS retries and finite control budgets. Because the guards of
+RECOVER_ABANDONED, CLAIM_START and READY repeat the full assessment, their
+budget is the START command deadline, not a fixed error or command budget;
+a guard that outlasts it still fails closed. Recheck deadline, signal and
+remaining budget immediately after assessment and before `apply`. Timeout is
+not startup permission. Rejecting incompatible START must use a guard that re-establishes
 its exact refusal; do not reuse an earlier unverified reason after facts change.
 
 ## Required implementation evidence
@@ -179,11 +221,22 @@ its exact refusal; do not reuse an earlier unverified reason after facts change.
 - Dead nonterminal owner with no history and with all history settled:
   RECOVER_ABANDONED records a distinct observer, old pending commands UNKNOWN,
   then exactly one new generation; crash after recovery before claim is safe.
-- Real crash after intent but before visit and DISPATCHED without receipt:
-  START refused, no takeover/invocation/new generation/terminal Task invented.
-- Missing/corrupt/wrong-spec stores, orphan report, mismatched fingerprints,
-  mutated pins, forged CLOSED claim and nonterminal Task all refuse. Terminal
-  FAILED/CANCELLED Tasks with verified closure pass, not only COMPLETED.
+- Real crash after intent before visit, before the DISPATCHED mark (Task
+  RUNNING, invocation PLANNED), inside the adapter (DISPATCHED without receipt),
+  after a settled receipt, after Run projection before Task closure, during first
+  Task store initialization (zero-length database), and a STOP that left
+  CANCELLED_BEFORE_DISPATCH: the next START succeeds with generation +1, the old
+  intent, observation, Task, Run and invocation facts are unchanged, nothing is
+  re-invoked, and a new submission is dispatched and closed in the new
+  generation; the assessment lists the parked submission as unresolved.
+- Invocation plan mismatch, a foreign published reference, a terminal closure
+  that disagrees with its Run or receipt, corrupt or non-empty-garbage stores, an
+  unsafe companion, orphan or forged observations and mutated pins all refuse
+  (CONFLICT). Terminal FAILED/CANCELLED Tasks with verified closure pass, not
+  only COMPLETED. A MATCH or UNKNOWN previous process refuses even with
+  unresolved originals.
+- A dead RUNNING owner with settled history is recovered although each guarded
+  assessment outlasts the former 2 s and 5 s budgets.
 - Before claim, BUSY in discovery, binder or closure read causes no
   claim/recovery/rejection; exact pending retry proceeds later. After claim,
   a READY assessment failure follows the existing recovery path in step 7.

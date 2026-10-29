@@ -862,7 +862,7 @@ def test_waiting_reconciliation_parks_without_a_second_adapter_call(
         world.cycle(lane)
     assert len(calls) == 1
     assert len(observations(world.resources)) == 1
-    # A PARKED original is retained and unresolved: it still blocks the START gate.
+    # A PARKED original is retained and unresolved; it is parked, not a START blocker.
     assert len(world.intents()) == 1
 
 
@@ -1345,7 +1345,7 @@ def test_stop_before_the_dispatch_mark_yields_cancelled_before_dispatch_and_park
     assert confirm_before[3] is False and confirm_before[4] == []
     assert owner.log[-1][0] == "lease_close"
     assert head_state(owner) == "STOPPED"
-    # The parked original is retained and unresolved, so it still blocks a later START.
+    # The parked original is retained and unresolved; a later START parks it (slice R).
     assert len(owner.resources.intents.list_intents().summaries) == 1
 
 
@@ -1746,7 +1746,7 @@ raise SystemExit(_OwnerCandidate(resources, lambda: False, None).run(command_id)
 
 
 @pytest.mark.parametrize("window", ["after_intent", "after_dispatched", "after_runner"])
-def test_crash_windows_refuse_uncertain_work_and_recover_verified_closure(
+def test_crash_windows_park_uncertain_work_and_recover_verified_closure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, window: str
 ) -> None:
     rt = build_runtime(tmp_path)
@@ -1810,42 +1810,40 @@ def test_crash_windows_refuse_uncertain_work_and_recover_verified_closure(
         _wait_command_settled(resources, "command.start2")
         record = resources.control.get_command("command.start2")
         assert record is not None
-        if window == "after_intent":
-            assert children[0].wait(BLOCK_SECONDS) == 0
-            assert record.outcome == "REJECTED"
-            assert record.acknowledged_by is None
-            unchanged = resources.control.get_head()
-            assert unchanged.owner == head.owner
-            assert unchanged.last_generation == head.last_generation == 1
-            # No takeover, no new generation, and no business store or invocation was created.
-            assert {path.name for path in task_dirs[0].iterdir()} == names
-            assert "execution.sqlite" not in names
-        elif window == "after_dispatched":
-            assert children[0].wait(BLOCK_SECONDS) == 0
-            assert record.outcome == "REJECTED"
-            unchanged = resources.control.get_head()
-            assert unchanged.owner == head.owner
-            assert unchanged.last_generation == head.last_generation == 1
-            assert {path.name for path in task_dirs[0].iterdir()} == names
+        if window in ("after_intent", "after_dispatched"):
+            # Slice R: the unresolved original is parked, START succeeds with a new generation.
+            assert record.outcome == "SUCCEEDED"
+            assert record.acknowledged_by is not None
+            assert record.acknowledged_by.generation == 2
+            current = resources.control.get_head()
+            assert current.owner is not None and current.owner.identity.generation == 2
             with resources.preparer.prepare("submission.one") as prepared:
-                task_resources = open_existing_fixture_task_resources(
-                    prepared, fixture_test_only=True
-                )
-                invocation = task_resources.invocations.get_invocation_for_attempt(
-                    prepared.spec.scope, prepared.spec.run.attempts[0].attempt_id
-                )
-                assert invocation is not None
-                assert invocation.phase == "DISPATCHED" and invocation.receipt is None
-                # No terminal Task or Run was invented for the uncertain invocation.
                 spec = prepared.spec
-                task = task_resources.tasks.get_task(
-                    TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
-                )
-                run = task_resources.runs.get_run_bundle(spec.scope)
-                assert task is not None and task.closure is None
-                assert task.task.state not in ("COMPLETED", "FAILED", "CANCELLED")
-                assert run is not None
-                assert run.bundle.run.state not in ("COMPLETED", "FAILED", "CANCELLED")
+                if window == "after_intent":
+                    # Nothing was created for the parked original in the new generation.
+                    assert {path.name for path in task_dirs[0].iterdir()} == names
+                    assert "execution.sqlite" not in names
+                else:
+                    task_resources = open_existing_fixture_task_resources(
+                        prepared, fixture_test_only=True
+                    )
+                    invocation = task_resources.invocations.get_invocation_for_attempt(
+                        spec.scope, spec.run.attempts[0].attempt_id
+                    )
+                    assert invocation is not None
+                    assert invocation.phase == "DISPATCHED" and invocation.receipt is None
+                    # No terminal Task or Run was invented for the uncertain invocation.
+                    task = task_resources.tasks.get_task(
+                        TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+                    )
+                    run = task_resources.runs.get_run_bundle(spec.scope)
+                    assert task is not None and task.closure is None
+                    assert task.task.state not in ("COMPLETED", "FAILED", "CANCELLED")
+                    assert run is not None
+                    assert run.bundle.run.state not in ("COMPLETED", "FAILED", "CANCELLED")
+            stopped = controller.stop(command("command.stop2", "STOP", 2, seconds=20.0))
+            assert stopped.command.outcome == "SUCCEEDED"
+            assert children[0].wait(BLOCK_SECONDS) == 0
         else:
             assert record.outcome == "SUCCEEDED"
             assert record.acknowledged_by is not None

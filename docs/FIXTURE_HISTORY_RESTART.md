@@ -6,6 +6,13 @@ This implementation is fixture-only and remains subject to independent process,
 recovery and authority acceptance. It does not establish e4d, product Runtime,
 provider isolation, evaluator acceptance or live-provider behavior.
 
+Slice R amendment: following the user decision recorded in
+[MASTER_PLAN](MASTER_PLAN.md#m1-completion-target) and the
+[M1 remaining design](M1_REMAINING_DESIGN.md#r---parking-unresolved-originals-at-restart),
+the gate classifies every original as SETTLED, UNRESOLVED or CONFLICT (exact
+definitions in the amended protocol). UNRESOLVED originals no longer refuse START;
+CONFLICT still does. This document describes the amended behavior.
+
 `runtime.fixture_restart` is imported only by `runtime.fixture_owner`. Its public
 direct-module entry point requires the exact `fixture_test_only=True` opt-in and
 an already held Runtime lease for the same state root. It inventories all
@@ -16,8 +23,17 @@ business stores.
 
 For each original, the assessment compares initial Task and Run facts with the
 prepared spec, then checks the current Task's immutable inputs and evaluation
-plan, its terminal state and closure, the exact terminal Run revision and
-snapshot, and the exact RECEIVED invocation and closure fingerprint. The Task
+plan. A terminal Task is SETTLED only with its closure, the exact terminal Run
+revision and snapshot, and the exact RECEIVED invocation and closure fingerprint;
+any disagreement is a CONFLICT. A Task that is PENDING or RUNNING whose present
+facts all match the spec is UNRESOLVED: no Task database (or a zero-length one
+with no header and only safe companion files), no Task yet, an absent, PLANNED,
+DISPATCHED or unsettled invocation with nothing published, or a settled receipt
+with a nonterminal Run or the exact receipt projection and only spec-exact,
+byte-verified published results and report (a crash before Task closure).
+Observations that pass audit and report CANCELLED_BEFORE_DISPATCH,
+WAITING_RECONCILIATION or BUSY are consistent with UNRESOLVED; an observation on
+an original with no Task store, or a closure claim without closure, is a CONFLICT. The Task
 store validates the complete receipt chain, including the pinned Run,
 invocation, artifacts and any byte-verified evaluation report. Existing
 observations are independently audited against that same bound context; a
@@ -29,7 +45,11 @@ After the first pass, the helper rebinds every original and repeats the current
 Task/Run head checks while each context is live. It validates resource and
 lease identities and requires unchanged intent and observation watermarks
 before returning a frozen assessment value. The assessment contains selected
-revision evidence only; it is not reusable ownership or execution authority.
+revision evidence for settled originals and the unresolved submission IDs as
+data only; it is not reusable ownership or execution authority. The only extra
+read is a metadata and header check of the Task root when its stores cannot be
+opened, to tell a never-initialized store from a corrupt one; no store is
+initialized or repaired.
 It does not run a provider, graph, Task mutation, evaluator, or observation
 write. BUSY preparation or storage reads propagate so the candidate leaves the
 exact pending START available for retry.
@@ -38,8 +58,8 @@ Before a new generation claim, the owner requires the exact requested START to
 remain pending, unbound, unexpired and targeted at the last allocated
 generation. It observes the previous owner process and proceeds only when the
 process is ABSENT or DIFFERENT_IDENTITY. It assesses retained history before
-any recovery mutation. An unresolved or conflicting history rejects that
-unbound request; BUSY or resource failures leave it pending. An absent
+any recovery mutation. A conflicting history rejects that
+unbound request (an unresolved original does not); BUSY or resource failures leave it pending. An absent
 nonterminal owner is recorded FAILED with `RecoverAbandoned`, which records the
 new candidate as observer and leaves old bound commands UNKNOWN. The new
 `ClaimStart` guard repeats process, request and history checks. A crash between
@@ -47,10 +67,29 @@ recovery and claim leaves a terminal recovery fence and allocates no generation.
 
 The claimed owner repeats assessment in the READY guard before acknowledging
 RUNNING. Only after READY does it start the existing e4c3c lane. Older settled
-originals remain immutable and foreign to the new generation, so the lane parks
-them and can process new submissions without revisiting old Tasks. Unresolved
-originals, missing Task stores and uncertain invocations continue to block
-restart. No prior-generation adapter call or Task/Run mutation is authorized.
+and unresolved originals remain immutable and foreign to the new generation, so
+the lane parks them and can process new submissions without revisiting old Tasks.
+Unresolved originals (a crash before closure, a STOP before the DISPATCHED mark,
+missing or never-initialized Task stores and uncertain invocations) stay visible
+as unresolved and are never re-executed; they do not block restart. Conflicting
+facts still block it. No prior-generation adapter call or Task/Run mutation is
+authorized.
+
+Deadline rule. The guards of RECOVER_ABANDONED, CLAIM_START and READY repeat the
+full assessment, so their operation budget is the START command deadline, not the
+fixed 2 s error budget or the 5 s command budget used for other control writes.
+A guard that outlasts the deadline still fails closed (the START expires or the
+candidate exits with START pending); a slow assessment alone no longer prevents
+recovery of a dead owner.
+
+Latency limitation. Assessment cost grows linearly with the retained originals
+(about one second each under load) and runs at the pre-recovery check, the
+recovery guard, the claim guard and the READY guard, so about four times per START
+that recovers a dead owner. Tens of retained Tasks therefore mean tens of seconds
+per START, the synchronous controller result will routinely be PENDING, and a
+caller START deadline below that cost expires. Callers must give START a deadline
+proportional to the retained history and read the durable outcome. An incremental
+recheck is future work.
 
 Synchronous START result. `FixtureOwnerController.start` waits at most five seconds
 for the registered command to settle, while the isolated candidate repeats the

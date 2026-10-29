@@ -37,7 +37,6 @@ from agent_harness.runtime.fixture_resources import (
 )
 from agent_harness.runtime.fixture_restart import (
     FixtureRestartConflict,
-    FixtureRestartUnresolved,
     assess_fixture_restart,
 )
 from agent_harness.runtime.local import (
@@ -246,8 +245,8 @@ class _OwnerCandidate:
 
         try:
             self._assess_restart_history()
-        except (FixtureRestartUnresolved, FixtureRestartConflict):
-            self._reject_or_expire(command_id, "retained fixture work is unresolved")
+        except FixtureRestartConflict:
+            self._reject_or_expire(command_id, "retained fixture work is inconsistent")
             return 0
         current_request = self.control.get_command(command_id)
         if current_request is None or current_request.outcome != "PENDING":
@@ -274,7 +273,7 @@ class _OwnerCandidate:
                         state="FAILED",
                         reason=reason,
                     ),
-                    end=time.monotonic() + _ERROR_SECONDS,
+                    end=_end_at(record.command.deadline),
                     guard=lambda current: self._guard_recover_abandoned(
                         current, command_id, previous_owner.identity
                     ),
@@ -302,6 +301,7 @@ class _OwnerCandidate:
         try:
             self._mutate(
                 claim,
+                end=_end_at(record.command.deadline),
                 guard=lambda current: self._guard_claim(
                     current,
                     command_id,
@@ -364,6 +364,7 @@ class _OwnerCandidate:
                 try:
                     self._mutate(
                         Ready(command_id=command_id, owner_identity=self.identity),
+                        end=_end_at(current.command.deadline),
                         guard=lambda value: self._guard_ready(value, command_id),
                     )
                 except _DeadlineRejected:
@@ -603,7 +604,7 @@ class _OwnerCandidate:
             )
         elif reason == "START targets a different generation":
             incompatible = record.command.target_generation != head.last_generation
-        elif reason == "retained fixture work is unresolved":
+        elif reason == "retained fixture work is inconsistent":
             if (
                 record.command.target_generation != head.last_generation
                 or head.owner is not None
@@ -613,7 +614,7 @@ class _OwnerCandidate:
                 raise FixtureOwnerError("START refusal basis changed")
             try:
                 self._assess_restart_history()
-            except (FixtureRestartUnresolved, FixtureRestartConflict):
+            except FixtureRestartConflict:
                 incompatible = True
             else:
                 incompatible = False
@@ -653,7 +654,7 @@ class _OwnerCandidate:
                 raise FixtureOwnerError("START refusal basis changed")
             try:
                 self._assess_restart_history()
-            except (FixtureRestartUnresolved, FixtureRestartConflict):
+            except FixtureRestartConflict:
                 still_incompatible = True
             else:
                 still_incompatible = False
@@ -1292,6 +1293,11 @@ def _resource_fingerprint(resources: FixtureRuntimeResources) -> str:
 
 def _new_write_id() -> str:
     return f"write.{uuid.uuid4().hex}"
+
+
+def _end_at(deadline: datetime) -> float:
+    """Monotonic end of a budget bounded by an absolute command deadline."""
+    return time.monotonic() + max(0.0, (deadline - datetime.now(UTC)).total_seconds())
 
 
 def _sleep_bounded(end: float | None) -> None:

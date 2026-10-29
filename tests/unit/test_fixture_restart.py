@@ -16,8 +16,8 @@ from typing import Any, cast
 import pytest
 from test_dispatch_observations import make_observation, make_original
 from test_fixture_dispatch_lane import (
-    CRASH_SCRIPT,
     RUNTIME,
+    _wait_command_settled,
     _wait_until,
     build_runtime,
     command,
@@ -25,6 +25,7 @@ from test_fixture_dispatch_lane import (
 )
 
 import agent_harness.runtime.fixture_restart as restart_module
+from agent_harness.contracts import ArtifactReference
 from agent_harness.contracts.execution import RunScope
 from agent_harness.control_plane.fixture_preparation import FixturePreparationBusy
 from agent_harness.providers.fake import FakeProviderAdapter
@@ -33,7 +34,6 @@ from agent_harness.runtime.fixture_restart import (
     FixtureRestartAssessment,
     FixtureRestartConflict,
     FixtureRestartInvalidInput,
-    FixtureRestartUnresolved,
     assess_fixture_restart,
 )
 from agent_harness.runtime.fixture_task_resources import open_existing_fixture_task_resources
@@ -94,6 +94,7 @@ def test_empty_inventory_assesses_under_the_runtime_lease(tmp_path: Path) -> Non
         intent_watermark=0,
         observation_watermark=0,
         settled_submission_ids=(),
+        unresolved_submission_ids=(),
         task_run_revisions=(),
     )
 
@@ -146,10 +147,16 @@ def test_retained_closure_assesses_and_restarts_without_replaying_old_work(
     assert assessment.task_run_revisions[0].run_revision >= 2
 
     new_submission = rt.submit("new", 2)
-    restarted = controller.start(command("command.start2", "START", 1, seconds=10.0))
-    assert restarted.command.outcome == "SUCCEEDED"
-    assert restarted.inspection.head.owner is not None
-    assert restarted.inspection.head.owner.identity.generation == 2
+    # The synchronous wait is bounded (5 s) and the child repeats the assessment at several
+    # guards, so the immediate result may be PENDING; the durable outcome is asserted strictly.
+    restarted = controller.start(command("command.start2", "START", 1, seconds=60.0))
+    assert restarted.command.outcome in ("PENDING", "SUCCEEDED")
+    _wait_command_settled(resources, "command.start2")
+    durable = resources.control.get_command("command.start2")
+    assert durable is not None and durable.outcome == "SUCCEEDED"
+    head = resources.control.get_head()
+    assert head.owner is not None
+    assert head.owner.identity.generation == 2
     _wait_until(lambda: len(resources.observations.list_observations().summaries) == 2)
     current = resources.observations.list_observations().summaries
     assert resources.intents.list_intents().summaries[:1] == old_intents
@@ -163,7 +170,9 @@ def test_retained_closure_assesses_and_restarts_without_replaying_old_work(
     assert resources.observations.list_observations().summaries[:1] == old_observations
 
 
-def test_missing_task_business_store_is_unresolved_and_not_created(tmp_path: Path) -> None:
+def test_missing_task_database_under_a_retained_observation_is_a_conflict_and_not_created(
+    tmp_path: Path,
+) -> None:
     rt = build_runtime(tmp_path)
     rt.submit("old", 1)
     controller = rt.controller()
@@ -179,7 +188,7 @@ def test_missing_task_business_store_is_unresolved_and_not_created(tmp_path: Pat
     tasks.unlink()
     lease = LocalOwnerLock(rt.root).acquire()
     try:
-        with pytest.raises(FixtureRestartUnresolved):
+        with pytest.raises(FixtureRestartConflict, match="conflicts with retained facts"):
             assess_fixture_restart(resources, lease, fixture_test_only=True)
     finally:
         lease.close()
@@ -532,7 +541,7 @@ def test_assessment_detects_selected_revision_change_between_passes(
     monkeypatch.setattr(restart_module, "_assess_all", change_second_pass)
     lease = LocalOwnerLock(rt.root).acquire()
     try:
-        with pytest.raises((FixtureRestartConflict, FixtureRestartUnresolved)):
+        with pytest.raises(FixtureRestartConflict):
             assess_fixture_restart(resources, lease, fixture_test_only=True)
     finally:
         lease.close()
@@ -893,21 +902,99 @@ def test_assessment_performs_no_runner_adapter_task_run_or_observation_write(
     assert _tree(rt.root) == tree_before
 
 
-@pytest.mark.parametrize("window", ["after_intent", "after_dispatched"])
-def test_real_crash_before_receipt_is_unresolved_and_assessment_creates_nothing(
-    tmp_path: Path, window: str
-) -> None:
-    rt = build_runtime(tmp_path)
-    rt.submit("crashed")
-    controller = rt.controller()
-    resources = controller._resources
-    register(resources.control, command("command.crash.start", "START", 0))
+_PARKING_CRASH = """
+import os
+import signal
+import sys
+from pathlib import Path
+
+import agent_harness.core.fixture_task as fixture_task
+import agent_harness.runtime.fixture_dispatch_lane as lane
+from agent_harness.providers.fake import FakeProviderAdapter
+from agent_harness.runtime.fixture_owner import _OwnerCandidate
+from agent_harness.runtime.fixture_resources import open_fixture_runtime_resources
+from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
+
+root, runtime_id, command_id, window = sys.argv[1:5]
+resources = open_fixture_runtime_resources(Path(root), runtime_id, fixture_test_only=True)
+
+
+def die(*args, **keywords):
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+if window == "after_intent":
+    lane.visit_bound_fixture_dispatch = die
+elif window == "before_mark":
+    SQLiteProviderInvocationStore.mark_dispatched = die
+elif window == "in_adapter":
+    FakeProviderAdapter.execute = die
+elif window == "after_receipt":
+    record_response = SQLiteProviderInvocationStore.record_response
+
+    def recorded(self, key, response):
+        record_response(self, key, response)
+        die()
+
+    SQLiteProviderInvocationStore.record_response = recorded
+elif window == "before_closure":
+    fixture_task.close_task = die
+elif window == "zero_length_task_database":
+
+    def create_empty(path, *arguments, **keywords):
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+        die()
+
+    fixture_task.SQLiteTaskStore = create_empty
+else:
+    raise SystemExit(3)
+raise SystemExit(_OwnerCandidate(resources, lambda: False, None).run(command_id))
+"""
+
+# window -> (invocation phase or None, Task state or None)
+_PARKING_WINDOWS = {
+    "after_intent": (None, None),
+    "before_mark": ("PLANNED", "RUNNING"),
+    "in_adapter": ("DISPATCHED", "RUNNING"),
+    "after_receipt": ("RECEIVED", "RUNNING"),
+    "before_closure": ("RECEIVED", "RUNNING"),
+    "zero_length_task_database": (None, None),
+}
+
+
+def _read_old_facts(resources: Any, submission_id: str) -> tuple[Any, Any, Any, Any]:
+    """Task, Run, invocation and the Task-root file sizes of one retained original."""
+    with resources.preparer.prepare(submission_id) as prepared:
+        spec = prepared.spec
+        sizes = sorted(
+            (path.name, path.stat().st_size)
+            for path in prepared.state_directory.iterdir()
+            if not path.name.endswith(("-wal", "-shm", "-journal"))
+        )
+        try:
+            task_resources = open_existing_fixture_task_resources(prepared, fixture_test_only=True)
+        except Exception:
+            return None, None, None, sizes
+        key = TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+        return (
+            task_resources.tasks.get_task(key),
+            task_resources.runs.get_run_bundle(spec.scope),
+            task_resources.invocations.get_invocation_for_attempt(
+                spec.scope, spec.run.attempts[0].attempt_id
+            ),
+            sizes,
+        )
+
+
+def _crash_owner(rt: Any, window: str) -> None:
+    resources = rt.controller()._resources
+    register(resources.control, command("command.crash.start", "START", 0, seconds=60.0))
     process = subprocess.Popen(
         [
             sys.executable,
             "-I",
             "-c",
-            CRASH_SCRIPT,
+            _PARKING_CRASH,
             str(rt.root),
             RUNTIME,
             "command.crash.start",
@@ -920,22 +1007,385 @@ def test_real_crash_before_receipt_is_unresolved_and_assessment_creates_nothing(
         start_new_session=True,
     )
     try:
-        assert process.wait(30.0) == -signal.SIGKILL
+        assert process.wait(60.0) == -signal.SIGKILL
     finally:
         if process.poll() is None:
             process.kill()
             process.wait()
-    tree_before = _tree(rt.root)
-    intents_before = resources.intents.list_intents().summaries
-    head_before = resources.control.get_head()
 
-    with pytest.raises(FixtureRestartUnresolved):
+
+def _restart_and_dispatch_new_work(
+    rt: Any,
+    controller: FixtureOwnerController,
+    resources: Any,
+    old_submission: str,
+    *,
+    old_observations: int,
+) -> None:
+    """START generation 2 over a parked original, run one new Task, STOP, and assess."""
+    old_intents = resources.intents.list_intents().summaries
+    old_observation_summaries = resources.observations.list_observations().summaries
+    assert len(old_observation_summaries) == old_observations
+    facts_before = _read_old_facts(resources, old_submission)
+    new_submission = rt.submit("new", 2)
+    try:
+        restarted = controller.start(command("command.start2", "START", 1, seconds=120.0))
+        assert restarted.command.outcome in ("PENDING", "SUCCEEDED")
+        _wait_command_settled(resources, "command.start2")
+        durable = resources.control.get_command("command.start2")
+        assert durable is not None and durable.outcome == "SUCCEEDED"
+        assert durable.acknowledged_by is not None and durable.acknowledged_by.generation == 2
+        head = resources.control.get_head()
+        assert head.owner is not None and head.owner.identity.generation == 2
+        _wait_until(
+            lambda: (
+                len(resources.observations.list_observations().summaries) == old_observations + 1
+            ),
+            seconds=90,
+        )
+        stopped = controller.stop(command("command.stop2", "STOP", 2, seconds=60.0))
+        assert stopped.command.outcome == "SUCCEEDED"
+    finally:
+        _stop_generation_if_active(controller, 2, "command.stop2.cleanup")
+    # Old facts are untouched: an adapter call would have changed the invocation record.
+    assert resources.intents.list_intents().summaries[: len(old_intents)] == old_intents
+    current = resources.observations.list_observations().summaries
+    assert current[:old_observations] == old_observation_summaries
+    assert _read_old_facts(resources, old_submission) == facts_before
+    newest = current[-1]
+    assert newest.receipt.intent_receipt.submission_id == new_submission
+    assert newest.observer_generation == 2
+    assert newest.runner_observation.status == "CLOSED"
+
+    _wait_until(lambda: _released(controller), seconds=20.0)
+    assessment = _assess(rt, resources)
+    assert assessment.unresolved_submission_ids == (old_submission,)
+    assert assessment.settled_submission_ids == (new_submission,)
+
+
+def _released(controller: FixtureOwnerController) -> bool:
+    inspection = controller.inspect()
+    return (
+        inspection.lock_status == "AVAILABLE"
+        and inspection.process is not None
+        and inspection.process.status in ("ABSENT", "DIFFERENT_IDENTITY")
+    )
+
+
+@pytest.mark.parametrize("window", list(_PARKING_WINDOWS))
+def test_real_crash_parks_the_unresolved_original_and_the_next_start_runs_new_work(
+    tmp_path: Path, window: str
+) -> None:
+    rt = build_runtime(tmp_path)
+    old_submission = rt.submit("crashed", 1)
+    controller = rt.controller()
+    resources = controller._resources
+    _crash_owner(rt, window)
+
+    head = resources.control.get_head()
+    assert head.owner is not None and head.owner.state == "RUNNING"
+    assert observe_process(head.owner.process).status == "ABSENT"
+    assert len(resources.intents.list_intents().summaries) == 1
+    phase, task_state = _PARKING_WINDOWS[window]
+    task, run, invocation, sizes = _read_old_facts(resources, old_submission)
+    assert (None if task is None else task.task.state) == (
+        task_state if window != "after_intent" else None
+    )
+    assert (None if invocation is None else invocation.phase) == phase
+    if window == "zero_length_task_database":
+        assert ("tasks.sqlite", 0) in sizes
+    if window == "before_closure":
+        assert run is not None and run.bundle.run.state == "COMPLETED"
+        assert task is not None and task.closure is None
+
+    # The assessment itself classifies the original as parked and writes nothing.
+    assessment = _assess(rt, resources)
+    assert assessment.unresolved_submission_ids == (old_submission,)
+    assert assessment.settled_submission_ids == ()
+    assert _read_old_facts(resources, old_submission) == (task, run, invocation, sizes)
+
+    _restart_and_dispatch_new_work(rt, controller, resources, old_submission, old_observations=0)
+
+
+_STOP_BEFORE_MARK = """
+import sys
+import time
+from pathlib import Path
+
+from agent_harness.runtime.fixture_owner import _OwnerCandidate
+from agent_harness.runtime.fixture_resources import open_fixture_runtime_resources
+from agent_harness.runtime.fixture_visit import FixtureDispatchAdmission
+
+root, runtime_id, command_id = sys.argv[1:4]
+resources = open_fixture_runtime_resources(Path(root), runtime_id, fixture_test_only=True)
+admits = FixtureDispatchAdmission.start_history_admits
+calls = []
+
+
+def held(self, head, start_command_id):
+    calls.append(1)
+    if len(calls) == 2:
+        end = time.monotonic() + 60.0
+        while not self.closed and time.monotonic() < end:
+            time.sleep(0.01)
+    return admits(self, head, start_command_id)
+
+
+FixtureDispatchAdmission.start_history_admits = held
+raise SystemExit(_OwnerCandidate(resources, lambda: False, None).run(command_id))
+"""
+
+
+def test_stop_before_the_dispatch_mark_leaves_a_parked_original_that_does_not_block_start(
+    tmp_path: Path,
+) -> None:
+    rt = build_runtime(tmp_path)
+    old_submission = rt.submit("cancelled", 1)
+    controller = rt.controller()
+    resources = controller._resources
+    register(resources.control, command("command.stop.start", "START", 0, seconds=60.0))
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            _STOP_BEFORE_MARK,
+            str(rt.root),
+            RUNTIME,
+            "command.stop.start",
+        ],
+        env={},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        _wait_until(
+            lambda: (
+                (owner := resources.control.get_head().owner) is not None
+                and owner.state == "RUNNING"
+            ),
+            seconds=60,
+        )
+        _wait_until(lambda: len(resources.intents.list_intents().summaries) == 1, seconds=60)
+        register(resources.control, command("command.stop1", "STOP", 1, seconds=60.0))
+        assert child.wait(60.0) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+    stored = resources.observations.list_observations().summaries
+    assert [item.runner_observation.status for item in stored] == ["CANCELLED_BEFORE_DISPATCH"]
+    task, _run, invocation, _sizes = _read_old_facts(resources, old_submission)
+    assert task is not None and task.task.state == "RUNNING"
+    assert invocation is not None and invocation.phase == "PLANNED"
+    head = resources.control.get_head()
+    assert head.owner is not None and head.owner.state == "STOPPED"
+
+    assessment = _assess(rt, resources)
+    assert assessment.unresolved_submission_ids == (old_submission,)
+    _restart_and_dispatch_new_work(rt, controller, resources, old_submission, old_observations=1)
+
+
+def test_slow_guarded_assessments_are_bounded_by_the_start_deadline_not_the_error_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SIGKILLed idle RUNNING owner with settled history must still be recovered and replaced.
+
+    The guarded assessment of RECOVER_ABANDONED (2 s error budget before the fix), CLAIM_START
+    and READY (5 s command budget before the fix) outlasts those budgets here.
+    """
+    rt = build_runtime(tmp_path)
+    old_submission = rt.submit("old", 1)
+    controller = rt.controller()
+    started = controller.start(command("command.hist.start", "START", 0, seconds=30.0))
+    assert started.command.outcome in ("PENDING", "SUCCEEDED")
+    resources = controller._resources
+    _wait_until(lambda: len(resources.observations.list_observations().summaries) == 1, seconds=90)
+    child = controller._children[-1]
+    child.kill()
+    child.wait(20.0)
+    head = resources.control.get_head()
+    assert head.owner is not None and head.owner.state == "RUNNING"
+    assert observe_process(head.owner.process).status == "ABSENT"
+    facts_before = _store_facts(rt, resources, (old_submission,))
+    observations_before = resources.observations.list_observations().summaries
+
+    delays = {2: 2.6, 3: 5.6, 4: 5.6}
+    original = restart_module.assess_fixture_restart
+    calls = 0
+    slow: list[float] = []
+
+    def slow_guarded(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        begun = time.monotonic()
+        result = original(*args, **kwargs)
+        time.sleep(delays.get(calls, 0.0))
+        slow.append(time.monotonic() - begun)
+        return result
+
+    monkeypatch.setattr("agent_harness.runtime.fixture_owner.assess_fixture_restart", slow_guarded)
+    stop_signal = threading.Event()
+    candidate = _OwnerCandidate(resources, stop_signal.is_set, None)
+    start = command("command.slow.restart", "START", 1, seconds=120.0)
+    register(resources.control, start)
+    outcome: list[int] = []
+    runner = threading.Thread(target=lambda: outcome.append(candidate.run(start.command_id)))
+    runner.start()
+    try:
+        _wait_command_settled(resources, start.command_id)
+        record = resources.control.get_command(start.command_id)
+        assert record is not None and record.outcome == "SUCCEEDED"
+        assert record.acknowledged_by is not None and record.acknowledged_by.generation == 2
+        assert calls == 4 and slow[1] > 2.0 and slow[2] > 5.0 and slow[3] > 5.0
+        register(resources.control, command("command.slow.stop", "STOP", 2, seconds=60.0))
+    finally:
+        runner.join(90.0)
+        stop_signal.set()
+    assert not runner.is_alive() and outcome == [0]
+    assert resources.observations.list_observations().summaries == observations_before
+    assert _store_facts(rt, resources, (old_submission,))[4:] == facts_before[4:]
+    prior = resources.control.get_command("command.hist.start")
+    assert prior is not None
+    previous = resources.control.get_owner_revision(1, 3)
+    assert previous is not None and previous.state == "FAILED"
+
+
+def _unknown_observation(identity: Any) -> Any:
+    return ProcessObservation(
+        requested_identity=identity,
+        observed_at=datetime.now(UTC),
+        status="UNKNOWN",
+        diagnostic="process observation is unavailable",
+    )
+
+
+def _match_observation(identity: Any) -> Any:
+    return ProcessObservation(
+        requested_identity=identity,
+        observed_at=datetime.now(UTC),
+        status="MATCH",
+        observed_identity=identity,
+        process_state="S",
+    )
+
+
+def _crashed(tmp_path: Path, window: str) -> tuple[Any, Any, str]:
+    rt = build_runtime(tmp_path)
+    submission = rt.submit("crashed", 1)
+    resources = rt.controller()._resources
+    _crash_owner(rt, window)
+    return rt, resources, submission
+
+
+def test_unresolved_original_with_a_mismatched_invocation_plan_is_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt, resources, submission = _crashed(tmp_path, "in_adapter")
+    with resources.preparer.prepare(submission) as prepared:
+        scope = prepared.spec.scope
+    original = SQLiteProviderInvocationStore.get_invocation_for_attempt
+
+    def alter_plan(
+        store: SQLiteProviderInvocationStore, selected: RunScope, attempt_id: str
+    ) -> Any:
+        record = original(store, selected, attempt_id)
+        if record is None or selected != scope:
+            return record
+        request = record.plan.request.model_copy(
+            update={"timeout_seconds": record.plan.request.timeout_seconds + 1}
+        )
+        return record.model_copy(
+            update={"plan": record.plan.model_copy(update={"request": request})}
+        )
+
+    monkeypatch.setattr(SQLiteProviderInvocationStore, "get_invocation_for_attempt", alter_plan)
+    with pytest.raises(FixtureRestartConflict, match="does not match the spec"):
         _assess(rt, resources)
 
-    assert _tree(rt.root) == tree_before
-    assert resources.intents.list_intents().summaries == intents_before
-    assert resources.observations.list_observations().summaries == ()
-    assert resources.control.get_head() == head_before
+
+def test_settled_receipt_with_a_foreign_published_reference_is_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt, resources, _submission = _crashed(tmp_path, "before_closure")
+    assert _assess(rt, resources).unresolved_submission_ids == ("submission.crashed",)
+
+    def mutate(stored: Any) -> Any:
+        if stored.storage_revision == 1:
+            return stored
+        foreign = ArtifactReference(artifact_id="artifact.foreign", scope=stored.current_run)
+        return stored.model_copy(
+            update={"task": stored.task.model_copy(update={"validation_artifact_refs": (foreign,)})}
+        )
+
+    _mutate_task_facts(monkeypatch, mutate)
+    with pytest.raises(FixtureRestartConflict, match="published artifacts"):
+        _assess(rt, resources)
+
+
+def test_zero_length_task_database_with_garbage_or_unsafe_companion_is_a_conflict(
+    tmp_path: Path,
+) -> None:
+    rt, resources, submission = _crashed(tmp_path, "zero_length_task_database")
+    assert _assess(rt, resources).unresolved_submission_ids == (submission,)
+    root = rt.task_root(submission)
+    companion = root / "tasks.sqlite-journal"
+    companion.write_bytes(b"")
+    companion.chmod(0o666)
+    with pytest.raises(FixtureRestartConflict, match="preparation is inconsistent"):
+        _assess(rt, resources)
+    companion.unlink()
+    assert _assess(rt, resources).unresolved_submission_ids == (submission,)
+    with (root / "tasks.sqlite").open("r+b") as handle:
+        handle.write(b"not a sqlite database header, deliberately corrupted!!")
+    with pytest.raises(FixtureRestartConflict, match="incomplete or unsupported"):
+        _assess(rt, resources)
+
+
+def test_conflicting_original_still_rejects_start_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt, resources, submission = _crashed(tmp_path, "in_adapter")
+    root = rt.task_root(submission)
+    with (root / "tasks.sqlite").open("r+b") as handle:
+        handle.write(b"not a sqlite database header, deliberately corrupted!!")
+    before = resources.control.get_head()
+    start = command("command.conflict.start", "START", 1, seconds=60.0)
+    register(resources.control, start)
+
+    status = _OwnerCandidate(resources, lambda: False, None).run(start.command_id)
+
+    retained = resources.control.get_command(start.command_id)
+    assert status == 0
+    assert retained is not None and retained.outcome == "REJECTED"
+    assert retained.reason == "retained fixture work is inconsistent"
+    after = resources.control.get_head()
+    assert after.owner == before.owner and after.last_generation == before.last_generation
+
+
+@pytest.mark.parametrize("make_observation_status", [_unknown_observation, _match_observation])
+def test_unresolved_original_does_not_override_a_present_or_unknown_previous_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_observation_status: Any
+) -> None:
+    rt, resources, _submission = _crashed(tmp_path, "in_adapter")
+    before = resources.control.get_head()
+    start = command("command.process.start", "START", 1, seconds=60.0)
+    register(resources.control, start)
+    monkeypatch.setattr(
+        "agent_harness.runtime.fixture_owner.observe_process", make_observation_status
+    )
+
+    status = _OwnerCandidate(resources, lambda: False, None).run(start.command_id)
+
+    retained = resources.control.get_command(start.command_id)
+    assert status == 0
+    assert retained is not None and retained.outcome == "REJECTED"
+    assert retained.reason == "prior owner process is present or unknown"
+    after = resources.control.get_head()
+    assert after.owner == before.owner and after.last_generation == before.last_generation
 
 
 def _mutate_task_facts(
@@ -969,7 +1419,7 @@ def _with_closure(stored: Any, **changes: Any) -> Any:
     "pin",
     ["task_state", "evaluation_plan", "closure_fingerprint", "closure_run_revision"],
 )
-def test_nonterminal_task_and_mutated_pins_are_unresolved(
+def test_nonterminal_task_with_closure_and_mutated_pins_are_conflicts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str
 ) -> None:
     rt, _controller, resources = _settled_history(tmp_path)
@@ -988,7 +1438,7 @@ def test_nonterminal_task_and_mutated_pins_are_unresolved(
         return _with_closure(stored, run_storage_revision=stored.closure.run_storage_revision + 1)
 
     _mutate_task_facts(monkeypatch, mutate)
-    with pytest.raises(FixtureRestartUnresolved, match="journal-verified closure"):
+    with pytest.raises(FixtureRestartConflict):
         _assess(rt, resources)
 
 
@@ -1011,7 +1461,7 @@ def test_corrupt_task_store_refuses_restart(tmp_path: Path) -> None:
     with database.open("r+b") as handle:
         handle.write(b"not a sqlite database header, deliberately corrupted!!")
 
-    with pytest.raises(FixtureRestartConflict, match="corrupt or unsupported"):
+    with pytest.raises(FixtureRestartConflict, match="incomplete or unsupported"):
         _assess(rt, resources)
 
 
@@ -1023,7 +1473,7 @@ def test_wrong_spec_task_store_refuses_restart(tmp_path: Path) -> None:
         shutil.copyfile(beta / name, alpha / name)
         (alpha / name).chmod((beta / name).stat().st_mode & 0o777)
 
-    with pytest.raises(FixtureRestartUnresolved, match="closure is incomplete"):
+    with pytest.raises(FixtureRestartConflict, match="conflicts with retained facts"):
         _assess(rt, resources)
 
 
@@ -1052,25 +1502,6 @@ def _dead_starting_owner(rt: Any, resources: Any) -> tuple[Any, Any]:
     assert head.owner is not None and head.owner.state == "STARTING"
     assert observe_process(head.owner.process).status == "ABSENT"
     return old_start, head
-
-
-def _unknown_observation(identity: Any) -> Any:
-    return ProcessObservation(
-        requested_identity=identity,
-        observed_at=datetime.now(UTC),
-        status="UNKNOWN",
-        diagnostic="process observation is unavailable",
-    )
-
-
-def _match_observation(identity: Any) -> Any:
-    return ProcessObservation(
-        requested_identity=identity,
-        observed_at=datetime.now(UTC),
-        status="MATCH",
-        observed_identity=identity,
-        process_state="S",
-    )
 
 
 def test_unknown_previous_process_refuses_recovery_of_a_nonterminal_owner(
@@ -1167,7 +1598,9 @@ def test_identity_or_deadline_change_at_recovery_and_claim_boundaries_refuses(
         register(resources.control, start)
     else:
         old_start, _ = _dead_starting_owner(rt, resources)
-        start = command("command.boundary.next", "START", 1, seconds=2.0)
+        # The setup child must reach RECOVER_ABANDONED before this START expires, even under
+        # heavy load; only the deadline case below then waits for the expiry.
+        start = command("command.boundary.next", "START", 1, seconds=15.0)
         register(resources.control, start)
         _spawn_crash(rt, _CRASH_AFTER_RECOVERY, start.command_id)
         fenced = resources.control.get_head()
