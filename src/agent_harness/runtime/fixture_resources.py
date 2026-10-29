@@ -15,6 +15,9 @@ from agent_harness.contracts.common import OpaqueId
 from agent_harness.control_plane.fixture_dispatch_binding import FixtureDispatchBinder
 from agent_harness.control_plane.fixture_preparation import FixtureTaskPreparer
 from agent_harness.state.interfaces import UnsupportedStorageFormat
+from agent_harness.state.sqlite_cancellations import _APP_ID as _CANCELLATIONS_APP_ID
+from agent_harness.state.sqlite_cancellations import _VERSION as _CANCELLATIONS_VERSION
+from agent_harness.state.sqlite_cancellations import SQLiteFixtureCancellationStore
 from agent_harness.state.sqlite_configuration import (
     _FORMAT_APPLICATION_ID,
     _FORMAT_VERSION,
@@ -46,6 +49,7 @@ _FORMATS: Mapping[str, tuple[int, int]] = MappingProxyType(
         "submissions.sqlite": (_SUBMISSIONS_APP_ID, _SUBMISSIONS_VERSION),
         "dispatch-intents.sqlite": (_INTENTS_APP_ID, _INTENTS_VERSION),
         "dispatch-observations.sqlite": (_OBSERVATIONS_APP_ID, _OBSERVATIONS_VERSION),
+        "cancellations.sqlite": (_CANCELLATIONS_APP_ID, _CANCELLATIONS_VERSION),
     }
 )
 
@@ -221,6 +225,7 @@ class FixtureRuntimeResources:
         "_submissions",
         "_intents",
         "_observations",
+        "_cancellations",
         "_preparer",
         "_binder",
     )
@@ -235,6 +240,7 @@ class FixtureRuntimeResources:
         submissions: SQLiteFixtureSubmissionStore,
         intents: SQLiteFixtureDispatchIntentStore,
         observations: SQLiteFixtureDispatchObservationStore,
+        cancellations: SQLiteFixtureCancellationStore,
         preparer: FixtureTaskPreparer,
         binder: FixtureDispatchBinder,
     ) -> None:
@@ -246,6 +252,7 @@ class FixtureRuntimeResources:
         self._submissions = submissions
         self._intents = intents
         self._observations = observations
+        self._cancellations = cancellations
         self._preparer = preparer
         self._binder = binder
 
@@ -276,6 +283,10 @@ class FixtureRuntimeResources:
     @property
     def observations(self) -> SQLiteFixtureDispatchObservationStore:
         return self._observations
+
+    @property
+    def cancellations(self) -> SQLiteFixtureCancellationStore:
+        return self._cancellations
 
     @property
     def preparer(self) -> FixtureTaskPreparer:
@@ -363,6 +374,10 @@ def open_fixture_runtime_resources(
         state_root / "dispatch-observations.sqlite", runtime_id, timeout=0.05
     )
     _check_pinned_identities(state_root, identities)
+    cancellations = SQLiteFixtureCancellationStore(
+        state_root / "cancellations.sqlite", runtime_id, timeout=0.05
+    )
+    _check_pinned_identities(state_root, identities)
     preparer = FixtureTaskPreparer(state_root, runtime_id, configuration)
     binder = FixtureDispatchBinder(preparer, control, intents)
     handle = FixtureRuntimeResources(
@@ -374,6 +389,7 @@ def open_fixture_runtime_resources(
         submissions,
         intents,
         observations,
+        cancellations,
         preparer,
         binder,
     )

@@ -17,6 +17,7 @@ from agent_harness.state import (
     UnsupportedStorageFormat,
     artifact_locator,
 )
+from agent_harness.state.sqlite_cancellations import SQLiteFixtureCancellationStore
 from agent_harness.state.sqlite_dispatch_intents import SQLiteFixtureDispatchIntentStore
 from agent_harness.state.sqlite_dispatch_observations import (
     SQLiteFixtureDispatchObservationStore,
@@ -30,6 +31,7 @@ _RUNTIME_CONTROL_APPLICATION_ID = 1096111179
 _SUBMISSION_APPLICATION_ID = 1096111180
 _DISPATCH_INTENT_APPLICATION_ID = 1096111181
 _DISPATCH_OBSERVATION_APPLICATION_ID = 1096111182
+_CANCELLATION_APPLICATION_ID = 1096111183
 
 
 def artifact(content: bytes = b"format identity") -> ArtifactRecord:
@@ -71,6 +73,8 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
     SQLiteFixtureDispatchIntentStore(dispatch_intent_path, "runtime.identity")
     dispatch_observation_path = root / "dispatch-observations.sqlite"
     SQLiteFixtureDispatchObservationStore(dispatch_observation_path, "runtime.identity")
+    cancellation_path = root / "cancellations.sqlite"
+    SQLiteFixtureCancellationStore(cancellation_path, "runtime.identity")
 
     paths = {
         "configuration": root / "configuration.sqlite",
@@ -83,6 +87,7 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
         "submissions": submission_path,
         "dispatch_intents": dispatch_intent_path,
         "dispatch_observations": dispatch_observation_path,
+        "cancellations": cancellation_path,
     }
     headers = {name: application_id(path) for name, path in paths.items()}
 
@@ -92,7 +97,8 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
     assert headers["submissions"] == _SUBMISSION_APPLICATION_ID
     assert headers["dispatch_intents"] == _DISPATCH_INTENT_APPLICATION_ID
     assert headers["dispatch_observations"] == _DISPATCH_OBSERVATION_APPLICATION_ID
-    assert len(set(headers.values())) == 10
+    assert headers["cancellations"] == _CANCELLATION_APPLICATION_ID
+    assert len(set(headers.values())) == 11
 
 
 def test_dispatch_intent_database_is_refused_by_submission_catalog_without_mutation(
@@ -121,6 +127,70 @@ def test_dispatch_observation_database_is_refused_by_intent_catalog_without_muta
 
     assert path.read_bytes() == before
     assert application_id(path) == _DISPATCH_OBSERVATION_APPLICATION_ID
+
+
+def test_cancellation_store_and_every_other_fixture_store_refuse_each_other_without_mutation(
+    tmp_path: Path,
+) -> None:
+    cancellations = tmp_path / "cancellations.sqlite"
+    SQLiteFixtureCancellationStore(cancellations, "runtime.identity")
+    submissions = tmp_path / "submissions.sqlite"
+    SQLiteFixtureSubmissionStore(submissions, "runtime.identity")
+    intents = tmp_path / "dispatch-intents.sqlite"
+    SQLiteFixtureDispatchIntentStore(intents, "runtime.identity")
+    observations = tmp_path / "dispatch-observations.sqlite"
+    SQLiteFixtureDispatchObservationStore(observations, "runtime.identity")
+    control = tmp_path / "runtime-control.sqlite"
+    SQLiteRuntimeControlStore(control, "runtime.identity")
+    before = {path: path.read_bytes() for path in (cancellations, submissions, intents)}
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureCancellationStore(submissions, "runtime.identity")
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureCancellationStore(intents, "runtime.identity")
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureCancellationStore(observations, "runtime.identity")
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureCancellationStore(control, "runtime.identity")
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureSubmissionStore(cancellations, "runtime.identity")
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureDispatchIntentStore(cancellations, "runtime.identity")
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureDispatchObservationStore(cancellations, "runtime.identity")
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteRuntimeControlStore(cancellations, "runtime.identity")
+
+    assert {path: path.read_bytes() for path in before} == before
+    assert application_id(cancellations) == _CANCELLATION_APPLICATION_ID
+
+
+@pytest.mark.parametrize(
+    "donor",
+    [
+        "configuration.sqlite",
+        "execution.sqlite",
+        "invocations.sqlite",
+        "graph.sqlite",
+        "artifacts.sqlite",
+        "tasks.sqlite",
+        "task_graph.sqlite",
+    ],
+)
+def test_every_task_format_is_rejected_as_the_cancellation_store_without_mutation(
+    tmp_path: Path, donor: str
+) -> None:
+    source = tmp_path / "donor-state"
+    source.mkdir()
+    assert run_spec(make_spec(), source, LedgerAdapter()).status == "CLOSED"
+    target = tmp_path / "cancellations.sqlite"
+    shutil.copyfile(source / donor, target)
+    before = target.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureCancellationStore(target, "runtime.identity")
+
+    assert target.read_bytes() == before
 
 
 def test_graph_database_is_rejected_as_artifact_without_mutation(tmp_path: Path) -> None:
