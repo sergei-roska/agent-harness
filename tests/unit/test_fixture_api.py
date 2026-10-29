@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
 import subprocess
@@ -399,6 +400,15 @@ def test_project_input_is_strictly_validated_with_fixed_errors(
     assert client.get(f"{API}/projects").json()["projects"] == []
 
 
+def test_unknown_validation_keys_are_not_echoed_as_fields(client: TestClient) -> None:
+    key = "../../path/SECRET_SENTINEL"
+    response = client.post(f"{API}/projects", json={"name": "safe", key: "value"}, headers=WRITE)
+
+    assert response.status_code == 422
+    assert "SECRET_SENTINEL" not in response.text
+    assert response.json()["error"]["fields"] == []
+
+
 def test_project_text_with_non_ascii_text_stays_within_the_submission_limits(
     client: TestClient,
 ) -> None:
@@ -785,7 +795,7 @@ def test_original_of_a_crashed_owner_is_unresolved_never_completed(tmp_path: Pat
         row = client.get(f"{API}/projects/{project_id}/tasks").json()["tasks"][0]
         runtime = client.get(f"{API}/runtime").json()
 
-    assert detail["status"]["status"] == "UNRESOLVED"
+    assert detail["status"]["status"] == "UNRESOLVED", detail
     assert (
         detail["status"]["basis"] == "intent of an earlier owner generation without journal closure"
     )
@@ -1106,6 +1116,133 @@ def test_queued_task_reads_never_create_task_directories(tmp_path: Path) -> None
 
     assert after == before
     assert "fixture-tasks-v1" not in {name.split("/")[0] for name in after}
+
+
+def test_get_rejects_a_missing_fixed_store_without_recreating_it(tmp_path: Path) -> None:
+    root = tmp_path / "fixture-root"
+    with make_client(root) as client:
+        project_id = create_project(client)["project_id"]
+        store = root / "submissions.sqlite"
+        store.unlink()
+        before = tree(root)
+
+        response = client.get(f"{API}/projects/{project_id}/tasks")
+
+        assert response.status_code == 503
+        assert not store.exists()
+        assert tree(root) == before
+
+
+def test_get_rejects_a_foreign_configuration_symlink(tmp_path: Path) -> None:
+    local_root = tmp_path / "local-root"
+    foreign_root = tmp_path / "foreign-root"
+    with make_client(foreign_root) as foreign_client:
+        foreign_project = create_project(foreign_client, "Foreign")
+        foreign_before = tree(foreign_root)
+        with make_client(local_root) as local_client:
+            create_project(local_client, "Local")
+            configuration = local_root / "configuration.sqlite"
+            configuration.unlink()
+            configuration.symlink_to(foreign_root / "configuration.sqlite")
+            before = tree(local_root)
+
+            response = local_client.get(f"{API}/projects")
+
+            assert response.status_code == 503
+            assert foreign_project["project_id"] not in response.text
+            assert tree(local_root) == before
+        assert tree(foreign_root) == foreign_before
+
+
+def test_get_rejects_a_replaced_fixture_root(tmp_path: Path) -> None:
+    root = tmp_path / "fixture-root"
+    foreign = tmp_path / "foreign-root"
+    with make_client(root) as client, make_client(foreign) as foreign_client:
+        create_project(foreign_client, "Foreign")
+        displaced = tmp_path / "displaced-root"
+        root.rename(displaced)
+        root.symlink_to(foreign, target_is_directory=True)
+        before = tree(foreign)
+
+        response = client.get(f"{API}/projects")
+
+        assert response.status_code == 503
+        assert tree(foreign) == before
+
+
+def test_detail_reads_existing_task_only_after_service_restart(tmp_path: Path) -> None:
+    root = tmp_path / "fixture-root"
+    with make_client(root) as client:
+        project_id = create_project(client)["project_id"]
+        submission_id = submit(client, project_id).json()["submission"]["submission_id"]
+        url = f"{API}/projects/{project_id}/tasks/{submission_id}"
+        assert client.post(f"{API}/runtime/start", json={}, headers=WRITE).status_code == 200
+        wait_for(lambda: client.get(url).json()["status"]["status"] == "COMPLETED")
+        assert client.post(f"{API}/runtime/stop", json={}, headers=WRITE).status_code == 200
+        wait_for(lambda: client.get(f"{API}/runtime").json()["process"] == "ABSENT")
+
+    manifest_path = next((root / "fixture-tasks-v1").rglob("fixture-submission.json"))
+    task_directory = manifest_path.parent
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["submission_id"] == submission_id
+
+    with make_client(root) as client:
+        detail = client.get(url).json()
+    assert detail["status"]["status"] == "COMPLETED"
+    assert detail["status"]["verified"] is True
+
+    foreign_root = tmp_path / "foreign-task-root"
+    with make_client(foreign_root) as foreign_client:
+        foreign_project = create_project(foreign_client, "Foreign task root")
+        foreign_before = tree(foreign_root)
+        displaced = tmp_path / "displaced-task-root"
+        task_directory.rename(displaced)
+        task_directory.symlink_to(foreign_root, target_is_directory=True)
+        with make_client(root) as client:
+            before = tree(root)
+            response = client.get(url)
+            after = tree(root)
+        assert response.status_code == 200
+        assert response.json()["status"]["status"] == "UNKNOWN"
+        assert response.json()["status"]["verified"] is False
+        assert foreign_project["project_id"] not in response.text
+        assert after == before
+        task_directory.unlink()
+        displaced.rename(task_directory)
+        assert tree(foreign_root) == foreign_before
+
+    for missing_name in (
+        None,
+        "configuration.sqlite",
+        "fixture-submission.json",
+        "runtime-owner.lock",
+        ".agent-harness-fixture-task.lock",
+    ):
+        missing_path = task_directory if missing_name is None else task_directory / missing_name
+        backup = tmp_path / f"backup-{missing_name or 'task-root'}"
+        if missing_name is None:
+            task_directory.rename(backup)
+        else:
+            payload = missing_path.read_bytes()
+            mode = stat.S_IMODE(missing_path.stat().st_mode)
+            missing_path.unlink()
+        with make_client(root) as client:
+            before = tree(root)
+            response = client.get(url)
+            after = tree(root)
+        assert response.status_code == 200, response.text
+        detail = response.json()
+        assert detail["status"]["status"] == "UNKNOWN"
+        assert detail["status"]["verified"] is False
+        assert detail["task"]["read"] == "UNKNOWN"
+        assert after == before
+        if missing_name is None:
+            backup.rename(task_directory)
+            assert task_directory.exists()
+        else:
+            with missing_path.open("xb") as handle:
+                handle.write(payload)
+            missing_path.chmod(mode)
 
 
 # ---------------------------------------------------------------- write protection

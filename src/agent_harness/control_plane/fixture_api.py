@@ -29,6 +29,23 @@ from agent_harness.control_plane.fixture_service import (
 API_PREFIX: Final = "/api/v1"
 REQUEST_HEADER: Final = b"x-agent-harness"
 MAX_BODY_BYTES: Final = 131_072
+_SAFE_VALIDATION_FIELDS: Final = frozenset(
+    {
+        "name",
+        "instructions",
+        "project_role_instructions",
+        "agent_instructions",
+        "project_id",
+        "expected_revision",
+        "goal",
+        "scenario",
+        "client_request_id",
+        "revision",
+        "limit",
+        "before_sequence",
+        "submission_id",
+    }
+)
 NOT_CONFIGURED_MESSAGE: Final = "fixture runtime not configured"
 _LOOPBACK_NAMES: Final = ("127.0.0.1", "localhost")
 _HOST_PORT = re.compile(r"^(?P<name>[a-z0-9.]+):(?P<port>[0-9]{1,5})$")
@@ -371,16 +388,17 @@ def install_api(
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
         fields = sorted(
             {
-                ".".join(str(part) for part in item["loc"][1:])[:80]
+                str(part)
                 for item in error.errors()
-                if item.get("loc")
+                for part in item.get("loc", ())[1:]
+                if str(part) in _SAFE_VALIDATION_FIELDS
             }
         )
         return error_response(
             422,
             "invalid_request",
             "the request is invalid",
-            {"fields": [field for field in fields if field]},
+            {"fields": fields},
         )
 
     @app.exception_handler(Exception)

@@ -99,10 +99,13 @@ class ProcessObservation(ContractModel):
 class LocalOwnerLock:
     """Context-managed non-inheritable lease on the fixed state-root owner lock."""
 
-    def __init__(self, state_root: Path) -> None:
+    def __init__(self, state_root: Path, *, existing_only: bool = False) -> None:
         if not isinstance(state_root, Path):
             raise TypeError("state_root must be a pathlib.Path")
+        if type(existing_only) is not bool:
+            raise TypeError("existing_only must be a bool")
         self._state_root = state_root
+        self._existing_only = existing_only
         self._root_fd: int | None = None
         self._lock_fd: int | None = None
         self._root_identity: tuple[int, int] | None = None
@@ -150,10 +153,15 @@ class LocalOwnerLock:
                 self._raise_path_or_io(error, "owner lock path cannot be checked")
             if prior_lock_info is not None:
                 self._validate_lock_metadata(prior_lock_info)
+            elif self._existing_only:
+                raise LocalOwnerPathError("owner lock is missing")
             try:
+                flags = os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+                if not self._existing_only:
+                    flags |= os.O_CREAT
                 lock_fd = os.open(
                     _OWNER_LOCK_NAME,
-                    os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+                    flags,
                     0o600,
                     dir_fd=self._root_fd,
                 )

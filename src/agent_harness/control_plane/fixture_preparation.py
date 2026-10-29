@@ -196,6 +196,21 @@ class _PreparationContext(AbstractContextManager[PreparedFixtureTask]):
             self._handle._close()
 
 
+class _ExistingPreparationContext(AbstractContextManager[PreparedFixtureTask]):
+    def __init__(self, preparer: FixtureTaskPreparer, stored: StoredFixtureSubmission) -> None:
+        self._preparer = preparer
+        self._stored = stored
+        self._handle: PreparedFixtureTask | None = None
+
+    def __enter__(self) -> PreparedFixtureTask:
+        self._handle = self._preparer._read_existing(self._stored)
+        return self._handle
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        if self._handle is not None:
+            self._handle._close()
+
+
 class FixtureTaskPreparer:
     """Prepare only exact configuration history under one explicit Runtime root."""
 
@@ -221,6 +236,113 @@ class FixtureTaskPreparer:
     def prepare(self, submission_id: str) -> _PreparationContext:
         identifier = _validate_id(submission_id)
         return _PreparationContext(self, identifier)
+
+    def read_existing(self, stored: StoredFixtureSubmission) -> _ExistingPreparationContext:
+        """Read a previously prepared Task without creating or repairing any resource."""
+        if not isinstance(stored, StoredFixtureSubmission):
+            raise FixturePreparationInvalidInput("retained submission is invalid")
+        return _ExistingPreparationContext(self, stored)
+
+    def _read_existing(self, stored: StoredFixtureSubmission) -> PreparedFixtureTask:
+        """Open an exact prepared Task using existing paths and an existing owner lock only."""
+        try:
+            stored = StoredFixtureSubmission.model_validate_json(
+                stored.model_dump_json(warnings=False)
+            )
+        except (ValidationError, TypeError, ValueError) as error:
+            raise FixtureSubmissionServiceInvalidInput(
+                "retained submission is malformed"
+            ) from error
+        request, spec = _validate_full_request(stored.request, self._runtime_id)
+        if request != stored.request:
+            raise FixtureSubmissionServiceInvalidInput(
+                "retained submission changed during validation"
+            )
+        revision = spec.project.config_revision
+        if revision > 64:
+            raise FixturePreparationInvalidInput(
+                "selected Project revision exceeds preparation bounds"
+            )
+        if _future_timestamps(request, spec, _utc_now()):
+            raise FixturePreparationInvalidInput("submission timestamps are in the future")
+        projects, snapshot, _, history_sha256 = self._read_source_history(spec)
+        manifest = _manifest_bytes(stored, spec, history_sha256)
+        mapping_key = _mapping_key(self._runtime_id, spec.project.project_id, spec.task.task_id)
+        self._ensure_root()
+        parent = self._root / _ROOT_PARENT
+        parent_identity = _identity(parent)
+        directory = parent / mapping_key
+        directory_identity = _identity(directory)
+        self._parent_identity = parent_identity
+        self._task_identities[mapping_key] = directory_identity
+        self._ensure_directory_chain(mapping_key, directory)
+
+        lease = LocalOwnerLock(directory, existing_only=True)
+        try:
+            self._prevalidate_lock_files(directory, mapping_key)
+            lease.acquire()
+            self._validate_owner_lock(directory, lease, mapping_key)
+            names = self._list_task_entries(directory)
+            self._validate_entries(directory, mapping_key, names)
+            if not {
+                _MANIFEST_NAME,
+                _CONFIG_NAME,
+                _OWNER_LOCK_NAME,
+                _RUNNER_LOCK_NAME,
+            }.issubset(names):
+                raise FixturePreparationPathError("prepared Task resources are incomplete")
+            self._manifest_contents[mapping_key] = manifest
+            self._validate_manifest(directory, mapping_key, manifest)
+            config_path = directory / _CONFIG_NAME
+            config_identity = self._configuration_identities.get(mapping_key)
+            if config_identity is None or not _has_supported_configuration_header(
+                config_path, config_identity
+            ):
+                raise FixturePreparationConflict("prepared configuration is unavailable")
+            try:
+                configuration = SQLiteConfigurationStore(config_path, timeout=_BUSY_TIMEOUT)
+            except StorageError:
+                raise
+            except OSError as error:
+                _raise_io(error, "configuration store is unavailable")
+            complete, _, _ = self._preflight_target(
+                configuration,
+                directory,
+                mapping_key,
+                projects,
+                snapshot,
+                revision,
+                lease,
+                manifest,
+            )
+            if not complete:
+                raise FixturePreparationConflict("prepared configuration is incomplete")
+            self._verify_complete(
+                configuration,
+                directory,
+                mapping_key,
+                projects,
+                snapshot,
+                revision,
+                lease,
+                manifest,
+            )
+            result = FixturePreparationResult(
+                receipt=stored.receipt,
+                status="CONFIGURATION_PREPARED",
+                spec_sha256=spec.digest,
+                history_sha256=history_sha256,
+                prepared_project_revision=revision,
+                snapshot_id=spec.snapshot.snapshot_id,
+                relative_task_root=f"{_ROOT_PARENT}/{mapping_key}",
+            )
+            return PreparedFixtureTask(self, lease, result, spec, directory)
+        except BaseException:
+            try:
+                lease.close()
+            except LocalOwnerUnavailable:
+                pass
+            raise
 
     def _prepare(self, submission_id: str) -> PreparedFixtureTask:
         stored = self._read_submission(submission_id)

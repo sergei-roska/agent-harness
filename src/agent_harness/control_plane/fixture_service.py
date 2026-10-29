@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import wraps
 from pathlib import Path
 from typing import Any, Final, Protocol
 
@@ -84,7 +85,11 @@ from agent_harness.runtime.fixture_task_resources import (
     FixtureTaskResourceMissing,
     open_existing_fixture_task_resources,
 )
-from agent_harness.runtime.local import LocalProcessObservationError, observe_process
+from agent_harness.runtime.local import (
+    LocalOwnerLockContended,
+    LocalProcessObservationError,
+    observe_process,
+)
 from agent_harness.state import read_verified_artifact
 from agent_harness.state.dispatch import StoredFixtureDispatchIntent
 from agent_harness.state.interfaces import (
@@ -146,6 +151,19 @@ def _unavailable(message: str = "the requested state could not be read") -> Serv
 
 def _invalid(message: str) -> ServiceError:
     return ServiceError(422, "invalid_request", message)
+
+
+def _validated_operation(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Pin fixed Runtime resources around one service operation."""
+
+    @wraps(function)
+    def guarded(self: FixtureApplicationService, *args: Any, **kwargs: Any) -> Any:
+        self._validate_resources()
+        result = function(self, *args, **kwargs)
+        self._validate_resources()
+        return result
+
+    return guarded
 
 
 class CancellationPort(Protocol):
@@ -266,8 +284,17 @@ class FixtureApplicationService:
     def enabled_scenarios(self) -> tuple[FixtureScenario, ...]:
         return self._enabled_scenarios
 
+    def _validate_resources(self) -> None:
+        try:
+            self._resources.validate()
+        except StorageUnavailable as error:
+            raise _busy() from error
+        except (FixtureRuntimeResourceError, StorageError, OSError, ValueError) as error:
+            raise _unavailable("fixture Runtime resources are unavailable") from error
+
     # ------------------------------------------------------------------ projects
 
+    @_validated_operation
     def list_projects(self) -> dict[str, Any]:
         try:
             projects = self._resources.configuration.list_projects()
@@ -286,6 +313,7 @@ class FixtureApplicationService:
             ]
         }
 
+    @_validated_operation
     def create_project(
         self,
         *,
@@ -319,6 +347,7 @@ class FixtureApplicationService:
         self._ensure_snapshot(project)
         return self._project_view(project)
 
+    @_validated_operation
     def revise_project(
         self,
         project_id: str,
@@ -369,13 +398,16 @@ class FixtureApplicationService:
         self._ensure_snapshot(project)
         return self._project_view(project)
 
+    @_validated_operation
     def get_project(self, project_id: str) -> dict[str, Any]:
         return self._project_view(self._latest_project(project_id))
 
+    @_validated_operation
     def get_project_revision(self, project_id: str, revision: int) -> dict[str, Any]:
         project = self._project_revision(project_id, revision)
         return self._project_view(project)
 
+    @_validated_operation
     def preview(self, project_id: str, revision: int | None, goal: str) -> dict[str, Any]:
         project = (
             self._latest_project(project_id)
@@ -519,6 +551,7 @@ class FixtureApplicationService:
 
     # --------------------------------------------------------------------- tasks
 
+    @_validated_operation
     def submit_task(
         self,
         project_id: str,
@@ -676,6 +709,7 @@ class FixtureApplicationService:
     def _submission_view(self, stored: StoredFixtureSubmission) -> dict[str, Any]:
         return dict(self._summary_of(stored))
 
+    @_validated_operation
     def list_tasks(
         self, project_id: str, *, limit: int = LIST_LIMIT_DEFAULT, before_sequence: int | None
     ) -> dict[str, Any]:
@@ -733,7 +767,7 @@ class FixtureApplicationService:
         elif intent is not None and self._needs_verification(facts, runtime, reports):
             if budget[0] > 0:
                 budget[0] -= 1
-                task = self._read_task(submission_id, intent, reports, detail=False)
+                task = self._read_task(stored, intent, reports, detail=False)
                 if task.closure_state is not None:
                     self._closure_cache[submission_id] = task.closure_state
         projection = project_submission_status(
@@ -757,6 +791,7 @@ class FixtureApplicationService:
             return True
         return facts.intent_generation != runtime.active_generation
 
+    @_validated_operation
     def get_task(self, project_id: str, submission_id: str) -> dict[str, Any]:
         identifier = _valid_id(project_id)
         sid = _valid_id(submission_id, "submission_id is invalid")
@@ -768,7 +803,7 @@ class FixtureApplicationService:
         facts, reports, intent = self._cheap_facts(sid, runtime)
         task = _TaskView("NOT_READ")
         if intent is not None:
-            task = self._read_task(sid, intent, reports, detail=True)
+            task = self._read_task(stored, intent, reports, detail=True)
             if task.closure_state is not None:
                 self._closure_cache[sid] = task.closure_state
         audited = tuple(
@@ -829,6 +864,7 @@ class FixtureApplicationService:
             "evaluation": task.evaluation,
         }
 
+    @_validated_operation
     def cancel_task(self, project_id: str, submission_id: str) -> tuple[bool, dict[str, Any]]:
         if self._cancellations is None:
             raise ServiceError(
@@ -923,7 +959,7 @@ class FixtureApplicationService:
 
     def _read_task(
         self,
-        submission_id: str,
+        stored: StoredFixtureSubmission,
         intent: StoredFixtureDispatchIntent,
         reports: tuple[ObservationReport, ...],
         *,
@@ -931,14 +967,14 @@ class FixtureApplicationService:
     ) -> _TaskView:
         """Read Task facts through the per-Task lease; the lease is held only for the read.
 
-        Callers invoke this only for a submission that already has an intent, whose Task
-        directory the lane prepared: re-entering preparation then performs no write.
+        Callers invoke this only for a retained submission with an intent. Existing-only
+        preparation validates the persisted binding and acquires only existing lock files.
         """
         try:
             with self._task_lock:
-                with self._resources.preparer.prepare(submission_id) as prepared:
+                with self._resources.preparer.read_existing(stored) as prepared:
                     return self._collect_task(prepared, intent, reports, detail=detail)
-        except (FixturePreparationBusy, StorageUnavailable):
+        except (FixturePreparationBusy, LocalOwnerLockContended, StorageUnavailable):
             return _TaskView("BUSY")
         except Exception:
             return _TaskView("UNKNOWN")
@@ -1077,6 +1113,7 @@ class FixtureApplicationService:
 
     # ------------------------------------------------------------------- runtime
 
+    @_validated_operation
     def runtime_status(self) -> dict[str, Any]:
         try:
             head = self._resources.control.get_head()
@@ -1130,9 +1167,11 @@ class FixtureApplicationService:
             "observed_at": (observed_at or self._clock()).isoformat(),
         }
 
+    @_validated_operation
     def runtime_start(self) -> tuple[int, dict[str, Any]]:
         return self._runtime_command("START")
 
+    @_validated_operation
     def runtime_stop(self) -> tuple[int, dict[str, Any]]:
         return self._runtime_command("STOP")
 
