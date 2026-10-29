@@ -451,6 +451,7 @@ def test_result_and_errors_are_in_process_types_with_direct_module_exports_only(
         "cancellation",
         "scenario",
         "execution_gate",
+        "user_cancellation",
         "fixture_test_only",
     ]
     assert not {"adapter", "authorizer", "clock", "path", "state_directory", "store"} & set(
@@ -1639,3 +1640,133 @@ async def test_audit_makes_no_provider_or_graph_call(
     assert result.audit.support == "JOURNAL_CLOSURE"
     assert before and before == after
     assert calls.fake == 1
+
+
+# ---------------------------------------------------------------------------
+# User cancellation: delivered only at the adapter boundary
+# ---------------------------------------------------------------------------
+
+
+async def test_user_cancellation_known_at_start_marks_dispatched_then_cancels_pre_start(
+    make_world: Callable[..., World], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = make_world()
+    calls = count_fake(monkeypatch)
+    admission = world.admission()
+    user = asyncio.Event()
+    user.set()
+    marks: list[Any] = []
+    original = SQLiteProviderInvocationStore.mark_dispatched
+
+    def marked(self: SQLiteProviderInvocationStore, key: Any) -> Any:
+        marks.append(key)
+        return original(self, key)
+
+    monkeypatch.setattr(SQLiteProviderInvocationStore, "mark_dispatched", marked)
+    with world.bind() as bound:
+        result = await visit(world, bound, admission, user_cancellation=user)
+    assert len(marks) == 1
+    assert result.runner_observation.status == "CLOSED"
+    assert result.runner_observation.task_state == "CANCELLED"
+    assert result.audit.support == "JOURNAL_CLOSURE"
+    assert (calls.fake, calls.effects) == (1, [])
+    outcome = response(world).exchange.result
+    assert outcome.outcome == "CANCELLED"
+    assert outcome.started_at is None
+    assert outcome.effects == "NONE"
+    head = task_head(world)
+    assert head.closure is not None and head.closure.run_state == "CANCELLED"
+    assert not admission.closed
+
+
+async def test_user_cancellation_during_the_gate_yields_a_started_cancelled_receipt(
+    make_world: Callable[..., World], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = make_world()
+    admission = world.admission()
+    gate = asyncio.Event()
+    user = asyncio.Event()
+    entered = asyncio.Event()
+    original = FakeProviderAdapter.execute
+
+    async def announcing(self: FakeProviderAdapter, *args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(FakeProviderAdapter, "execute", announcing)
+    with world.bind() as bound:
+        run = asyncio.create_task(
+            visit(world, bound, admission, user_cancellation=user, execution_gate=gate)
+        )
+        await asyncio.wait_for(entered.wait(), timeout=20)
+        assert not run.done()
+        user.set()
+        result = await run
+    assert result.runner_observation.task_state == "CANCELLED"
+    assert result.audit.support == "JOURNAL_CLOSURE"
+    outcome = response(world).exchange.result
+    assert outcome.outcome == "CANCELLED" and outcome.started_at is not None
+    assert outcome.effects == "NONE"
+    assert not gate.is_set() and user.is_set()
+    assert not admission.closed
+
+
+async def test_user_cancellation_never_reaches_the_graph_pre_mark_checks(
+    make_world: Callable[..., World], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = make_world()
+    calls = count_fake(monkeypatch)
+    admission = world.admission()
+    user = asyncio.Event()
+    probe = Probe(block_call=1)
+    monkeypatch.setattr(
+        fixture_task_module, "_create_task", probe.wrap(fixture_task_module._create_task)
+    )
+    with world.bind() as bound:
+        run = asyncio.create_task(visit(world, bound, admission, user_cancellation=user))
+        assert await asyncio.to_thread(probe.entered.wait, 10)
+        user.set()
+        probe.release.set()
+        result = await run
+    # Unlike the private and caller signals, the user signal does not end the visit before the
+    # dispatch mark: the adapter still returns its own CANCELLED receipt.
+    assert result.runner_observation.status == "CLOSED"
+    assert result.runner_observation.task_state == "CANCELLED"
+    assert calls.fake == 1
+    assert invocation(world).phase == "RECEIVED"
+    assert task_head(world).closure is not None
+
+
+async def test_user_cancellation_after_the_receipt_leaves_the_task_completed(
+    make_world: Callable[..., World], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = make_world()
+    admission = world.admission()
+    user = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    original = SQLiteProviderInvocationStore.record_response
+
+    def after_receipt(self: SQLiteProviderInvocationStore, *args: Any, **kwargs: Any) -> Any:
+        result = original(self, *args, **kwargs)
+        loop.call_soon_threadsafe(user.set)
+        return result
+
+    monkeypatch.setattr(SQLiteProviderInvocationStore, "record_response", after_receipt)
+    with world.bind() as bound:
+        result = await visit(world, bound, admission, user_cancellation=user)
+    assert result.runner_observation.task_state == "COMPLETED"
+    assert result.audit.support == "JOURNAL_CLOSURE"
+    assert response(world).exchange.result.outcome == "SUCCEEDED"
+    assert user.is_set()
+
+
+@pytest.mark.parametrize("value", [threading.Event(), object(), True])
+async def test_user_cancellation_must_be_an_asyncio_event_or_none(
+    make_world: Callable[..., World], monkeypatch: pytest.MonkeyPatch, value: Any
+) -> None:
+    world = make_world()
+    calls = count_fake(monkeypatch)
+    admission = world.admission()
+    with no_runner_io(world, monkeypatch, calls), world.bind() as bound:
+        with pytest.raises(FixtureDispatchVisitInvalidInput):
+            await visit(world, bound, admission, user_cancellation=value)

@@ -47,12 +47,14 @@ that authorizes its candidate to reconcile the previous absent fixture owner.
 
 Add direct-module `runtime/fixture_restart.py`, imported only by fixture_owner.
 Use ordinary internal frozen dataclasses, not new persisted/Pydantic schemas.
-Define `assess_fixture_restart(resources, lease, *, fixture_test_only=True)`
+Define `assess_fixture_restart(resources, lease, *, fixture_test_only=False)`
 returning a `FixtureRestartAssessment` containing Runtime ID, exact intent and
 observation watermarks, sorted settled submission IDs, and selected exact
 Task/Run head revisions per original. The value records observations, not
 reusable execution or ownership authority. Reject invalid opt-in, resource or
-lease objects before IO. Validate the actual retained lease belongs to the
+lease objects before IO. Successful calls require explicitly supplied boolean
+True; the default refuses, matching other fixture entry points. Validate the
+actual retained lease belongs to the
 same root; keep it held for the whole assessment.
 
 Define typed direct-module errors for unresolved retained work and conflicting
@@ -182,8 +184,10 @@ its exact refusal; do not reuse an earlier unverified reason after facts change.
 - Missing/corrupt/wrong-spec stores, orphan report, mismatched fingerprints,
   mutated pins, forged CLOSED claim and nonterminal Task all refuse. Terminal
   FAILED/CANCELLED Tasks with verified closure pass, not only COMPLETED.
-- BUSY in discovery, binder or closure read: no claim/recovery/rejection, exact
-  pending retry proceeds later. Unresolved work remains visible, never deleted.
+- Before claim, BUSY in discovery, binder or closure read causes no
+  claim/recovery/rejection; exact pending retry proceeds later. After claim,
+  a READY assessment failure follows the existing recovery path in step 7.
+  Unresolved work remains visible, never deleted.
 - MATCH/UNKNOWN process, held Runtime/preparation lease, expired/stale START,
   signal and identity changes at every recovery/claim/READY boundary refuse.
 - Inventory growth, selected Task/Run revision change or path replacement

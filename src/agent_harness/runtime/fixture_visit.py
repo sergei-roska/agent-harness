@@ -23,6 +23,10 @@ from agent_harness.control_plane.fixture_observation_audit import (
     audit_fixture_dispatch_observation,
 )
 from agent_harness.core import FixtureTaskObservation, run_fixture_task
+from agent_harness.core.fixture_scenario import (
+    FIXTURE_ACTION_DENIED_REASON,
+    is_fixture_action_allowed,
+)
 from agent_harness.providers.base import (
     ActionAuthorizer,
     ActionPolicyDecision,
@@ -285,11 +289,13 @@ class _FixedAdapter:
         admission: FixtureDispatchAdmission,
         private: asyncio.Event,
         slot: _Slot,
+        user_cancellation: asyncio.Event | None = None,
     ) -> None:
         self._fake = fake
         self._admission = admission
         self._private = private
         self._slot = slot
+        self._user_cancellation = user_cancellation
 
     @property
     def capabilities(self) -> CapabilitySet:
@@ -310,7 +316,7 @@ class _FixedAdapter:
         relays: list[asyncio.Task[None]] = []
         try:
             try:
-                for source in (cancellation, self._private):
+                for source in (cancellation, self._private, self._user_cancellation):
                     if source is None:
                         continue
                     if source.is_set():
@@ -341,9 +347,18 @@ def _fixed_authorizer(
     admission: FixtureDispatchAdmission,
     slot: _Slot,
 ) -> ActionAuthorizer:
+    plan_policy = tuple(
+        is_fixture_action_allowed(action.operation, action.target, fixture_test_only=True)
+        for action in plan_actions
+    )
+
     async def authorize(intent: ActionIntent) -> ActionPolicyDecision:
         if not any(intent == action for action in plan_actions):
             return ActionPolicyDecision(allowed=False, reason=_DENIED_REASON)
+        if not is_fixture_action_allowed(
+            intent.operation, intent.target, fixture_test_only=True
+        ) or not all(plan_policy):
+            return ActionPolicyDecision(allowed=False, reason=FIXTURE_ACTION_DENIED_REASON)
         try:
             admitted = await _admitted(admission) is not None
         except Exception:
@@ -367,6 +382,7 @@ async def visit_bound_fixture_dispatch(
     cancellation: asyncio.Event | None = None,
     scenario: FakeScenario = "SUCCESS",
     execution_gate: asyncio.Event | None = None,
+    user_cancellation: asyncio.Event | None = None,
     fixture_test_only: bool = False,
 ) -> FixtureDispatchVisit:
     """Run one bound original through the fixture runner, then register and audit it."""
@@ -387,6 +403,8 @@ async def visit_bound_fixture_dispatch(
         raise FixtureDispatchVisitInvalidInput("cancellation must be an asyncio.Event or None")
     if execution_gate is not None and not isinstance(execution_gate, asyncio.Event):
         raise FixtureDispatchVisitInvalidInput("execution_gate must be an asyncio.Event or None")
+    if user_cancellation is not None and not isinstance(user_cancellation, asyncio.Event):
+        raise FixtureDispatchVisitInvalidInput("user_cancellation must be an asyncio.Event or None")
     if admission._resources is not resources:
         raise FixtureDispatchVisitInvalidInput("admission does not belong to these resources")
 
@@ -401,6 +419,7 @@ async def visit_bound_fixture_dispatch(
             scenario,
             execution_gate,
             private,
+            user_cancellation,
         )
     )
     try:
@@ -420,6 +439,7 @@ async def _visit(
     scenario: FakeScenario,
     execution_gate: asyncio.Event | None,
     private: asyncio.Event,
+    user_cancellation: asyncio.Event | None,
 ) -> FixtureDispatchVisit:
     monitor: asyncio.Task[None] | None = None
     registered = False
@@ -432,7 +452,14 @@ async def _visit(
             else:
                 monitor = asyncio.create_task(_relay(cancellation, private))
         return await _visit_registered(
-            bound, observation_id, resources, admission, scenario, execution_gate, private
+            bound,
+            observation_id,
+            resources,
+            admission,
+            scenario,
+            execution_gate,
+            private,
+            user_cancellation,
         )
     finally:
         if monitor is not None:
@@ -450,6 +477,7 @@ async def _visit_registered(
     scenario: FakeScenario,
     execution_gate: asyncio.Event | None,
     private: asyncio.Event,
+    user_cancellation: asyncio.Event | None,
 ) -> FixtureDispatchVisit:
     await _offload(bound.validate)
     original = bound.original
@@ -479,6 +507,7 @@ async def _visit_registered(
         admission,
         private,
         slot,
+        user_cancellation,
     )
     runner_observation = await run_fixture_task(
         spec,
