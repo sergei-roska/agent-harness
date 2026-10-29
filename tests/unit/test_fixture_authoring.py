@@ -545,13 +545,13 @@ def test_builder_output_is_deterministic_and_validates() -> None:
 def test_result_output_is_ascii_and_derived_from_the_goal() -> None:
     one = build(goal="First goal")
     two = build(goal="Second goal")
-    unicode_spec = build(goal="Café — goal\nwith lines")
+    unicode_spec = build(goal="Caf\u00e9 \u2014 goal\nwith lines")
     content = unicode_spec.outputs[0].content
 
     assert one.outputs[0].content != two.outputs[0].content
     assert content.decode("ascii").startswith("Fixture result\nTask: task.alpha\n")
     assert "\\xe9" in content.decode("ascii") and "\\u2014" in content.decode("ascii")
-    assert content == fixture_result_bytes("task.alpha", "Café — goal\nwith lines")
+    assert content == fixture_result_bytes("task.alpha", "Caf\u00e9 \u2014 goal\nwith lines")
     assert len(build(goal="x" * 5000).outputs[0].content) < 600
     assert (
         one.evaluation_plan.expectations[0].expected_sha256
