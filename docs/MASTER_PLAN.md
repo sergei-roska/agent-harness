@@ -925,3 +925,13 @@ Session direction: the user requested continuous authorized work while developme
 - Decision: on 2026-10-29 the user explicitly accepted the [interactive prototype](ui-review/README.md), source `1eda7ca`, as the M1 style and navigation basis. This accepts soft raised/inset surfaces, sidebar/project navigation and both theme directions; it does not accept fixture interactions as implemented product behavior.
 - Evidence: representative light overview, dark recovery detail and narrow detail screens; browser theme/system/persistence, Back/Forward, focus, narrow overflow, separate drafts, six truthful fixture states and zero external requests passed. Measured normal-text contrast minima were 4.59:1 light and 4.76:1 dark. No application suite was run for the standalone design artifact.
 - Next: implement a representative package-owned local application shell using these tokens, actual health/capability information and honest unavailable/empty states. Backend submission/status/cancellation wiring and full M1-06 acceptance remain separately required.
+
+
+## 84. M1-06a approved local application shell
+
+- Objective: implement the user-approved visual/navigation basis as a package-owned local shell, with real health information, both themes and truthful unavailable data/actions. This is a representative frontend slice, not the integrated M1 task UI.
+- Baseline/worktree: develop `d6c69be`; branch `feat/m1-ui-shell`, worktree `../agent-harness-worktrees/m1-ui-shell`.
+- Ownership: junior worker owns new Control Plane web assets, scoped app/launcher text and root destination, focused UI/launcher tests and implementation note; lead owns Git/status docs. Runtime restart work owns disjoint files in its isolated worktree.
+- Acceptance: source-independent installed assets, HTTP/content/traversal checks, unchanged health/loopback/startup boundaries, readable approved light/dark UI, keyboard/narrow navigation and Back/Forward, theme persistence/no flash, real status failure/unknown handling and no fixture data or fake backend success in product flows.
+- Verification: focused checks/browser QA and locked tools, then independent review and frozen full/build/external-wheel evidence before acceptance. No new backend write or provider/owner capability.
+- Status: implementation in progress. Task/configuration transport integration, real project/effective-context/task-result/cancellation flows and complete M1-06 acceptance remain open.

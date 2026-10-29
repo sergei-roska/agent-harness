@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Agent Harness</title>
+<script>
+(function(){var value='';try{value=localStorage.getItem('harness-ui-theme')||''}catch(error){}if(value!=='light'&&value!=='dark'){value=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.dataset.theme=value})();
+</script>
+<link rel="stylesheet" href="/ui/styles.css">
+<script defer src="/ui/app.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+    <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">AH</span><span>Agent Harness</span></a>
+    <div class="project-context">
+      <label class="eyebrow" for="projectSelector">Project context</label>
+      <select id="projectSelector" disabled aria-describedby="projectUnavailable">
+        <option>Project data unavailable</option>
+      </select>
+      <span class="help" id="projectUnavailable">Project selection is not connected yet.</span>
+    </div>
+    <div class="nav-group">
+      <div class="eyebrow nav-heading">Workspace</div>
+      <nav class="nav" aria-label="Workspace">
+        <a href="#overview" data-route="overview"><span class="nav-icon" aria-hidden="true">&#9673;</span>Overview</a>
+        <a href="#configuration" data-route="configuration"><span class="nav-icon" aria-hidden="true">&#9881;</span>Projects and instructions</a>
+        <a href="#tasks" data-route="tasks"><span class="nav-icon" aria-hidden="true">&#9776;</span>Tasks</a>
+        <a href="#task-detail" data-route="task-detail"><span class="nav-icon" aria-hidden="true">&#8599;</span>Task details</a>
+        <a href="#history" data-route="history"><span class="nav-icon" aria-hidden="true">&#8635;</span>Configuration history</a>
+      </nav>
+    </div>
+    <div class="sidebar-note">Task execution and project data are not connected to this shell.</div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-start">
+        <button class="button mobile-menu" id="menuButton" aria-expanded="false" aria-controls="sidebar" aria-label="Open navigation">Menu</button>
+        <span class="breadcrumb" id="breadcrumb">Workspace / Overview</span>
+      </div>
+      <div class="topbar-actions">
+        <span class="preview-label">Local control plane</span>
+        <button class="button" id="themeButton" type="button">Dark theme</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="notice" role="status">
+        <span class="notice-mark" aria-hidden="true">i</span>
+        <p>This interface is a local product shell. Project records, task data and execution controls are not connected.</p>
+        <a href="/docs">API docs</a>
+      </div>
+
+      <section class="page" id="page-overview" aria-labelledby="overviewTitle">
+        <div class="page-heading">
+          <div><div class="eyebrow">Workspace</div><h1 id="overviewTitle">Control Plane overview</h1><p>Check local service health and see which capabilities are currently connected.</p></div>
+          <button class="button primary" id="refreshHealth" type="button">Refresh status</button>
+        </div>
+        <div class="grid overview-grid">
+          <article class="card health-card">
+            <div class="card-heading"><div><div class="eyebrow">Local service</div><h2>Control Plane health</h2></div><span class="status unknown" id="healthBadge">Checking</span></div>
+            <p id="healthMessage" class="health-message">Waiting for a response from this local service.</p>
+            <div class="card-footer"><span class="muted">Last checked</span><time id="healthTime">Not checked</time></div>
+          </article>
+          <article class="card capability-card">
+            <div class="card-heading"><div><div class="eyebrow">Execution</div><h2>Product Runtime</h2></div><span class="status unavailable">Not connected</span></div>
+            <p>Health confirms that this web process responds. It does not report whether a Runtime is running or available.</p>
+            <div class="unavailable-detail">Runtime lifecycle controls are not connected.</div>
+          </article>
+        </div>
+        <div class="grid domain-grid">
+          <article class="card domain-card"><div class="domain-icon" aria-hidden="true">&#9638;</div><h2>Projects</h2><p>Project records and project selection are not connected.</p><a href="#configuration" class="text-link">View project configuration</a></article>
+          <article class="card domain-card"><div class="domain-icon" aria-hidden="true">&#9776;</div><h2>Tasks and Runs</h2><p>Task records, results and execution history are not connected.</p><a href="#tasks" class="text-link">View task area</a></article>
+          <article class="card domain-card"><div class="domain-icon" aria-hidden="true">&#8635;</div><h2>Configuration history</h2><p>Saved project revisions are not connected.</p><a href="#history" class="text-link">View history area</a></article>
+        </div>
+      </section>
+
+      <section class="page" id="page-configuration" aria-labelledby="configurationTitle">
+        <div class="page-heading"><div><div class="eyebrow">Projects / Instructions</div><h1 id="configurationTitle">Project configuration</h1><p>Project configuration is not connected. This editor keeps an unscoped draft in this browser only.</p></div><span class="status local">Local draft only</span></div>
+        <div class="grid config-grid">
+          <article class="card">
+            <div class="card-heading"><div><div class="eyebrow">Unscoped draft</div><h2>Project instructions</h2></div><span class="status local">Not saved to a project</span></div>
+            <div class="field"><label for="instructionDraft">Instruction draft</label><textarea id="instructionDraft" rows="10" placeholder="Write a draft instruction for review"></textarea><span class="help">This draft is not associated with a selected Project and is never sent to an agent.</span></div>
+            <div class="actions"><button class="button" id="clearDraft" type="button">Clear local draft</button><span class="save-state" id="draftState" aria-live="polite">No local draft</span></div>
+          </article>
+          <article class="card inset-card">
+            <div class="eyebrow">Local draft preview</div><h2>Draft text</h2>
+            <p class="help">This preview contains only text from the editor. It is not effective configuration.</p>
+            <pre class="draft-preview" id="draftPreview">No local draft text.</pre>
+          </article>
+        </div>
+        <div class="notice subtle"><span class="notice-mark" aria-hidden="true">i</span><p>Loading, saving, validation and effective-context preview are unavailable until Project APIs are connected.</p></div>
+      </section>
+
+      <section class="page" id="page-tasks" aria-labelledby="tasksTitle">
+        <div class="page-heading"><div><div class="eyebrow">Workspace / Tasks</div><h1 id="tasksTitle">Tasks</h1><p>Task data is unavailable because no Task API is connected.</p></div></div>
+        <article class="card empty-state"><div class="empty-mark" aria-hidden="true">&#9776;</div><h2>Task records are unavailable</h2><p>This page cannot determine whether Tasks exist. No submission, cancellation or refresh action is available.</p><span class="status unavailable">Not connected</span></article>
+      </section>
+
+      <section class="page" id="page-task-detail" aria-labelledby="detailTitle">
+        <div class="page-heading"><div><div class="eyebrow">Tasks / Details</div><h1 id="detailTitle">Task and Run details</h1><p>No Task identifier is selected because Task data is not connected.</p></div></div>
+        <article class="card empty-state"><div class="empty-mark" aria-hidden="true">&#8599;</div><h2>Task details are unavailable</h2><p>Progress, results, validation evidence and cancellation state require a connected Task API.</p><button class="button" type="button" disabled aria-describedby="detailUnavailableReason">Cancel task</button><span class="help" id="detailUnavailableReason">Cancellation is unavailable until Task execution is connected.</span></article>
+      </section>
+
+      <section class="page" id="page-history" aria-labelledby="historyTitle">
+        <div class="page-heading"><div><div class="eyebrow">Projects / History</div><h1 id="historyTitle">Configuration history</h1><p>Saved project revisions are not available from this interface.</p></div></div>
+        <article class="card empty-state"><div class="empty-mark" aria-hidden="true">&#8635;</div><h2>Configuration history is unavailable</h2><p>No history API is connected. This page cannot determine whether revisions exist.</p><span class="status unavailable">Not connected</span></article>
+      </section>
+    </div>
+  </main>
+</div>
+</body>
+</html>
