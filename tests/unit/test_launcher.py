@@ -37,7 +37,7 @@ def test_control_plane_reports_liveness_and_unavailable_runtime() -> None:
     assert schema.status_code == 200
     assert "/health" in schema.json()["paths"]
     assert root.status_code == 307
-    assert root.headers["location"] == "/docs"
+    assert root.headers["location"] == "/ui/"
 
 
 def test_help_and_invalid_arguments_do_not_invoke_uv(tmp_path: Path) -> None:
@@ -59,6 +59,7 @@ def test_help_and_invalid_arguments_do_not_invoke_uv(tmp_path: Path) -> None:
     )
     assert help_result.returncode == 0
     assert "default: 8000" in help_result.stdout
+    assert "UI is available at /ui/" in help_result.stdout
     assert not marker.exists()
 
     cases = [
@@ -167,6 +168,13 @@ def test_launcher_starts_from_other_directory_and_shuts_down(tmp_path: Path) -> 
         health = _wait_for_health(port, process)
         assert health["product_runtime"] == {"available": False, "status": "not_implemented"}
         opener = build_opener(ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/", timeout=3) as response:
+            assert response.status == 200
+            assert response.geturl().endswith("/ui/")
+            assert b"Control Plane overview" in response.read()
+        with opener.open(f"http://127.0.0.1:{port}/ui/styles.css", timeout=3) as response:
+            assert response.status == 200
+            assert response.headers.get_content_type() == "text/css"
         with opener.open(f"http://127.0.0.1:{port}/docs", timeout=3) as response:
             assert response.status == 200
             assert b"Swagger UI" in response.read()
@@ -175,7 +183,8 @@ def test_launcher_starts_from_other_directory_and_shuts_down(tmp_path: Path) -> 
         assert process.wait(timeout=5) == -signal.SIGTERM
         output = process.stdout.read() if process.stdout else ""
         assert f"http://127.0.0.1:{port}/docs" in output
-        assert "Product Runtime is not implemented" in output
+        assert f"http://127.0.0.1:{port}/ui/" in output
+        assert "Product Runtime and project/task APIs are not connected" in output
         assert "Application shutdown complete" in output
         assert not import_marker.exists()
     finally:

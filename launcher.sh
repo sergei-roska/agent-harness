@@ -9,8 +9,9 @@ Start the local Agent Harness Control Plane bootstrap.
   --port PORT  Bind to localhost on PORT (1-65535; default: 8000)
   --help       Show this help without syncing dependencies
 
-The bootstrap serves /health and technical API docs at /docs. Product Runtime,
-task execution, provider integration, and the final web UI are not implemented.
+UI is available at /ui/. The root redirects to it. Health is at /health and API
+docs are at /docs. Product Runtime, project/task APIs and execution controls are
+not connected.
 EOF
 }
 
@@ -80,9 +81,11 @@ if [[ ! -x $python ]]; then
     exit 1
 fi
 
-printf 'Agent Harness development bootstrap: http://127.0.0.1:%s/docs\n' "$port"
+printf 'Agent Harness Control Plane: http://127.0.0.1:%s/\n' "$port"
+printf 'UI: http://127.0.0.1:%s/ui/\n' "$port"
+printf 'API docs: http://127.0.0.1:%s/docs\n' "$port"
 printf 'Health: http://127.0.0.1:%s/health\n' "$port"
-printf 'Product Runtime is not implemented; this process serves bootstrap status and API docs only.\n'
+printf 'Product Runtime and project/task APIs are not connected; no execution is started.\n'
 # Uvicorn's CLI consumes UVICORN_* and WEB_CONCURRENCY environment settings.
 while IFS= read -r name; do
     unset "$name"
