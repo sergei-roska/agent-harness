@@ -632,7 +632,7 @@ def test_terminal_owner_with_unknown_process_observation_blocks_new_generation(
     assert head.owner.state == "STOPPED"
 
 
-def test_nonterminal_prior_owner_is_not_taken_over(tmp_path: Path) -> None:
+def test_nonterminal_prior_owner_with_live_process_is_not_taken_over(tmp_path: Path) -> None:
     root = tmp_path / "state"
     _provision(root)
     controller = FixtureOwnerController(root, RUNTIME_ID, fixture_test_only=True)
@@ -652,9 +652,10 @@ def test_nonterminal_prior_owner_is_not_taken_over(tmp_path: Path) -> None:
     result = controller.start(_command("command.fixture.nonterminal-next", "START", 1))
 
     old_record = controller._resources.control.get_command(old_start.command_id)
-    assert result.command.outcome == "PENDING"
+    assert result.command.outcome == "REJECTED"
     assert result.spawned_candidate is True
     assert old_record is not None and old_record.outcome == "PENDING"
+    assert result.command.reason == "prior owner process is present or unknown"
     assert result.inspection.head.owner is not None
     assert result.inspection.head.owner.identity == old_identity
     assert result.inspection.head.owner.state == "STARTING"

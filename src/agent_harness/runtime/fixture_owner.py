@@ -35,6 +35,11 @@ from agent_harness.runtime.fixture_resources import (
     FixtureRuntimeResources,
     open_fixture_runtime_resources,
 )
+from agent_harness.runtime.fixture_restart import (
+    FixtureRestartConflict,
+    FixtureRestartUnresolved,
+    assess_fixture_restart,
+)
 from agent_harness.runtime.local import (
     LocalOwnerError,
     LocalOwnerLock,
@@ -51,6 +56,7 @@ from agent_harness.state.runtime_control import (
     ConfirmStop,
     ExpireCommand,
     Ready,
+    RecoverAbandoned,
     RegisterCommand,
     RejectCommand,
     RequireRecovery,
@@ -221,28 +227,68 @@ class _OwnerCandidate:
                 guard=lambda current: self._guard_expire(current, None, command_id),
             )
             return 0
-        if head.recovery_only:
-            self._reject(command_id, "Runtime requires separate recovery")
-            return 0
-        if head.start_command is not None or head.stop_command is not None:
-            return 0
-        if head.owner is not None:
-            if head.owner.state not in ("STOPPED", "FAILED"):
-                return 0
-            previous = observe_process(head.owner.process)
-            if previous.status not in ("ABSENT", "DIFFERENT_IDENTITY"):
-                self._reject(command_id, "prior owner process is present or unknown")
-                return 0
         if record.command.target_generation != head.last_generation:
-            self._reject(command_id, "START targets a different generation")
-            return 0
-        if not self._empty_dispatch_journal():
-            self._reject(command_id, "dispatch intent or observation history is present")
+            self._reject_or_expire(command_id, "START targets a different generation")
             return 0
 
+        previous_owner = head.owner
         process_identity = self.process_identity
         if process_identity is None:
             raise FixtureOwnerError("candidate process identity is unavailable")
+        if previous_owner is None and head.recovery_only:
+            self._reject_or_expire(command_id, "Runtime recovery fence has no prior owner")
+            return 0
+        if previous_owner is not None:
+            previous_process = observe_process(previous_owner.process)
+            if previous_process.status not in ("ABSENT", "DIFFERENT_IDENTITY"):
+                self._reject_or_expire(command_id, "prior owner process is present or unknown")
+                return 0
+
+        try:
+            self._assess_restart_history()
+        except (FixtureRestartUnresolved, FixtureRestartConflict):
+            self._reject_or_expire(command_id, "retained fixture work is unresolved")
+            return 0
+        current_request = self.control.get_command(command_id)
+        if current_request is None or current_request.outcome != "PENDING":
+            return 0
+        if datetime.now(UTC) >= current_request.command.deadline:
+            self._mutate(
+                ExpireCommand(command_id=command_id),
+                guard=lambda current: self._guard_expire(current, None, command_id),
+            )
+            return 0
+
+        if previous_owner is not None and previous_owner.state in (
+            "STARTING",
+            "RUNNING",
+            "STOPPING",
+            "RECOVERY_REQUIRED",
+        ):
+            reason = "absent owner process; retained fixture work passed the closure gate"
+            try:
+                self._mutate(
+                    RecoverAbandoned(
+                        expected_owner_identity=previous_owner.identity,
+                        observer_process=process_identity,
+                        state="FAILED",
+                        reason=reason,
+                    ),
+                    end=time.monotonic() + _ERROR_SECONDS,
+                    guard=lambda current: self._guard_recover_abandoned(
+                        current, command_id, previous_owner.identity
+                    ),
+                )
+            except _DeadlineRejected:
+                self._expire_unbound_start(command_id)
+                return 0
+            head = self.control.get_head()
+            record = self.control.get_command(command_id)
+            if record is None or record.outcome != "PENDING":
+                return 0
+        elif previous_owner is not None and previous_owner.state not in ("STOPPED", "FAILED"):
+            return 0
+
         self.identity = RuntimeOwnerIdentity(
             runtime_id=record.command.runtime_id,
             generation=head.last_generation + 1,
@@ -253,10 +299,20 @@ class _OwnerCandidate:
             owner_identity=self.identity,
             process_identity=process_identity,
         )
-        self._mutate(
-            claim,
-            guard=lambda current: self._guard_claim(current, command_id, process_identity),
-        )
+        try:
+            self._mutate(
+                claim,
+                guard=lambda current: self._guard_claim(
+                    current,
+                    command_id,
+                    process_identity,
+                    None if previous_owner is None else previous_owner.identity,
+                ),
+            )
+        except _DeadlineRejected:
+            self.identity = None
+            self._expire_unbound_start(command_id)
+            return 0
         return self._run_owned(command_id, process_identity)
 
     def _run_owned(self, command_id: str, process_identity: LocalProcessIdentity) -> int:
@@ -305,8 +361,6 @@ class _OwnerCandidate:
                         guard=lambda value: self._guard_expire(value, self.identity, command_id),
                     )
                     return 2
-                if not self._empty_dispatch_journal():
-                    raise FixtureOwnerError("dispatch history changed before readiness")
                 try:
                     self._mutate(
                         Ready(command_id=command_id, owner_identity=self.identity),
@@ -461,10 +515,29 @@ class _OwnerCandidate:
             guard=lambda value: self._guard_expire(value, self.identity, command_id),
         )
 
-    def _empty_dispatch_journal(self) -> bool:
-        intents = self.resources.intents.list_intents(limit=1)
-        observations = self.resources.observations.list_observations(limit=1)
-        return not intents.summaries and not observations.summaries
+    def _expire_unbound_start(self, command_id: str) -> None:
+        self._check_boundary(None)
+        head = self.control.get_head()
+        current = self.control.get_command(command_id)
+        if (
+            self.signal_pending()
+            or current is None
+            or current.outcome != "PENDING"
+            or current.command.operation != "START"
+            or _command_bound(head, current)
+            or datetime.now(UTC) < current.command.deadline
+        ):
+            raise FixtureOwnerError("unbound START expiry could not be verified")
+        self._mutate(
+            ExpireCommand(command_id=command_id),
+            end=time.monotonic() + _ERROR_SECONDS,
+            guard=lambda value: self._guard_expire(value, None, command_id),
+        )
+
+    def _assess_restart_history(self) -> None:
+        if self.lease is None:
+            raise FixtureOwnerError("fixture restart assessment requires the Runtime lease")
+        assess_fixture_restart(self.resources, self.lease, fixture_test_only=True)
 
     @staticmethod
     def _last_cursor(
@@ -493,6 +566,12 @@ class _OwnerCandidate:
                 guard=lambda head: self._guard_reject(head, command_id),
             )
 
+    def _reject_or_expire(self, command_id: str, reason: str) -> None:
+        try:
+            self._reject(command_id, reason)
+        except _DeadlineRejected:
+            self._expire_unbound_start(command_id)
+
     def _guard_reject_unowned(self, head: RuntimeControlHead, command_id: str, reason: str) -> None:
         self._check_boundary(None)
         if (
@@ -501,31 +580,100 @@ class _OwnerCandidate:
         ):
             raise FixtureOwnerError("candidate process identity changed before rejection")
         record = self.control.get_command(command_id)
-        if record is None or record.outcome != "PENDING" or _command_bound(head, record):
+        if (
+            record is None
+            or record.outcome != "PENDING"
+            or record.command.operation != "START"
+            or _command_bound(head, record)
+        ):
             raise FixtureOwnerError("only an unbound pending START can be rejected")
-        if reason == "Runtime requires separate recovery":
-            incompatible = head.recovery_only
+        if reason == "Runtime recovery fence has no prior owner":
+            incompatible = (
+                head.recovery_only
+                and head.owner is None
+                and record.command.target_generation == head.last_generation
+            )
         elif reason == "prior owner process is present or unknown":
-            if head.owner is None or head.owner.state not in ("STOPPED", "FAILED"):
-                raise FixtureOwnerError("prior owner is no longer terminal")
-            incompatible = observe_process(head.owner.process).status not in (
-                "ABSENT",
-                "DIFFERENT_IDENTITY",
+            if head.owner is None:
+                raise FixtureOwnerError("prior owner disappeared")
+            incompatible = (
+                record.command.target_generation == head.last_generation
+                and observe_process(head.owner.process).status
+                not in ("ABSENT", "DIFFERENT_IDENTITY")
             )
         elif reason == "START targets a different generation":
             incompatible = record.command.target_generation != head.last_generation
-        elif reason == "dispatch intent or observation history is present":
-            incompatible = not self._empty_dispatch_journal()
+        elif reason == "retained fixture work is unresolved":
+            if (
+                record.command.target_generation != head.last_generation
+                or head.owner is not None
+                and observe_process(head.owner.process).status
+                not in ("ABSENT", "DIFFERENT_IDENTITY")
+            ):
+                raise FixtureOwnerError("START refusal basis changed")
+            try:
+                self._assess_restart_history()
+            except (FixtureRestartUnresolved, FixtureRestartConflict):
+                incompatible = True
+            else:
+                incompatible = False
         else:
             raise FixtureOwnerError("candidate rejection reason is unsupported")
         if not incompatible:
             raise FixtureOwnerError("candidate START is no longer incompatible")
+        current_head = self.control.get_head()
+        current = self.control.get_command(command_id)
+        if (
+            self.signal_pending()
+            or self.process_identity is None
+            or read_current_process_identity() != self.process_identity
+            or current is None
+            or current.outcome != "PENDING"
+            or current.command.operation != "START"
+            or _command_bound(current_head, current)
+        ):
+            raise FixtureOwnerError("candidate rejection basis changed")
+        if reason == "START targets a different generation":
+            still_incompatible = current.command.target_generation != current_head.last_generation
+        elif reason == "Runtime recovery fence has no prior owner":
+            still_incompatible = current_head.recovery_only and current_head.owner is None
+        elif reason == "prior owner process is present or unknown":
+            still_incompatible = (
+                current_head.owner is not None
+                and current.command.target_generation == current_head.last_generation
+                and observe_process(current_head.owner.process).status
+                not in ("ABSENT", "DIFFERENT_IDENTITY")
+            )
+        else:
+            if current.command.target_generation != current_head.last_generation:
+                raise FixtureOwnerError("START refusal basis changed")
+            if current_head.owner is not None and observe_process(
+                current_head.owner.process
+            ).status not in ("ABSENT", "DIFFERENT_IDENTITY"):
+                raise FixtureOwnerError("START refusal basis changed")
+            try:
+                self._assess_restart_history()
+            except (FixtureRestartUnresolved, FixtureRestartConflict):
+                still_incompatible = True
+            else:
+                still_incompatible = False
+        if not still_incompatible:
+            raise FixtureOwnerError("candidate rejection basis changed")
+        if datetime.now(UTC) >= current.command.deadline:
+            raise _DeadlineRejected
+        if (
+            self.signal_pending()
+            or self.process_identity is None
+            or read_current_process_identity() != self.process_identity
+        ):
+            raise FixtureOwnerError("candidate identity changed during refusal assessment")
 
     def _guard_claim(
         self,
         head: RuntimeControlHead,
         command_id: str,
         process_identity: LocalProcessIdentity,
+        previous_identity: RuntimeOwnerIdentity | None,
     ) -> None:
         self._check_boundary(None)
         if self.signal_pending() or read_current_process_identity() != process_identity:
@@ -539,32 +687,123 @@ class _OwnerCandidate:
             or _command_bound(head, record)
             or head.start_command is not None
             or head.stop_command is not None
-            or head.recovery_only
-            or head.owner is not None
-            and head.owner.state not in ("STOPPED", "FAILED")
+            or (
+                head.recovery_only
+                and (head.owner is None or head.owner.state not in ("STOPPED", "FAILED"))
+            )
+            or (None if head.owner is None else head.owner.identity) != previous_identity
         ):
             raise FixtureOwnerError("START eligibility changed before claim")
         if head.owner is not None:
             previous = observe_process(head.owner.process)
             if previous.status not in ("ABSENT", "DIFFERENT_IDENTITY"):
                 raise FixtureOwnerError("prior owner process is live or unknown")
-        if datetime.now(UTC) >= record.command.deadline or not self._empty_dispatch_journal():
+        if datetime.now(UTC) >= record.command.deadline:
             raise FixtureOwnerError("START eligibility expired before claim")
+        self._assess_restart_history()
+        self._check_boundary(None)
+        current = self.control.get_command(command_id)
+        current_head = self.control.get_head()
+        if (
+            self.signal_pending()
+            or read_current_process_identity() != process_identity
+            or current is None
+            or current.outcome != "PENDING"
+            or _command_bound(current_head, current)
+            or current.command.target_generation != current_head.last_generation
+            or current_head.start_command is not None
+            or current_head.stop_command is not None
+            or (
+                current_head.recovery_only
+                and (
+                    current_head.owner is None
+                    or current_head.owner.state not in ("STOPPED", "FAILED")
+                )
+            )
+            or (None if current_head.owner is None else current_head.owner.identity)
+            != previous_identity
+            or datetime.now(UTC) >= current.command.deadline
+            or current_head.owner is not None
+            and observe_process(current_head.owner.process).status
+            not in ("ABSENT", "DIFFERENT_IDENTITY")
+        ):
+            raise FixtureOwnerError("START eligibility changed during restart assessment")
+
+    def _guard_recover_abandoned(
+        self,
+        head: RuntimeControlHead,
+        command_id: str,
+        previous_identity: RuntimeOwnerIdentity,
+    ) -> None:
+        self._check_boundary(None)
+        if (
+            self.signal_pending()
+            or self.process_identity is None
+            or read_current_process_identity() != self.process_identity
+        ):
+            raise FixtureOwnerError("candidate identity changed before abandoned recovery")
+        record = self.control.get_command(command_id)
+        if (
+            record is None
+            or record.outcome != "PENDING"
+            or record.command.operation != "START"
+            or _command_bound(head, record)
+            or record.command.target_generation != head.last_generation
+            or datetime.now(UTC) >= record.command.deadline
+            or head.owner is None
+            or head.owner.identity != previous_identity
+            or head.owner.state not in ("STARTING", "RUNNING", "STOPPING", "RECOVERY_REQUIRED")
+            or observe_process(head.owner.process).status not in ("ABSENT", "DIFFERENT_IDENTITY")
+        ):
+            raise FixtureOwnerError("abandoned owner recovery is no longer eligible")
+        self._assess_restart_history()
+        self._check_boundary(None)
+        current = self.control.get_command(command_id)
+        current_head = self.control.get_head()
+        if (
+            self.signal_pending()
+            or read_current_process_identity() != self.process_identity
+            or current is None
+            or current.outcome != "PENDING"
+            or _command_bound(current_head, current)
+            or current.command.target_generation != current_head.last_generation
+            or datetime.now(UTC) >= current.command.deadline
+            or current_head.owner is None
+            or current_head.owner.identity != previous_identity
+            or current_head.owner.state
+            not in ("STARTING", "RUNNING", "STOPPING", "RECOVERY_REQUIRED")
+            or observe_process(current_head.owner.process).status
+            not in ("ABSENT", "DIFFERENT_IDENTITY")
+        ):
+            raise FixtureOwnerError("abandoned owner changed during restart assessment")
 
     def _guard_ready(self, head: RuntimeControlHead, command_id: str) -> None:
         self._check_boundary(self.identity)
         if self.signal_pending() or head.owner is None or head.owner.identity != self.identity:
             raise FixtureOwnerError("owner identity changed before readiness")
         record = self.control.get_command(command_id)
+        if record is not None and datetime.now(UTC) >= record.command.deadline:
+            raise _DeadlineRejected
         if (
             record is None
             or record.outcome != "PENDING"
             or head.owner.state != "STARTING"
             or not _command_bound(head, record)
-            or datetime.now(UTC) >= record.command.deadline
-            or not self._empty_dispatch_journal()
         ):
             raise FixtureOwnerError("START eligibility changed before readiness")
+        self._assess_restart_history()
+        self._check_boundary(self.identity)
+        current = self.control.get_command(command_id)
+        if current is not None and datetime.now(UTC) >= current.command.deadline:
+            raise _DeadlineRejected
+        if (
+            self.signal_pending()
+            or current is None
+            or current.outcome != "PENDING"
+            or not _command_bound(self.control.get_head(), current)
+            or datetime.now(UTC) >= current.command.deadline
+        ):
+            raise FixtureOwnerError("START eligibility changed during readiness assessment")
 
     def _guard_begin_stop(self, head: RuntimeControlHead, command_id: str) -> None:
         self._check_boundary(self.identity)
@@ -676,7 +915,7 @@ class _OwnerCandidate:
             self._budget(end)
             owner_identity = (
                 None
-                if self.lease is None or operation.operation == "CLAIM_START"
+                if self.lease is None or operation.operation in ("CLAIM_START", "RECOVER_ABANDONED")
                 else self.identity
             )
             self._check_boundary(owner_identity)
@@ -684,7 +923,11 @@ class _OwnerCandidate:
             if receipt is not None:
                 return receipt
             head = self.control.get_head()
-            if guard is not None:
+            if guard is not None and operation.operation not in (
+                "CLAIM_START",
+                "READY",
+                "RECOVER_ABANDONED",
+            ):
                 guard(head)
             if request is None:
                 request = RuntimeControlWriteRequest(
@@ -696,12 +939,19 @@ class _OwnerCandidate:
             self._budget(end)
             owner_identity = (
                 None
-                if self.lease is None or operation.operation == "CLAIM_START"
+                if self.lease is None or operation.operation in ("CLAIM_START", "RECOVER_ABANDONED")
                 else self.identity
             )
             self._check_boundary(owner_identity)
             if self.transition_hook is not None:
                 self.transition_hook(operation, "before", None)
+            if guard is not None and (
+                operation.operation in ("CLAIM_START", "READY", "RECOVER_ABANDONED")
+                or operation.operation == "REJECT_COMMAND"
+                and self.identity is None
+            ):
+                guard(self.control.get_head())
+            self._budget(end)
             try:
                 receipt = self.control.apply(request)
             except RuntimeControlStoreConflict as error:
