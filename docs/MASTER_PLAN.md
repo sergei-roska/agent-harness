@@ -956,3 +956,13 @@ Session direction: the user requested continuous authorized work while developme
 - A: independently review existing `4db43ad` test-only authoring contracts and byte-compatible scenario omission; merge only with F2 consumption/enforcement.
 - T: `cc6b0bc` is retained but not active until the A/F1/R interfaces are accepted; fix the recorded typing errors and wire cancellation only against those interfaces. U and full M1 acceptance follow, with no scope reduction.
 - Status: active unaccepted work; fresh quota is recorded in the current handoff. No live provider, product Role, paid API, remote push or main promotion is part of this batch.
+
+
+## 86. Resumed source-review checkpoints
+
+- A: independent 135 focused authoring/submission checks found only two non-ASCII test literals. The `f064e75` test-only repair preserves the full module AST and runtime strings; independent delta review approved it. A is merged into the F1 topic for joint F2 development only, not into develop.
+- F1: `d680db9` passed 275 worker focused checks and 162 independent focused checks; initial persistent-format/lifecycle source review approved. Final acceptance remains open pending integrated R/F2 regression, frozen full and installed-package evidence.
+- F2: implementation proceeds in the cancellation topic after these source gates, consuming actual scenario and fixed policy from A. Required real receipt/closure/cancellation/unsafe-denial evidence remains as specified in the accepted design. A and F2 land together.
+- R/e4c4: candidate passed 245 focused checks and locked tools. A real ten-original dead-RUNNING-owner regression exceeded the old two-second assessment budget and reached durable generation 2 without changing old facts. Independent classification/process/coverage review is in progress; this is not final acceptance.
+- T: recorded mypy failures did not reproduce (129 files clean); 122 API/status/launcher focused checks passed. Independent security review then rejected GET-side catalog/Task provisioning and a cross-root configuration symlink read. Existing-only leased reads and pinned-resource validation are being repaired, including narrow compatible preparation/lock read APIs where necessary. Cancellation/dependency integration remains gated.
+- Verification sequence: source/coverage gates per slice first, then frozen integration candidates with explicit separate criteria. A shared complete-suite result may support multiple criteria only when it tests their exact final combined source; it is never described as an unrun standalone check. Missing evidence still prevents acceptance.
