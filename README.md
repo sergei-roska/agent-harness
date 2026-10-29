@@ -20,7 +20,7 @@ Development resumed on 2026-10-25 after a supported read-only Codex CLI `account
 
 Scoped provider feasibility (M0-04) remains open. The M0-07 visual direction and navigation basis is user-approved; product UI implementation remains open. The M0-06 local lifecycle and [M1-05 implementation design](docs/RUNTIME_CONTROL_DESIGN.md) are accepted; M1-05a pure START/STOP and owner contracts are independently accepted. The standalone empty-owner process and combined c1/c2 ownership gate are independently accepted; M1-05d1 service wiring is accepted; M1-05d2 local operator commands are accepted; M1-05e/f integrated submission/restart/status and Task cancellation remain open; single-generation fixture dispatch is independently accepted. SQLite configuration persistence passed acceptance; Execution-store interfaces and the M1-03 offline fake boundary passed acceptance; the per-Run execution backend is implemented; the provider invocation journal is independently accepted; the bounded offline graph bridge is independently accepted; artifact and evaluation-report publication, terminal Run projection, journal-verified closure evidence, the closure coordinator and the fixture Task graph are independently accepted. The M1-04 offline milestone passed independent acceptance. Production persistence and recovery still require the M1 integration work. These schema checks do not claim provider isolation, authentication, quota handling, or spending controls work.
 
-The user accepted the [interactive UI prototype](docs/ui-review/README.md) as the M1 visual and navigation basis on 2026-10-29. It includes both themes and fixture states; product frontend implementation and acceptance remain open.
+The user accepted the [interactive UI prototype](docs/ui-review/README.md) as the M1 visual and navigation basis on 2026-10-29. It includes both themes and fixture states. The independently accepted [local UI shell](docs/UI_SHELL.md) implements that direction with real health status and honest unavailable states; Project, Task and Runtime data are not yet connected, and full M1-06 acceptance remains open.
 
 ## Start here
 
@@ -162,7 +162,7 @@ From the repository root, start the local bootstrap with:
 ```
 
 The script also works when invoked by its path from another current directory.
-The default URL is `http://127.0.0.1:8000/docs`; `/health` reports process liveness and explicitly reports that product Runtime is not implemented. The launcher binds only to `127.0.0.1` and does not open a browser. Stop it with Ctrl-C or SIGTERM. The native API docs are development diagnostics, not the required neumorphic/light-dark product UI.
+The default URL is `http://127.0.0.1:8000/`, which redirects to the local UI shell at `/ui/`; technical API docs remain at `/docs`. `/health` reports process liveness and explicitly reports that product Runtime is not implemented. The launcher binds only to `127.0.0.1` and does not open a browser. Stop it with Ctrl-C or SIGTERM. The UI shell does not yet connect Project, Task or Runtime data.
 
 The accepted local operator uses the same locked installed package, independently
 of the bootstrap server:
