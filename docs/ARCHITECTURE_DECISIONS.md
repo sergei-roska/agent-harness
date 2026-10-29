@@ -677,6 +677,18 @@ external installed-child smoke with all 47 exact runtime pins passed.
 The empty-history START/READY gates remain: retained-history restart and
 abandoned-generation handling require e4c4 before e4d acceptance.
 
+### FIXTURE HISTORY RESTART - M1-05e4c4 PROTOCOL
+
+Status: independently accepted decision on 2026-10-29, baseline `18bc171`;
+implementation remains open. The [protocol](FIXTURE_HISTORY_RESTART_PROTOCOL.md)
+requires bounded exact history inventory and direct journal closure bound to
+the original spec before any restart. An absent nonterminal prior owner can
+then be reconciled by existing RecoverAbandoned/ClaimStart transitions, without
+impersonating its acknowledgments. Missing or ambiguous execution facts still
+block startup; no old runner/provider invocation or fabricated report is
+authorized. Source/API, context/process/CAS/deadline and structural decision
+review passed; no application behavior or test acceptance is claimed.
+
 ## 2. Proposed implementation mechanisms
 
 These are concrete starting designs, not additional accepted product scope. Each proposal maps to Section 15 of the specification, whose numbered gates are referenced below as G1 through G10.
