@@ -8,16 +8,26 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from test_dispatch_observations import make_observation, make_original
-from test_fixture_dispatch_lane import RUNTIME, _wait_until, build_runtime, command, register
+from test_fixture_dispatch_lane import (
+    CRASH_SCRIPT,
+    RUNTIME,
+    _wait_until,
+    build_runtime,
+    command,
+    register,
+)
 
 import agent_harness.runtime.fixture_restart as restart_module
 from agent_harness.contracts.execution import RunScope
 from agent_harness.control_plane.fixture_preparation import FixturePreparationBusy
+from agent_harness.providers.fake import FakeProviderAdapter
 from agent_harness.runtime.fixture_owner import FixtureOwnerController, _OwnerCandidate
 from agent_harness.runtime.fixture_restart import (
     FixtureRestartAssessment,
@@ -27,10 +37,23 @@ from agent_harness.runtime.fixture_restart import (
     assess_fixture_restart,
 )
 from agent_harness.runtime.fixture_task_resources import open_existing_fixture_task_resources
-from agent_harness.runtime.local import LocalOwnerLock, observe_process
+from agent_harness.runtime.local import (
+    LocalOwnerLock,
+    ProcessObservation,
+    observe_process,
+    read_current_process_identity,
+)
 from agent_harness.state.execution import ExecutionWriteReceipt, ExecutionWriteRequest
+from agent_harness.state.sqlite_artifacts import SQLiteArtifactContentStore
+from agent_harness.state.sqlite_dispatch_intents import SQLiteFixtureDispatchIntentStore
+from agent_harness.state.sqlite_dispatch_observations import (
+    SQLiteFixtureDispatchObservationStore,
+)
 from agent_harness.state.sqlite_execution import SQLiteExecutionStore
 from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
+from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
+from agent_harness.state.sqlite_tasks import SQLiteTaskStore
+from agent_harness.state.tasks import TaskKey
 
 _CRASH_AFTER_CLAIM = """
 import os
@@ -752,3 +775,505 @@ def test_orphan_observation_outside_intent_inventory_refuses_restart(tmp_path: P
             assess_fixture_restart(resources, lease, fixture_test_only=True)
     finally:
         lease.close()
+
+
+def _settled_history(
+    tmp_path: Path, names: tuple[str, ...] = ("settled",)
+) -> tuple[Any, FixtureOwnerController, Any]:
+    rt = build_runtime(tmp_path)
+    for name in names:
+        rt.submit(name, 1)
+    controller = rt.controller()
+    started = controller.start(command("command.hist.start", "START", 0, seconds=30.0))
+    assert started.command.outcome in ("PENDING", "SUCCEEDED")
+    resources = controller._resources
+    _wait_until(
+        lambda: len(resources.observations.list_observations().summaries) == len(names),
+        seconds=90,
+    )
+    stopped = controller.stop(command("command.hist.stop", "STOP", 1, seconds=30.0))
+    assert stopped.command.outcome == "SUCCEEDED"
+    _wait_until(
+        lambda: (
+            (inspection := controller.inspect()).lock_status == "AVAILABLE"
+            and inspection.process is not None
+            and inspection.process.status in ("ABSENT", "DIFFERENT_IDENTITY")
+        ),
+        seconds=20.0,
+    )
+    return rt, controller, resources
+
+
+def _assess(rt: Any, resources: Any) -> FixtureRestartAssessment:
+    lease = LocalOwnerLock(rt.root).acquire()
+    try:
+        return assess_fixture_restart(resources, lease, fixture_test_only=True)
+    finally:
+        lease.close()
+
+
+def _store_facts(rt: Any, resources: Any, submission_ids: tuple[str, ...]) -> list[Any]:
+    facts: list[Any] = [
+        resources.intents.list_intents().summaries,
+        resources.observations.list_observations().summaries,
+        resources.control.get_head(),
+        resources.control.list_commands(limit=64).records,
+    ]
+    for submission_id in submission_ids:
+        with resources.preparer.prepare(submission_id) as prepared:
+            spec = prepared.spec
+            task_resources = open_existing_fixture_task_resources(prepared, fixture_test_only=True)
+            facts.append(
+                task_resources.tasks.get_task(
+                    TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+                )
+            )
+            facts.append(task_resources.runs.get_run_bundle(spec.scope))
+            facts.append(
+                task_resources.invocations.get_invocation_for_attempt(
+                    spec.scope, spec.run.attempts[0].attempt_id
+                )
+            )
+    return facts
+
+
+def _tree(root: Path) -> list[tuple[str, int]]:
+    return sorted(
+        (str(path.relative_to(root)), path.stat().st_size)
+        for path in root.rglob("*")
+        if path.is_file() and not path.name.endswith(("-wal", "-shm", "-journal"))
+    )
+
+
+def test_assessment_performs_no_runner_adapter_task_run_or_observation_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt, _controller, resources = _settled_history(tmp_path, ("alpha", "beta"))
+    submissions = ("submission.alpha", "submission.beta")
+    facts_before = _store_facts(rt, resources, submissions)
+    tree_before = _tree(rt.root)
+
+    def refuse(name: str) -> Any:
+        def forbidden(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError(f"assessment attempted a write through {name}")
+
+        return forbidden
+
+    for owner, method in (
+        (SQLiteExecutionStore, "write_run_bundle"),
+        (SQLiteTaskStore, "write_task"),
+        (SQLiteProviderInvocationStore, "register_invocation"),
+        (SQLiteProviderInvocationStore, "mark_dispatched"),
+        (SQLiteProviderInvocationStore, "record_response"),
+        (SQLiteArtifactContentStore, "save_artifact"),
+        (SQLiteFixtureDispatchObservationStore, "register"),
+        (SQLiteRuntimeControlStore, "apply"),
+        (FakeProviderAdapter, "execute"),
+    ):
+        monkeypatch.setattr(owner, method, refuse(f"{owner.__name__}.{method}"))
+    # The accepted binder idempotently re-registers the exact retained original; it must
+    # return the same stored receipt and add nothing (the fact comparison below proves it).
+    register_intent = SQLiteFixtureDispatchIntentStore.register
+    intent_receipts: list[Any] = []
+
+    def idempotent_register(store: SQLiteFixtureDispatchIntentStore, intent: Any) -> Any:
+        stored = register_intent(store, intent)
+        intent_receipts.append(stored.receipt)
+        return stored
+
+    monkeypatch.setattr(SQLiteFixtureDispatchIntentStore, "register", idempotent_register)
+
+    assessment = _assess(rt, resources)
+
+    assert assessment.settled_submission_ids == submissions
+    retained = {item.receipt for item in resources.intents.list_intents().summaries}
+    assert intent_receipts and set(intent_receipts) <= retained
+    monkeypatch.undo()
+    assert _store_facts(rt, resources, submissions) == facts_before
+    assert _tree(rt.root) == tree_before
+
+
+@pytest.mark.parametrize("window", ["after_intent", "after_dispatched"])
+def test_real_crash_before_receipt_is_unresolved_and_assessment_creates_nothing(
+    tmp_path: Path, window: str
+) -> None:
+    rt = build_runtime(tmp_path)
+    rt.submit("crashed")
+    controller = rt.controller()
+    resources = controller._resources
+    register(resources.control, command("command.crash.start", "START", 0))
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            CRASH_SCRIPT,
+            str(rt.root),
+            RUNTIME,
+            "command.crash.start",
+            window,
+        ],
+        env={},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        assert process.wait(30.0) == -signal.SIGKILL
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    tree_before = _tree(rt.root)
+    intents_before = resources.intents.list_intents().summaries
+    head_before = resources.control.get_head()
+
+    with pytest.raises(FixtureRestartUnresolved):
+        _assess(rt, resources)
+
+    assert _tree(rt.root) == tree_before
+    assert resources.intents.list_intents().summaries == intents_before
+    assert resources.observations.list_observations().summaries == ()
+    assert resources.control.get_head() == head_before
+
+
+def _mutate_task_facts(
+    monkeypatch: pytest.MonkeyPatch, mutate: Callable[[Any], Any], *, head_only: bool = False
+) -> None:
+    """Present mutated current Task facts through the head read and the receipt read alike."""
+    original_head = SQLiteTaskStore.get_task
+    original_revision = SQLiteTaskStore.get_task_revision
+
+    def head(store: SQLiteTaskStore, key: TaskKey) -> Any:
+        stored = original_head(store, key)
+        return None if stored is None else mutate(stored)
+
+    def revision(store: SQLiteTaskStore, key: TaskKey, number: int) -> Any:
+        receipt = original_revision(store, key, number)
+        if receipt is None or head_only:
+            return receipt
+        return receipt.model_copy(update={"stored": mutate(receipt.stored)})
+
+    monkeypatch.setattr(SQLiteTaskStore, "get_task", head)
+    monkeypatch.setattr(SQLiteTaskStore, "get_task_revision", revision)
+
+
+def _with_closure(stored: Any, **changes: Any) -> Any:
+    if stored.closure is None:
+        return stored
+    return stored.model_copy(update={"closure": stored.closure.model_copy(update=changes)})
+
+
+@pytest.mark.parametrize(
+    "pin",
+    ["task_state", "evaluation_plan", "closure_fingerprint", "closure_run_revision"],
+)
+def test_nonterminal_task_and_mutated_pins_are_unresolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str
+) -> None:
+    rt, _controller, resources = _settled_history(tmp_path)
+
+    def mutate(stored: Any) -> Any:
+        if stored.closure is None:
+            return stored
+        if pin == "task_state":
+            return stored.model_copy(
+                update={"task": stored.task.model_copy(update={"state": "RUNNING"})}
+            )
+        if pin == "evaluation_plan":
+            return stored.model_copy(update={"evaluation_plan_sha256": "0" * 64})
+        if pin == "closure_fingerprint":
+            return _with_closure(stored, invocation_fingerprint="f" * 64)
+        return _with_closure(stored, run_storage_revision=stored.closure.run_storage_revision + 1)
+
+    _mutate_task_facts(monkeypatch, mutate)
+    with pytest.raises(FixtureRestartUnresolved, match="journal-verified closure"):
+        _assess(rt, resources)
+
+
+def test_forged_closed_head_that_disagrees_with_its_receipt_is_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt, _controller, resources = _settled_history(tmp_path)
+    _mutate_task_facts(
+        monkeypatch,
+        lambda stored: _with_closure(stored, invocation_fingerprint="f" * 64),
+        head_only=True,
+    )
+    with pytest.raises(FixtureRestartConflict, match="disagrees with its receipt"):
+        _assess(rt, resources)
+
+
+def test_corrupt_task_store_refuses_restart(tmp_path: Path) -> None:
+    rt, _controller, resources = _settled_history(tmp_path)
+    database = rt.task_root("submission.settled") / "tasks.sqlite"
+    with database.open("r+b") as handle:
+        handle.write(b"not a sqlite database header, deliberately corrupted!!")
+
+    with pytest.raises(FixtureRestartConflict, match="corrupt or unsupported"):
+        _assess(rt, resources)
+
+
+def test_wrong_spec_task_store_refuses_restart(tmp_path: Path) -> None:
+    rt, _controller, resources = _settled_history(tmp_path, ("alpha", "beta"))
+    alpha = rt.task_root("submission.alpha")
+    beta = rt.task_root("submission.beta")
+    for name in ("tasks.sqlite", "execution.sqlite", "invocations.sqlite"):
+        shutil.copyfile(beta / name, alpha / name)
+        (alpha / name).chmod((beta / name).stat().st_mode & 0o777)
+
+    with pytest.raises(FixtureRestartUnresolved, match="closure is incomplete"):
+        _assess(rt, resources)
+
+
+def _spawn_crash(rt: Any, script: str, command_id: str) -> None:
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-c", script, str(rt.root), RUNTIME, command_id],
+        env={},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        assert child.wait(30.0) == -signal.SIGKILL
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+def _dead_starting_owner(rt: Any, resources: Any) -> tuple[Any, Any]:
+    old_start = command("command.dead.old-start", "START", 0, seconds=60.0)
+    register(resources.control, old_start)
+    _spawn_crash(rt, _CRASH_AFTER_CLAIM, old_start.command_id)
+    head = resources.control.get_head()
+    assert head.owner is not None and head.owner.state == "STARTING"
+    assert observe_process(head.owner.process).status == "ABSENT"
+    return old_start, head
+
+
+def _unknown_observation(identity: Any) -> Any:
+    return ProcessObservation(
+        requested_identity=identity,
+        observed_at=datetime.now(UTC),
+        status="UNKNOWN",
+        diagnostic="process observation is unavailable",
+    )
+
+
+def _match_observation(identity: Any) -> Any:
+    return ProcessObservation(
+        requested_identity=identity,
+        observed_at=datetime.now(UTC),
+        status="MATCH",
+        observed_identity=identity,
+        process_state="S",
+    )
+
+
+def test_unknown_previous_process_refuses_recovery_of_a_nonterminal_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt = build_runtime(tmp_path)
+    resources = rt.controller()._resources
+    old_start, old_head = _dead_starting_owner(rt, resources)
+    start = command("command.unknown.next", "START", 1, seconds=60.0)
+    register(resources.control, start)
+    monkeypatch.setattr("agent_harness.runtime.fixture_owner.observe_process", _unknown_observation)
+
+    status = _OwnerCandidate(resources, lambda: False, None).run(start.command_id)
+
+    retained = resources.control.get_command(start.command_id)
+    assert status == 0
+    assert retained is not None and retained.outcome == "REJECTED"
+    assert retained.reason == "prior owner process is present or unknown"
+    head = resources.control.get_head()
+    assert head.owner == old_head.owner and head.last_generation == 1
+    prior = resources.control.get_command(old_start.command_id)
+    assert prior is not None and prior.outcome == "PENDING"
+
+
+def test_held_runtime_lease_makes_the_candidate_exit_without_changes(tmp_path: Path) -> None:
+    rt = build_runtime(tmp_path)
+    resources = rt.controller()._resources
+    old_start, old_head = _dead_starting_owner(rt, resources)
+    start = command("command.lease.next", "START", 1, seconds=60.0)
+    register(resources.control, start)
+    before = resources.control.get_head()
+
+    lease = LocalOwnerLock(rt.root).acquire()
+    try:
+        status = _OwnerCandidate(resources, lambda: False, None).run(start.command_id)
+    finally:
+        lease.close()
+
+    assert status == 0
+    assert resources.control.get_head() == before
+    for command_id in (start.command_id, old_start.command_id):
+        retained = resources.control.get_command(command_id)
+        assert retained is not None and retained.outcome == "PENDING"
+    assert before.owner == old_head.owner
+
+
+def test_stale_start_target_is_rejected_without_recovery_or_claim(tmp_path: Path) -> None:
+    rt = build_runtime(tmp_path)
+    resources = rt.controller()._resources
+    old_start, old_head = _dead_starting_owner(rt, resources)
+    stale = command("command.stale.start", "START", 0, seconds=60.0)
+    register(resources.control, stale)
+
+    status = _OwnerCandidate(resources, lambda: False, None).run(stale.command_id)
+
+    retained = resources.control.get_command(stale.command_id)
+    assert status == 0
+    assert retained is not None and retained.outcome == "REJECTED"
+    assert retained.reason == "START targets a different generation"
+    head = resources.control.get_head()
+    assert head.owner == old_head.owner and head.last_generation == 1
+    prior = resources.control.get_command(old_start.command_id)
+    assert prior is not None and prior.outcome == "PENDING"
+
+
+_BOUNDARIES = [
+    ("recover", "process_match"),
+    ("recover", "candidate_identity"),
+    ("recover", "deadline"),
+    ("claim_fresh", "candidate_identity"),
+    ("claim_fresh", "deadline"),
+    ("claim_after_recovery", "process_match"),
+    ("claim_after_recovery", "candidate_identity"),
+    ("claim_after_recovery", "deadline"),
+]
+
+
+@pytest.mark.parametrize(("stage", "change"), _BOUNDARIES)
+def test_identity_or_deadline_change_at_recovery_and_claim_boundaries_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str, change: str
+) -> None:
+    rt = build_runtime(tmp_path)
+    resources = rt.controller()._resources
+    old_start = None
+    previous = None
+    generation = 0
+    if stage == "recover":
+        old_start, old_head = _dead_starting_owner(rt, resources)
+        previous, generation = old_head.owner, 1
+        start = command("command.boundary.next", "START", 1, seconds=2.0)
+        register(resources.control, start)
+    elif stage == "claim_fresh":
+        start = command("command.boundary.next", "START", 0, seconds=2.0)
+        register(resources.control, start)
+    else:
+        old_start, _ = _dead_starting_owner(rt, resources)
+        start = command("command.boundary.next", "START", 1, seconds=2.0)
+        register(resources.control, start)
+        _spawn_crash(rt, _CRASH_AFTER_RECOVERY, start.command_id)
+        fenced = resources.control.get_head()
+        assert fenced.owner is not None and fenced.owner.state == "FAILED"
+        assert fenced.recovery_only
+        previous, generation = fenced.owner, 1
+
+    state = {"changed": False, "calls": 0}
+    original_assess = restart_module.assess_fixture_restart
+
+    def change_after_guard_assessment(*args: Any, **kwargs: Any) -> Any:
+        result = original_assess(*args, **kwargs)
+        state["calls"] += 1
+        if state["calls"] == 2:
+            state["changed"] = True
+            if change == "deadline":
+                remaining = (start.deadline - datetime.now(UTC)).total_seconds()
+                time.sleep(max(0.0, remaining) + 0.05)
+        return result
+
+    real_observe = observe_process
+    real_identity = read_current_process_identity
+
+    def observe(identity: Any) -> Any:
+        if state["changed"] and change == "process_match":
+            return _match_observation(identity)
+        return real_observe(identity)
+
+    def current_identity() -> Any:
+        identity = real_identity()
+        if state["changed"] and change == "candidate_identity":
+            return identity.model_copy(update={"pid": identity.pid + 1})
+        return identity
+
+    monkeypatch.setattr(
+        "agent_harness.runtime.fixture_owner.assess_fixture_restart", change_after_guard_assessment
+    )
+    monkeypatch.setattr("agent_harness.runtime.fixture_owner.observe_process", observe)
+    monkeypatch.setattr(
+        "agent_harness.runtime.fixture_owner.read_current_process_identity", current_identity
+    )
+
+    status = _OwnerCandidate(resources, lambda: False, None).run(start.command_id)
+
+    head = resources.control.get_head()
+    retained = resources.control.get_command(start.command_id)
+    assert head.last_generation == generation
+    assert head.owner == previous
+    assert retained is not None and retained.outcome in ("PENDING", "REJECTED")
+    if change == "deadline":
+        # Normally the expiry is caught by the guard (status 2); under heavy load the
+        # candidate may already have expired the START earlier (status 0). Never a claim.
+        assert (status, state["calls"] == 2) in ((2, True), (0, False))
+    else:
+        assert state["calls"] == 2
+        assert status == 2
+        assert retained.outcome == "PENDING"
+    if old_start is not None:
+        prior = resources.control.get_command(old_start.command_id)
+        expected = "UNKNOWN" if stage == "claim_after_recovery" else "PENDING"
+        assert prior is not None and prior.outcome == expected
+
+
+@pytest.mark.parametrize("change", ["signal", "candidate_identity"])
+def test_signal_or_identity_change_at_ready_never_acknowledges_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    rt = build_runtime(tmp_path)
+    resources = rt.controller()._resources
+    start = command("command.ready.boundary", "START", 0, seconds=60.0)
+    register(resources.control, start)
+    interrupted = threading.Event()
+    state = {"changed": False, "calls": 0}
+    original_assess = restart_module.assess_fixture_restart
+
+    def change_after_ready_assessment(*args: Any, **kwargs: Any) -> Any:
+        result = original_assess(*args, **kwargs)
+        state["calls"] += 1
+        if state["calls"] == 3:
+            state["changed"] = True
+            interrupted.set() if change == "signal" else None
+        return result
+
+    real_identity = read_current_process_identity
+
+    def current_identity() -> Any:
+        identity = real_identity()
+        if state["changed"] and change == "candidate_identity":
+            return identity.model_copy(update={"pid": identity.pid + 1})
+        return identity
+
+    monkeypatch.setattr(
+        "agent_harness.runtime.fixture_owner.assess_fixture_restart", change_after_ready_assessment
+    )
+    monkeypatch.setattr(
+        "agent_harness.runtime.fixture_owner.read_current_process_identity", current_identity
+    )
+
+    status = _OwnerCandidate(resources, interrupted.is_set, None).run(start.command_id)
+
+    head = resources.control.get_head()
+    retained = resources.control.get_command(start.command_id)
+    assert status == 2 and state["calls"] == 3
+    assert head.last_generation == 1
+    assert head.owner is not None and head.owner.state != "RUNNING"
+    assert retained is not None and retained.outcome != "SUCCEEDED"
+    if change == "signal":
+        assert head.owner.state == "RECOVERY_REQUIRED"
+        assert retained.outcome == "UNKNOWN"

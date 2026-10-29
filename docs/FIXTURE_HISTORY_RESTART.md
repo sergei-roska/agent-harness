@@ -52,8 +52,25 @@ them and can process new submissions without revisiting old Tasks. Unresolved
 originals, missing Task stores and uncertain invocations continue to block
 restart. No prior-generation adapter call or Task/Run mutation is authorized.
 
+Synchronous START result. `FixtureOwnerController.start` waits at most five seconds
+for the registered command to settle, while the isolated candidate repeats the
+history assessment at the pre-recovery check, the recovery or claim guard and the
+READY guard (about one second each for two retained originals on a developer
+machine, plus interpreter start). After a retained-history restart the immediate
+result can therefore still be `PENDING` with `wait_status` `TIMED_OUT`; this is the
+existing bounded-wait contract, not a refusal, and the command keeps its own
+deadline. Callers and tests must read the durable command outcome afterwards
+(`SUCCEEDED` with generation 2 on success). The accepted protocol allows no
+shortcut that skips an assessment to shorten this wait.
+
 Focused implementation tests cover empty inventory, exact opt-in and lease
-binding, settled closure and next-generation dispatch, missing Task stores,
-BUSY inventory and preparation admission, dead STARTING-owner recovery, and a
-crash after runner closure but before observation registration. These tests are
-implementation evidence; independent acceptance remains pending.
+binding, settled COMPLETED, FAILED and CANCELLED closures with next-generation
+dispatch, missing, corrupt and wrong-spec Task stores, nonterminal Tasks and mutated
+closure/plan pins, real crashes after intent and after the DISPATCHED mark, BUSY
+inventory and preparation admission, dead STARTING-owner recovery, UNKNOWN and
+live previous-owner processes, a held Runtime lease, stale START targets,
+process-identity, process-observation and deadline changes at the recovery, claim
+and READY boundaries, a crash after runner closure but before observation
+registration, and a read-only check that assessment writes nothing through any
+Task, Run, invocation, artifact, observation, control or adapter path. These tests
+are implementation evidence; independent acceptance remains pending.

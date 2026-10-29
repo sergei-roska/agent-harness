@@ -79,6 +79,17 @@ def _wait_until(predicate: Callable[[], bool], *, seconds: float = 20.0) -> None
     raise AssertionError("condition was not reached before timeout")
 
 
+def _wait_command_settled(resources: FixtureRuntimeResources, command_id: str) -> None:
+    """Wait for the durable command outcome; the controller's own wait is bounded (5 s)."""
+    _wait_until(
+        lambda: (
+            (current := resources.control.get_command(command_id)) is not None
+            and current.outcome != "PENDING"
+        ),
+        seconds=90,
+    )
+
+
 def lane_threads() -> list[str]:
     return [item.name for item in threading.enumerate() if item.name.startswith(LANE_PREFIX)]
 
@@ -1635,10 +1646,17 @@ def test_installed_child_dispatches_audited_work_across_retained_history_restart
     )
     try:
         new_submission = rt.submit("three", 1)
-        restarted = controller.start(command("command.start2", "START", 1, seconds=10.0))
-        assert restarted.command.outcome == "SUCCEEDED"
-        assert restarted.inspection.head.owner is not None
-        assert restarted.inspection.head.owner.identity.generation == 2
+        # The controller's synchronous wait is bounded (5 s) while the child repeats the
+        # retained-history assessment at three control boundaries, so the immediate result may
+        # still be PENDING. The durable outcome is asserted strictly below.
+        restarted = controller.start(command("command.start2", "START", 1, seconds=60.0))
+        assert restarted.command.outcome in ("PENDING", "SUCCEEDED")
+        _wait_command_settled(resources, "command.start2")
+        restarted_command = resources.control.get_command("command.start2")
+        restarted_inspection = controller.inspect()
+        assert restarted_command is not None and restarted_command.outcome == "SUCCEEDED"
+        assert restarted_inspection.head.owner is not None
+        assert restarted_inspection.head.owner.identity.generation == 2
         _wait_until(
             lambda: len(resources.observations.list_observations().summaries) == 3,
             seconds=90,
@@ -1785,10 +1803,11 @@ def test_crash_windows_refuse_uncertain_work_and_recover_verified_closure(
         return child
 
     monkeypatch.setattr("agent_harness.runtime.fixture_owner.subprocess.Popen", capture)
-    later = controller.start(command("command.start2", "START", 1, seconds=20.0))
+    later = controller.start(command("command.start2", "START", 1, seconds=60.0))
     try:
         assert later.spawned_candidate is True
         assert len(children) == 1
+        _wait_command_settled(resources, "command.start2")
         record = resources.control.get_command("command.start2")
         assert record is not None
         if window == "after_intent":
@@ -1797,11 +1816,17 @@ def test_crash_windows_refuse_uncertain_work_and_recover_verified_closure(
             assert record.acknowledged_by is None
             unchanged = resources.control.get_head()
             assert unchanged.owner == head.owner
+            assert unchanged.last_generation == head.last_generation == 1
+            # No takeover, no new generation, and no business store or invocation was created.
+            assert {path.name for path in task_dirs[0].iterdir()} == names
+            assert "execution.sqlite" not in names
         elif window == "after_dispatched":
             assert children[0].wait(BLOCK_SECONDS) == 0
             assert record.outcome == "REJECTED"
             unchanged = resources.control.get_head()
             assert unchanged.owner == head.owner
+            assert unchanged.last_generation == head.last_generation == 1
+            assert {path.name for path in task_dirs[0].iterdir()} == names
             with resources.preparer.prepare("submission.one") as prepared:
                 task_resources = open_existing_fixture_task_resources(
                     prepared, fixture_test_only=True
@@ -1811,6 +1836,16 @@ def test_crash_windows_refuse_uncertain_work_and_recover_verified_closure(
                 )
                 assert invocation is not None
                 assert invocation.phase == "DISPATCHED" and invocation.receipt is None
+                # No terminal Task or Run was invented for the uncertain invocation.
+                spec = prepared.spec
+                task = task_resources.tasks.get_task(
+                    TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+                )
+                run = task_resources.runs.get_run_bundle(spec.scope)
+                assert task is not None and task.closure is None
+                assert task.task.state not in ("COMPLETED", "FAILED", "CANCELLED")
+                assert run is not None
+                assert run.bundle.run.state not in ("COMPLETED", "FAILED", "CANCELLED")
         else:
             assert record.outcome == "SUCCEEDED"
             assert record.acknowledged_by is not None
