@@ -99,6 +99,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Codex profile home](docs/CODEX_PROFILE_HOME.md) | M2-01a: Harness-owned per-profile CODEX_HOME layout, generated hardened config, child environment allowlist, app-server argv and JSON-RPC method policy; pure and offline, no process started by product code |
 | [Codex app-server client](docs/CODEX_APP_SERVER_CLIENT.md) | M2-01b: asyncio JSON-RPC stdio client for `codex app-server`: policy-checked calls, bounded buffers, decline-only server request fallbacks, process-group teardown; tested against a fake server only |
 | [Codex quota observation](docs/CODEX_QUOTA.md) | M2-01d: read-only per-profile quota and billing observation via `account/rateLimits/read`; fail-closed classification; authenticated shape not yet observed |
+| [Codex adapter](docs/CODEX_ADAPTER.md) | M2-01c: `ProviderAdapter` for Codex app-server: version, layer, account and settings checks, approvals routed to the Harness authorizer, interrupt/cancel, honest outcomes; tested against a fake server only |
 | [Codex CLI inventory](docs/research/CODEX_CLI_INVENTORY.md) | Read-only codex-cli 0.166.0 capability inventory (invocation, config isolation, sandbox, sessions, quota, auth, billing) |
 
 This README is the entry point and current overview. The linked documents carry detailed requirements and decision status; proposed mechanisms must not be described as implemented or accepted without evidence.
