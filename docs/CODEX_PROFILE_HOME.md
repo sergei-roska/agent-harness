@@ -155,8 +155,15 @@ Evaluation order: explicit denylist, denied prefixes (exact exemption: only
   - `thread/resume`: `threadId` (required), `cwd`, `model`, and the same `sandbox`,
     `approvalPolicy`, `approvalsReviewer` restrictions. The schema has no
     `allowProviderModelFallback` there, so sending it is refused as an unknown key.
-  - `turn/start`: only `threadId` and `input` (both required). No sandbox, approval,
-    model, effort, cwd or service-tier override can ride on a turn.
+  - `turn/start`: only `threadId` and `input` (both required). `input` must be a
+    non-empty list of objects with exactly `type: "text"` and a non-empty `text`
+    (`text_elements` only as an empty list); every other input variant (`skill`,
+    `mention`, `localImage`, `localAudio`, `image`, `audio`) is refused because it can
+    read local paths or reach connectors. No sandbox, approval, model, effort, cwd or
+    service-tier override is accepted on a turn.
+  - Structured values are checked key by key: `clientInfo` (only `name`, `version`,
+    `title`, all strings) and `capabilities` (only `experimentalApi=false`); every other
+    allowed value is a scalar. No open-schema value remains.
   - `turn/interrupt`: `threadId`, `turnId`. `thread/read`: `threadId`, optional
     `includeTurns`. `account/read`: optional `refreshToken=false`. `config/read`:
     optional `includeLayers`, `cwd` (absolute). `account/rateLimits/read`: exactly

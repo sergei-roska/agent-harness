@@ -18,7 +18,7 @@ RATE_OK = {"supportsLunaReserve": False, "excludeResetCreditDetails": True}
         ("thread/start", {"allowProviderModelFallback": False}),
         ("thread/resume", {"threadId": "t"}),
         ("thread/read", {"threadId": "t"}),
-        ("turn/start", {"threadId": "t", "input": []}),
+        ("turn/start", {"threadId": "t", "input": [{"type": "text", "text": "x"}]}),
         ("turn/interrupt", {"threadId": "t", "turnId": "u"}),
         ("account/read", None),
         ("account/rateLimits/read", RATE_OK),
@@ -102,6 +102,7 @@ def test_config_read_is_the_only_config_exemption() -> None:
 
 FB = {"allowProviderModelFallback": False}
 INIT = {"clientInfo": {"name": "h", "version": "1"}}
+TXT = [{"type": "text", "text": "x"}]
 
 
 @pytest.mark.parametrize("params", [None, {}, {"model": "m"}, {"cwd": "/w"}])
@@ -182,35 +183,94 @@ def test_rate_limit_read_requires_exactly_both_guards(params: dict[str, object] 
         ("thread/resume", {"threadId": None}),
         (
             "turn/start",
-            {"threadId": "t", "input": [], "sandboxPolicy": {"type": "dangerFullAccess"}},
+            {"threadId": "t", "input": TXT, "sandboxPolicy": {"type": "dangerFullAccess"}},
         ),
         (
             "turn/start",
-            {"threadId": "t", "input": [], "sandboxPolicy": {"type": "externalSandbox"}},
+            {"threadId": "t", "input": TXT, "sandboxPolicy": {"type": "externalSandbox"}},
         ),
         (
             "turn/start",
             {
                 "threadId": "t",
-                "input": [],
+                "input": TXT,
                 "sandboxPolicy": {"type": "workspaceWrite", "networkAccess": True},
             },
         ),
-        ("turn/start", {"threadId": "t", "input": [], "approvalPolicy": "on-request"}),
-        ("turn/start", {"threadId": "t", "input": [], "approvalPolicy": "never"}),
-        ("turn/start", {"threadId": "t", "input": [], "approvalsReviewer": "user"}),
-        ("turn/start", {"threadId": "t", "input": [], "model": "m"}),
-        ("turn/start", {"threadId": "t", "input": [], "effort": "high"}),
-        ("turn/start", {"threadId": "t", "input": [], "cwd": "/w"}),
-        ("turn/start", {"threadId": "t", "input": [], "serviceTier": "priority"}),
-        ("turn/start", {"threadId": "t", "input": [], "serviceTierForTurn": "priority"}),
-        ("turn/start", {"threadId": "t", "input": [], "permissions": "p"}),
-        ("turn/start", {"threadId": "t", "input": [], "collaborationMode": {}}),
-        ("turn/start", {"threadId": "t", "input": [], "cyberAccessProgram": "x"}),
-        ("turn/start", {"threadId": "t", "input": [], "outputSchema": {}}),
+        ("turn/start", {"threadId": "t", "input": TXT, "approvalPolicy": "on-request"}),
+        ("turn/start", {"threadId": "t", "input": TXT, "approvalPolicy": "never"}),
+        ("turn/start", {"threadId": "t", "input": TXT, "approvalsReviewer": "user"}),
+        ("turn/start", {"threadId": "t", "input": TXT, "model": "m"}),
+        ("turn/start", {"threadId": "t", "input": TXT, "effort": "high"}),
+        ("turn/start", {"threadId": "t", "input": TXT, "cwd": "/w"}),
+        ("turn/start", {"threadId": "t", "input": TXT, "serviceTier": "priority"}),
+        ("turn/start", {"threadId": "t", "input": TXT, "serviceTierForTurn": "priority"}),
+        ("turn/start", {"threadId": "t", "input": TXT, "permissions": "p"}),
+        ("turn/start", {"threadId": "t", "input": TXT, "collaborationMode": {}}),
+        ("turn/start", {"threadId": "t", "input": TXT, "cyberAccessProgram": "x"}),
+        ("turn/start", {"threadId": "t", "input": TXT, "outputSchema": {}}),
         ("turn/start", {"threadId": "t"}),
         ("turn/start", {"input": []}),
         ("turn/start", {"threadId": "t", "input": "text"}),
+        ("turn/start", {"threadId": "t", "input": []}),
+        ("turn/start", {"threadId": "t", "input": None}),
+        ("turn/start", {"threadId": "t", "input": ["text"]}),
+        ("turn/start", {"threadId": "t", "input": [None]}),
+        ("turn/start", {"threadId": "t", "input": [[]]}),
+        ("turn/start", {"threadId": "t", "input": {"type": "text", "text": "x"}}),
+        ("turn/start", {"threadId": "t", "input": [{"type": "text"}]}),
+        ("turn/start", {"threadId": "t", "input": [{"text": "x"}]}),
+        ("turn/start", {"threadId": "t", "input": [{"type": "text", "text": ""}]}),
+        ("turn/start", {"threadId": "t", "input": [{"type": "text", "text": None}]}),
+        ("turn/start", {"threadId": "t", "input": [{"type": "text", "text": 5}]}),
+        ("turn/start", {"threadId": "t", "input": [{"type": "Text", "text": "x"}]}),
+        ("turn/start", {"threadId": "t", "input": [{"type": "text", "text": "x", "extra": 1}]}),
+        (
+            "turn/start",
+            {"threadId": "t", "input": [{"type": "text", "text": "x", "text_elements": [{}]}]},
+        ),
+        (
+            "turn/start",
+            {"threadId": "t", "input": [{"type": "text", "text": "x", "text_elements": None}]},
+        ),
+        (
+            "turn/start",
+            {"threadId": "t", "input": [{"type": "text", "text": "x", "path": "/etc/passwd"}]},
+        ),
+        (
+            "turn/start",
+            {
+                "threadId": "t",
+                "input": [
+                    {"type": "text", "text": "ok"},
+                    {"type": "skill", "name": "s", "path": "/home/u/.codex/skills/s"},
+                ],
+            },
+        ),
+        (
+            "turn/start",
+            {"threadId": "t", "input": [{"type": "skill", "name": "s", "path": "/home/u/s"}]},
+        ),
+        (
+            "turn/start",
+            {"threadId": "t", "input": [{"type": "mention", "name": "app", "path": "app://x"}]},
+        ),
+        (
+            "turn/start",
+            {
+                "threadId": "t",
+                "input": [{"type": "localImage", "path": "/home/u/.codex/auth.json"}],
+            },
+        ),
+        (
+            "turn/start",
+            {
+                "threadId": "t",
+                "input": [{"type": "localAudio", "path": "/home/u/.codex/auth.json"}],
+            },
+        ),
+        ("turn/start", {"threadId": "t", "input": [{"type": "image", "url": "http://x/y.png"}]}),
+        ("turn/start", {"threadId": "t", "input": [{"type": "audio", "url": "http://x/y.wav"}]}),
         ("turn/start", None),
         ("turn/interrupt", {"threadId": "t"}),
         ("turn/interrupt", {"threadId": "t", "turnId": "u", "extra": 1}),
@@ -271,6 +331,16 @@ def test_param_allowlist_refuses_overrides_and_unknown_keys(
         ),
         ("thread/read", {"threadId": "t", "includeTurns": True}),
         ("turn/start", {"threadId": "t", "input": [{"type": "text", "text": "hi"}]}),
+        (
+            "turn/start",
+            {
+                "threadId": "t",
+                "input": [
+                    {"type": "text", "text": "a", "text_elements": []},
+                    {"type": "text", "text": "b"},
+                ],
+            },
+        ),
         ("account/read", {"refreshToken": False}),
         ("config/read", {"includeLayers": True, "cwd": "/w"}),
         ("initialize", {**INIT, "capabilities": {"experimentalApi": False}}),

@@ -137,8 +137,23 @@ def _is_capabilities(value: object) -> bool:
     )
 
 
-def _is_list(value: object) -> bool:
-    return isinstance(value, list)
+def _is_text_input(value: object) -> bool:
+    """A non-empty list of exactly {type: "text", text: non-empty str} items.
+
+    text_elements is accepted only as an empty list. Every other UserInput variant
+    (skill, mention, localImage, localAudio, image, audio) is refused: they can read
+    arbitrary local paths or reach connectors.
+    """
+    if not isinstance(value, list) or not value:
+        return False
+    for item in value:
+        if not isinstance(item, Mapping) or not set(item) <= {"type", "text", "text_elements"}:
+            return False
+        if item.get("type") != "text" or not _is_str(item.get("text")):
+            return False
+        if "text_elements" in item and item["text_elements"] != []:
+            return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -190,7 +205,7 @@ _PARAM_SPECS: Mapping[str, _ParamSpec] = MappingProxyType(
             {"threadId": _is_str, "includeTurns": _is_bool}, frozenset({"threadId"})
         ),
         "turn/start": _ParamSpec(
-            {"threadId": _is_str, "input": _is_list}, frozenset({"threadId", "input"})
+            {"threadId": _is_str, "input": _is_text_input}, frozenset({"threadId", "input"})
         ),
         "turn/interrupt": _ParamSpec(
             {"threadId": _is_str, "turnId": _is_str}, frozenset({"threadId", "turnId"})
