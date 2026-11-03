@@ -33,9 +33,10 @@ pass the method policy. No thread, turn, login, switch or reset-credit consume i
 
 | Situation | availability | billing | unknown_reason |
 |---|---|---|---|
-| `rateLimitReachedType` set, or `ordinaryUsageAllowed` false | EXHAUSTED | see below | - |
-| `ordinaryUsageAllowed` true and no reached type | AVAILABLE | see below | - |
-| `ordinaryUsageAllowed` absent/null | UNKNOWN (snapshot evidence kept) | see below | INCOMPLETE_SNAPSHOT |
+| primary `rateLimits` has `rateLimitReachedType`, or `ordinaryUsageAllowed` false | EXHAUSTED | see below | - |
+| `ordinaryUsageAllowed` true, no reached type in `rateLimits` or any `rateLimitsByLimitId` bucket | AVAILABLE | see below | - |
+| reached type only in a non-primary bucket | UNKNOWN (snapshot evidence kept) | see below | OTHER_BUCKET_REACHED |
+| `ordinaryUsageAllowed` absent/null, or `rateLimitsByLimitId` unreadable (not an object, non-object entry) | UNKNOWN (snapshot evidence kept) | see below | INCOMPLETE_SNAPSHOT |
 | `account` null, `requiresOpenaiAuth` true (or rateLimits error -32600 "authentication required") | UNKNOWN | UNKNOWN | AUTH_REQUIRED |
 | `account` null otherwise | UNKNOWN | UNKNOWN | NO_ACCOUNT |
 | apiKey, amazonBedrock, gcp (rate limits are not read) | UNKNOWN | METERED | QUOTA_NOT_APPLICABLE |
@@ -44,10 +45,11 @@ pass the method policy. No thread, turn, login, switch or reset-credit consume i
 `reset_at` is only set when EXHAUSTED: the latest `resetsAt` among windows reporting
 `usedPercent >= 100`; otherwise None. It is a hint, not proof of renewal.
 
-ChatGPT billing (fail closed): METERED when the plan type contains `usage_based`, the reached
-type is a `*_credits_depleted` value, or credits show `hasCredits` or `unlimited` true. UNKNOWN
-when credits lack a boolean `hasCredits`, an `individualLimit` is present, `spendControlReached`
-is true, or both plan types are missing/`unknown`. Otherwise SUBSCRIPTION_INCLUDED (credits
+ChatGPT billing (fail closed), evaluated over `rateLimits` and every bucket of
+`rateLimitsByLimitId`: METERED when any plan type contains `usage_based`, any reached type is a
+`*_credits_depleted` value, or any credits show `hasCredits` or `unlimited` true. UNKNOWN when
+any credits lack a boolean `hasCredits`, any bucket has an `individualLimit` or
+`spendControlReached` true, bucket data is unreadable, or all plan types are missing/`unknown`. Otherwise SUBSCRIPTION_INCLUDED (credits
 absent or `hasCredits` false). Evidence: `READ_ONLY_SNAPSHOT`, reference
 `codex app-server account/rateLimits/read <cli version>` (billing evidence names
 `account/read + account/rateLimits/read`, or `account/read` for non-ChatGPT accounts);
@@ -57,8 +59,9 @@ no `observed_at`.
 `CodexQuotaSnapshot` holds raw windows (`used_percent`, `window_duration_mins`, `resets_at` unix
 seconds), account kind, plan type, limit id, reached type, `ordinary_usage_allowed`, credit
 flags, `spend_control_reached` and `account_id_sha256` (SHA-256 of the opaque `accountId`). It
-never holds an email, workspace name, token, credit balance or reset-credit detail. Windows come
-from the `rateLimits` bucket only.
+never holds an email, workspace name, token, credit balance or reset-credit detail. The top-level
+windows and reached type come from `rateLimits`; `buckets` lists every `rateLimitsByLimitId` entry
+(sorted by key) as `CodexQuotaBucket(limit_id, primary, secondary, rate_limit_reached_type)`.
 
 ## Errors
 
@@ -72,6 +75,6 @@ result) carry no provider output. Profile-home errors propagate unchanged. Each 
 - Real authenticated responses are unverified (field presence, whether `ordinaryUsageAllowed` is
   populated, plan/credit values); `account/rateLimits/read` may make a backend network call and
   needs the user's authorization before use on a real account.
-- Other buckets in `rateLimitsByLimitId` are ignored; exhaustion of a non-`rateLimits` bucket is
-  not reflected.
+- A reached signal in a non-primary bucket only demotes AVAILABLE to UNKNOWN; whether that bucket
+  gates ordinary Codex usage is unverified, so it is never reported as EXHAUSTED.
 - `spendControlReached=false` alone does not block SUBSCRIPTION_INCLUDED.

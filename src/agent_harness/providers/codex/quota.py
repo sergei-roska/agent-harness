@@ -42,6 +42,7 @@ UnknownReason = Literal[
     "UNSUPPORTED_ACCOUNT",
     "QUOTA_NOT_APPLICABLE",
     "INCOMPLETE_SNAPSHOT",
+    "OTHER_BUCKET_REACHED",
 ]
 
 _KNOWN_ACCOUNTS: frozenset[str] = frozenset({"chatgpt", "apiKey", "amazonBedrock", "gcp"})
@@ -85,6 +86,16 @@ class CodexQuotaWindow:
 
 
 @dataclass(frozen=True)
+class CodexQuotaBucket:
+    """One entry of `rateLimitsByLimitId` (raw windows and reached type only)."""
+
+    limit_id: str | None
+    primary: CodexQuotaWindow | None
+    secondary: CodexQuotaWindow | None
+    rate_limit_reached_type: str | None
+
+
+@dataclass(frozen=True)
 class CodexQuotaSnapshot:
     """Display and bucket-identity data; carries no email, workspace name or token."""
 
@@ -99,6 +110,7 @@ class CodexQuotaSnapshot:
     credits_unlimited: bool | None
     spend_control_reached: bool | None
     account_id_sha256: str | None
+    buckets: tuple[CodexQuotaBucket, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -176,28 +188,73 @@ def _evidence(reference: str, observed_at: datetime) -> ProviderObservationEvide
     )
 
 
-def _classify_chatgpt_billing(
-    plan_types: tuple[str | None, ...],
-    reached: object,
-    credits: Mapping[str, Any] | None,
-    individual_limit: object,
-    spend_control_reached: bool | None,
-) -> Literal["SUBSCRIPTION_INCLUDED", "METERED", "UNKNOWN"]:
-    """Fail closed: SUBSCRIPTION_INCLUDED only when nothing suggests metered usage."""
-    if any(p is not None and "usage_based" in p for p in plan_types):
-        return "METERED"
+def _snapshot_billing_signal(snap: Mapping[str, Any]) -> Literal["METERED", "UNKNOWN"] | None:
+    """METERED or UNKNOWN when this bucket suggests metered usage; None when it shows none."""
+    reached = snap.get("rateLimitReachedType")
     if isinstance(reached, str) and reached in _CREDITS_DEPLETED:
         return "METERED"
+    credits = _mapping(snap.get("credits"))
     if credits is not None:
         if credits.get("unlimited") is True or credits.get("hasCredits") is True:
             return "METERED"
         if not isinstance(credits.get("hasCredits"), bool):
             return "UNKNOWN"
-    if individual_limit is not None or spend_control_reached is True:
+    if snap.get("individualLimit") is not None or snap.get("spendControlReached") is True:
+        return "UNKNOWN"
+    return None
+
+
+def _classify_chatgpt_billing(
+    plan_types: tuple[str | None, ...],
+    snapshots: tuple[Mapping[str, Any], ...],
+    malformed_buckets: bool,
+) -> Literal["SUBSCRIPTION_INCLUDED", "METERED", "UNKNOWN"]:
+    """Fail closed: SUBSCRIPTION_INCLUDED only when no bucket suggests metered usage."""
+    if any(p is not None and "usage_based" in p for p in plan_types):
+        return "METERED"
+    signals = [_snapshot_billing_signal(snap) for snap in snapshots]
+    if "METERED" in signals:
+        return "METERED"
+    if malformed_buckets or "UNKNOWN" in signals:
         return "UNKNOWN"
     if all(p is None or p == "unknown" for p in plan_types):
         return "UNKNOWN"
     return "SUBSCRIPTION_INCLUDED"
+
+
+def _reached_text(reached: object) -> str | None:
+    if reached is None:
+        return None
+    return _token_or_none(reached) or "unrecognized"
+
+
+def _buckets(
+    raw: object,
+) -> tuple[tuple[CodexQuotaBucket, ...], tuple[Mapping[str, Any], ...], bool]:
+    """Summaries and raw mappings of rateLimitsByLimitId; the flag marks unreadable data."""
+    if raw is None:
+        return (), (), False
+    table = _mapping(raw)
+    if table is None:
+        return (), (), True
+    summaries: list[CodexQuotaBucket] = []
+    mappings: list[Mapping[str, Any]] = []
+    malformed = False
+    for key in sorted(table, key=str):
+        entry = _mapping(table[key])
+        if entry is None:
+            malformed = True
+            continue
+        mappings.append(entry)
+        summaries.append(
+            CodexQuotaBucket(
+                limit_id=_token_or_none(entry.get("limitId")) or _token_or_none(key),
+                primary=_window(entry.get("primary")),
+                secondary=_window(entry.get("secondary")),
+                rate_limit_reached_type=_reached_text(entry.get("rateLimitReachedType")),
+            )
+        )
+    return tuple(summaries), tuple(mappings), malformed
 
 
 def _unknown_result(
@@ -238,6 +295,7 @@ def _map_rate_limits(
     allowed = _bool_or_none(body.get("ordinaryUsageAllowed"))
     credits = _mapping(snap.get("credits"))
     spend_reached = _bool_or_none(snap.get("spendControlReached"))
+    bucket_summaries, bucket_maps, malformed_buckets = _buckets(body.get("rateLimitsByLimitId"))
     primary = _window(snap.get("primary"))
     secondary = _window(snap.get("secondary"))
     account_id = body.get("accountId")
@@ -247,9 +305,7 @@ def _map_rate_limits(
         limit_id=_token_or_none(snap.get("limitId")),
         primary=primary,
         secondary=secondary,
-        rate_limit_reached_type=(
-            None if reached is None else (reached if _token_or_none(reached) else "unrecognized")
-        ),
+        rate_limit_reached_type=_reached_text(reached),
         ordinary_usage_allowed=allowed,
         has_credits=_bool_or_none(credits.get("hasCredits")) if credits is not None else None,
         credits_unlimited=_bool_or_none(credits.get("unlimited")) if credits is not None else None,
@@ -259,24 +315,31 @@ def _map_rate_limits(
             if isinstance(account_id, str) and account_id
             else None
         ),
+        buckets=bucket_summaries,
     )
 
+    other_reached = any(m.get("rateLimitReachedType") is not None for m in bucket_maps)
     availability: Literal["AVAILABLE", "EXHAUSTED", "UNKNOWN"]
     reset_at: datetime | None = None
     if reached is not None or allowed is False:
         availability = "EXHAUSTED"
         reset_at = _reset_hint((primary, secondary))
+    elif other_reached or malformed_buckets:
+        # A reached signal in a non-primary bucket (or unreadable bucket data) is never AVAILABLE.
+        availability = "UNKNOWN"
     elif allowed is True:
         availability = "AVAILABLE"
     else:
         availability = "UNKNOWN"
 
     billing = _classify_chatgpt_billing(
-        (_token_or_none(snap.get("planType")), _token_or_none(account.get("planType"))),
-        reached,
-        credits,
-        snap.get("individualLimit"),
-        spend_reached,
+        (
+            _token_or_none(snap.get("planType")),
+            _token_or_none(account.get("planType")),
+            *(_token_or_none(m.get("planType")) for m in bucket_maps),
+        ),
+        (snap, *bucket_maps),
+        malformed_buckets,
     )
     observation = QuotaObservation(
         availability=availability,
@@ -286,7 +349,9 @@ def _map_rate_limits(
         quota_evidence=_evidence(reference, now),
         billing_evidence=_evidence(billing_reference, now) if billing != "UNKNOWN" else None,
     )
-    reason: UnknownReason | None = "INCOMPLETE_SNAPSHOT" if availability == "UNKNOWN" else None
+    reason: UnknownReason | None = None
+    if availability == "UNKNOWN":
+        reason = "OTHER_BUCKET_REACHED" if other_reached else "INCOMPLETE_SNAPSHOT"
     return CodexQuotaResult(observation, detail, reason, cli_version, now)
 
 

@@ -348,3 +348,116 @@ async def test_missing_binary_is_rejected_before_any_process(tmp_path: Path) -> 
     with pytest.raises(CodexProfileHomeInvalidInput):
         await observe_codex_quota(settings, "p1")
     assert not rig.log.exists()
+
+
+def other_bucket(**over: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "limitId": "codex_other",
+        "planType": "plus",
+        "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1800100000},
+        "secondary": None,
+        "credits": {"hasCredits": False, "unlimited": False},
+        "rateLimitReachedType": None,
+    }
+    base.update(over)
+    return base
+
+
+def with_buckets(buckets: Any, **over: Any) -> dict[str, Any]:
+    return body(rateLimitsByLimitId=buckets, **over)
+
+
+async def test_buckets_without_reached_signal_stay_available_and_are_summarized(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    buckets = {"zeta": other_bucket(limitId="zeta"), "codex": snapshot()}
+    result = await rig.observe({"account": CHATGPT, "rateLimits": with_buckets(buckets)})
+    assert result.observation.availability == "AVAILABLE"
+    assert result.observation.billing == "SUBSCRIPTION_INCLUDED"
+    assert result.snapshot is not None
+    summary = result.snapshot.buckets
+    assert [b.limit_id for b in summary] == ["codex", "zeta"]
+    assert summary[0].primary is not None and summary[0].primary.window_duration_mins == 300
+    assert summary[1].primary is not None and summary[1].primary.used_percent == 100
+    assert all(b.rate_limit_reached_type is None for b in summary)
+
+
+async def test_reached_signal_only_in_other_bucket_is_unknown_not_available(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    buckets = {
+        "codex": snapshot(),
+        "codex_other": other_bucket(rateLimitReachedType="rate_limit_reached"),
+    }
+    result = await rig.observe({"account": CHATGPT, "rateLimits": with_buckets(buckets)})
+    assert result.observation.availability == "UNKNOWN"
+    assert result.observation.reset_at is None
+    assert result.unknown_reason == "OTHER_BUCKET_REACHED"
+    assert result.snapshot is not None
+    reached = {b.limit_id: b.rate_limit_reached_type for b in result.snapshot.buckets}
+    assert reached == {"codex": None, "codex_other": "rate_limit_reached"}
+    assert result.observation.quota_evidence is not None
+
+
+async def test_primary_exhaustion_wins_over_other_bucket_state(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    buckets = {"codex_other": other_bucket(rateLimitReachedType="rate_limit_reached")}
+    result = await rig.observe(
+        {
+            "account": CHATGPT,
+            "rateLimits": with_buckets(buckets, ordinaryUsageAllowed=False),
+        }
+    )
+    assert result.observation.availability == "EXHAUSTED"
+    assert result.unknown_reason is None
+
+
+@pytest.mark.parametrize(
+    ("bucket", "expected"),
+    [
+        (other_bucket(credits={"hasCredits": True, "unlimited": False}), "METERED"),
+        (other_bucket(credits={"hasCredits": False, "unlimited": True}), "METERED"),
+        (other_bucket(planType="enterprise_cbp_usage_based"), "METERED"),
+        (other_bucket(credits={"unlimited": False}), "UNKNOWN"),
+        (other_bucket(spendControlReached=True), "UNKNOWN"),
+        (
+            other_bucket(
+                individualLimit={"limit": "1", "used": "0", "remainingPercent": 1, "resetsAt": 1}
+            ),  # fmt: skip
+            "UNKNOWN",
+        ),
+        (other_bucket(credits=None), "SUBSCRIPTION_INCLUDED"),
+    ],
+)
+async def test_credit_or_spend_signal_in_any_bucket_blocks_subscription_billing(
+    tmp_path: Path, bucket: dict[str, Any], expected: str
+) -> None:
+    rig = Rig(tmp_path)
+    buckets = {"codex": snapshot(), "codex_other": bucket}
+    result = await rig.observe({"account": CHATGPT, "rateLimits": with_buckets(buckets)})
+    assert result.observation.billing == expected
+    assert result.observation.availability == "AVAILABLE"
+
+
+async def test_credits_depleted_in_other_bucket_is_metered_and_not_available(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    buckets = {"codex_other": other_bucket(rateLimitReachedType="workspace_owner_credits_depleted")}
+    result = await rig.observe({"account": CHATGPT, "rateLimits": with_buckets(buckets)})
+    assert result.observation.availability == "UNKNOWN"
+    assert result.unknown_reason == "OTHER_BUCKET_REACHED"
+    assert result.observation.billing == "METERED"
+
+
+@pytest.mark.parametrize("buckets", [["not", "a", "map"], {"codex": snapshot(), "bad": "x"}])
+async def test_unreadable_bucket_data_is_never_available_or_subscription(
+    tmp_path: Path, buckets: Any
+) -> None:
+    rig = Rig(tmp_path)
+    result = await rig.observe({"account": CHATGPT, "rateLimits": with_buckets(buckets)})
+    assert result.observation.availability == "UNKNOWN"
+    assert result.unknown_reason == "INCOMPLETE_SNAPSHOT"
+    assert result.observation.billing == "UNKNOWN"
