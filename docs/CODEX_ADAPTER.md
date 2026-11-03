@@ -46,7 +46,7 @@ an existing absolute directory. Then:
    `on-request`, `approvalsReviewer` `user`, `allowProviderModelFallback` false,
    `developerInstructions` = `request.instructions` and `model` = `request.model_selection`
    when set. The response must echo the same effective settings (approval policy, reviewer,
-   `workspaceWrite` sandbox without network, same workspace after `realpath`); otherwise the
+   `workspaceWrite` sandbox without network, same workspace after `realpath`, and `writableRoots` empty or exactly that workspace); otherwise the
    run stops before any turn (`codex.effective_settings_mismatch`). The thread id becomes
    `provider_session_ref` from this point on.
 6. `turn/start` with one fixed text item (`TURN_PROMPT`). The request contract has no separate
@@ -81,6 +81,15 @@ The client's server-request handler maps the three item approval requests
   decision is an `ActionPolicyDecision` with `allowed` True and, for commands and file
   changes, the server offered `accept`. Never `acceptForSession`, never an amendment, never a
   broader grant.
+- Declined without asking the authorizer (recorded `FAILED`, `POLICY_DENIED`): a command
+  approval whose `kind` is anything but `command` (absent counts as `command`, the schema
+  default; `writeStdin` is input to an existing terminal), and a file-change approval with a
+  non-null `grantRoot` (accepting would grant session-wide writes under that root that later
+  items would not re-authorize). Command intents carry `kind` and `environmentId`; file-change
+  intents carry `changesObserved` and, when the item's change set was seen in
+  `item/started`/`item/completed`, `changeCount` plus up to 20 `{path, kind}` entries (no
+  diffs). Because the approval request can overtake the item notification, the handler waits
+  up to 1 s for the change set before reporting `changesObserved: false`.
 - Everything else answers the M2-01b decline form (`DECLINE_RESULTS`): no authorizer
   (`POLICY_ABSENT`), authorizer error or approval timeout (`POLICY_ERROR`), non-decision
   result (`POLICY_MALFORMED`), denial (`POLICY_DENIED`), stop already requested
@@ -125,7 +134,7 @@ or the cancellation event stops the run:
   result keeps the cause with effects `UNKNOWN`; if teardown was not observed to complete
   (`group_gone` False) the outcome is downgraded to `UNKNOWN` without a finish time.
 - A turn that completed first wins over a late stop. New approvals during a stop are declined.
-- Caller task cancellation: the client is closed to completion (stdin close, TERM, KILL on the
+- Caller task cancellation (repeated cancels included): cleanup is shielded and the client is closed to completion (stdin close, TERM, KILL on the
   process group) before `CancelledError` propagates; no result is returned.
 
 ## Process and failure mapping

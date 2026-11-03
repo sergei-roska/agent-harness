@@ -108,6 +108,10 @@ _BENIGN_ITEM_TYPES = frozenset(
 )
 _TERMINAL_ITEM_STATUSES = frozenset({"completed", "failed", "declined"})
 _MAX_ERROR_CODE_CHARS = 64
+_MAX_CHANGE_SUMMARY = 20
+# The approval request can overtake the item notification that carries the change set
+# (separate tasks); wait this long for it before reporting the set as not observed.
+_CHANGE_SET_WAIT_SECONDS = 1.0
 # No process was started, so no process remains.
 _VERSION_IN_USER_AGENT = re.compile(r"/(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)(?![0-9A-Za-z.+-])")
 _NOTHING_STARTED = TerminationReport(None, False, False, True)
@@ -156,6 +160,11 @@ class _Outcome:
     # True when the turn was left unresolved and ended only by tearing the process down.
     forced: bool = False
 
+    def __post_init__(self) -> None:
+        # An unknown outcome can never claim known effects (the contract rejects it).
+        if self.outcome == "UNKNOWN":
+            self.effects = "UNKNOWN"
+
 
 class _Stopped(Exception):
     """The stop event (timeout or cancellation) fired while waiting."""
@@ -197,6 +206,8 @@ class _Session:
         self.messages: list[tuple[datetime, str]] = []
         self.dropped_messages = 0
         self.items: dict[str, str] = {}
+        self.file_changes: dict[str, tuple[int, list[dict[str, str]]]] = {}
+        self.changes_seen = asyncio.Event()
         self.item_times: dict[str, datetime] = {}
         self.actions: list[_ActionEntry] = []
         self.seen_server_ids: set[str] = set()
@@ -344,12 +355,32 @@ class CodexAppServerAdapter:
         try:
             outcome = await self._drive(session, workspace, authorizer)
         finally:
-            watcher.cancel()
-            await asyncio.gather(watcher, return_exceptions=True)
-            if session.client is not None:
-                await session.client.close()
+            await self._shielded(self._cleanup(session, watcher))
         termination = session.client.termination if session.client is not None else _NOTHING_STARTED
         return self._finish(session, outcome, termination)
+
+    @staticmethod
+    async def _cleanup(session: _Session, watcher: asyncio.Future[None]) -> None:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+        if session.client is not None:
+            await session.client.close()
+
+    @staticmethod
+    async def _shielded(cleanup: Awaitable[None]) -> None:
+        """Run cleanup to completion even if the caller is cancelled again meanwhile."""
+        task = asyncio.ensure_future(cleanup)
+        cancelled = False
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception:
+                break
+        if cancelled:
+            raise asyncio.CancelledError
+        task.result()
 
     async def _watch(
         self, session: _Session, cancellation: asyncio.Event | None, deadline: float
@@ -673,7 +704,14 @@ class CodexAppServerAdapter:
         ):
             return False
         try:
-            return os.path.realpath(cwd) == os.path.realpath(workspace)
+            real_workspace = os.path.realpath(workspace)
+            roots = sandbox.get("writableRoots", [])
+            if not isinstance(roots, list) or any(
+                not isinstance(root, str) or os.path.realpath(root) != real_workspace
+                for root in roots
+            ):
+                return False
+            return os.path.realpath(cwd) == real_workspace
         except (OSError, ValueError):
             return False
 
@@ -817,6 +855,8 @@ class CodexAppServerAdapter:
             session.items[item_id] = state
             if state in _TERMINAL_ITEM_STATUSES:
                 session.item_times[item_id] = session.now()
+        if item_type == "fileChange":
+            self._remember_changes(session, item_id, item.get("changes"))
         if not completed:
             return
         if item_type == "agentMessage":
@@ -837,6 +877,26 @@ class CodexAppServerAdapter:
                         paths.append(change_dict["path"])
             listing = ", ".join(paths) if paths else "no paths reported"
             self._add_message(session, f"file change {item.get('status')}: {listing}")
+
+    @staticmethod
+    def _remember_changes(session: _Session, item_id: str, changes: object) -> None:
+        if not isinstance(changes, list):
+            return
+        summary: list[dict[str, str]] = []
+        for change in changes[:_MAX_CHANGE_SUMMARY]:
+            change_dict = _as_dict(change)
+            if change_dict is None or not isinstance(change_dict.get("path"), str):
+                continue
+            kind = _as_dict(change_dict.get("kind"))
+            kind_name = kind.get("type") if kind is not None else None
+            summary.append(
+                {
+                    "path": change_dict["path"][:512],
+                    "kind": kind_name if isinstance(kind_name, str) else "unknown",
+                }
+            )
+        session.file_changes[item_id] = (len(changes), summary)
+        session.changes_seen.set()
 
     def _reconcile_turn_items(self, session: _Session, turn: Mapping[str, Any]) -> None:
         items = turn.get("items")
@@ -1008,7 +1068,9 @@ class CodexAppServerAdapter:
         if server_key in session.seen_server_ids:
             return self._decline(method)
         session.seen_server_ids.add(server_key)
-        arguments = self._intent_arguments(method, params)
+        if method == "item/fileChange/requestApproval":
+            await self._await_change_set(session, item_id)
+        arguments = self._intent_arguments(session, method, params, item_id)
         oversized = (
             len(json.dumps(arguments, sort_keys=True, ensure_ascii=True))
             > self._settings.max_action_argument_bytes
@@ -1041,6 +1103,9 @@ class CodexAppServerAdapter:
         session.actions.append(entry)
         if oversized:
             entry.state, entry.denial = "denied", "POLICY_MALFORMED"
+            return self._decline(method)
+        if self._never_approvable(method, params):
+            entry.state, entry.denial = "denied", "POLICY_DENIED"
             return self._decline(method)
         if session.stop.is_set():
             return self._decline(method)
@@ -1079,12 +1144,41 @@ class CodexAppServerAdapter:
         return f"item:{item_id}"
 
     @staticmethod
-    def _intent_arguments(method: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    async def _await_change_set(session: _Session, item_id: str) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _CHANGE_SET_WAIT_SECONDS
+        while item_id not in session.file_changes and not session.stop.is_set():
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return
+            session.changes_seen.clear()
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(remaining):
+                    await session.changes_seen.wait()
+
+    @staticmethod
+    def _never_approvable(method: str, params: Mapping[str, Any]) -> bool:
+        """Requests the adapter declines without asking, because accepting them would grant
+        more than the single reviewed item: input to an existing terminal, or a file-change
+        grant root (a session-wide write grant that later items would not re-authorize)."""
+        if method == "item/commandExecution/requestApproval":
+            kind = params.get("kind")
+            return kind is not None and kind != "command"
+        if method == "item/fileChange/requestApproval":
+            return params.get("grantRoot") is not None
+        return False
+
+    @staticmethod
+    def _intent_arguments(
+        session: _Session, method: str, params: Mapping[str, Any], item_id: str
+    ) -> dict[str, Any]:
         keys: tuple[str, ...]
         if method == "item/commandExecution/requestApproval":
             keys = (
                 "itemId",
                 "approvalId",
+                "kind",
+                "environmentId",
                 "command",
                 "cwd",
                 "commandActions",
@@ -1095,8 +1189,20 @@ class CodexAppServerAdapter:
         elif method == "item/fileChange/requestApproval":
             keys = ("itemId", "grantRoot", "reason")
         else:
-            keys = ("itemId", "cwd", "permissions", "reason")
-        return {key: params[key] for key in keys if params.get(key) is not None}
+            keys = ("itemId", "environmentId", "cwd", "permissions", "reason")
+        arguments = {key: params[key] for key in keys if params.get(key) is not None}
+        if method == "item/commandExecution/requestApproval":
+            arguments.setdefault("kind", "command")
+        elif method == "item/fileChange/requestApproval":
+            known = session.file_changes.get(item_id)
+            if known is None:
+                arguments["changesObserved"] = False
+            else:
+                total, summary = known
+                arguments["changesObserved"] = True
+                arguments["changeCount"] = total
+                arguments["changes"] = summary
+        return arguments
 
     @staticmethod
     def _accept_answer(method: str, params: Mapping[str, Any]) -> dict[str, Any] | None:

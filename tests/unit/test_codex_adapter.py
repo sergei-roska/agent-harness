@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from receipt_digest_fixture import build_pinned_receipt
 from test_codex_app_server_client import _load_response_schema, requires_schema, schema_valid
 
 from agent_harness.contracts.configuration import (
@@ -710,6 +711,8 @@ async def test_billing_refusal_names_the_reason(rig: Rig) -> None:
         {"sandbox": {"type": "dangerFullAccess"}},
         {"sandbox": {"type": "workspaceWrite", "networkAccess": True}},
         {"sandbox": None},
+        {"sandbox": {**FAKE_SANDBOX, "writableRoots": ["/etc"]}},
+        {"sandbox": {**FAKE_SANDBOX, "writableRoots": "/workspace"}},
         {"approvalPolicy": "never"},
         {"approvalsReviewer": "auto_review"},
         {"cwd": "/somewhere/else"},
@@ -766,6 +769,7 @@ async def test_allowed_command_approval_answers_accept_and_records_the_action(ri
         "command": "make test",
         "cwd": str(rig.workspace),
         "reason": "run the suite",
+        "kind": "command",
     }
     (record,) = outcome.actions
     assert record.intent == intent and record.outcome == "SUCCEEDED"
@@ -840,18 +844,99 @@ async def test_malformed_authorizer_decision_declines(rig: Rig) -> None:
     assert outcome.policy_denials == ("POLICY_MALFORMED",)
 
 
-async def test_file_change_approval_accepts_only_plain_accept(rig: Rig) -> None:
+async def test_file_change_approval_accepts_only_plain_accept_and_binds_the_change_set(
+    rig: Rig,
+) -> None:
+    change_item = {
+        "type": "fileChange",
+        "id": "fc-1",
+        "status": "inProgress",
+        "changes": [
+            {"path": f"src/f{n}.py", "diff": "secret diff", "kind": {"type": "update"}}
+            for n in range(25)
+        ]
+        + [{"path": "new.txt", "diff": "", "kind": {"type": "add"}}],
+    }
     rig.scenario(
-        turn=approval_turn(
-            FILE_APPROVAL, "completed", {"grantRoot": "/etc", "reason": "write"}, "file"
-        )
+        turn=[
+            {"op": "item", "phase": "started", "item": change_item},
+            *approval_turn(FILE_APPROVAL, "completed", {"reason": "write"}, "file"),
+        ]
     )
     outcome = await rig.run(authorizer=allow)
     assert rig.answers() == {"srv-1": {"decision": "accept"}}
     (record,) = outcome.actions
     assert record.intent.operation == "codex.file_change.approve"
-    assert record.intent.target == "/etc"
+    assert record.intent.target == "item:fc-1"
+    arguments = json.loads(record.intent.arguments_json)
+    assert arguments["changesObserved"] is True and arguments["changeCount"] == 26
+    assert len(arguments["changes"]) == 20  # bounded
+    assert arguments["changes"][0] == {"path": "src/f0.py", "kind": "update"}
+    assert "secret diff" not in record.intent.arguments_json
     assert record.outcome == "SUCCEEDED"
+
+
+async def test_file_change_approval_without_an_observed_change_set_says_so(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(FILE_APPROVAL, "completed", {}, "file"))
+    outcome = await rig.run(authorizer=allow)
+    arguments = json.loads(outcome.actions[0].intent.arguments_json)
+    assert arguments["changesObserved"] is False and "changes" not in arguments
+
+
+async def test_file_change_grant_root_is_declined_without_asking(rig: Rig) -> None:
+    rig.scenario(
+        turn=approval_turn(
+            FILE_APPROVAL, "declined", {"grantRoot": "/etc", "reason": "write"}, "file"
+        )
+    )
+    calls: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        calls.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    outcome = await rig.run(authorizer=authorizer)
+    assert calls == []
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[FILE_APPROVAL]}
+    (record,) = outcome.actions
+    assert record.outcome == "FAILED" and record.intent.target == "/etc"
+    assert json.loads(record.intent.arguments_json)["grantRoot"] == "/etc"
+    assert outcome.policy_denials == ("POLICY_DENIED",)
+
+
+@pytest.mark.parametrize("kind", ["writeStdin", "other", 7, ""])
+async def test_command_approval_of_a_non_command_kind_is_declined_without_asking(
+    rig: Rig, kind: Any
+) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "declined", {"command": "x", "kind": kind}))
+    calls: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        calls.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    outcome = await rig.run(authorizer=authorizer)
+    assert calls == []
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+    assert outcome.policy_denials == ("POLICY_DENIED",)
+    assert json.loads(outcome.actions[0].intent.arguments_json)["kind"] == kind
+
+
+@pytest.mark.parametrize("params_kind", [{}, {"kind": None}, {"kind": "command"}])
+async def test_command_intent_carries_kind_and_environment_id(
+    rig: Rig, params_kind: dict[str, Any]
+) -> None:
+    rig.scenario(
+        turn=approval_turn(
+            COMMAND_APPROVAL,
+            "completed",
+            {"command": "ls", "environmentId": "env-9", **params_kind},
+        )
+    )
+    outcome = await rig.run(authorizer=allow)
+    assert rig.answers() == {"srv-1": {"decision": "accept"}}
+    arguments = json.loads(outcome.actions[0].intent.arguments_json)
+    assert arguments["kind"] == "command" and arguments["environmentId"] == "env-9"
 
 
 async def test_accept_is_withheld_when_the_server_does_not_offer_it(rig: Rig) -> None:
@@ -1433,6 +1518,24 @@ async def test_caller_task_cancellation_tears_everything_down(rig: Rig) -> None:
     await assert_gone(server, grandchild)
 
 
+async def test_a_second_caller_cancellation_during_cleanup_still_completes_close(
+    rig: Rig,
+) -> None:
+    rig.scenario(turn=[{"op": "hang"}])
+    task = asyncio.create_task(rig.run(request=make_request(timeout_seconds=60)))
+    await rig.wait_for_method("turn/start")
+    await asyncio.sleep(0.1)
+    server = int(rig.pidfile.read_text())
+    task.cancel()
+    await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await assert_gone(server)
+
+
 async def test_caller_cancellation_during_setup_tears_down(rig: Rig) -> None:
     rig.scenario(thread_start="hang")
     task = asyncio.create_task(rig.run(request=make_request(timeout_seconds=60)))
@@ -1495,6 +1598,12 @@ def test_unconfirmed_teardown_downgrades_a_forced_outcome(rig: Rig) -> None:
     assert result_of(unseen).outcome == "UNKNOWN" and result_of(unseen).process_terminated is None
 
 
+def test_unknown_outcome_drafts_always_carry_unknown_effects() -> None:
+    assert _Outcome("UNKNOWN").effects == "UNKNOWN"
+    assert _Outcome("UNKNOWN", effects="NONE").effects == "UNKNOWN"
+    assert _Outcome("FAILED").effects == "NONE"
+
+
 def test_provider_session_ref_contract() -> None:
     base: dict[str, Any] = {
         "request_id": "request.fixture",
@@ -1514,3 +1623,46 @@ def test_provider_session_ref_contract() -> None:
     for bad in ("", "x" * 513, 7):
         with pytest.raises(ValidationError):
             ProviderExecutionResult.model_validate({**base, "provider_session_ref": bad})
+
+
+# ---- durable digest stability of the additive field ------------------------------------------
+
+# Produced by develop 7c6b729 (before provider_session_ref existed) from build_pinned_receipt().
+PINNED_RECEIPT_DIGEST = "0730e219dbfcda19febc8f8f276637af06204a08dd4d77fcdcb523c0be2ddd94"
+PINNED_RESULT_JSON = (
+    '{"schema_version":1,"request_id":"request.pin","scope":{"schema_version":1,'
+    '"project_id":"project.pin","task_id":"task.pin","run_id":"run.pin"},'
+    '"attempt_id":"attempt.pin","outcome":"UNKNOWN","started_at":null,"finished_at":null,'
+    '"observed_at":"2026-11-03T12:00:00Z","process_terminated":null,"effects":"UNKNOWN",'
+    '"artifacts":[],"error":{"schema_version":1,"kind":"UNKNOWN_OUTCOME","message":"pinned",'
+    '"observed_at":"2026-11-03T12:00:00Z","native_code":null},"quota":null}'
+)
+
+
+def test_receipt_digest_and_json_without_a_session_ref_match_pre_change_develop() -> None:
+    receipt = build_pinned_receipt()
+    result = receipt.response.exchange.result
+    assert result is not None and result.provider_session_ref is None
+    assert receipt.fingerprint == PINNED_RECEIPT_DIGEST
+    assert result.model_dump_json() == PINNED_RESULT_JSON
+    assert "provider_session_ref" not in result.model_dump(mode="json")
+    assert "provider_session_ref" not in result.model_dump()
+
+
+def test_session_ref_round_trips_and_changes_the_digest() -> None:
+    receipt = build_pinned_receipt()
+    result = receipt.response.exchange.result
+    assert result is not None
+    with_ref = result.model_copy(update={"provider_session_ref": "thr-1"})
+    assert with_ref.model_dump(mode="json")["provider_session_ref"] == "thr-1"
+    assert ProviderExecutionResult.model_validate_json(with_ref.model_dump_json()) == with_ref
+    assert ProviderExecutionResult.model_validate(with_ref.model_dump()) == with_ref
+    batch = receipt.response.exchange.model_copy(update={"result": with_ref})
+    changed = receipt.model_copy(
+        update={"response": receipt.response.model_copy(update={"exchange": batch})}
+    )
+    assert changed.fingerprint != PINNED_RECEIPT_DIGEST
+    # Reading back a retained response that never had the field still validates.
+    assert (
+        ProviderExecutionResult.model_validate_json(PINNED_RESULT_JSON).provider_session_ref is None
+    )
