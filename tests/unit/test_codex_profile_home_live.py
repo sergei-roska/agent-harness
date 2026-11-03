@@ -1,6 +1,7 @@
 """Opt-in live check of the generated Codex profile home.
 
-Skipped unless AGENT_HARNESS_CODEX_BIN names a real codex binary. Sends only
+Skipped unless AGENT_HARNESS_CODEX_BIN names a real codex binary and
+AGENT_HARNESS_LIVE_CODEX=1 is set. Sends only
 initialize, initialized and config/read; never a prompt, thread, turn or login.
 """
 
@@ -23,8 +24,12 @@ from agent_harness.providers.codex.profile_home import (
 )
 
 _BIN = os.environ.get("AGENT_HARNESS_CODEX_BIN")
+_LIVE = os.environ.get("AGENT_HARNESS_LIVE_CODEX") == "1"
 
-pytestmark = pytest.mark.skipif(not _BIN, reason="AGENT_HARNESS_CODEX_BIN is not set")
+pytestmark = pytest.mark.skipif(
+    not (_BIN and _LIVE),
+    reason="requires AGENT_HARNESS_CODEX_BIN and AGENT_HARNESS_LIVE_CODEX=1",
+)
 
 _TIMEOUT = 30.0
 

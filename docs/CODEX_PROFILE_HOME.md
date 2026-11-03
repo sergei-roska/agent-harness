@@ -80,7 +80,10 @@ scratch and never reads `os.environ`. Exactly these keys: `CODEX_HOME`, `HOME`,
 `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`,
 `PATH` (caller-supplied, required, no NUL or newline), `LANG=C.UTF-8`.
 `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`, `CODEX_AUTH*`,
-`CODEX_SQLITE_HOME` and every other variable are absent by construction.
+`CODEX_SQLITE_HOME` and every other variable are not passed by the Harness. This
+bounds only what the Harness hands over: Codex itself loads `$CODEX_HOME/.env` into
+its process environment at startup (DOC evidence, dotenvy is linked into the
+binary), which is why the integrity check below refuses that file.
 
 ## argv
 
@@ -101,7 +104,8 @@ the home integrity check below.
 if the Harness-owned home holds an instruction or extension source the Harness did
 not write:
 
-- In CODEX_HOME (top level): `AGENTS.md`, `AGENTS.override.md`, any `*.md`,
+- In CODEX_HOME (top level): `.env` and `.env.*` (environment and credential
+  injection), `AGENTS.md`, `AGENTS.override.md`, any `*.md`,
   `hooks.json`, `rules` or any `*.rules`, `prompts`, `plugins` (case-insensitive).
 - `CODEX_HOME/skills`: any entry other than the bundled `.system` directory;
   `skills` and `skills/.system` must not be symlinks. `skills/.system` is treated as
@@ -137,15 +141,35 @@ Evaluation order: explicit denylist, denied prefixes (exact exemption: only
   `account/login/cancel`, `accountSession/switch`, `review/start`, and any method
   starting with `plugin/`, `mcpServer/`, `skills/`, `hooks/`, `fs/`, `command/`,
   `process/`, `config/` (except `config/read`).
-- Guards: `thread/start` must carry `allowProviderModelFallback` as exactly
-  `false`; omission is denied (fail closed, the omitted default is unverified).
-  `thread/resume` has no such field in the 0.166.0 schema; if sent it must be
-  exactly `false`. `account/rateLimits/read` must send `supportsLunaReserve=false`
-  and `excludeResetCreditDetails=true`.
-- Accepted decisions beyond the original brief: `thread/start`, `thread/resume` and
-  `turn/start` refuse `sandbox` = `danger-full-access`, `sandboxPolicy.type` =
-  `dangerFullAccess`, `approvalPolicy` = `never`, and an `approvalsReviewer` other
-  than `user`.
+- Parameter policy: an allowlist of keys per method (`ALLOWED_PARAM_KEYS`); an
+  unknown key is refused and a `null` counts as present and must pass the key's
+  value check. Every key name was checked against the 0.166.0 generated schema (an
+  opt-in test does this when `AGENT_HARNESS_CODEX_SCHEMA_DIR` points at the bundle).
+  Thread-level settings are the only source of sandbox, approval, model and cwd.
+  - `initialize`: `clientInfo` (name, version, optional title; required) and
+    `capabilities` with only `experimentalApi=false`.
+  - `thread/start`: `allowProviderModelFallback=false` (required), `cwd` (absolute
+    string), `model`, `sandbox` in `workspace-write` or `read-only`, `approvalPolicy`
+    in `on-request` or `untrusted`, `approvalsReviewer=user`, `developerInstructions`,
+    `baseInstructions`, `ephemeral`.
+  - `thread/resume`: `threadId` (required), `cwd`, `model`, and the same `sandbox`,
+    `approvalPolicy`, `approvalsReviewer` restrictions. The schema has no
+    `allowProviderModelFallback` there, so sending it is refused as an unknown key.
+  - `turn/start`: only `threadId` and `input` (both required). No sandbox, approval,
+    model, effort, cwd or service-tier override can ride on a turn.
+  - `turn/interrupt`: `threadId`, `turnId`. `thread/read`: `threadId`, optional
+    `includeTurns`. `account/read`: optional `refreshToken=false`. `config/read`:
+    optional `includeLayers`, `cwd` (absolute). `account/rateLimits/read`: exactly
+    `supportsLunaReserve=false` and `excludeResetCreditDetails=true`.
+  - Refused by name (`EXPLICITLY_DENIED_PARAM_KEYS`): `config`, `permissions`,
+    `modelProvider`, `serviceTier`, `serviceTierForTurn`, `profile`, `path`,
+    `history`, `sandboxPolicy`, `collaborationMode`, `cyberAccessProgram`, `effort`,
+    and others. `config`, `permissions` and `modelProvider` could otherwise undo the
+    generated config at runtime; `path` and `history` could load session content from
+    outside the Harness home.
+  This is a request-parameter filter, not sandbox enforcement: what the sandbox
+  actually allows is decided by Codex from the generated config and the thread-level
+  `sandbox` value.
 - `SERVER_APPROVAL_REQUEST_METHODS` lists the five approval-style server requests in
   the schema (`item/commandExecution/requestApproval`,
   `item/fileChange/requestApproval`, `item/permissions/requestApproval`,
@@ -158,7 +182,8 @@ Verified on 0.166.0 (read-only, no model turn, no login):
 
 - `--strict-config` accepts the generated file and rejects an unknown top-level key
   or feature name (`--print-startup-config`).
-- Opt-in live check (`AGENT_HARNESS_CODEX_BIN`, test
+- Opt-in live check (requires both `AGENT_HARNESS_CODEX_BIN` and
+  `AGENT_HARNESS_LIVE_CODEX=1`, test
   `tests/unit/test_codex_profile_home_live.py`): starting the real app-server with
   the generated home and env, `initialize` reports `codexHome` equal to the
   generated directory, and `config/read` (with layers) reports the generated
@@ -179,7 +204,11 @@ Pending or known limits:
   until live verification.
 - A host-level system config layer (`/etc/codex/config.toml`) is outside the
   Harness's control; it was absent on the dev host. The layer validator refuses a
-  non-empty one, so such a host cannot launch.
-- Whether `OPENAI_API_KEY`/`CODEX_API_KEY` would override file credentials is moot
-  because they are never passed; keyring behavior is not exercised (file store).
+  non-empty one; the adapter must call it after `initialize` (not wired in this slice).
+- Whether `OPENAI_API_KEY`/`CODEX_API_KEY` would override file credentials is not
+  verified; the Harness does not pass them, and `.env` in CODEX_HOME is refused.
+  Keyring behavior is not exercised (file store).
+- The Codex process environment beyond what the Harness passes (for example other
+  startup-loaded sources) is not audited; only the sources listed in the integrity
+  check are refused.
 - `mcp_oauth_credentials_store` reports `auto`; harmless while MCP is unused.

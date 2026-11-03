@@ -303,7 +303,8 @@ def build_app_server_argv(codex_binary: Path) -> tuple[str, ...]:
     return (str(codex_binary), "app-server", "--strict-config", "--listen", "stdio://")
 
 
-# Top-level CODEX_HOME names that are instruction or extension sources. Codex runtime
+# Top-level CODEX_HOME names that are instruction, extension or environment sources
+# (Codex loads $CODEX_HOME/.env into its process environment at startup). Codex runtime
 # state (sqlite files, installation_id, tmp/, sessions/, archived_sessions/, log
 # directories, auth.json) is deliberately not listed. skills/.system is bundled by
 # Codex and treated as pending live verification.
@@ -333,6 +334,8 @@ def verify_home_integrity(layout: CodexProfileLayout) -> None:
         lowered = name.lower()
         if (
             lowered in _FORBIDDEN_CODEX_HOME_NAMES
+            or lowered == ".env"
+            or lowered.startswith(".env.")
             or lowered.endswith(".md")
             or lowered.endswith(".rules")
         ):

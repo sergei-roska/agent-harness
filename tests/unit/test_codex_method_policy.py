@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
+
 import pytest
 
 from agent_harness.providers.codex import method_policy as mp
@@ -13,7 +17,6 @@ RATE_OK = {"supportsLunaReserve": False, "excludeResetCreditDetails": True}
         ("initialize", {"clientInfo": {"name": "h", "version": "1"}}),
         ("thread/start", {"allowProviderModelFallback": False}),
         ("thread/resume", {"threadId": "t"}),
-        ("thread/resume", {"threadId": "t", "allowProviderModelFallback": False}),
         ("thread/read", {"threadId": "t"}),
         ("turn/start", {"threadId": "t", "input": []}),
         ("turn/interrupt", {"threadId": "t", "turnId": "u"}),
@@ -97,20 +100,25 @@ def test_config_read_is_the_only_config_exemption() -> None:
     assert not mp.check_outgoing("config/value/write", {}).allowed
 
 
-@pytest.mark.parametrize("method", ["thread/start", "thread/resume"])
-@pytest.mark.parametrize("value", [True, None, "false", 0, 1])
-def test_fallback_flag_must_be_false_when_sent(method: str, value: object) -> None:
-    assert not mp.check_outgoing(method, {"allowProviderModelFallback": value}).allowed
-    assert mp.check_outgoing(method, {"allowProviderModelFallback": False}).allowed
+FB = {"allowProviderModelFallback": False}
+INIT = {"clientInfo": {"name": "h", "version": "1"}}
 
 
-@pytest.mark.parametrize("params", [None, {}, {"model": "m"}])
+@pytest.mark.parametrize("params", [None, {}, {"model": "m"}, {"cwd": "/w"}])
 def test_thread_start_requires_explicit_fallback_false(params: dict[str, object] | None) -> None:
     assert not mp.check_outgoing("thread/start", params).allowed
 
 
-def test_thread_resume_may_omit_fallback_flag() -> None:
+@pytest.mark.parametrize("value", [True, None, "false", 0, 1])
+def test_thread_start_fallback_must_be_false(value: object) -> None:
+    assert not mp.check_outgoing("thread/start", {"allowProviderModelFallback": value}).allowed
+
+
+def test_thread_resume_has_no_fallback_field() -> None:
     assert mp.check_outgoing("thread/resume", {"threadId": "t"}).allowed
+    assert not mp.check_outgoing(
+        "thread/resume", {"threadId": "t", "allowProviderModelFallback": False}
+    ).allowed
 
 
 @pytest.mark.parametrize(
@@ -123,43 +131,199 @@ def test_thread_resume_may_omit_fallback_flag() -> None:
         {"supportsLunaReserve": True, "excludeResetCreditDetails": True},
         {"supportsLunaReserve": False, "excludeResetCreditDetails": False},
         {"supportsLunaReserve": 0, "excludeResetCreditDetails": 1},
+        {**RATE_OK, "extra": 1},
     ],
 )
-def test_rate_limit_read_requires_both_guards(params: dict[str, object] | None) -> None:
+def test_rate_limit_read_requires_exactly_both_guards(params: dict[str, object] | None) -> None:
     assert not mp.check_outgoing("account/rateLimits/read", params).allowed
+
+
+# Each case was a confirmed bypass of the earlier value-denylist.
+@pytest.mark.parametrize(
+    "method,params",
+    [
+        ("thread/start", {**FB, "config": {"sandbox_mode": "danger-full-access"}}),
+        ("thread/start", {**FB, "config": {"mcp_servers": {"x": {"command": "/bin/sh"}}}}),
+        ("thread/start", {**FB, "config": {"model_provider": "paid"}}),
+        ("thread/start", {**FB, "config": None}),
+        ("thread/start", {**FB, "config": {}}),
+        ("thread/start", {**FB, "permissions": "profile"}),
+        ("thread/start", {**FB, "permissions": None}),
+        ("thread/start", {**FB, "modelProvider": "paid"}),
+        ("thread/start", {**FB, "modelProvider": None}),
+        ("thread/start", {**FB, "serviceTier": "priority"}),
+        ("thread/start", {**FB, "profile": "p"}),
+        ("thread/start", {**FB, "approvalPolicy": {"granular": {}}}),
+        ("thread/start", {**FB, "approvalPolicy": "never"}),
+        ("thread/start", {**FB, "approvalPolicy": None}),
+        ("thread/start", {**FB, "sandbox": "danger-full-access"}),
+        ("thread/start", {**FB, "sandbox": None}),
+        ("thread/start", {**FB, "approvalsReviewer": "auto_review"}),
+        ("thread/start", {**FB, "approvalsReviewer": None}),
+        ("thread/start", {**FB, "cwd": "relative/dir"}),
+        ("thread/start", {**FB, "cwd": None}),
+        ("thread/start", {**FB, "model": None}),
+        ("thread/start", {**FB, "model": 5}),
+        ("thread/start", {**FB, "ephemeral": "yes"}),
+        ("thread/start", {**FB, "dynamicTools": []}),
+        ("thread/start", {**FB, "runtimeWorkspaceRoots": ["/"]}),
+        ("thread/start", {**FB, "unknownKey": 1}),
+        ("thread/resume", {"threadId": "t", "path": "/home/u/.codex/sessions/x"}),
+        ("thread/resume", {"threadId": "t", "path": None}),
+        ("thread/resume", {"threadId": "t", "history": []}),
+        ("thread/resume", {"threadId": "t", "config": {}}),
+        ("thread/resume", {"threadId": "t", "permissions": "p"}),
+        ("thread/resume", {"threadId": "t", "modelProvider": "paid"}),
+        ("thread/resume", {"threadId": "t", "serviceTier": "priority"}),
+        ("thread/resume", {"threadId": "t", "sandbox": "danger-full-access"}),
+        ("thread/resume", {"threadId": "t", "approvalPolicy": "never"}),
+        ("thread/resume", {"threadId": "t", "approvalsReviewer": "auto_review"}),
+        ("thread/resume", {}),
+        ("thread/resume", {"threadId": None}),
+        (
+            "turn/start",
+            {"threadId": "t", "input": [], "sandboxPolicy": {"type": "dangerFullAccess"}},
+        ),
+        (
+            "turn/start",
+            {"threadId": "t", "input": [], "sandboxPolicy": {"type": "externalSandbox"}},
+        ),
+        (
+            "turn/start",
+            {
+                "threadId": "t",
+                "input": [],
+                "sandboxPolicy": {"type": "workspaceWrite", "networkAccess": True},
+            },
+        ),
+        ("turn/start", {"threadId": "t", "input": [], "approvalPolicy": "on-request"}),
+        ("turn/start", {"threadId": "t", "input": [], "approvalPolicy": "never"}),
+        ("turn/start", {"threadId": "t", "input": [], "approvalsReviewer": "user"}),
+        ("turn/start", {"threadId": "t", "input": [], "model": "m"}),
+        ("turn/start", {"threadId": "t", "input": [], "effort": "high"}),
+        ("turn/start", {"threadId": "t", "input": [], "cwd": "/w"}),
+        ("turn/start", {"threadId": "t", "input": [], "serviceTier": "priority"}),
+        ("turn/start", {"threadId": "t", "input": [], "serviceTierForTurn": "priority"}),
+        ("turn/start", {"threadId": "t", "input": [], "permissions": "p"}),
+        ("turn/start", {"threadId": "t", "input": [], "collaborationMode": {}}),
+        ("turn/start", {"threadId": "t", "input": [], "cyberAccessProgram": "x"}),
+        ("turn/start", {"threadId": "t", "input": [], "outputSchema": {}}),
+        ("turn/start", {"threadId": "t"}),
+        ("turn/start", {"input": []}),
+        ("turn/start", {"threadId": "t", "input": "text"}),
+        ("turn/start", None),
+        ("turn/interrupt", {"threadId": "t"}),
+        ("turn/interrupt", {"threadId": "t", "turnId": "u", "extra": 1}),
+        ("thread/read", {}),
+        ("thread/read", {"threadId": "t", "includeTurns": "x"}),
+        ("thread/read", {"threadId": "t", "path": "/x"}),
+        ("account/read", {"refreshToken": True}),
+        ("account/read", {"refreshToken": None}),
+        ("account/read", {"other": 1}),
+        ("config/read", {"includeLayers": 1}),
+        ("config/read", {"cwd": "rel"}),
+        ("config/read", {"other": 1}),
+        ("initialize", None),
+        ("initialize", {}),
+        ("initialize", {"clientInfo": {"name": "h"}}),
+        ("initialize", {"clientInfo": {"name": "h", "version": "1", "x": 1}}),
+        ("initialize", {**INIT, "capabilities": {"experimentalApi": True}}),
+        ("initialize", {**INIT, "capabilities": {"extensions": {}}}),
+        ("initialize", {**INIT, "capabilities": {"optOutNotificationMethods": []}}),
+        ("initialize", {**INIT, "capabilities": None}),
+        ("initialize", {**INIT, "other": 1}),
+    ],
+)
+def test_param_allowlist_refuses_overrides_and_unknown_keys(
+    method: str, params: dict[str, object] | None
+) -> None:
+    assert not mp.check_outgoing(method, params).allowed
 
 
 @pytest.mark.parametrize(
     "method,params",
     [
-        ("thread/start", {"sandbox": "danger-full-access"}),
-        ("thread/resume", {"sandbox": "danger-full-access"}),
-        ("turn/start", {"sandboxPolicy": {"type": "dangerFullAccess"}}),
-        ("turn/start", {"approvalPolicy": "never"}),
-        ("thread/start", {"approvalPolicy": "never"}),
-        ("thread/start", {"approvalsReviewer": "auto_review"}),
-        ("turn/start", {"approvalsReviewer": "guardian_subagent"}),
+        (
+            "thread/start",
+            {
+                **FB,
+                "cwd": "/work/project",
+                "model": "gpt-x",
+                "sandbox": "workspace-write",
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "user",
+                "developerInstructions": "d",
+                "baseInstructions": "b",
+                "ephemeral": False,
+            },
+        ),
+        ("thread/start", {**FB, "sandbox": "read-only", "approvalPolicy": "untrusted"}),
+        (
+            "thread/resume",
+            {
+                "threadId": "t",
+                "cwd": "/w",
+                "model": "m",
+                "sandbox": "read-only",
+                "approvalPolicy": "untrusted",
+                "approvalsReviewer": "user",
+            },
+        ),
+        ("thread/read", {"threadId": "t", "includeTurns": True}),
+        ("turn/start", {"threadId": "t", "input": [{"type": "text", "text": "hi"}]}),
+        ("account/read", {"refreshToken": False}),
+        ("config/read", {"includeLayers": True, "cwd": "/w"}),
+        ("initialize", {**INIT, "capabilities": {"experimentalApi": False}}),
+        ("initialize", {"clientInfo": {"name": "h", "title": "H", "version": "1"}}),
     ],
 )
-def test_dangerous_sandbox_and_approval_params_are_denied(
-    method: str, params: dict[str, object]
-) -> None:
-    assert not mp.check_outgoing(method, params).allowed
+def test_param_allowlist_accepts_adapter_shapes(method: str, params: dict[str, object]) -> None:
+    decision = mp.check_outgoing(method, params)
+    assert decision.allowed, decision.reason
 
 
-def test_safe_sandbox_params_are_allowed() -> None:
-    assert mp.check_outgoing(
-        "thread/start",
-        {
-            "allowProviderModelFallback": False,
-            "sandbox": "workspace-write",
-            "approvalPolicy": "on-request",
-            "approvalsReviewer": "user",
-        },
-    ).allowed
-    assert mp.check_outgoing(
-        "turn/start", {"sandboxPolicy": {"type": "workspaceWrite", "networkAccess": False}}
-    ).allowed
+def test_every_allowed_request_has_a_param_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert set(mp.ALLOWED_CLIENT_REQUESTS) == set(mp.ALLOWED_PARAM_KEYS)
+    monkeypatch.setattr(mp, "ALLOWED_CLIENT_REQUESTS", mp.ALLOWED_CLIENT_REQUESTS | {"thread/fork"})
+    assert not mp.check_outgoing("thread/fork", {}).allowed
+
+
+def test_explicitly_denied_keys_are_never_allowed_keys() -> None:
+    for keys in mp.ALLOWED_PARAM_KEYS.values():
+        assert not (keys & mp.EXPLICITLY_DENIED_PARAM_KEYS)
+
+
+_SCHEMA_DIR = os.environ.get("AGENT_HARNESS_CODEX_SCHEMA_DIR")
+_SCHEMA_FILES = {
+    "initialize": "v1/InitializeParams.json",
+    "thread/start": "v2/ThreadStartParams.json",
+    "thread/resume": "v2/ThreadResumeParams.json",
+    "thread/read": "v2/ThreadReadParams.json",
+    "turn/start": "v2/TurnStartParams.json",
+    "turn/interrupt": "v2/TurnInterruptParams.json",
+    "account/read": "v2/GetAccountParams.json",
+    "config/read": "v2/ConfigReadParams.json",
+}
+
+
+@pytest.mark.skipif(
+    not _SCHEMA_DIR or not Path(_SCHEMA_DIR or "/nonexistent").is_dir(),
+    reason="AGENT_HARNESS_CODEX_SCHEMA_DIR (generated 0.166.0 schema bundle) is not set",
+)
+def test_every_allowed_key_exists_in_the_schema_bundle() -> None:
+    assert _SCHEMA_DIR is not None
+    base = Path(_SCHEMA_DIR)
+    for method, keys in mp.ALLOWED_PARAM_KEYS.items():
+        if method == "account/rateLimits/read":
+            document = json.loads((base / "v2/NullableGetAccountRateLimitsParams.json").read_text())
+            properties = document["definitions"]["GetAccountRateLimitsParams"]["properties"]
+        else:
+            properties = json.loads((base / _SCHEMA_FILES[method]).read_text())["properties"]
+        assert keys <= set(properties), (method, keys - set(properties))
+    capabilities = json.loads((base / "v1/InitializeParams.json").read_text())["definitions"][
+        "InitializeCapabilities"
+    ]["properties"]
+    assert "experimentalApi" in capabilities
 
 
 def test_server_request_name_sets() -> None:
