@@ -45,6 +45,10 @@ from agent_harness.core.evaluation import (
     evaluate_fixture_task,
     task_evaluation_input_sha256,
 )
+from agent_harness.core.fixture_scenario import (
+    DEFAULT_FIXTURE_SCENARIO,
+    FixtureScenario,
+)
 from agent_harness.core.offline_run import (
     DriverBusyError,
     OfflineRunDriver,
@@ -220,6 +224,12 @@ class FixtureTaskSpec(ContractModel):
     report_artifact_id: OpaqueId
     evaluated_at: AwareUtcTimestamp
     report_created_at: AwareUtcTimestamp
+    # Omitted from every serialization at the default, so specs, digests and retained originals
+    # written before this field existed stay byte-identical.
+    fixture_scenario: FixtureScenario = Field(
+        default=DEFAULT_FIXTURE_SCENARIO,
+        exclude_if=lambda value: value == DEFAULT_FIXTURE_SCENARIO,
+    )
 
     @field_validator("test_only", mode="before")
     @classmethod

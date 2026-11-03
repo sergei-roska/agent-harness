@@ -49,6 +49,7 @@ from agent_harness.state.runtime_control import (
     RuntimeControlReceipt,
     RuntimeControlWriteRequest,
 )
+from agent_harness.state.sqlite_cancellations import SQLiteFixtureCancellationStore
 from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
 from agent_harness.state.sqlite_dispatch_intents import SQLiteFixtureDispatchIntentStore
 from agent_harness.state.sqlite_dispatch_observations import (
@@ -64,6 +65,7 @@ DATABASES = (
     "submissions.sqlite",
     "dispatch-intents.sqlite",
     "dispatch-observations.sqlite",
+    "cancellations.sqlite",
 )
 
 
@@ -74,6 +76,7 @@ def _provision(root: Path, *, runtime_id: str = RUNTIME_ID) -> None:
     SQLiteFixtureSubmissionStore(root / "submissions.sqlite", runtime_id)
     SQLiteFixtureDispatchIntentStore(root / "dispatch-intents.sqlite", runtime_id)
     SQLiteFixtureDispatchObservationStore(root / "dispatch-observations.sqlite", runtime_id)
+    SQLiteFixtureCancellationStore(root / "cancellations.sqlite", runtime_id)
 
 
 def _command(
