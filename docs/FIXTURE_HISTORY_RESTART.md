@@ -149,8 +149,9 @@ Runtime resource set before every assessment, and a request never changes a clas
   SETTLED like any other closure.
 - A request with a crash before the DISPATCHED mark or in the adapter leaves the original
   UNRESOLVED (Task RUNNING, invocation PLANNED or DISPATCHED). It is parked, not re-invoked, and
-  the request stays unchanged. Reporting such a cancellation as unresolved in status reads is
-  planned for slice T and is not implemented on this branch.
+  the request stays unchanged. The [fixture application API](FIXTURE_APPLICATION_API.md) reports
+  the original and the cancellation as UNRESOLVED in the integrated candidate
+  (`tests/unit/test_fixture_api_restart.py`).
 - A cancellation request made for an already-parked original has no effect on its facts: the
   original stays UNRESOLVED and is never re-invoked.
 - A STOP before the mark leaves CANCELLED_BEFORE_DISPATCH (Task RUNNING, invocation PLANNED),

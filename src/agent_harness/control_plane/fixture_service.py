@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import threading
 import time
 import uuid
@@ -129,6 +130,12 @@ LIST_LIMIT_MAX: Final = 64
 VERIFY_BUDGET_PER_LIST: Final = 16
 RESULT_TEXT_LIMIT: Final = 4096
 _PAGE: Final = 64
+_TASK_STORE_ORDER: Final = (
+    "execution.sqlite",
+    "invocations.sqlite",
+    "artifacts.sqlite",
+    "tasks.sqlite",
+)
 _ID = TypeAdapter(OpaqueId)
 _CLIENT_ID_ENCODING: Final = "agent-harness-fixture-client-request-v1"
 _ACTIVE_OWNER_STATES: Final = ("STARTING", "RUNNING", "STOPPING")
@@ -1031,6 +1038,10 @@ class FixtureApplicationService:
     ) -> _TaskView:
         spec: FixtureTaskSpec = prepared.spec
         view = _TaskView("OK", spec=spec)
+        if _crashed_store_initialization(prepared.state_directory):
+            # The restart gate parks this shape as UNRESOLVED; no store is opened or repaired and
+            # a zero-length Task database cannot hold a closure.
+            return view
         try:
             resources = open_existing_fixture_task_resources(prepared, fixture_test_only=True)
         except FixtureTaskResourceMissing:
@@ -1280,6 +1291,29 @@ class FixtureApplicationService:
         if record.outcome == "PENDING":
             return 202, body
         return 409, body
+
+
+def _crashed_store_initialization(directory: Path) -> bool:
+    """True when the Task stores are a creation-order prefix whose last file is zero-length."""
+    present: list[str] = []
+    zero_length: list[str] = []
+    for name in _TASK_STORE_ORDER:
+        try:
+            info = (directory / name).lstat()
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return False
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        present.append(name)
+        if info.st_size == 0:
+            zero_length.append(name)
+    return (
+        bool(present)
+        and present == list(_TASK_STORE_ORDER[: len(present)])
+        and zero_length == present[-1:]
+    )
 
 
 def _valid_id(value: object, message: str = "the identifier is invalid") -> str:

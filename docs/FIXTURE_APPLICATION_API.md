@@ -198,12 +198,19 @@ therefore reads only the control head and reports lock `NOT_PROBED`.
 - Fixture-only, loopback-only, single user; no authentication beyond the loopback/Host/header
   checks.
 - Cancellation records a request only; it does not write Task, Run, invocation, intent or observation
-  records. Restart after a STOP is refused by the control journal until R and e4c4 land (a rejected
-  START is a 409 with the journal reason).
+  records. A cancellation request for an original that was parked at a restart reports the
+  cancellation outcome `UNRESOLVED` and changes no execution fact.
+- Restart over retained history uses the R gate: a START that finds a conflicting retained history
+  is rejected as a 409 with the journal reason; unresolved originals no longer refuse it.
 - A START that registers but fails to spawn (unsupported Python, missing installed package) stays
   PENDING until its 600-second deadline and a new START may be rejected meanwhile.
-- A Task database that is zero length (a crash during first store initialization) reads as UNKNOWN,
-  not UNRESOLVED.
+- A Task whose stores are a creation-order prefix ending in one zero-length store (a crash during
+  first store initialization, the shape the R gate parks as UNRESOLVED) reads as UNRESOLVED once its
+  owner generation is no longer active; no store is opened or repaired. Any other unreadable Task
+  directory still reads as UNKNOWN.
+- Status is derived per read from retained facts; a parked original is never reported as QUEUED,
+  DISPATCHED or terminal after a restart. In the list, an original of an earlier generation beyond
+  the 16-row verification budget reads UNKNOWN (not verified) until its detail is read.
 - Listing scans the whole catalog (at most 1024 rows) to filter by project.
 - No sort, filter or search beyond project, newest first and `before_sequence`.
 
@@ -216,6 +223,9 @@ preflight, submit, replay, conflict, stale revision and preflight refusal, QUEUE
 a real installed owner START dispatching a Task to a verified COMPLETED closure with artifact text,
 hash and evaluation, then STOP, BUSY under a held lease, UNRESOLVED after a real SIGKILL crash window,
 PENDING and refused Runtime commands, durable first-wins cancellation and restart reads, Project
-isolation, GET purity by tree comparison, and the write-protection matrix) and
+isolation, GET purity by tree comparison, and the write-protection matrix),
+`tests/unit/test_fixture_api_restart.py` (a real child owner crash in every R parking window, a real
+API restart to generation 2, UNRESOLVED list and detail, a cancellation of the parked original
+reporting UNRESOLVED with unchanged execution facts, and the zero-length-store shape) and
 `tests/unit/test_launcher.py` (argument handling, a real launcher run with a fixture root that
 advertises the supported F2 scenarios, refusal of an unsafe root).
