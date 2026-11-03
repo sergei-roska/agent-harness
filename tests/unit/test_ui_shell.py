@@ -128,3 +128,57 @@ def test_ui_disables_cancellation_when_the_api_reports_it_unavailable() -> None:
     )
     assert "&& !cancellationUnavailable;" in script
     assert "failure.status === 501 || failure.code === 'cancellation_unavailable'" in script
+
+
+def test_ui_renders_only_the_detail_of_the_selected_task() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "function detailMatchesSelection()" in script
+    assert "const detail = detailMatchesSelection() ? state.detail : null;" in script
+    assert "detail.submission.project_id === state.projectId" in script
+
+
+def test_ui_queues_route_driven_task_reads_instead_of_dropping_them() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "if (!project || state.busy || state.polling) return;" not in script
+    assert "if (!project || !submissionId || state.busy || state.polling) return;" not in script
+    assert script.count("{ state.taskReadQueued = true; return; }") == 2
+    assert "function drainTaskRead()" in script
+    assert "} finally { state.polling = false; drainTaskRead(); }" in script
+
+
+def test_ui_poll_refresh_keeps_keyboard_focus_and_skips_unchanged_renders() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+        stylesheet = client.get("/ui/styles.css").text
+
+    assert "function renderKeepingFocus(region, render)" in script
+    assert "renderKeepingFocus(app, renderRoute)" in script
+    assert "renderKeepingFocus(rows, renderTaskRows)" in script
+    assert "renderKeepingFocus(target, () => renderDetailBody(target))" in script
+    assert "data-focus-key" in script
+    assert "if (changed && activeRoute() === 'overview')" in script
+    assert "if (rows && changed)" in script
+    assert "tabIndex = -1" in script
+    assert '[tabindex="-1"]:focus-visible' in stylesheet
+
+
+def test_ui_late_save_and_submit_responses_keep_the_selected_project() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "const origin = state.projectId;" in script
+    assert "if (state.projectId === origin) {" in script
+    assert "await refreshProjectList();" in script
+    assert "function configContextIs(projectId)" in script
+    assert "function tasksContextIs(projectId)" in script
+    guard = "if (!tasksContextIs(project.project_id)) {"
+    assert guard in script
+    selection = "state.selectedSubmission = response.submission.submission_id;"
+    assert script.index(guard) < script.index(selection)
+    assert script.index("if (state.projectId === origin) {") < script.index(
+        "state.currentProject = saved;"
+    )

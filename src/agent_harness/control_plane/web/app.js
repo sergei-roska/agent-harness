@@ -28,6 +28,7 @@
     timer: null,
     runtimeRequest: 0,
     detailRequest: 0,
+    taskReadQueued: false,
     cancellationUnavailable: false,
   };
 
@@ -68,6 +69,30 @@
 
   function button(label, action, style, disabled) {
     return el('button', { type: 'button', className: 'button ' + (style || ''), disabled, text: label, onclick: action });
+  }
+
+  // Stable key for a control, so keyboard focus can return to the same logical control after a re-render.
+  function keyed(node, key) {
+    node.setAttribute('data-focus-key', key);
+    return node;
+  }
+
+  // Re-renders a region without moving keyboard focus. If focus was inside the region it returns to the
+  // control with the same key, else to the region's first enabled control, else to the page heading.
+  // Focus is not moved when it was outside the region.
+  function renderKeepingFocus(region, render) {
+    const focused = document.activeElement;
+    const inside = Boolean(focused) && region.contains(focused);
+    const key = inside ? focused.getAttribute('data-focus-key') : null;
+    render();
+    if (!inside) return;
+    const enabled = Array.from(region.querySelectorAll('button, a[href], input, select, textarea')).filter(node => !node.disabled);
+    let target = enabled.find(node => key !== null && node.getAttribute('data-focus-key') === key) || enabled[0];
+    if (!target) {
+      target = app.querySelector('h1');
+      if (target) target.tabIndex = -1;
+    }
+    if (target) target.focus({ preventScroll: true });
   }
 
   function panelMessage(target, text, kind) {
@@ -253,7 +278,7 @@
   }
 
   function renderOverview() {
-    app.append(heading('Workspace', 'Control Plane overview', 'Review local Runtime state and move into a project-scoped workflow.', button('Refresh status', readRuntime, '', state.busy)));
+    app.append(heading('Workspace', 'Control Plane overview', 'Review local Runtime state and move into a project-scoped workflow.', keyed(button('Refresh status', readRuntime, '', state.busy), 'refresh')));
     const grid = el('div', { className: 'grid overview-grid' });
     const runtimeBody = el('div', { className: 'runtime-summary' });
     if (state.runtime) {
@@ -271,6 +296,8 @@
     const commandPending = ['PENDING'].includes((state.runtime && state.runtime.start_command && state.runtime.start_command.outcome) || '') || ['PENDING'].includes((state.runtime && state.runtime.stop_command && state.runtime.stop_command.outcome) || '');
     const start = button('Start Runtime', () => sendRuntimeCommand('start'), 'primary', state.busy || commandPending || !state.runtime || state.runtime.state === 'RUNNING' || state.runtime.state === 'STARTING');
     const stop = button('Stop Runtime', () => sendRuntimeCommand('stop'), '', state.busy || commandPending || !state.runtime || !['RUNNING', 'STARTING'].includes(state.runtime.state));
+    keyed(start, 'start');
+    keyed(stop, 'stop');
     const startControl = el('div', { className: 'command-control' }, [start]);
     const stopControl = el('div', { className: 'command-control' }, [stop]);
     if (!state.runtime || commandPending || ['RUNNING', 'STARTING'].includes(state.runtime.state)) startControl.append(el('span', { className: 'help', text: commandPending ? 'A Runtime command is pending.' : !state.runtime ? 'Runtime status is unknown.' : 'The Runtime is already active or starting.' }));
@@ -281,13 +308,13 @@
 
     const projectBody = el('div', { className: 'project-summary' });
     projectBody.append(el('p', { text: state.projects.length + ' project record' + (state.projects.length === 1 ? '' : 's') + ' available in this fixture root.' }));
-    projectBody.append(button('Configure project', () => navigate('configuration'), 'primary', false));
+    projectBody.append(keyed(button('Configure project', () => navigate('configuration'), 'primary', false), 'configure'));
     grid.append(card('Projects', 'Configuration', projectBody));
     app.append(grid);
 
     const taskCard = el('article', { className: 'card domain-card' });
     taskCard.append(el('div', { className: 'eyebrow', text: 'Tasks' }), el('h2', { text: 'Project-scoped task history' }), el('p', { text: state.projectId ? 'Inspect verified results, evaluation reports and cancellation status for the selected project.' : 'Choose or create a project before viewing its Tasks.' }));
-    taskCard.append(button('Open Tasks', () => navigate('tasks'), '', !state.projectId));
+    taskCard.append(keyed(button('Open Tasks', () => navigate('tasks'), '', !state.projectId), 'open-tasks'));
     app.append(el('div', { className: 'grid domain-grid' }, [taskCard]));
   }
 
@@ -348,45 +375,67 @@
   async function saveProject(project, fields, message, draft) {
     if (state.busy) return;
     state.busy = true;
+    // The Project selection when the save was issued. A late response changes the selection, or renders,
+    // only while that selection and the configuration route are still current.
+    const origin = state.projectId;
     let savedProject = null;
     try {
       const body = currentProjectPayload(fields);
       // The CAS base is the revision the draft was written against, not the revision currently rendered.
       const saved = project ? await api('/projects/' + encodeURIComponent(project.project_id) + '/revisions', { method: 'POST', body: { ...body, expected_revision: draft.baseRevision } }) : await api('/projects', { method: 'POST', body });
       clearDraft(project ? project.project_id : 'new');
-      state.projectId = saved.project_id;
-      try { localStorage.setItem('harness-ui-project', state.projectId); } catch (error) {}
-      state.currentProject = saved;
-      await loadProjects(false);
+      if (state.projectId === origin) {
+        state.projectId = saved.project_id;
+        try { localStorage.setItem('harness-ui-project', state.projectId); } catch (error) {}
+        state.currentProject = saved;
+        await loadProjects(false);
+      } else {
+        await refreshProjectList();
+      }
       savedProject = saved;
     } catch (error) {
       const extra = error.extra || {};
-      panelMessage(message, describeError(error) + (extra.current_revision ? ' Current saved revision: ' + extra.current_revision + '.' : ''), 'error');
-      if (error.code === 'stale_revision' && project) {
-        message.append(button('Reload saved project', async () => {
-          try {
-            const latest = await api('/projects/' + encodeURIComponent(project.project_id));
-            state.currentProject = latest;
-            state.projects = state.projects.map(item => item.project_id === latest.project_id ? latest : item);
-            updateSelector();
-            const draft = draftFor(project);
-            draft.baseRevision = latest.revision;
-            state.drafts.set(project.project_id, draft);
-            renderRoute();
-            const note = document.getElementById('projectMessage');
-            if (note) panelMessage(note, 'Loaded saved revision ' + latest.revision + '. Your draft is still visible and has not been saved.', 'pending');
-          } catch (reloadError) {
-            panelMessage(message, describeError(reloadError), 'error');
-          }
-        }, '', false));
+      const text = describeError(error) + (extra.current_revision ? ' Current saved revision: ' + extra.current_revision + '.' : '');
+      if (!configContextIs(origin)) {
+        setNotice('Saving ' + (project ? project.name : 'the new project') + ' did not complete on the current view. ' + text, 'error');
+      } else {
+        panelMessage(message, text, 'error');
+        if (error.code === 'stale_revision' && project) {
+          message.append(button('Reload saved project', async () => {
+            try {
+              const latest = await api('/projects/' + encodeURIComponent(project.project_id));
+              if (!configContextIs(project.project_id)) {
+                setNotice('The reload of ' + project.name + ' finished after the view changed. Its draft was not changed.', '');
+                return;
+              }
+              state.currentProject = latest;
+              state.projects = state.projects.map(item => item.project_id === latest.project_id ? latest : item);
+              updateSelector();
+              const draft = draftFor(project);
+              draft.baseRevision = latest.revision;
+              state.drafts.set(project.project_id, draft);
+              renderRoute();
+              const note = document.getElementById('projectMessage');
+              if (note) panelMessage(note, 'Loaded saved revision ' + latest.revision + '. Your draft is still visible and has not been saved.', 'pending');
+            } catch (reloadError) {
+              if (configContextIs(project.project_id)) panelMessage(message, describeError(reloadError), 'error');
+              else setNotice(describeError(reloadError), 'error');
+            }
+          }, '', false));
+        }
       }
     } finally {
       state.busy = false;
       if (savedProject) {
-        renderRoute();
-        const target = document.getElementById('projectMessage');
-        if (target) panelMessage(target, 'Saved project revision ' + savedProject.revision + '.', 'success');
+        if (configContextIs(savedProject.project_id)) {
+          renderRoute();
+          const target = document.getElementById('projectMessage');
+          if (target) panelMessage(target, 'Saved project revision ' + savedProject.revision + '.', 'success');
+        } else {
+          setNotice('Saved project ' + savedProject.name + ' revision ' + savedProject.revision + '. Select it to review the saved configuration.', '');
+        }
       }
+      drainTaskRead();
     }
   }
 
@@ -477,34 +526,45 @@
     panelMessage(message, 'Submitting with a stable request ID. If the response is lost, retry the same form to resolve the original request.', 'pending');
     try {
       const response = await api('/projects/' + encodeURIComponent(project.project_id) + '/tasks', { method: 'POST', body });
-      panelMessage(message, (response.created ? 'Task submitted.' : 'Existing submission confirmed.') + ' Submission ' + response.submission.submission_id + '.', 'success');
+      const text = (response.created ? 'Task submitted.' : 'Existing submission confirmed.') + ' Submission ' + response.submission.submission_id + '.';
+      // A late response after a Project switch is reported without selecting or showing that Task here.
+      if (!tasksContextIs(project.project_id)) {
+        setNotice(text + ' It belongs to ' + project.name + '. Select that Project to view it.', '');
+        return;
+      }
+      panelMessage(message, text, 'success');
       state.selectedSubmission = response.submission.submission_id;
       state.taskRows = [];
-      await loadTasks();
       navigate('task-detail/' + encodeURIComponent(state.selectedSubmission));
     } catch (error) {
       const uncertain = error.status === undefined;
-      panelMessage(message, describeError(error) + (uncertain ? ' The submission outcome may be unknown. Retry without changing the goal or scenario to reuse the same request ID.' : ''), 'error');
+      const text = describeError(error) + (uncertain ? ' The submission outcome may be unknown. Retry without changing the goal or scenario to reuse the same request ID.' : '');
+      if (tasksContextIs(project.project_id)) panelMessage(message, text, 'error');
+      else setNotice('Task submission for ' + project.name + ' outcome: ' + text, 'error');
     }
-    finally { state.busy = false; }
+    finally { state.busy = false; drainTaskRead(); }
   }
 
   async function loadTasks() {
     const project = selectedProject();
-    if (!project || state.busy || state.polling) return;
+    if (!project) return;
+    // A route-driven read that finds a read or write in flight is queued and runs when it clears.
+    if (state.busy || state.polling) { state.taskReadQueued = true; return; }
     state.polling = true;
     try {
       const result = await api('/projects/' + encodeURIComponent(project.project_id) + '/tasks?limit=32');
       if (state.projectId !== project.project_id || activeRoute() !== 'tasks') return;
+      const changed = JSON.stringify(result.tasks) !== JSON.stringify(state.taskRows);
       state.taskRows = result.tasks;
-      renderTaskRows();
+      const rows = document.getElementById('taskRows');
+      if (rows && changed) renderKeepingFocus(rows, renderTaskRows);
       const message = document.getElementById('taskListMessage');
       if (message) message.replaceChildren();
     } catch (error) {
       if (state.projectId !== project.project_id || activeRoute() !== 'tasks') return;
       const message = document.getElementById('taskListMessage');
       if (message) panelMessage(message, describeError(error), 'error');
-    } finally { state.polling = false; }
+    } finally { state.polling = false; drainTaskRead(); }
   }
 
   function renderTaskRows() {
@@ -521,7 +581,7 @@
       summary.append(el('strong', { text: task.goal }), statusBadge(task.status, task.status_basis));
       row.append(summary, el('div', { className: 'help', text: task.submission_id + ' / revision ' + task.project_revision + ' / ' + task.requested_at }));
       if (task.cancellation) row.append(el('div', { className: 'help', text: 'Cancellation: ' + task.cancellation.replaceAll('_', ' ').toLowerCase() }));
-      row.append(button('Open details', () => navigate('task-detail/' + encodeURIComponent(task.submission_id)), '', false));
+      row.append(keyed(button('Open details', () => navigate('task-detail/' + encodeURIComponent(task.submission_id)), '', false), 'open:' + task.submission_id));
       target.append(row);
     });
   }
@@ -541,7 +601,8 @@
 
   function renderDetailBody(target) {
     target.replaceChildren();
-    const detail = state.detail;
+    // A detail cached for another Task or Project is never shown; the loading state stays until its own read lands.
+    const detail = detailMatchesSelection() ? state.detail : null;
     if (!detail) {
       target.append(el('article', { className: 'card' }, [el('p', { className: 'help', text: 'Loading verified Task detail...' })]));
       return;
@@ -553,7 +614,7 @@
     const cancellationUnavailable = state.cancellationUnavailable || detail.status.cancellation_read === 'UNAVAILABLE';
     const canCancel = ['QUEUED', 'DISPATCHED'].includes(detail.status.status) && !cancelState && !cancellationUnavailable;
     const cancelBox = el('div', { className: 'actions' });
-    const cancelButton = button('Request cancellation', () => cancelTask(project, detail.submission.submission_id), '', !canCancel || state.busy);
+    const cancelButton = keyed(button('Request cancellation', () => cancelTask(project, detail.submission.submission_id), '', !canCancel || state.busy), 'cancel');
     cancelBox.append(cancelButton);
     if (cancelState) cancelBox.append(statusBadge(cancelState));
     if (cancelState === 'UNRESOLVED') cancelBox.append(el('span', { className: 'help', text: 'Cancellation was requested, but this Task remains unresolved.' }));
@@ -612,24 +673,48 @@
     return state.projectId === projectId && state.selectedSubmission === submissionId && activeRoute() === 'task-detail';
   }
 
+  // Cached detail is shown only when it belongs to the selected Project and Task.
+  function detailMatchesSelection() {
+    const detail = state.detail;
+    return Boolean(detail && detail.submission && detail.submission.submission_id === state.selectedSubmission && detail.submission.project_id === state.projectId);
+  }
+
+  function configContextIs(projectId) {
+    return state.projectId === projectId && activeRoute() === 'configuration';
+  }
+
+  function tasksContextIs(projectId) {
+    return state.projectId === projectId && activeRoute() === 'tasks';
+  }
+
+  // Runs a Task read that was queued while another read or a write was in flight, for the current route.
+  function drainTaskRead() {
+    if (!state.taskReadQueued || state.busy || state.polling || !state.configured) return;
+    state.taskReadQueued = false;
+    if (activeRoute() === 'tasks') loadTasks();
+    else if (activeRoute() === 'task-detail') loadDetail();
+  }
+
   async function loadDetail() {
     const project = selectedProject();
     const submissionId = state.selectedSubmission;
-    if (!project || !submissionId || state.busy || state.polling) return;
+    if (!project || !submissionId) return;
+    if (state.busy || state.polling) { state.taskReadQueued = true; return; }
     const request = ++state.detailRequest;
     state.polling = true;
     try {
       const result = await api('/projects/' + encodeURIComponent(project.project_id) + '/tasks/' + encodeURIComponent(submissionId));
       if (request !== state.detailRequest || !detailContextIs(project.project_id, submissionId)) return;
+      const changed = JSON.stringify(result) !== JSON.stringify(state.detail);
       state.detail = result;
       const target = document.getElementById('detailBody');
-      if (target) renderDetailBody(target);
+      if (target && changed) renderKeepingFocus(target, () => renderDetailBody(target));
     } catch (error) {
       if (request !== state.detailRequest || !detailContextIs(project.project_id, submissionId)) return;
       state.detail = null;
       const target = document.getElementById('detailBody');
       if (target) panelMessage(target, describeError(error), 'error');
-    } finally { state.polling = false; }
+    } finally { state.polling = false; drainTaskRead(); }
   }
 
   async function cancelTask(project, submissionId) {
@@ -641,7 +726,7 @@
       response = await api('/projects/' + encodeURIComponent(project.project_id) + '/tasks/' + encodeURIComponent(submissionId) + '/cancel', { method: 'POST', body: {} });
     } catch (error) {
       failure = error;
-    } finally { state.busy = false; }
+    } finally { state.busy = false; drainTaskRead(); }
     // Unavailability is a build-wide fact and is kept even when the response itself is discarded.
     if (failure && (failure.status === 501 || failure.code === 'cancellation_unavailable')) state.cancellationUnavailable = true;
     // A late response for another Project or Task is discarded; reads started before it are superseded.
@@ -652,7 +737,7 @@
     }
     const target = document.getElementById('detailBody');
     if (!target) return;
-    renderDetailBody(target);
+    renderKeepingFocus(target, () => renderDetailBody(target));
     if (failure) {
       const note = el('div', { className: 'form-message' });
       panelMessage(note, describeError(failure), 'error');
@@ -706,6 +791,17 @@
     }
   }
 
+  // Refreshes the Project list only: the selection and the selected Project's data are left unchanged.
+  async function refreshProjectList() {
+    try {
+      const result = await api('/projects');
+      state.projects = result.projects;
+      updateSelector();
+    } catch (error) {
+      setNotice(describeError(error), 'error');
+    }
+  }
+
   async function loadCurrentProject() {
     if (!state.projectId) { state.currentProject = null; return; }
     const projectId = state.projectId;
@@ -727,17 +823,22 @@
   // A failed read clears the previous Runtime state, which disables the state-dependent controls.
   async function readRuntime() {
     const request = ++state.runtimeRequest;
+    let changed = false;
     try {
       const runtime = await api('/runtime');
       if (request !== state.runtimeRequest) return;
+      changed = state.runtimeError !== null || JSON.stringify(runtime) !== JSON.stringify(state.runtime);
       state.runtime = runtime;
       state.runtimeError = null;
     } catch (error) {
       if (request !== state.runtimeRequest) return;
+      const failure = describeError(error);
+      changed = state.runtime !== null || state.runtimeError !== failure;
       state.runtime = null;
-      state.runtimeError = describeError(error);
+      state.runtimeError = failure;
     }
-    if (activeRoute() === 'overview') renderRoute();
+    // An unchanged read does not re-render; a changed one keeps keyboard focus on the same control.
+    if (changed && activeRoute() === 'overview') renderKeepingFocus(app, renderRoute);
   }
 
   async function sendRuntimeCommand(operation) {
@@ -761,7 +862,7 @@
         state.runtimeError = describeError(error);
         setNotice('Runtime command outcome is unknown: ' + describeError(error), 'error');
       }
-    } finally { state.busy = false; renderRoute(); }
+    } finally { state.busy = false; renderKeepingFocus(app, renderRoute); }
   }
 
   async function boot() {
