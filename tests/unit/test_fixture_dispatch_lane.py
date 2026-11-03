@@ -266,15 +266,10 @@ class OwnerThread:
         return self.control.get_head()
 
     def wait_running(self) -> FixtureDispatchLane:
-        def running() -> bool:
-            head = self.head()
-            return (
-                head.owner is not None
-                and head.owner.state == "RUNNING"
-                and self.candidate.lane is not None
-            )
-
-        _wait_until(running)
+        # The lane is installed only after the READY acknowledgement and never removed, so this
+        # cannot be missed. Polling for the transient RUNNING head state can be: a lane that
+        # fails at once moves the owner on to RECOVERY_REQUIRED before the next poll.
+        _wait_until(lambda: self.candidate.lane is not None)
         lane = self.candidate.lane
         assert lane is not None
         return lane

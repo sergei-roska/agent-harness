@@ -606,6 +606,19 @@ def _open_readonly_store(path: Path, application_id: int, version: int) -> sqlit
         raise
 
 
+def classify_uninitialized_task_stores(
+    root: Path, spec: FixtureTaskSpec
+) -> tuple[tuple[str, tuple[int, int]], ...] | None:
+    """Read-only public view of the initialization-prefix check used by the restart gate.
+
+    Returns None unless the Task stores are a legitimate crash-during-initialization prefix
+    (the shape the gate parks as UNRESOLVED); it needs no lease or lock, opens stores only
+    read-only and never creates, repairs or writes a file. BUSY store reads raise
+    FixturePreparationBusy. Behavior is that of the private check, unchanged.
+    """
+    return _task_stores_uninitialized(root, spec)
+
+
 _TERMINAL_STATES = ("COMPLETED", "FAILED", "CANCELLED")
 _REPORT_MEDIA_TYPE = "application/json"
 
@@ -940,4 +953,5 @@ __all__ = [
     "FixtureRestartInvalidInput",
     "FixtureRestartTaskRunRevision",
     "assess_fixture_restart",
+    "classify_uninitialized_task_stores",
 ]

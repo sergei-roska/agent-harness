@@ -1,3 +1,5 @@
+import re
+
 from fastapi.testclient import TestClient
 
 from agent_harness.control_plane.app import app
@@ -16,7 +18,7 @@ def test_ui_routes_serve_package_shell_and_assets() -> None:
     assert root.headers["location"] == "/ui/"
     assert ui.status_code == 200
     assert ui.headers["content-type"].startswith("text/html")
-    assert b"Control Plane overview" in ui.content
+    assert b'id="app"' in ui.content
     assert b"/ui/styles.css" in ui.content
     assert b"/ui/app.js" in ui.content
     theme_bootstrap = ui.text.index("localStorage.getItem('harness-ui-theme')")
@@ -27,26 +29,38 @@ def test_ui_routes_serve_package_shell_and_assets() -> None:
     assert b"--canvas:" in stylesheet.content
     assert script.status_code == 200
     assert script.headers["content-type"].startswith("text/javascript")
-    assert b"fetch('/health'" in script.content
+    assert b"'/status'" in script.content
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
     assert docs.status_code == 200
 
 
-def test_ui_shell_does_not_claim_fixture_product_records_or_runtime_state() -> None:
+def test_ui_shell_connects_only_to_project_scoped_fixture_routes() -> None:
     with TestClient(app) as client:
         html = client.get("/ui/").text
         script = client.get("/ui/app.js").text
 
-    for unsupported_claim in ("TASK-104", "Good morning, Alex", "Project pulse", "Start Runtime"):
+    for unsupported_claim in ("TASK-104", "Good morning, Alex", "Project pulse"):
         assert unsupported_claim not in html
-    assert "Task records are unavailable" in html
-    assert "Project selection is not connected yet" in html
-    assert "process liveness only" in script
-    assert "Runtime status remains unknown" in script
-    assert "localStorage.setItem('harness-ui-instruction-draft'" in script
-    assert "fetch('/health'" in script
+    assert "'/api/v1'" in script
+    assert "X-Agent-Harness" in script
+    assert "stale_revision" in script
+    assert "client_request_id" in script
+    assert "FINISHED_FIRST" in script
+    assert "UNRESOLVED" in script
+    assert "innerHTML" not in script
     assert "fetch('http" not in script
+
+
+def test_ui_uses_saved_preview_revision_and_distinguishes_report_claims() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "revision: String(project.revision)" in script
+    assert "result.revision !== project.revision" in script
+    assert "Caller report" in script
+    assert "journal-verified" not in script
+    assert "outcome may be unknown" in script
 
 
 def test_ui_routes_do_not_expose_arbitrary_files() -> None:
@@ -56,3 +70,329 @@ def test_ui_routes_do_not_expose_arbitrary_files() -> None:
 
     assert traversal.status_code == 404
     assert arbitrary.status_code == 404
+
+
+def test_ui_restored_draft_keeps_the_revision_it_was_based_on() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "Object.assign(draft, stored, { dirty: true })" in script
+    assert "baseRevision: project ? project.revision : null, dirty: true" not in script
+    assert "expected_revision: draft.baseRevision" in script
+    assert "{ ...body, expected_revision: project.revision }" not in script
+
+
+def test_ui_labels_results_verified_only_when_the_api_says_so() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "result.verified === true" in script
+    assert "evaluation.verified === true" in script
+    assert "resultVerified ? 'Byte-verified result' : 'Unverified result'" in script
+    assert (
+        "evaluationVerified ? 'Verified acceptance evidence' : 'Unverified acceptance evidence'"
+        in script
+    )
+    assert "'Byte-verified result', resultBody" not in script
+    assert "Unverified: " in script
+
+
+def test_ui_runtime_poll_is_single_flight_and_fails_closed() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "setInterval" not in script
+    assert "window.setTimeout(poll, 5000)" in script
+    assert "if (state.pollInFlight) return;" in script
+    assert "await readRuntime();" in script
+    assert "if (request !== state.runtimeRequest) return;" in script
+    assert "state.runtime = null;" in script
+
+
+def test_ui_applies_cancellation_responses_only_to_their_task_context() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    guard = "if (!detailContextIs(project.project_id, submissionId)) return;"
+    assert "function detailContextIs(projectId, submissionId)" in script
+    assert guard in script
+    assert "response.task.submission.submission_id === submissionId" in script
+    assert script.index(guard) < script.index("state.detail = response.task;")
+
+
+def test_ui_disables_cancellation_when_the_api_reports_it_unavailable() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert (
+        "state.cancellationUnavailable || detail.status.cancellation_read === 'UNAVAILABLE'"
+        in script
+    )
+    assert "&& !cancellationUnavailable;" in script
+    assert "failure.status === 501 || failure.code === 'cancellation_unavailable'" in script
+
+
+def test_ui_renders_only_the_detail_of_the_selected_task() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "function detailMatchesSelection()" in script
+    assert "const detail = detailMatchesSelection() ? state.detail : null;" in script
+    assert "detail.submission.project_id === state.projectId" in script
+
+
+def test_ui_queues_route_driven_task_reads_instead_of_dropping_them() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "if (!project || state.busy || state.polling) return;" not in script
+    assert "if (!project || !submissionId || state.busy || state.polling) return;" not in script
+    assert script.count("{ state.taskReadQueued = true; return; }") == 2
+    assert "function drainTaskRead()" in script
+    assert "} finally { state.polling = false; drainTaskRead(); }" in script
+
+
+def test_ui_poll_refresh_keeps_keyboard_focus_and_skips_unchanged_renders() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+        stylesheet = client.get("/ui/styles.css").text
+
+    assert "function renderKeepingFocus(region, render)" in script
+    assert "renderKeepingFocus(app, renderRoute)" in script
+    assert "renderKeepingFocus(rows, renderTaskRows)" in script
+    assert "renderKeepingFocus(target, () => renderDetailBody(target))" in script
+    assert "data-focus-key" in script
+    assert "if (changed && activeRoute() === 'overview')" in script
+    assert "if (rows && changed)" in script
+    assert "tabIndex = -1" in script
+    assert '[tabindex="-1"]:focus-visible' in stylesheet
+
+
+def test_ui_late_save_and_submit_responses_keep_the_selected_project() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "const origin = state.projectId;" in script
+    assert "if (state.projectId === origin) {" in script
+    assert "await refreshProjectList();" in script
+    assert "function configContextIs(projectId)" in script
+    assert "function tasksContextIs(projectId)" in script
+    guard = "if (!tasksContextIs(project.project_id)) {"
+    assert guard in script
+    selection = "state.selectedSubmission = response.submission.submission_id;"
+    assert script.index(guard) < script.index(selection)
+    assert script.index("if (state.projectId === origin) {") < script.index(
+        "state.currentProject = saved;"
+    )
+
+
+def test_ui_keeps_stale_task_rows_marked_and_their_actions_disabled() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "state.taskRowsStale = true;" in script
+    assert "Last known status: the latest Task list read failed" in script
+    assert "state.taskRowsStale), 'open:' + task.submission_id" in script
+    assert "state.taskRowsStale || JSON.stringify(result.tasks)" in script
+
+
+def test_ui_poll_rerender_keeps_the_mobile_navigation_state() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    render_route = script[
+        script.index("function renderRoute() {") : script.index("function updateSelector() {")
+    ]
+    assert "closeMenu" not in render_route
+    assert "function navigate(route) {\n    closeMenu(false);" in script
+    assert (
+        "window.addEventListener('hashchange', () => { closeMenu(false); renderRoute(); });"
+        in script
+    )
+
+
+def test_ui_detail_read_failure_keeps_focus_and_does_not_repeat_the_render() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "const failure = describeError(error);" in script
+    assert "const changed = state.detail !== null || state.detailError !== failure;" in script
+    assert "state.detailError = failure;" in script
+    assert "renderKeepingFocus(target, () => panelMessage(target, failure, 'error'));" in script
+    detail_route = script[
+        script.index("function renderDetail() {") : script.index(
+            "function renderDetailBody(target) {"
+        )
+    ]
+    assert "state.detailError = null;" in detail_route
+
+
+def test_ui_committed_save_reports_a_failed_project_list_refresh_separately() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    save = script[
+        script.index("async function saveProject(") : script.index("async function loadPreview(")
+    ]
+    assert "loadProjects(false)" not in save
+    assert save.index("savedProject = saved;") < save.index("await refreshProjectList();")
+    assert "refreshFailure = describeError(refreshError);" in save
+    assert "The save is committed, but the follow-up Project list refresh failed: " in save
+
+
+def test_ui_never_infers_a_running_owner_from_the_control_head_alone() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "function ownerView(runtime)" in script
+    assert "runtime.owner_condition" in script
+    assert "runtime.recovery_available === true" in script
+    # Only an observed owner shows the head state; a lost or unconfirmed owner shows its own badge.
+    assert "condition === 'PRESENT'" in script
+    assert "badge: 'OWNER_LOST'" in script
+    assert "head + '_UNCONFIRMED'" in script
+    assert "statusBadge(state.runtime.state)" not in script
+    assert "state.runtime.state === 'RUNNING'" not in script
+
+
+def test_ui_offers_recovery_only_for_a_lost_owner_with_text() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    lost = script[script.index("condition === 'LOST'") :]
+    lost = lost[: lost.index("return { badge: head + '_UNCONFIRMED'")]
+    assert "Owner process lost; START recovers to a new generation." in lost
+    assert "startBlocked: false, stopBlocked: true" in lost
+    assert "nothing to stop" in lost
+    unconfirmed = script[script.index("return { badge: head + '_UNCONFIRMED'") :]
+    unconfirmed = unconfirmed[: unconfirmed.index("\n")]
+    assert "startBlocked: true, stopBlocked: true" in unconfirmed
+    assert "owner process is not confirmed" in unconfirmed
+    assert "'OWNER_LOST'" in script[script.index("function statusBadge") :]
+
+
+def test_ui_renders_evaluation_criteria_as_readable_lines_with_text_nodes() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+        stylesheet = client.get("/ui/styles.css").text
+
+    criterion = script[script.index("function criterionView(item)") :]
+    criterion = criterion[: criterion.index("\n  }\n")]
+    assert "'Criterion ' + item.criterion_index" in criterion
+    assert "item.passed ? 'PASS' : 'FAIL'" in criterion
+    assert "' bytes, actual '" in criterion
+    assert "'SHA-256 match: ' + (match ? 'yes' : 'no')" in criterion
+    assert "item.expected_sha256" in criterion and "item.actual_sha256" in criterion
+    assert "innerHTML" not in criterion
+    assert "key === 'criteria' && Array.isArray(value)" in script
+    assert ".criterion-line" in stylesheet and ".criterion-hash code" in stylesheet
+
+
+def test_ui_dispatch_evidence_badges_keep_their_inline_width() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+        stylesheet = client.get("/ui/styles.css").text
+
+    assert "className: 'report-line'" in script
+    assert ".report-line > .status { flex: 0 0 auto; }" in stylesheet
+    assert ".fact-row > .status { justify-self: start; }" in stylesheet
+
+
+def _css_tokens(block: str) -> dict[str, str]:
+    return dict(re.findall(r"(--[a-z-]+):\s*(#[0-9a-fA-F]{6})\s*;", block))
+
+
+def _relative_luminance(hex_color: str) -> float:
+    channels = []
+    for index in (1, 3, 5):
+        value = int(hex_color[index : index + 2], 16) / 255
+        channels.append(value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4)
+    red, green, blue = channels
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(foreground: str, background: str) -> float:
+    lighter, darker = sorted(
+        (_relative_luminance(foreground), _relative_luminance(background)), reverse=True
+    )
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_ui_disabled_buttons_read_as_disabled_in_every_variant_and_theme() -> None:
+    with TestClient(app) as client:
+        css = client.get("/ui/styles.css").text
+
+    light = css[css.index(":root {") : css.index(':root[data-theme="dark"] {')]
+    dark = css[css.index(':root[data-theme="dark"] {') : css.index("* {")]
+    light_tokens = _css_tokens(light)
+    dark_tokens = _css_tokens(dark)
+    for tokens in (light_tokens, dark_tokens):
+        assert _contrast(tokens["--disabled-ink"], tokens["--disabled-surface"]) >= 4.5
+    assert _contrast("#ffffff", light_tokens["--accent"]) >= 4.5
+    assert _contrast("#162039", dark_tokens["--accent"]) >= 4.5
+
+    start = css.index("button:disabled {")
+    disabled_rule = css[start : css.index("}", start)]
+    assert "background: var(--disabled-surface);" in disabled_rule
+    assert "border: 1px dashed var(--disabled-line);" in disabled_rule
+    assert "box-shadow: var(--shadow-inset);" in disabled_rule
+    assert "cursor: not-allowed;" in disabled_rule
+    assert ".button.primary {" not in css
+    assert ':root[data-theme="dark"] .button.primary {' not in css
+    assert ".button.primary:not(:disabled) {" in css
+
+
+def test_ui_replaces_a_command_notice_that_a_later_runtime_read_made_stale() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    read_runtime = script[
+        script.index("async function readRuntime() {") : script.index(
+            "async function sendRuntimeCommand("
+        )
+    ]
+    assert "reviewCommandNotice(null);" in read_runtime
+    assert "reviewCommandNotice(failure);" in read_runtime
+    assert (
+        "if (failure === null && runtimeCondition(state.runtime) === notice.key) return;" in script
+    )
+    assert "state.commandNotice = { text, key: runtimeCondition(state.runtime) };" in script
+    assert "setNotice(operation.toUpperCase() + ' completed.'" not in script
+    assert "setCommandNotice(operation.toUpperCase() + ' completed.'" in script
+
+
+def test_ui_shows_the_failure_cause_only_from_the_verified_detail_fields() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    detail_body = script[
+        script.index("function renderDetailBody(target) {") : script.index(
+            "// A response may be applied only while"
+        )
+    ]
+    assert "detail.task.run_state" in detail_body
+    assert "detail.task.invocation_phase" in detail_body
+    assert "detail.status.basis" in detail_body
+    assert "causeCard(detail)" in detail_body
+    cause = script[script.index("function causeCard(detail)") :]
+    cause = cause[: cause.index("\n  function criterionView")]
+    # Only the API's verified fields feed the card; each value is inserted as text.
+    for field in (
+        "detail.failure",
+        "detail.actions",
+        "failure.verified === true",
+        "failure.error_kind",
+        "failure.outcome",
+        "item.operation",
+        "item.state",
+        "'Failed action: '",
+        "'Not dispatched: '",
+    ):
+        assert field in cause
+    assert "innerHTML" not in cause
+    # Without verification the card states that the cause is unavailable instead of guessing.
+    assert "The failure cause is not available" in cause
+    assert "a verified closure" in cause
+    # The UI never derives a cause from the scenario name or the status text.
+    assert "UNSAFE_ACTION" not in cause and "PROVIDER_AUTH_ERROR" not in cause
+    assert "detail.spec.scenario" not in cause
