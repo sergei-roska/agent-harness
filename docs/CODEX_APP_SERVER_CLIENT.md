@@ -1,0 +1,147 @@
+# Codex app-server stdio client (M2-01b)
+
+Status: implemented transport/session client, covered only by tests against a scriptable fake
+child. It has never been run against the real `codex` binary, performs no Codex method
+policy, creates no threads and is not wired into Runtime or any adapter. It is the building
+block for the Codex provider adapter (`codex app-server`, codex-cli 0.166.0 schema).
+
+Code: `src/agent_harness/providers/codex/jsonrpc.py` (framing and message model) and
+`src/agent_harness/providers/codex/client.py` (process, session, teardown).
+Tests: `tests/unit/test_codex_jsonrpc.py`, `tests/unit/test_codex_app_server_client.py`,
+fake child `tests/codex_fake_app_server.py`.
+
+## Wire format
+
+Newline-delimited JSON, one object per line, JSON-RPC shaped but without the `jsonrpc`
+member (the app-server schema has none; a `"jsonrpc": "2.0"` member on incoming messages is
+tolerated). Request ids we send are monotonically increasing integers starting at 1. Server
+request ids may be integers or strings and are echoed verbatim in the answer. Outgoing
+`None` params are omitted. A line above `ClientLimits.max_line_bytes` (default 8 MiB), invalid
+UTF-8/JSON, NaN, a non-object frame, a malformed message shape or a response with an
+unknown id is a fatal `ProtocolViolationError`: the client closes and the child tree is
+terminated. A trailing fragment without newline at EOF is treated as part of the exit.
+Violation messages never echo frame content.
+
+## Public API (`agent_harness.providers.codex.client`)
+
+```python
+spec = LaunchSpec(argv=(abs_codex, "app-server"), env=exact_env, cwd=abs_cwd)
+client = AppServerClient(
+    spec,
+    check_outgoing=policy,  # required, no default
+    server_request_handler=handler,  # optional
+    limits=ClientLimits(),  # optional
+    client_version=None,  # default: installed package version
+)
+async with client:  # or: await client.start() ... await client.close()
+    result = await client.call("account/read", {}, timeout=10)
+    async for note in client.notifications:
+        ...
+```
+
+- `LaunchSpec(argv, env, cwd)`: frozen. `argv[0]` and `cwd` must be absolute; `env` is the
+  exact child environment (copied read-only, hidden from `repr`). Nothing is read from
+  `os.environ` and no PATH lookup happens. The child starts with stdin/stdout/stderr pipes in
+  a new session (`start_new_session=True`), so it leads its own process group.
+- `await client.start() -> Mapping[str, Any]`: spawn, send `initialize` (clientInfo name
+  `agent-harness`, capabilities `{experimentalApi: false}`), validate the result is an
+  object, send `initialized`, become READY, return the initialize result (also
+  `client.initialize_result`). Handshake traffic does not go through `check_outgoing`. Any
+  failure, including cancellation, terminates the child tree before raising
+  (`LaunchError`, `HandshakeError`, or the original failure).
+- `await client.call(method, params=None, *, timeout=None) -> Any`: READY only
+  (`AppServerStateError` before the handshake completes; nothing is written). Order:
+  `check_outgoing` -> encode -> write -> await response. `timeout` defaults to
+  `limits.default_call_timeout`; there is no unbounded call. Errors: `PolicyDeniedError`
+  (nothing written), `JsonRpcProtocolError` (unserializable or oversize outgoing message; the
+  client stays healthy), `JsonRpcError(code, message)` for a JSON-RPC error response,
+  `CallTimeoutError`, `ResourceLimitError` (too many pending calls), or the failure that
+  closed the client (`ProcessExitedError`, `ProtocolViolationError`, `ClientClosedError`, ...).
+- `await client.notify(method, params=None)`: same gate and state rules, no response.
+- `client.notifications`: single-consumer async iterator of `JsonRpcNotification(method,
+  params)`. Buffered items are delivered first; then it ends after a caller `close()` or
+  raises the failure that closed the client. Cancelling `__anext__` leaves the stream usable.
+- `await client.close() -> TerminationReport`; `client.termination`; `client.failure`;
+  `await client.wait_closed()`; `client.state` (`NEW/STARTING/READY/CLOSED`); `client.pid`;
+  `client.stderr_tail()` (bounded; may hold provider output, never log it).
+
+### Outgoing check
+
+```python
+class OutgoingCheck(Protocol):
+    def __call__(
+        self, method: str, params: Any
+    ) -> OutgoingDecision | Awaitable[OutgoingDecision]: ...
+```
+
+`OutgoingDecision` is any object with `allowed: bool` and `reason: str`;
+`OutgoingVerdict(allowed, reason="")` is provided. Sync or async. Only `allowed is True`
+permits the write; an exception, a malformed decision or a non-True value denies it
+(fail closed, `PolicyDeniedError(method, reason)`). The real method policy is a separate
+slice; this client enforces only that every call and notification passes the injected check.
+
+### Server-to-client requests
+
+Handled in their own tasks, so a slow handler blocks neither the reader nor other calls.
+`handler(JsonRpcRequest(id, method, params)) -> Awaitable[Any]` returns the JSON result,
+bounded by `limits.server_request_timeout`. The client never accepts on its own. Methods
+outside `SERVER_REQUEST_METHODS` (the 11 methods of the 0.166.0 `ServerRequest` schema) get
+a JSON-RPC error `-32601` and never reach the handler. If there is no handler, or it raises,
+times out, returns `None` or returns something not JSON-encodable, the answer is the decline
+form of that method's response schema:
+
+| Method | Fallback result |
+|---|---|
+| `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` | `{"decision": "decline"}` (agent continues the turn; `cancel` would also interrupt it) |
+| `applyPatchApproval`, `execCommandApproval` (legacy) | `{"decision": "denied"}` |
+| `item/permissions/requestApproval` | `{"permissions": {}}` (grants nothing) |
+| `mcpServer/elicitation/request` | `{"action": "decline"}` |
+| `item/tool/requestUserInput`, `item/tool/call`, `account/chatgptAuthTokens/refresh`, `attestation/generate`, `currentTime/read` | JSON-RPC error `-32603` (no decline form) |
+
+More than `max_concurrent_server_requests` simultaneous server requests is a fail-closed
+`ResourceLimitError`.
+
+## Bounds (`ClientLimits`)
+
+`max_line_bytes` 8 MiB; `stderr_ring_bytes` 64 KiB; `max_buffered_notifications` 1024 (a
+slow consumer closes the client with `NotificationOverflowError` after the buffered items
+are delivered; nothing is dropped silently); `max_pending_calls` 256;
+`max_abandoned_calls` 1024 (ids of timed-out/cancelled calls remembered so their late
+responses are ignored; more is fatal); `max_concurrent_server_requests` 32;
+`default_call_timeout` 30 s; `handshake_timeout` 30 s; `server_request_timeout` 60 s;
+`close_grace` 5 s; `term_wait` 5 s; `kill_wait` 5 s; `exit_drain` 0.5 s. All must be positive.
+
+## Failure and termination
+
+- Child exit at any time (detected by return code, not by pipe EOF, because a surviving
+  grandchild can keep the pipes open) fails every pending call and every later call with
+  `ProcessExitedError(exit_code, stderr_tail)`. Output the child wrote before exiting is
+  still delivered (bounded by `exit_drain`). `exit_code` is negative for a signal and None
+  when stdout closed but the child kept running. `str(error)` carries no stderr text and no
+  environment value.
+- Teardown (`close()` or any fatal failure): close stdin, wait `close_grace`; if any
+  non-zombie member of the process group remains, SIGTERM the group, wait `term_wait`, then
+  SIGKILL the group, wait `kill_wait`. Group liveness is observed through `killpg(0)` plus a
+  `/proc` scan that ignores zombies. The leader is always reaped. `TerminationReport`
+  records `exit_code`, `escalated_term`, `escalated_kill` and `group_gone`;
+  `group_gone=False` means termination could not be observed and the caller must treat
+  containment as UNKNOWN (RECOVERY_REQUIRED territory in `docs/LOCAL_RUNTIME_LIFECYCLE.md`).
+- Cancellation: `close()`, `start()` and `async with` exit run teardown to completion even
+  when the caller is cancelled; the `CancelledError` is re-raised only afterwards. A
+  cancelled or timed-out `call()` abandons only its own id.
+
+## Limits and open items
+
+- A process group is best-effort containment: a descendant that calls `setsid`/`setpgid`
+  escapes it. LOCAL_RUNTIME_LIFECYCLE.md still requires a demonstrated owned boundary (for
+  example a cgroup v2 subtree) before live child execution; that is not built here. Signals
+  go to the group id taken from the leader pid with no persisted identity check, which is
+  acceptable inside one client lifetime but is not restart-safe reconciliation.
+- Linux only in practice (`/proc` scan, `killpg`); on a host without `/proc` zombies count
+  as live and `group_gone` is conservative.
+- Nothing here decides which Codex methods are allowed, how a handler maps approvals to
+  Harness policy, how threads/turns map to Attempts, or how auth and quota are observed.
+- Real-binary behavior is unverified: stdout noise before JSON, very large responses,
+  behavior when stdin closes during a turn, and whether `initialize` must precede a
+  `remoteControl/status/changed` notification are only as documented in the M0-04
+  inventory.
