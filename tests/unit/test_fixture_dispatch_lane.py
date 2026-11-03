@@ -45,6 +45,7 @@ from agent_harness.runtime.fixture_resources import (
     FixtureRuntimeResources,
     open_fixture_runtime_resources,
 )
+from agent_harness.runtime.fixture_restart import assess_fixture_restart
 from agent_harness.runtime.fixture_task_resources import open_existing_fixture_task_resources
 from agent_harness.runtime.fixture_visit import (
     FixtureDispatchAdmission,
@@ -61,6 +62,7 @@ from agent_harness.state.runtime_control import (
     RuntimeControlWriteRequest,
 )
 from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
+from agent_harness.state.tasks import TaskKey
 
 RUNTIME = "runtime.prepare"
 RUNNER_LOCK = ".agent-harness-fixture-task.lock"
@@ -75,6 +77,17 @@ def _wait_until(predicate: Callable[[], bool], *, seconds: float = 20.0) -> None
             return
         time.sleep(0.01)
     raise AssertionError("condition was not reached before timeout")
+
+
+def _wait_command_settled(resources: FixtureRuntimeResources, command_id: str) -> None:
+    """Wait for the durable command outcome; the controller's own wait is bounded (5 s)."""
+    _wait_until(
+        lambda: (
+            (current := resources.control.get_command(command_id)) is not None
+            and current.outcome != "PENDING"
+        ),
+        seconds=90,
+    )
 
 
 def lane_threads() -> list[str]:
@@ -849,7 +862,7 @@ def test_waiting_reconciliation_parks_without_a_second_adapter_call(
         world.cycle(lane)
     assert len(calls) == 1
     assert len(observations(world.resources)) == 1
-    # A PARKED original is retained and unresolved: it still blocks the START gate.
+    # A PARKED original is retained and unresolved; it is parked, not a START blocker.
     assert len(world.intents()) == 1
 
 
@@ -1332,7 +1345,7 @@ def test_stop_before_the_dispatch_mark_yields_cancelled_before_dispatch_and_park
     assert confirm_before[3] is False and confirm_before[4] == []
     assert owner.log[-1][0] == "lease_close"
     assert head_state(owner) == "STOPPED"
-    # The parked original is retained and unresolved, so it still blocks a later START.
+    # The parked original is retained and unresolved; a later START parks it (slice R).
     assert len(owner.resources.intents.list_intents().summaries) == 1
 
 
@@ -1565,7 +1578,29 @@ def _process_released(controller: FixtureOwnerController) -> bool:
     )
 
 
-def test_installed_child_dispatches_to_audited_closed_stops_and_refuses_restart(
+def _stop_if_generation_active(
+    controller: FixtureOwnerController, generation: int, command_id: str
+) -> None:
+    head = controller._resources.control.get_head()
+    if (
+        head.owner is None
+        or head.owner.identity.generation != generation
+        or head.owner.state not in ("STARTING", "RUNNING", "STOPPING")
+    ):
+        return
+    try:
+        controller.stop(command(command_id, "STOP", generation, seconds=20.0))
+    except Exception:
+        return
+    for child in controller._children:
+        if child.poll() is None:
+            try:
+                child.wait(timeout=20.0)
+            except subprocess.TimeoutExpired:
+                continue
+
+
+def test_installed_child_dispatches_audited_work_across_retained_history_restart(
     tmp_path: Path,
 ) -> None:
     rt = build_runtime(tmp_path)
@@ -1607,16 +1642,71 @@ def test_installed_child_dispatches_to_audited_closed_stops_and_refuses_restart(
 
     before = (
         resources.intents.list_intents().summaries,
-        resources.observations.list_observations(),
+        observations(resources),
     )
-    restarted = controller.start(command("command.start2", "START", 1, seconds=10.0))
-    assert restarted.command.outcome == "REJECTED"
-    assert restarted.command.acknowledged_by is None
-    assert restarted.inspection.head.owner is not None
-    assert restarted.inspection.head.owner.identity.generation == 1
-    assert restarted.inspection.head.owner.state == "STOPPED"
-    after = (resources.intents.list_intents().summaries, resources.observations.list_observations())
-    assert after == before
+    try:
+        new_submission = rt.submit("three", 1)
+        # The controller's synchronous wait is bounded (5 s) while the child repeats the
+        # retained-history assessment at three control boundaries, so the immediate result may
+        # still be PENDING. The durable outcome is asserted strictly below.
+        restarted = controller.start(command("command.start2", "START", 1, seconds=60.0))
+        assert restarted.command.outcome in ("PENDING", "SUCCEEDED")
+        _wait_command_settled(resources, "command.start2")
+        restarted_command = resources.control.get_command("command.start2")
+        restarted_inspection = controller.inspect()
+        assert restarted_command is not None and restarted_command.outcome == "SUCCEEDED"
+        assert restarted_inspection.head.owner is not None
+        assert restarted_inspection.head.owner.identity.generation == 2
+        _wait_until(
+            lambda: len(resources.observations.list_observations().summaries) == 3,
+            seconds=90,
+        )
+        after_intents = resources.intents.list_intents().summaries
+        after_observations = observations(resources)
+        assert after_intents[:2] == before[0]
+        assert after_observations[:2] == before[1]
+        assert after_observations[2].observation.original.receipt.submission_id == new_submission
+        assert after_observations[2].observation.observer_identity.generation == 2
+        stopped_again = controller.stop(command("command.stop2", "STOP", 2, seconds=20.0))
+        assert stopped_again.command.outcome == "SUCCEEDED"
+    finally:
+        _stop_if_generation_active(controller, 2, "command.stop2.cleanup")
+
+
+@pytest.mark.parametrize(
+    ("scenario", "task_state"),
+    [("TRANSIENT_FAILURE", "FAILED"), ("CANCELLATION", "CANCELLED")],
+)
+def test_verified_failed_and_cancelled_closures_are_settled_for_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: Any,
+    task_state: str,
+) -> None:
+    rt = build_runtime(tmp_path)
+    rt.submit("terminal")
+    owner = OwnerThread(rt, monkeypatch, seam=FixtureDispatchLaneSeam(scenario=scenario))
+    owner.start()
+    owner.wait_running()
+    _wait_until(lambda: len(owner.resources.observations.list_observations().summaries) == 1)
+    owner.stop_command("command.stop1")
+    assert owner.finish() == 0
+
+    stored = observations(owner.resources)[0]
+    assert stored.observation.runner_observation.task_state == task_state
+    with owner.resources.preparer.prepare("submission.terminal") as prepared:
+        task_resources = open_existing_fixture_task_resources(prepared, fixture_test_only=True)
+        task = task_resources.tasks.get_task(
+            TaskKey(project_id=prepared.spec.task.project_id, task_id=prepared.spec.task.task_id)
+        )
+        assert task is not None and task.task.state == task_state
+
+    lease = LocalOwnerLock(rt.root).acquire()
+    try:
+        assessment = assess_fixture_restart(owner.resources, lease, fixture_test_only=True)
+    finally:
+        lease.close()
+    assert assessment.settled_submission_ids == ("submission.terminal",)
 
 
 CRASH_SCRIPT = """
@@ -1639,14 +1729,24 @@ def die(*args, **keywords):
 
 if window == "after_intent":
     lane.visit_bound_fixture_dispatch = die
+elif window == "after_dispatched":
+    from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
+
+    mark_dispatched = SQLiteProviderInvocationStore.mark_dispatched
+
+    def marked(self, key):
+        mark_dispatched(self, key)
+        die()
+
+    SQLiteProviderInvocationStore.mark_dispatched = marked
 else:
     resources.observations.register = die
 raise SystemExit(_OwnerCandidate(resources, lambda: False, None).run(command_id))
 """
 
 
-@pytest.mark.parametrize("window", ["after_intent", "after_runner"])
-def test_crash_windows_leave_a_nonterminal_owner_and_later_start_is_never_claimed(
+@pytest.mark.parametrize("window", ["after_intent", "after_dispatched", "after_runner"])
+def test_crash_windows_park_uncertain_work_and_recover_verified_closure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, window: str
 ) -> None:
     rt = build_runtime(tmp_path)
@@ -1679,7 +1779,20 @@ def test_crash_windows_leave_a_nonterminal_owner_and_later_start_is_never_claime
     task_dirs = list((rt.root / "fixture-tasks-v1").iterdir())
     assert len(task_dirs) == 1
     names = {path.name for path in task_dirs[0].iterdir()}
-    assert ("execution.sqlite" in names) is (window == "after_runner")
+    assert ("execution.sqlite" in names) is (window in ("after_dispatched", "after_runner"))
+    settled_facts = None
+    if window == "after_runner":
+        with resources.preparer.prepare("submission.one") as prepared:
+            task_resources = open_existing_fixture_task_resources(prepared, fixture_test_only=True)
+            spec = prepared.spec
+            task_key = TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+            settled_facts = (
+                task_resources.tasks.get_task(task_key),
+                task_resources.runs.get_run_bundle(spec.scope),
+                task_resources.invocations.get_invocation_for_attempt(
+                    spec.scope, spec.run.attempts[0].attempt_id
+                ),
+            )
 
     children: list[subprocess.Popen[bytes]] = []
     real_popen = subprocess.Popen
@@ -1690,15 +1803,70 @@ def test_crash_windows_leave_a_nonterminal_owner_and_later_start_is_never_claime
         return child
 
     monkeypatch.setattr("agent_harness.runtime.fixture_owner.subprocess.Popen", capture)
-    later = controller.start(command("command.start2", "START", 1, seconds=1.5))
-    assert later.spawned_candidate is True
-    assert len(children) == 1
-    assert children[0].wait(BLOCK_SECONDS) == 0
-    record = resources.control.get_command("command.start2")
-    assert record is not None
-    assert record.outcome == "PENDING"
-    assert record.acknowledged_by is None
-    unchanged = resources.control.get_head()
-    assert unchanged.owner == head.owner
+    later = controller.start(command("command.start2", "START", 1, seconds=60.0))
+    try:
+        assert later.spawned_candidate is True
+        assert len(children) == 1
+        _wait_command_settled(resources, "command.start2")
+        record = resources.control.get_command("command.start2")
+        assert record is not None
+        if window in ("after_intent", "after_dispatched"):
+            # Slice R: the unresolved original is parked, START succeeds with a new generation.
+            assert record.outcome == "SUCCEEDED"
+            assert record.acknowledged_by is not None
+            assert record.acknowledged_by.generation == 2
+            current = resources.control.get_head()
+            assert current.owner is not None and current.owner.identity.generation == 2
+            with resources.preparer.prepare("submission.one") as prepared:
+                spec = prepared.spec
+                if window == "after_intent":
+                    # Nothing was created for the parked original in the new generation.
+                    assert {path.name for path in task_dirs[0].iterdir()} == names
+                    assert "execution.sqlite" not in names
+                else:
+                    task_resources = open_existing_fixture_task_resources(
+                        prepared, fixture_test_only=True
+                    )
+                    invocation = task_resources.invocations.get_invocation_for_attempt(
+                        spec.scope, spec.run.attempts[0].attempt_id
+                    )
+                    assert invocation is not None
+                    assert invocation.phase == "DISPATCHED" and invocation.receipt is None
+                    # No terminal Task or Run was invented for the uncertain invocation.
+                    task = task_resources.tasks.get_task(
+                        TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+                    )
+                    run = task_resources.runs.get_run_bundle(spec.scope)
+                    assert task is not None and task.closure is None
+                    assert task.task.state not in ("COMPLETED", "FAILED", "CANCELLED")
+                    assert run is not None
+                    assert run.bundle.run.state not in ("COMPLETED", "FAILED", "CANCELLED")
+            stopped = controller.stop(command("command.stop2", "STOP", 2, seconds=20.0))
+            assert stopped.command.outcome == "SUCCEEDED"
+            assert children[0].wait(BLOCK_SECONDS) == 0
+        else:
+            assert record.outcome == "SUCCEEDED"
+            assert record.acknowledged_by is not None
+            assert record.acknowledged_by.generation == 2
+            current = resources.control.get_head()
+            assert current.owner is not None and current.owner.identity.generation == 2
+            with resources.preparer.prepare("submission.one") as prepared:
+                task_resources = open_existing_fixture_task_resources(
+                    prepared, fixture_test_only=True
+                )
+                spec = prepared.spec
+                task_key = TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+                assert settled_facts == (
+                    task_resources.tasks.get_task(task_key),
+                    task_resources.runs.get_run_bundle(spec.scope),
+                    task_resources.invocations.get_invocation_for_attempt(
+                        spec.scope, spec.run.attempts[0].attempt_id
+                    ),
+                )
+            stopped = controller.stop(command("command.stop2", "STOP", 2, seconds=20.0))
+            assert stopped.command.outcome == "SUCCEEDED"
+            assert children[0].wait(BLOCK_SECONDS) == 0
+    finally:
+        _stop_if_generation_active(controller, 2, "command.stop2.cleanup")
     assert resources.intents.list_intents().summaries == intents_before
     assert resources.observations.list_observations().summaries == observations_before

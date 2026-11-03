@@ -73,7 +73,10 @@ combined "closure incomplete" predicate must be split accordingly:
 
 - SETTLED: journal closure, unchanged rules.
 - UNRESOLVED: every fact that is present matches the spec and its pins, and
-  closure is merely absent. Allowed shapes: no Task database, or a zero-length
+  closure is merely absent. Allowed shapes: no Task database, or exactly one
+  zero-length store (never configuration) that is the last present store in
+  creation order, after validated empty predecessors (see the restart
+  protocol), or a zero-length
   Task database with no header and only safe companion files (a crash during
   first store initialization); a Task that is PENDING or RUNNING with inputs,
   evaluation plan, snapshot and Run equal to the spec; an invocation that is
