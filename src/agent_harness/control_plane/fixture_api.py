@@ -352,7 +352,12 @@ def build_router() -> APIRouter:
             _service(request).cancel_task, project_id, submission_id
         )
         return JSONResponse(
-            {"created": created, "task": detail}, status_code=202 if created else 200
+            {
+                "created": created,
+                "task": detail,
+                "task_read": "OK" if detail is not None else "UNAVAILABLE",
+            },
+            status_code=202 if created else 200,
         )
 
     @router.get("/runtime")

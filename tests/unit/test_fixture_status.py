@@ -229,3 +229,30 @@ def test_every_category_is_producible() -> None:
     }
 
     assert produced == set(STATUS_CATEGORIES)
+
+
+def test_requested_without_intent_and_an_active_owner_is_queued_requested_and_unverified() -> None:
+    result = project_submission_status(facts(cancellation="REQUESTED", active_generation=1))
+
+    assert result.status == "QUEUED"
+    assert result.cancellation == "REQUESTED"
+    assert result.verified is False
+
+
+@pytest.mark.parametrize("read", ["BUSY", "UNKNOWN"])
+def test_requested_without_intent_and_an_unread_runtime_is_queued_requested_and_unverified(
+    read: str,
+) -> None:
+    result = project_submission_status(facts(cancellation="REQUESTED", runtime=read))
+
+    assert result.status == "QUEUED"
+    assert result.cancellation == "REQUESTED"
+    assert result.verified is False
+
+
+def test_requested_without_intent_and_no_active_owner_is_final_not_dispatched() -> None:
+    result = project_submission_status(facts(cancellation="REQUESTED", active_generation=None))
+
+    assert result.status == "NOT_DISPATCHED"
+    assert result.cancellation == "NOT_DISPATCHED"
+    assert result.verified is True

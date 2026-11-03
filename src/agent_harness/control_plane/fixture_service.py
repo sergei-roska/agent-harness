@@ -801,7 +801,7 @@ class FixtureApplicationService:
         closure = self._closure_cache.get(submission_id)
         if closure is not None:
             task = _TaskView("OK", closure_state=closure)
-        elif intent is not None and self._needs_verification(facts, runtime, reports):
+        elif intent is not None and self._needs_verification(facts, reports):
             if budget[0] > 0:
                 budget[0] -= 1
                 task = self._read_task(stored, intent, reports, detail=False)
@@ -820,13 +820,13 @@ class FixtureApplicationService:
         }
 
     def _needs_verification(
-        self, facts: SubmissionFacts, runtime: _RuntimeFacts, reports: tuple[ObservationReport, ...]
+        self, facts: SubmissionFacts, reports: tuple[ObservationReport, ...]
     ) -> bool:
         if facts.intent_generation is None:
             return False
         if any(item.claimed_status == "CLOSED" for item in reports):
             return True
-        return facts.intent_generation != runtime.active_generation
+        return facts.intent_generation != facts.active_generation
 
     @_validated_operation
     def get_task(self, project_id: str, submission_id: str) -> dict[str, Any]:
@@ -902,7 +902,9 @@ class FixtureApplicationService:
         }
 
     @_validated_operation
-    def cancel_task(self, project_id: str, submission_id: str) -> tuple[bool, dict[str, Any]]:
+    def cancel_task(
+        self, project_id: str, submission_id: str
+    ) -> tuple[bool, dict[str, Any] | None]:
         if self._cancellations is None:
             raise ServiceError(
                 501, "cancellation_unavailable", "task cancellation is not available in this build"
@@ -924,7 +926,12 @@ class FixtureApplicationService:
             raise _busy() from error
         except StorageError as error:
             raise _unavailable("the cancellation could not be recorded") from error
-        detail = self.get_task(identifier, sid)
+        try:
+            detail = self.get_task(identifier, sid)
+        except ServiceError:
+            # The request is already committed; a failed follow-up read must not be reported as
+            # a failed cancellation. The caller sees the commit with the status unread.
+            return created, None
         return created, detail
 
     # ---------------------------------------------------------------- fact reads
@@ -951,6 +958,14 @@ class FixtureApplicationService:
     def _cheap_facts(
         self, submission_id: str, runtime: _RuntimeFacts
     ) -> tuple[SubmissionFacts, tuple[ObservationReport, ...], StoredFixtureDispatchIntent | None]:
+        # Read order is load-bearing: cancellation, then Runtime, then intent. A request
+        # committed after an owner's pre-mint check can still see an intent minted by that owner
+        # (see docs/FIXTURE_CANCELLATION.md). Every such owner is claimed before its check, so
+        # it is visible in a Runtime read that follows the cancellation read. A shared
+        # list-level Runtime read is therefore replaced by a fresh one for a requested row.
+        cancellation = self._cancellation_fact(submission_id)
+        if cancellation == "REQUESTED":
+            runtime = self._runtime_facts()
         intent: StoredFixtureDispatchIntent | None = None
         intent_read: ReadState = "OK"
         try:
@@ -982,7 +997,7 @@ class FixtureApplicationService:
             intent_generation=None if intent is None else intent.intent.owner_identity.generation,
             runtime=runtime.read,
             active_generation=runtime.active_generation,
-            cancellation=self._cancellation_fact(submission_id),
+            cancellation=cancellation,
             reports=reports,
             reports_read=reports_read,
             task="NOT_READ",

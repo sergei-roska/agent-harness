@@ -41,7 +41,9 @@ Runtime ID `runtime.fixture`.
   `FixtureOwnerController.inspect()`. Startup calls it once so that no later GET creates a file; if
   the file disappears while the server runs, the Runtime status reports lock `MISSING` instead of
   recreating it. A root without the lock file is therefore valid input and gains it at startup.
-- Existing roots must already contain the fixed `cancellations.sqlite` store; it is never repaired
+- Roots provisioned before the cancellation database existed are refused at startup (fail closed, no
+  repair, no in-place completion) and must be recreated: remove or replace the root and start again.
+  Existing roots must already contain the fixed `cancellations.sqlite` store; it is never repaired
   or provisioned during a read.
 
 ## Service
@@ -86,7 +88,7 @@ path-like input locations are not echoed.
 | POST `/projects/{id}/tasks` | submit a fixture Task | 201 created, 200 replay | 409 `stale_revision`, 409 `client_request_conflict`, 422 `preflight_failed` with `failed_checks`, 422 `scenario_unavailable`, 404 |
 | GET `/projects/{id}/tasks?limit=&before_sequence=` | Tasks of one project, newest first, with status | 200 | 404, 422 |
 | GET `/projects/{id}/tasks/{submission_id}` | detail with verified reads | 200 | 404 (also for another project's Task) |
-| POST `/projects/{id}/tasks/{submission_id}/cancel` | register a cancellation | 202 created, 200 replay | 404 (including another Project), 503 busy/unavailable |
+| POST `/projects/{id}/tasks/{submission_id}/cancel` | register a cancellation | 202 created, 200 replay; body `{created, task, task_read}` | 404 (including another Project), 503 busy/unavailable (request not recorded) |
 | GET `/runtime` | Runtime projection | 200 | 503 |
 | POST `/runtime/start` | server-built START command | 200 succeeded, 202 pending | 409 rejected/failed/unknown with `reason`, 503 |
 | POST `/runtime/stop` | server-built STOP command | 200, 202 | 409 `runtime_not_started`, 409 rejected, 503 |
@@ -143,8 +145,8 @@ list.
 
 | Status | Fact sources |
 | --- | --- |
-| QUEUED | catalog row, no intent, no cancellation request |
-| NOT_DISPATCHED | cancellation request and no intent (F1 outcome `NOT_DISPATCHED`) |
+| QUEUED | catalog row, no intent, no cancellation request; also a request with no intent while an owner is active or unread (cancellation `REQUESTED`, unverified) |
+| NOT_DISPATCHED | cancellation request, no intent and no active owner, read in the order cancellation, Runtime, intent (F1 outcome `NOT_DISPATCHED`) |
 | DISPATCHED | intent of the current owner generation (control head `STARTING`/`RUNNING`/`STOPPING` and a `MATCH` process observation), no verified closure |
 | COMPLETED, FAILED, CANCELLED | only a journal-verified Task closure: `SQLiteTaskStore.get_task` validates a stored closure against the Run history, the retained invocation receipt and the byte-verified evaluation report before returning it |
 | UNRESOLVED | an audited `WAITING_RECONCILIATION` or `CANCELLED_BEFORE_DISPATCH` report, or an intent of a non-current generation (owner stopped, failed, absent or different process) without verified closure |
@@ -210,6 +212,17 @@ therefore reads only the control head and reports lock `NOT_PROBED`.
   initialization) reads UNRESOLVED once its owner generation is no longer active; any other shape
   (garbage or symlinked predecessor, a second zero-length store, a zero-length Task database behind
   another one) reads UNKNOWN, unverified. A zero-length Task database is never opened.
+- Cancellation race. F1 lets a request that commits after an owner's pre-mint check still see an
+  intent minted by that owner (the pre-visit poll then handles it). Facts are therefore read in
+  the order cancellation, Runtime, intent (the Runtime is re-read after a request is seen), and a
+  request with no intent is reported `NOT_DISPATCHED` and verified only when no owner is active:
+  every later owner reads the request before it can mint. With an active or unread owner the
+  status is `QUEUED` with cancellation `REQUESTED`, unverified.
+- Committed cancel with a failed follow-up read. The cancel response is `{created, task,
+  task_read}`. When the request committed but the status read after it failed, the response is
+  still 202 (or 200) with `task` null and `task_read` `UNAVAILABLE`; the UI shows that the request
+  was recorded. A 503 from this route means the request was not recorded. Retrying is always safe:
+  the first request wins and a repeat returns 200 with `created` false.
 - Status is derived per read from retained facts; a parked original is never reported as QUEUED,
   DISPATCHED or terminal after a restart. In the list, an original of an earlier generation beyond
   the 16-row verification budget reads UNKNOWN (not verified) until its detail is read.
@@ -226,7 +239,9 @@ a real installed owner START dispatching a Task to a verified COMPLETED closure 
 hash and evaluation, then STOP, BUSY under a held lease, UNRESOLVED after a real SIGKILL crash window,
 PENDING and refused Runtime commands, durable first-wins cancellation and restart reads, Project
 isolation, GET purity by tree comparison, and the write-protection matrix),
-`tests/unit/test_fixture_api_restart.py` (a real child owner crash in every R parking window, a real
+`tests/unit/test_fixture_api_cancel_race.py` (read order cancellation, Runtime, intent for detail
+and list, an owner active after the request keeping the status unverified, a committed cancel with a
+failed follow-up read and a safe retry), `tests/unit/test_fixture_api_restart.py` (a real child owner crash in every R parking window, a real
 API restart to generation 2, UNRESOLVED list and detail, a cancellation of the parked original
 reporting UNRESOLVED with unchanged execution facts, and zero-length-store shapes the gate accepts
 (UNRESOLVED, no file touched) or refuses (UNKNOWN)) and

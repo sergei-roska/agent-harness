@@ -767,6 +767,11 @@
       const note = el('div', { className: 'form-message' });
       panelMessage(note, describeError(failure), 'error');
       target.prepend(note);
+    } else if (response && !response.task) {
+      // The request is committed but the status read after it failed; the next poll shows it.
+      const note = el('div', { className: 'form-message' });
+      panelMessage(note, 'The cancellation request was recorded, but the Task status could not be read yet. It will refresh on the next poll.', 'warning');
+      target.prepend(note);
     }
   }
 

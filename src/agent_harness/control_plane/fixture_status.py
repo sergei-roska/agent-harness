@@ -95,11 +95,22 @@ def project_submission_status(facts: SubmissionFacts) -> StatusProjection:
                 False,
             )
         if requested:
+            if facts.runtime == "OK" and facts.active_generation is None:
+                # Final only because the facts were read in the order cancellation, Runtime,
+                # intent: no owner was active after the request committed, and every later owner
+                # reads the request before it can mint an intent (F1 pre-mint check).
+                return StatusProjection(
+                    "NOT_DISPATCHED",
+                    "NOT_DISPATCHED",
+                    "cancellation was requested and no dispatch intent exists",
+                    True,
+                )
             return StatusProjection(
-                "NOT_DISPATCHED",
-                "NOT_DISPATCHED",
-                "cancellation was requested and no dispatch intent exists",
-                True,
+                "QUEUED",
+                "REQUESTED",
+                "cancellation was requested; an active or unread owner may still register an "
+                "intent that the pre-visit poll then handles",
+                False,
             )
         return StatusProjection("QUEUED", None, "no dispatch intent exists", True)
 

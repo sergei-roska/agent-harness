@@ -83,6 +83,8 @@ closes admission) and the next step retries.
 - The lane ledger is in memory; a request is durable, so each generation re-reads it.
 - A request registered after the pre-mint check races only with intent registration and is then
   handled by the pre-visit poll.
+  Status reads therefore claim a request with no intent as `NOT_DISPATCHED` only when no owner is
+  active (see the fixture application API).
 - No new Task state, no Harness-authored closure, no change to closure, audit, intent or
   observation formats.
 
