@@ -1,0 +1,305 @@
+"""Harness-owned Codex profile home, hardened config and launch specification.
+
+Pure and offline: this module creates a per-profile directory layout, renders the
+generated config.toml, builds the child environment from scratch and builds the
+exact argv. It never starts a process and never reads os.environ.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import secrets
+import stat
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+
+from pydantic import TypeAdapter, ValidationError
+
+from agent_harness.contracts.common import OpaqueId
+
+_ID = TypeAdapter(OpaqueId)
+_DIR_MODE = 0o700
+_FILE_MODE = 0o600
+_CONFIG_NAME = "config.toml"
+
+# Features that load external content, spawn agents, reach external services or
+# expose non-Harness control surfaces. Each is accepted by --strict-config on
+# 0.166.0 (verified read-only with --print-startup-config).
+DISABLED_FEATURES: tuple[str, ...] = (
+    "plugins",
+    "apps",
+    "hooks",
+    "plugin_sharing",
+    "goals",
+    "multi_agent",
+    "skill_search",
+    "memories",
+    "remote_plugin",
+    "skill_mcp_dependency_install",
+    "tool_suggest",
+    "browser_use",
+    "browser_use_external",
+    "browser_use_full_cdp_access",
+    "computer_use",
+    "image_generation",
+    "daemon_auto_start",
+    "guardian_approval",
+    "fast_mode",
+    "ultrafast_mode",
+)
+
+CODEX_CONFIG_TOML = "".join(
+    (
+        'approval_policy = "on-request"\n',
+        'sandbox_mode = "workspace-write"\n',
+        'web_search = "disabled"\n',
+        "project_root_markers = []\n",
+        "project_doc_max_bytes = 0\n",
+        'cli_auth_credentials_store = "file"\n',
+        "\n[sandbox_workspace_write]\n",
+        "network_access = false\n",
+        "\n[analytics]\n",
+        "enabled = false\n",
+        "\n[features]\n",
+    )
+) + "".join(f"{name} = false\n" for name in DISABLED_FEATURES)
+
+CHILD_ENVIRONMENT_KEYS: tuple[str, ...] = (
+    "CODEX_HOME",
+    "HOME",
+    "LANG",
+    "PATH",
+    "TMPDIR",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+)
+
+
+class CodexProfileHomeError(Exception):
+    """Base error for Codex profile home preparation."""
+
+
+class CodexProfileHomeInvalidInput(CodexProfileHomeError):
+    """A root, profile ID, PATH value or binary path is invalid."""
+
+
+class CodexProfileHomePathError(CodexProfileHomeError):
+    """A layout component is unsafe (symlink, wrong type, foreign owner)."""
+
+
+@dataclass(frozen=True)
+class CodexProfileLayout:
+    """Absolute paths of one prepared profile home."""
+
+    profile_id: str
+    profile_dir: Path
+    codex_home: Path
+    home: Path
+    tmp: Path
+    xdg_config_home: Path
+    xdg_data_home: Path
+    xdg_cache_home: Path
+    xdg_state_home: Path
+
+    @property
+    def config_path(self) -> Path:
+        return self.codex_home / _CONFIG_NAME
+
+
+@dataclass(frozen=True)
+class CodexLaunchSpec:
+    """Exact argv and from-scratch child environment for one app-server launch."""
+
+    argv: tuple[str, ...]
+    env: Mapping[str, str]
+    layout: CodexProfileLayout
+
+
+def _layout_for(root: Path, profile_id: str) -> CodexProfileLayout:
+    profile_dir = root / profile_id
+    home = profile_dir / "home"
+    return CodexProfileLayout(
+        profile_id=profile_id,
+        profile_dir=profile_dir,
+        codex_home=profile_dir / "codex",
+        home=home,
+        tmp=profile_dir / "tmp",
+        xdg_config_home=home / ".config",
+        xdg_data_home=home / ".local" / "share",
+        xdg_cache_home=home / ".cache",
+        xdg_state_home=home / ".local" / "state",
+    )
+
+
+def _validated_profile_id(profile_id: object) -> str:
+    try:
+        return _ID.validate_python(profile_id)
+    except ValidationError as exc:
+        raise CodexProfileHomeInvalidInput("profile_id is not a valid OpaqueId") from exc
+
+
+def _open_root(root: Path) -> int:
+    if not isinstance(root, Path) or not root.is_absolute():
+        raise CodexProfileHomeInvalidInput("root must be an absolute Path")
+    if ".." in root.parts:
+        raise CodexProfileHomeInvalidInput("root must not contain '..'")
+    try:
+        info = os.lstat(root)
+    except FileNotFoundError as exc:
+        raise CodexProfileHomeInvalidInput("root must be an existing directory") from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise CodexProfileHomePathError("root must be a real directory, not a symlink")
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise CodexProfileHomePathError("root cannot be opened as a directory") from exc
+    return fd
+
+
+def _ensure_dir(parent_fd: int, name: str) -> int:
+    """Return an open fd for `name` under `parent_fd`, creating it with mode 0700."""
+    try:
+        os.mkdir(name, _DIR_MODE, dir_fd=parent_fd)
+    except FileExistsError:
+        pass
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise CodexProfileHomePathError(f"{name!r} is not a real directory") from exc
+        raise CodexProfileHomePathError(f"{name!r} cannot be opened") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            raise CodexProfileHomePathError(f"{name!r} is not an owned directory")
+        if stat.S_IMODE(info.st_mode) != _DIR_MODE:
+            os.fchmod(fd, _DIR_MODE)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _ensure_chain(root_fd: int, parts: tuple[str, ...]) -> None:
+    fds: list[int] = []
+    current = root_fd
+    try:
+        for name in parts:
+            current = _ensure_dir(current, name)
+            fds.append(current)
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def prepare_profile_home(root: Path, profile_id: str) -> CodexProfileLayout:
+    """Create (or re-verify) the profile layout under an explicit Harness-owned root."""
+    pid = _validated_profile_id(profile_id)
+    layout = _layout_for(root, pid)
+    root_fd = _open_root(root)
+    try:
+        for parts in (
+            (pid, "codex"),
+            (pid, "home", ".config"),
+            (pid, "home", ".local", "share"),
+            (pid, "home", ".local", "state"),
+            (pid, "home", ".cache"),
+            (pid, "tmp"),
+        ):
+            _ensure_chain(root_fd, parts)
+    finally:
+        os.close(root_fd)
+    return layout
+
+
+def write_config(layout: CodexProfileLayout) -> None:
+    """Atomically replace config.toml with the generated content (mode 0600).
+
+    Existing content is never merged. A symlink or other entry at the destination is
+    replaced by rename, never followed.
+    """
+    root_fd = _open_root(layout.profile_dir.parent)
+    try:
+        profile_fd = _ensure_dir(root_fd, layout.profile_id)
+        try:
+            codex_fd = _ensure_dir(profile_fd, "codex")
+        finally:
+            os.close(profile_fd)
+    finally:
+        os.close(root_fd)
+    temp_name = f".{_CONFIG_NAME}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    try:
+        fd = os.open(
+            temp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            _FILE_MODE,
+            dir_fd=codex_fd,
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(CODEX_CONFIG_TOML.encode("ascii"))
+                handle.flush()
+                os.fsync(handle.fileno())
+        except BaseException:
+            os.unlink(temp_name, dir_fd=codex_fd)
+            raise
+        try:
+            os.rename(temp_name, _CONFIG_NAME, src_dir_fd=codex_fd, dst_dir_fd=codex_fd)
+        except OSError as exc:
+            os.unlink(temp_name, dir_fd=codex_fd)
+            raise CodexProfileHomePathError("config.toml cannot be replaced") from exc
+        os.fsync(codex_fd)
+    finally:
+        os.close(codex_fd)
+
+
+def _validated_path_value(path: object) -> str:
+    if not isinstance(path, str) or not path:
+        raise CodexProfileHomeInvalidInput("PATH must be a non-empty string")
+    if "\x00" in path or "\n" in path:
+        raise CodexProfileHomeInvalidInput("PATH contains a forbidden character")
+    return path
+
+
+def build_child_environment(layout: CodexProfileLayout, *, path: str) -> Mapping[str, str]:
+    """Build the child environment from scratch (never from os.environ)."""
+    return MappingProxyType(
+        {
+            "CODEX_HOME": str(layout.codex_home),
+            "HOME": str(layout.home),
+            "TMPDIR": str(layout.tmp),
+            "XDG_CONFIG_HOME": str(layout.xdg_config_home),
+            "XDG_DATA_HOME": str(layout.xdg_data_home),
+            "XDG_CACHE_HOME": str(layout.xdg_cache_home),
+            "XDG_STATE_HOME": str(layout.xdg_state_home),
+            "PATH": _validated_path_value(path),
+            "LANG": "C.UTF-8",
+        }
+    )
+
+
+def build_app_server_argv(codex_binary: Path) -> tuple[str, ...]:
+    """Return the exact app-server argv for an explicit absolute binary path."""
+    if not isinstance(codex_binary, Path) or not codex_binary.is_absolute():
+        raise CodexProfileHomeInvalidInput("codex binary must be an absolute Path")
+    if ".." in codex_binary.parts:
+        raise CodexProfileHomeInvalidInput("codex binary path must not contain '..'")
+    if not codex_binary.is_file() or not os.access(codex_binary, os.X_OK):
+        raise CodexProfileHomeInvalidInput("codex binary must be an executable file")
+    return (str(codex_binary), "app-server", "--strict-config", "--listen", "stdio://")
+
+
+def prepare_launch(
+    root: Path, profile_id: str, codex_binary: Path, *, path: str
+) -> CodexLaunchSpec:
+    """Prepare the layout, regenerate config.toml and return the launch specification."""
+    argv = build_app_server_argv(codex_binary)
+    layout = prepare_profile_home(root, profile_id)
+    env = build_child_environment(layout, path=path)
+    write_config(layout)
+    return CodexLaunchSpec(argv=argv, env=env, layout=layout)
