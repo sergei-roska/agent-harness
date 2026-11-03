@@ -4,7 +4,7 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-The M1 fake-provider end-to-end milestone is complete; see the [M1 completion target](docs/MASTER_PLAN.md#m1-completion-target) and [MASTER_PLAN section 90](docs/MASTER_PLAN.md#90-m1-integration-candidate-and-quota-pause-handoff-2026-11-03). The next scope is [M2](docs/MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate): one real provider (Codex CLI proposed), the Developer and Reviewer/Tester Roles, automatic resume and automatic account switching. None of it is implemented yet.
+The M1 fake-provider end-to-end milestone is complete; see the [M1 completion target](docs/MASTER_PLAN.md#m1-completion-target) and [MASTER_PLAN section 90](docs/MASTER_PLAN.md#90-m1-integration-candidate-and-quota-pause-handoff-2026-11-03). The next scope is [M2](docs/MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate): one real provider (Codex CLI proposed), the Developer and Reviewer/Tester Roles, automatic resume and automatic account switching. None of it is implemented yet. The first M2 slice, [M2-01a Codex profile home](docs/CODEX_PROFILE_HOME.md), is a pure offline module (profile layout, generated hardened config, child environment, app-server argv, JSON-RPC method policy) with an opt-in live check (`AGENT_HARNESS_CODEX_BIN`); no product code starts Codex, and the provider adapter, client, login and quota observation remain open.
 
 The [integrated M1 core](docs/M1_CORE_ACCEPTANCE.md) is independently accepted and merged into develop. It combines [retained-history restart](docs/FIXTURE_HISTORY_RESTART.md), which parks consistent interrupted originals as UNRESOLVED and starts a new generation, with durable Task cancellation, the test-only fixture authoring core, scenario consumption and the fixed action policy. Its frozen full suite passed 1883 tests, and a source-external installed-package acceptance passed the whole-path, crash-recovery, cancellation and policy criteria.
 
@@ -96,6 +96,8 @@ Humans and development agents should read this README first. Agents must then re
 | [Provider invocation journal](docs/PROVIDER_INVOCATIONS.md) | Typed request/action/response retention and dispatch ordering; no execution or graph integration |
 | [Offline Run graph](docs/OFFLINE_RUN_GRAPH.md) | Fixture-only journal/checkpoint reconciliation, local ownership and checkpoint-reference projection; no Task acceptance |
 | [Offline fake provider](docs/FAKE_PROVIDER.md) | Explicit test-only adapter, typed outcomes, bounded cooperative cancellation and simulated policy boundary |
+| [Codex profile home](docs/CODEX_PROFILE_HOME.md) | M2-01a: Harness-owned per-profile CODEX_HOME layout, generated hardened config, child environment allowlist, app-server argv and JSON-RPC method policy; pure and offline, no process started by product code |
+| [Codex CLI inventory](docs/research/CODEX_CLI_INVENTORY.md) | Read-only codex-cli 0.166.0 capability inventory (invocation, config isolation, sandbox, sessions, quota, auth, billing) |
 
 This README is the entry point and current overview. The linked documents carry detailed requirements and decision status; proposed mechanisms must not be described as implemented or accepted without evidence.
 
