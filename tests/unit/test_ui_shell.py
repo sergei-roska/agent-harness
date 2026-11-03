@@ -182,3 +182,57 @@ def test_ui_late_save_and_submit_responses_keep_the_selected_project() -> None:
     assert script.index("if (state.projectId === origin) {") < script.index(
         "state.currentProject = saved;"
     )
+
+
+def test_ui_keeps_stale_task_rows_marked_and_their_actions_disabled() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "state.taskRowsStale = true;" in script
+    assert "Last known status: the latest Task list read failed" in script
+    assert "state.taskRowsStale), 'open:' + task.submission_id" in script
+    assert "state.taskRowsStale || JSON.stringify(result.tasks)" in script
+
+
+def test_ui_poll_rerender_keeps_the_mobile_navigation_state() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    render_route = script[
+        script.index("function renderRoute() {") : script.index("function updateSelector() {")
+    ]
+    assert "closeMenu" not in render_route
+    assert "function navigate(route) {\n    closeMenu(false);" in script
+    assert (
+        "window.addEventListener('hashchange', () => { closeMenu(false); renderRoute(); });"
+        in script
+    )
+
+
+def test_ui_detail_read_failure_keeps_focus_and_does_not_repeat_the_render() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "const failure = describeError(error);" in script
+    assert "const changed = state.detail !== null || state.detailError !== failure;" in script
+    assert "state.detailError = failure;" in script
+    assert "renderKeepingFocus(target, () => panelMessage(target, failure, 'error'));" in script
+    detail_route = script[
+        script.index("function renderDetail() {") : script.index(
+            "function renderDetailBody(target) {"
+        )
+    ]
+    assert "state.detailError = null;" in detail_route
+
+
+def test_ui_committed_save_reports_a_failed_project_list_refresh_separately() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    save = script[
+        script.index("async function saveProject(") : script.index("async function loadPreview(")
+    ]
+    assert "loadProjects(false)" not in save
+    assert save.index("savedProject = saved;") < save.index("await refreshProjectList();")
+    assert "refreshFailure = describeError(refreshError);" in save
+    assert "The save is committed, but the follow-up Project list refresh failed: " in save

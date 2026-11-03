@@ -29,6 +29,8 @@
     runtimeRequest: 0,
     detailRequest: 0,
     taskReadQueued: false,
+    taskRowsStale: false,
+    detailError: null,
     cancellationUnavailable: false,
   };
 
@@ -182,6 +184,7 @@
   }
 
   function navigate(route) {
+    closeMenu(false);
     if (location.hash !== '#' + route) location.hash = route;
     else renderRoute();
   }
@@ -194,7 +197,6 @@
       else link.removeAttribute('aria-current');
     });
     document.getElementById('breadcrumb').textContent = 'Workspace / ' + route.replaceAll('-', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
-    closeMenu(false);
     renderPage(route);
     if (route === 'tasks' && state.projectId) loadTasks();
     if (route === 'task-detail' && state.projectId && state.selectedSubmission) loadDetail();
@@ -379,20 +381,26 @@
     // only while that selection and the configuration route are still current.
     const origin = state.projectId;
     let savedProject = null;
+    let refreshFailure = null;
     try {
       const body = currentProjectPayload(fields);
       // The CAS base is the revision the draft was written against, not the revision currently rendered.
       const saved = project ? await api('/projects/' + encodeURIComponent(project.project_id) + '/revisions', { method: 'POST', body: { ...body, expected_revision: draft.baseRevision } }) : await api('/projects', { method: 'POST', body });
+      // The save is committed from here on. Later failures are reported apart from the save outcome.
+      savedProject = saved;
       clearDraft(project ? project.project_id : 'new');
+      state.projects = state.projects.some(item => item.project_id === saved.project_id) ? state.projects.map(item => item.project_id === saved.project_id ? saved : item) : state.projects.concat([saved]);
       if (state.projectId === origin) {
         state.projectId = saved.project_id;
         try { localStorage.setItem('harness-ui-project', state.projectId); } catch (error) {}
         state.currentProject = saved;
-        await loadProjects(false);
-      } else {
-        await refreshProjectList();
       }
-      savedProject = saved;
+      updateSelector();
+      try {
+        await refreshProjectList();
+      } catch (refreshError) {
+        refreshFailure = describeError(refreshError);
+      }
     } catch (error) {
       const extra = error.extra || {};
       const text = describeError(error) + (extra.current_revision ? ' Current saved revision: ' + extra.current_revision + '.' : '');
@@ -431,8 +439,9 @@
           renderRoute();
           const target = document.getElementById('projectMessage');
           if (target) panelMessage(target, 'Saved project revision ' + savedProject.revision + '.', 'success');
+          if (refreshFailure) setNotice('The save is committed, but the follow-up Project list refresh failed: ' + refreshFailure, 'error');
         } else {
-          setNotice('Saved project ' + savedProject.name + ' revision ' + savedProject.revision + '. Select it to review the saved configuration.', '');
+          setNotice('Saved project ' + savedProject.name + ' revision ' + savedProject.revision + '. Select it to review the saved configuration.' + (refreshFailure ? ' The follow-up Project list refresh failed: ' + refreshFailure : ''), refreshFailure ? 'error' : '');
         }
       }
       drainTaskRead();
@@ -535,6 +544,7 @@
       panelMessage(message, text, 'success');
       state.selectedSubmission = response.submission.submission_id;
       state.taskRows = [];
+      state.taskRowsStale = false;
       navigate('task-detail/' + encodeURIComponent(state.selectedSubmission));
     } catch (error) {
       const uncertain = error.status === undefined;
@@ -554,8 +564,9 @@
     try {
       const result = await api('/projects/' + encodeURIComponent(project.project_id) + '/tasks?limit=32');
       if (state.projectId !== project.project_id || activeRoute() !== 'tasks') return;
-      const changed = JSON.stringify(result.tasks) !== JSON.stringify(state.taskRows);
+      const changed = state.taskRowsStale || JSON.stringify(result.tasks) !== JSON.stringify(state.taskRows);
       state.taskRows = result.tasks;
+      state.taskRowsStale = false;
       const rows = document.getElementById('taskRows');
       if (rows && changed) renderKeepingFocus(rows, renderTaskRows);
       const message = document.getElementById('taskListMessage');
@@ -564,6 +575,12 @@
       if (state.projectId !== project.project_id || activeRoute() !== 'tasks') return;
       const message = document.getElementById('taskListMessage');
       if (message) panelMessage(message, describeError(error), 'error');
+      // Rows from the last good read stay visible, marked as last known rather than current.
+      if (state.taskRows.length && !state.taskRowsStale) {
+        state.taskRowsStale = true;
+        const rows = document.getElementById('taskRows');
+        if (rows) renderKeepingFocus(rows, renderTaskRows);
+      }
     } finally { state.polling = false; drainTaskRead(); }
   }
 
@@ -581,13 +598,16 @@
       summary.append(el('strong', { text: task.goal }), statusBadge(task.status, task.status_basis));
       row.append(summary, el('div', { className: 'help', text: task.submission_id + ' / revision ' + task.project_revision + ' / ' + task.requested_at }));
       if (task.cancellation) row.append(el('div', { className: 'help', text: 'Cancellation: ' + task.cancellation.replaceAll('_', ' ').toLowerCase() }));
-      row.append(keyed(button('Open details', () => navigate('task-detail/' + encodeURIComponent(task.submission_id)), '', false), 'open:' + task.submission_id));
+      if (state.taskRowsStale) row.append(el('div', { className: 'help', text: 'Last known status: the latest Task list read failed, so this status is not current. Open details is unavailable until the list is read again.' }));
+      row.append(keyed(button('Open details', () => navigate('task-detail/' + encodeURIComponent(task.submission_id)), '', state.taskRowsStale), 'open:' + task.submission_id));
       target.append(row);
     });
   }
 
   function renderDetail() {
     const id = state.selectedSubmission;
+    // A failure shown for an earlier Task is not carried over to this one.
+    state.detailError = null;
     app.append(heading('Tasks / Details', 'Task and Run details', id ? 'Project-scoped verified facts for submission ' + id + '.' : 'Choose a Task from the project list to inspect its details.', button('Back to Tasks', () => navigate('tasks'), '', !state.projectId)));
     if (!id || !selectedProject()) {
       app.append(el('article', { className: 'card empty-state' }, [el('h2', { text: 'No Task selected' }), el('p', { text: 'Task details require a submission selected within the current project.' })]));
@@ -705,15 +725,20 @@
     try {
       const result = await api('/projects/' + encodeURIComponent(project.project_id) + '/tasks/' + encodeURIComponent(submissionId));
       if (request !== state.detailRequest || !detailContextIs(project.project_id, submissionId)) return;
-      const changed = JSON.stringify(result) !== JSON.stringify(state.detail);
+      const changed = state.detailError !== null || JSON.stringify(result) !== JSON.stringify(state.detail);
       state.detail = result;
+      state.detailError = null;
       const target = document.getElementById('detailBody');
       if (target && changed) renderKeepingFocus(target, () => renderDetailBody(target));
     } catch (error) {
       if (request !== state.detailRequest || !detailContextIs(project.project_id, submissionId)) return;
+      const failure = describeError(error);
+      // A repeated identical failure is not re-rendered, so focus is not moved on every poll.
+      const changed = state.detail !== null || state.detailError !== failure;
       state.detail = null;
+      state.detailError = failure;
       const target = document.getElementById('detailBody');
-      if (target) panelMessage(target, describeError(error), 'error');
+      if (target && changed) renderKeepingFocus(target, () => panelMessage(target, failure, 'error'));
     } finally { state.polling = false; drainTaskRead(); }
   }
 
@@ -791,15 +816,12 @@
     }
   }
 
-  // Refreshes the Project list only: the selection and the selected Project's data are left unchanged.
+  // Refreshes the Project list only: the selection, the configured state and the selected Project's data are
+  // left unchanged. A failure is thrown to the caller, which reports it.
   async function refreshProjectList() {
-    try {
-      const result = await api('/projects');
-      state.projects = result.projects;
-      updateSelector();
-    } catch (error) {
-      setNotice(describeError(error), 'error');
-    }
+    const result = await api('/projects');
+    state.projects = result.projects;
+    updateSelector();
   }
 
   async function loadCurrentProject() {
@@ -921,6 +943,7 @@
     state.projectId = selector.value;
     state.selectedSubmission = null;
     state.taskRows = [];
+    state.taskRowsStale = false;
     state.detail = null;
     try { localStorage.setItem('harness-ui-project', state.projectId); } catch (error) {}
     try {
@@ -931,7 +954,7 @@
   });
   document.querySelectorAll('[data-route]').forEach(link => link.addEventListener('click', () => closeMenu(false)));
   if (!location.hash) history.replaceState(null, '', '#overview');
-  window.addEventListener('hashchange', renderRoute);
+  window.addEventListener('hashchange', () => { closeMenu(false); renderRoute(); });
   setTheme(state.theme);
   renderRoute();
   boot();
