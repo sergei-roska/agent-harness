@@ -4,7 +4,7 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-The M1 fake-provider end-to-end milestone is complete; see the [M1 completion target](docs/MASTER_PLAN.md#m1-completion-target) and [MASTER_PLAN section 90](docs/MASTER_PLAN.md#90-m1-integration-candidate-and-quota-pause-handoff-2026-11-03). Live-provider integration, product Roles and the release candidate are the next scope and need the user's decisions.
+The M1 fake-provider end-to-end milestone is complete; see the [M1 completion target](docs/MASTER_PLAN.md#m1-completion-target) and [MASTER_PLAN section 90](docs/MASTER_PLAN.md#90-m1-integration-candidate-and-quota-pause-handoff-2026-11-03). The next scope is [M2](docs/MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate): one real provider (Codex CLI proposed), the Developer and Reviewer/Tester Roles, automatic resume and automatic account switching. None of it is implemented yet.
 
 The [integrated M1 core](docs/M1_CORE_ACCEPTANCE.md) is independently accepted and merged into develop. It combines [retained-history restart](docs/FIXTURE_HISTORY_RESTART.md), which parks consistent interrupted originals as UNRESOLVED and starts a new generation, with durable Task cancellation, the test-only fixture authoring core, scenario consumption and the fixed action policy. Its frozen full suite passed 1883 tests, and a source-external installed-package acceptance passed the whole-path, crash-recovery, cancellation and policy criteria.
 
