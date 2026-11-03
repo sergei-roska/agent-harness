@@ -218,10 +218,16 @@ therefore reads only the control head and reports lock `NOT_PROBED`.
   request with no intent is reported `NOT_DISPATCHED` and verified only when no owner is active:
   every later owner reads the request before it can mint. With an active or unread owner the
   status is `QUEUED` with cancellation `REQUESTED`, unverified.
+- Committed writes. Every service operation validates its pinned resources before and after
+  running. A failure before the commit is a fixed 503 and records nothing. After the commit, a
+  failed closing validation never turns the durable effect into a 503: project create and revise,
+  Task submit and Runtime START/STOP return their committed result, a snapshot that could not be
+  saved for a new revision is saved lazily at the next submission, and cancel returns the
+  `task_read` `UNAVAILABLE` shape below.
 - Committed cancel with a failed follow-up read. The cancel response is `{created, task,
   task_read}`. When the request committed but the status read after it failed, the response is
   still 202 (or 200) with `task` null and `task_read` `UNAVAILABLE`; the UI shows that the request
-  was recorded. A 503 from this route means the request was not recorded. Retrying is always safe:
+  was recorded. A 503 from this route means the request was not recorded, including a validation failure after the commit (any post-commit validation or read failure takes the null-task shape). Retrying is always safe:
   the first request wins and a repeat returns 200 with `created` false.
 - Status is derived per read from retained facts; a parked original is never reported as QUEUED,
   DISPATCHED or terminal after a restart. In the list, an original of an earlier generation beyond
@@ -239,6 +245,8 @@ a real installed owner START dispatching a Task to a verified COMPLETED closure 
 hash and evaluation, then STOP, BUSY under a held lease, UNRESOLVED after a real SIGKILL crash window,
 PENDING and refused Runtime commands, durable first-wins cancellation and restart reads, Project
 isolation, GET purity by tree comparison, and the write-protection matrix),
+`tests/unit/test_fixture_api_post_commit.py` (validation failure before and after the commit for
+cancel, submit and project create/revise, and a lazy snapshot after a committed revision),
 `tests/unit/test_fixture_api_cancel_race.py` (read order cancellation, Runtime, intent for detail
 and list, an owner active after the request keeping the status unverified, a committed cancel with a
 failed follow-up read and a safe retry), `tests/unit/test_fixture_api_restart.py` (a real child owner crash in every R parking window, a real

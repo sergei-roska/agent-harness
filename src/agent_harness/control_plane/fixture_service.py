@@ -173,6 +173,27 @@ def _validated_operation(function: Callable[..., Any]) -> Callable[..., Any]:
     return guarded
 
 
+def _validated_commit(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Like `_validated_operation` for a write whose result derives from what it committed.
+
+    A failure before the commit propagates as a fixed error and nothing was recorded. Once the
+    operation returned, its effect is durable, so a failed closing validation must not turn the
+    committed result into a 503.
+    """
+
+    @wraps(function)
+    def guarded(self: FixtureApplicationService, *args: Any, **kwargs: Any) -> Any:
+        self._validate_resources()
+        result = function(self, *args, **kwargs)
+        try:
+            self._validate_resources()
+        except ServiceError:
+            pass
+        return result
+
+    return guarded
+
+
 class CancellationPort(Protocol):
     """Narrow view of the Task cancellation facade (slice F1) used by the cancel route."""
 
@@ -350,7 +371,7 @@ class FixtureApplicationService:
             ]
         }
 
-    @_validated_operation
+    @_validated_commit
     def create_project(
         self,
         *,
@@ -381,10 +402,10 @@ class FixtureApplicationService:
             raise _busy() from error
         except (StorageError, LocalControlServiceError) as error:
             raise _unavailable() from error
-        self._ensure_snapshot(project)
+        self._snapshot_after_commit(project)
         return self._project_view(project)
 
-    @_validated_operation
+    @_validated_commit
     def revise_project(
         self,
         project_id: str,
@@ -432,7 +453,7 @@ class FixtureApplicationService:
             raise _busy() from error
         except (StorageError, LocalControlServiceError) as error:
             raise _unavailable() from error
-        self._ensure_snapshot(project)
+        self._snapshot_after_commit(project)
         return self._project_view(project)
 
     @_validated_operation
@@ -586,9 +607,20 @@ class FixtureApplicationService:
             raise _unavailable("the configuration snapshot is unavailable")
         return existing
 
+    def _snapshot_after_commit(self, project: ProjectDefinition) -> None:
+        """Save the new revision's snapshot; the revision is already committed.
+
+        A failure leaves a revision without a snapshot, which the next submission saves lazily,
+        so it must not turn the committed revision into an error response.
+        """
+        try:
+            self._ensure_snapshot(project)
+        except ServiceError:
+            pass
+
     # --------------------------------------------------------------------- tasks
 
-    @_validated_operation
+    @_validated_commit
     def submit_task(
         self,
         project_id: str,
@@ -901,10 +933,10 @@ class FixtureApplicationService:
             "evaluation": task.evaluation,
         }
 
-    @_validated_operation
     def cancel_task(
         self, project_id: str, submission_id: str
     ) -> tuple[bool, dict[str, Any] | None]:
+        self._validate_resources()
         if self._cancellations is None:
             raise ServiceError(
                 501, "cancellation_unavailable", "task cancellation is not available in this build"
@@ -926,11 +958,12 @@ class FixtureApplicationService:
             raise _busy() from error
         except StorageError as error:
             raise _unavailable("the cancellation could not be recorded") from error
+        # The request is committed. A failed closing validation or follow-up read must not be
+        # reported as a failed cancellation; the caller sees the commit with the status unread.
         try:
+            self._validate_resources()
             detail = self.get_task(identifier, sid)
-        except ServiceError:
-            # The request is already committed; a failed follow-up read must not be reported as
-            # a failed cancellation. The caller sees the commit with the status unread.
+        except Exception:
             return created, None
         return created, detail
 
@@ -1240,11 +1273,11 @@ class FixtureApplicationService:
             "observed_at": (observed_at or self._clock()).isoformat(),
         }
 
-    @_validated_operation
+    @_validated_commit
     def runtime_start(self) -> tuple[int, dict[str, Any]]:
         return self._runtime_command("START")
 
-    @_validated_operation
+    @_validated_commit
     def runtime_stop(self) -> tuple[int, dict[str, Any]]:
         return self._runtime_command("STOP")
 
