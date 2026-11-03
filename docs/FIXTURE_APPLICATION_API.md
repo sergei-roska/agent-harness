@@ -243,7 +243,10 @@ therefore reads only the control head and reports lock `NOT_PROBED`.
   failed closing validation never turns the durable effect into a 503: project create and revise,
   Task submit and Runtime START/STOP return their committed result, a snapshot that could not be
   saved for a new revision is saved lazily at the next submission, and cancel returns the
-  `task_read` `UNAVAILABLE` shape below.
+  `task_read` `UNAVAILABLE` shape below. Limitation: this covers only the closing validation.
+  A Runtime START/STOP can still answer 503 `runtime_control_busy` after the controller has
+  registered the command. The caller must then read `/runtime` to learn the durable outcome
+  rather than assume the command was not recorded.
 - Committed cancel with a failed follow-up read. The cancel response is `{created, task,
   task_read}`. When the request committed but the status read after it failed, the response is
   still 202 (or 200) with `task` null and `task_read` `UNAVAILABLE`; the UI shows that the request
