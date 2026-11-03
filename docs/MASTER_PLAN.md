@@ -934,6 +934,16 @@ Session direction: the user requested continuous authorized work while developme
 - Status: complete after independent decision acceptance. Source/API evidence, ASCII/local-link/diff checks and unchanged source/tests/dependencies passed. Two implementation cautions are explicit: final multi-original rechecks use live rebound contexts, and a new unbound START must be distinguished from old active bindings. No restart behavior is implemented or behaviorally accepted by this document; implementation is next. Supported read-only quota at `2026-10-29T10:06:17Z` for `/home/sr/codex-home` reported 73 percent five-hour and 34 percent weekly remaining (300/10080-minute windows), without a model turn.
 
 
+## 82. M1-05e4c4 fixture restart implementation
+
+- Objective: implement the accepted [restart protocol](FIXTURE_HISTORY_RESTART_PROTOCOL.md), allowing a next fixture owner only over exact journal-verified closed originals and an absent predecessor, without replaying old work.
+- Baseline/worktree: develop `8fc3ae3`; branch `feat/fixture-history-restart`, worktree `../agent-harness-worktrees/fixture-history-restart-impl`.
+- Ownership: junior worker owns the new `runtime/fixture_restart.py`, scoped `runtime/fixture_owner.py` integration, focused restart tests, intentionally changed retained-history expectations and implementation note; lead owns Git/status documents. Independent critic accepts process/recovery/authority behavior.
+- Acceptance: every protocol implementation-evidence item, including direct closure without caller observation, exact inventory/spec/history/receipt validation, no execution mutations, live context final rechecks, BUSY/refusal preservation, actual process absence/identity, abandoned recovery with old UNKNOWN command and next-generation claim, deadline/signal/CAS and installed restart/new-task behavior.
+- Verification sequence: focused tests and locked tools first; independent source review, then frozen full suite/build/source-external exact-lock smoke and final independent acceptance. Reuse valid evidence and repeat only after a relevant change or unresolved risk.
+- Status: implementation in progress; no new restart behavior is accepted yet. M1/e4d/e5/Task cancellation and UI acceptance remain open.
+
+
 ## 83. M0-07 visual direction and M1 UI foundation
 
 - Decision: on 2026-10-29 the user explicitly accepted the [interactive prototype](ui-review/README.md), source `1eda7ca`, as the M1 style and navigation basis. This accepts soft raised/inset surfaces, sidebar/project navigation and both theme directions; it does not accept fixture interactions as implemented product behavior.
@@ -975,3 +985,9 @@ Session direction: the user requested continuous authorized work while developme
 - Initial independent R review rejected two real unsafe classifications: a missing Task store bypassed validation of retained/corrupt Run and invocation data, and an orphan report with fabricated observed values was accepted without result references. The original fixed-budget liveness issue is corrected, but R remains unaccepted until these defects and relevant positive/negative cases pass.
 - The same junior worker owns the scoped helper/test corrections. The accepted design is clarified: BUSY is an audited non-fact claim only; missing Task permits only other provably empty valid stores; report derivation must match actual verified results. Read-only recomputation grants no mutation, closure, retry or execution authority.
 - No new product decision or broader recovery scope is introduced. Interrupted consistent work remains parked; corruption or unsupported facts still refuse startup.
+
+## 88. M1 core integration acceptance
+
+- Scope: R (restart parking, including the zero-length trailing store window), F1, A and F2, merged on `feat/m1-core-integration` with integration seam tests. Record: [M1 core acceptance](M1_CORE_ACCEPTANCE.md).
+- Evidence: independent R reviews of `914f3ba` and `4bc23fd`; independent integrated-core review of `0845d02`; frozen full suite, 1883 passed; wheel/sdist; source-external installed acceptance of whole path, crash recovery, cancellation and policy.
+- Status: core accepted. Next: integrate T (API) and U (UI) on `feat/m1-integration`, review T's cancellation/scenario wiring and the status of parked originals, then run installed UI acceptance per the M1 remaining design. M1 remains open.

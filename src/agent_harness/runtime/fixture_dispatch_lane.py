@@ -9,7 +9,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -20,6 +20,7 @@ from agent_harness.control_plane.fixture_preparation import (
     FixturePreparationResult,
 )
 from agent_harness.core import FixtureTaskSpec
+from agent_harness.core.fixture_scenario import FIXTURE_HOLD_SECONDS, FixtureScenario
 from agent_harness.providers.fake import FakeScenario
 from agent_harness.runtime.fixture_resources import FixtureRuntimeResources
 from agent_harness.runtime.fixture_visit import (
@@ -59,7 +60,7 @@ OutcomeKind = Literal["RESOLVED", "PARKED", "COUNTED", "UNCOUNTED"]
 class FixtureDispatchLaneSeam:
     """Private test seam: the fixed fake scenario and an optional execution gate."""
 
-    scenario: FakeScenario = "SUCCESS"
+    scenario: FakeScenario | None = None
     execution_gate: asyncio.Event | None = None
 
 
@@ -83,6 +84,45 @@ class LedgerEntry:
     last: LaneOutcome | None = None
 
 
+class _UserCancel:
+    """Thread-safe latch from the owner thread into one visit's user-cancellation event."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._latched = False
+        self._event: asyncio.Event | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    @property
+    def latched(self) -> bool:
+        with self._lock:
+            return self._latched
+
+    def latch(self) -> None:
+        """Remember a durable request and wake the registered visit event, if any."""
+        with self._lock:
+            self._latched = True
+            event, loop = self._event, self._loop
+            if event is None or loop is None:
+                return
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                return
+
+    def register(self, event: asyncio.Event, loop: asyncio.AbstractEventLoop) -> None:
+        """Bind the visit event from the visit loop thread; a latched request is applied now."""
+        with self._lock:
+            self._event, self._loop = event, loop
+            if self._latched:
+                event.set()
+
+    def deregister(self) -> None:
+        with self._lock:
+            self._event = None
+            self._loop = None
+
+
 @dataclass
 class _Job:
     submission_id: str
@@ -90,6 +130,7 @@ class _Job:
     intent: FixtureDispatchIntent | None = None
     observation_id: str | None = None
     outcome: LaneOutcome | None = None
+    cancel: _UserCancel = field(default_factory=_UserCancel)
 
 
 class _LaneError(Exception):
@@ -163,6 +204,7 @@ class FixtureDispatchLane:
         self._worker: threading.Thread | None = None
         self._job: _Job | None = None
         self._last_scan: float | None = None
+        self._last_poll: float | None = None
         self._failure: str | None = None
 
     @property
@@ -212,6 +254,7 @@ class FixtureDispatchLane:
         worker = self._worker
         if worker is not None:
             if worker.is_alive():
+                self._poll_active()
                 return
             self._collect(worker)
         if self._failure is not None or self._admission.closed:
@@ -224,8 +267,31 @@ class FixtureDispatchLane:
         if job is not None:
             self._start(job)
 
+    def _poll_active(self) -> None:
+        """Latch a durable cancellation request on the active job, at most once per interval."""
+        job = self._job
+        if job is None or job.cancel.latched:
+            return
+        now = self._clock()
+        if self._last_poll is not None and now - self._last_poll < _SCAN_INTERVAL:
+            return
+        self._last_poll = now
+        self._poll_cancellation(job)
+
+    def _poll_cancellation(self, job: _Job) -> None:
+        """Read the store for the job; any error is not cancellation and is retried later."""
+        if job.cancel.latched:
+            return
+        try:
+            stored = self._resources.cancellations.get_request(job.submission_id)
+        except Exception:
+            return
+        if stored is not None:
+            job.cancel.latch()
+
     def _start(self, job: _Job) -> None:
         thread = threading.Thread(target=self._work, args=(job,), name=_WORKER_NAME)
+        self._last_poll = None
         self._job = job
         self._worker = thread
         thread.start()
@@ -304,6 +370,12 @@ class FixtureDispatchLane:
             return LaneOutcome("UNCOUNTED", "NOT_ADMITTED")
         original = job.original
         if original is None:
+            try:
+                requested = self._resources.cancellations.get_request(job.submission_id)
+            except StorageUnavailable:
+                return LaneOutcome("UNCOUNTED", "CANCELLATION_UNAVAILABLE")
+            if requested is not None:
+                return LaneOutcome("RESOLVED", "CANCELLED_BEFORE_INTENT")
             intent = self._mint(job, head)
             if intent is None:
                 return LaneOutcome("UNCOUNTED", "NOT_ADMITTED")
@@ -314,7 +386,8 @@ class FixtureDispatchLane:
         if admission.closed:
             return LaneOutcome("UNCOUNTED", "NOT_ADMITTED")
         with self._resources.binder.bind(intent, fixture_test_only=True) as bound:
-            visit = self._run_visit(bound, job.observation_id)
+            self._poll_cancellation(job)
+            visit = self._run_visit(bound, job.observation_id, job.cancel)
         return self._visit_outcome(job, visit)
 
     def _mint(self, job: _Job, head: RuntimeControlHead) -> FixtureDispatchIntent | None:
@@ -362,25 +435,58 @@ class FixtureDispatchLane:
             increases += 1
 
     def _run_visit(
-        self, bound: BoundFixtureDispatchIntent, observation_id: str
+        self,
+        bound: BoundFixtureDispatchIntent,
+        observation_id: str,
+        user_cancel: _UserCancel | None = None,
     ) -> FixtureDispatchVisit:
         """Run the visit on a loop and default executor this thread owns and fully drains."""
+        latch = _UserCancel() if user_cancel is None else user_cancel
         loop = asyncio.new_event_loop()
         executor = ThreadPoolExecutor(thread_name_prefix=_EXECUTOR_PREFIX)
         loop.set_default_executor(executor)
         try:
             asyncio.set_event_loop(loop)
-            return loop.run_until_complete(
-                visit_bound_fixture_dispatch(
-                    bound,
-                    observation_id,
-                    resources=self._resources,
-                    admission=self._admission,
-                    scenario=self._seam.scenario,
-                    execution_gate=self._seam.execution_gate,
-                    fixture_test_only=True,
-                )
-            )
+
+            async def run() -> FixtureDispatchVisit:
+                user_event = asyncio.Event()
+                latch.register(user_event, asyncio.get_running_loop())
+                loop = asyncio.get_running_loop()
+                scenario = self._seam.scenario
+                spec_scenario: FixtureScenario = "SUCCESS"
+                if scenario is None:
+                    try:
+                        spec_scenario = bound.preparation.spec.fixture_scenario
+                    except AttributeError:
+                        # A private drain-test seam can supply a dummy bound value.
+                        spec_scenario = "SUCCESS"
+                    scenario = _fake_scenario(spec_scenario)
+                execution_gate = self._seam.execution_gate
+                hold_timer: asyncio.TimerHandle | None = None
+                if (
+                    execution_gate is None
+                    and spec_scenario == "HOLD"
+                    and self._seam.scenario is None
+                ):
+                    execution_gate = asyncio.Event()
+                    hold_timer = loop.call_later(FIXTURE_HOLD_SECONDS, execution_gate.set)
+                try:
+                    return await visit_bound_fixture_dispatch(
+                        bound,
+                        observation_id,
+                        resources=self._resources,
+                        admission=self._admission,
+                        scenario=scenario,
+                        execution_gate=execution_gate,
+                        user_cancellation=user_event,
+                        fixture_test_only=True,
+                    )
+                finally:
+                    if hold_timer is not None:
+                        hold_timer.cancel()
+                    latch.deregister()
+
+            return loop.run_until_complete(run())
         finally:
             try:
                 _cancel_remaining(loop)
@@ -435,6 +541,13 @@ def _cancel_remaining(loop: asyncio.AbstractEventLoop) -> None:
         task.cancel()
     if tasks:
         loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+
+
+def _fake_scenario(scenario: FixtureScenario) -> FakeScenario:
+    """Map an immutable Task scenario onto the supported fake adapter behavior."""
+    if scenario == "PROVIDER_AUTH_ERROR":
+        return "AUTHENTICATION"
+    return "SUCCESS"
 
 
 __all__ = [
