@@ -97,6 +97,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Offline Run graph](docs/OFFLINE_RUN_GRAPH.md) | Fixture-only journal/checkpoint reconciliation, local ownership and checkpoint-reference projection; no Task acceptance |
 | [Offline fake provider](docs/FAKE_PROVIDER.md) | Explicit test-only adapter, typed outcomes, bounded cooperative cancellation and simulated policy boundary |
 | [Codex profile home](docs/CODEX_PROFILE_HOME.md) | M2-01a: Harness-owned per-profile CODEX_HOME layout, generated hardened config, child environment allowlist, app-server argv and JSON-RPC method policy; pure and offline, no process started by product code |
+| [Codex app-server client](docs/CODEX_APP_SERVER_CLIENT.md) | M2-01b: asyncio JSON-RPC stdio client for `codex app-server`: policy-checked calls, bounded buffers, decline-only server request fallbacks, process-group teardown; tested against a fake server only |
 | [Codex CLI inventory](docs/research/CODEX_CLI_INVENTORY.md) | Read-only codex-cli 0.166.0 capability inventory (invocation, config isolation, sandbox, sessions, quota, auth, billing) |
 
 This README is the entry point and current overview. The linked documents carry detailed requirements and decision status; proposed mechanisms must not be described as implemented or accepted without evidence.
