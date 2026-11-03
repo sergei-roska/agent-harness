@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import importlib.metadata
 import inspect
+import json
 import logging
 import os
 import signal
@@ -36,9 +37,10 @@ from agent_harness.providers.codex.jsonrpc import (
     JsonRpcRequest,
     JsonRpcResponse,
     decode_line,
+    dump_params,
     encode_error,
-    encode_notification,
-    encode_request,
+    encode_notification_text,
+    encode_request_text,
     encode_result,
 )
 
@@ -66,14 +68,16 @@ SERVER_REQUEST_METHODS = frozenset(
     }
 )
 
+_LEGACY_DENIED = {"denied": {"rejection": "declined by harness"}}
+
 # Result that denies the request, per the response schema of each method. Methods absent from
 # this table have no decline form and are answered with a JSON-RPC error instead.
-_DECLINE_RESULTS: Mapping[str, Mapping[str, Any]] = MappingProxyType(
+DECLINE_RESULTS: Mapping[str, Mapping[str, Any]] = MappingProxyType(
     {
         "item/commandExecution/requestApproval": {"decision": "decline"},
         "item/fileChange/requestApproval": {"decision": "decline"},
-        "applyPatchApproval": {"decision": "denied"},
-        "execCommandApproval": {"decision": "denied"},
+        "applyPatchApproval": {"decision": _LEGACY_DENIED},
+        "execCommandApproval": {"decision": _LEGACY_DENIED},
         "item/permissions/requestApproval": {"permissions": {}},
         "mcpServer/elicitation/request": {"action": "decline"},
     }
@@ -421,7 +425,14 @@ class AppServerClient:
         except (OSError, ValueError) as exc:
             error = LaunchError(f"could not start app-server: {type(exc).__name__}")
             self._finish(error)
+            self._termination = TerminationReport(None, False, False, True)  # nothing started
             raise error from exc
+        except asyncio.CancelledError:
+            # asyncio kills the leader it was spawning, but no handle reaches us, so the group
+            # cannot be observed: report it as unverified rather than gone.
+            self._finish(ClientClosedError("start cancelled during spawn"))
+            self._termination = TerminationReport(None, False, False, False)
+            raise
         assert process.stdin is not None
         assert process.stdout is not None
         assert process.stderr is not None
@@ -433,17 +444,20 @@ class AppServerClient:
         watcher = loop.create_task(self._watch_process(reader, stderr_task))
         self._tasks = [reader, stderr_task, watcher]
         try:
-            result = await self._request(
+            result = await self._checked_request(
                 "initialize",
                 {
                     "clientInfo": {"name": "agent-harness", "version": self._client_version},
                     "capabilities": {"experimentalApi": False},
                 },
                 self._limits.handshake_timeout,
+                handshake=True,
             )
             if not isinstance(result, dict):
                 raise HandshakeError("initialize result is not an object")
-            await self._write(encode_notification("initialized"))
+            await self._checked_notify(
+                "initialized", None, self._limits.handshake_timeout, handshake=True
+            )
             if self._failure is not None:
                 raise self._failure
             self._initialize_result = MappingProxyType(result)
@@ -485,18 +499,53 @@ class AppServerClient:
         """
         effective = self._effective_timeout(timeout)
         self._require_ready()
-        await self._authorize(method, params)
-        self._require_ready()
-        return await self._request(method, params, effective)
+        return await self._checked_request(method, params, effective)
 
     async def notify(self, method: str, params: Any = None) -> None:
         """Send one notification through the outgoing check."""
         self._require_ready()
-        await self._authorize(method, params)
-        self._require_ready()
-        await self._write(
-            encode_notification(method, params, max_line_bytes=self._limits.max_line_bytes)
-        )
+        await self._checked_notify(method, params, self._limits.default_call_timeout)
+
+    def _freeze(self, params: Any) -> tuple[str | None, Any]:
+        """Serialize params once; the policy sees a copy decoded from exactly what is sent."""
+        text = dump_params(params, max_line_bytes=self._limits.max_line_bytes)
+        return text, (None if text is None else json.loads(text))
+
+    def _check_usable(self, handshake: bool) -> None:
+        if handshake:
+            if self._failure is not None:
+                raise self._failure
+        else:
+            self._require_ready()
+
+    async def _checked_request(
+        self, method: str, params: Any, timeout: float, *, handshake: bool = False
+    ) -> Any:
+        text, checked = self._freeze(params)
+        deadline = asyncio.get_running_loop().time() + timeout
+        try:
+            async with asyncio.timeout_at(deadline):
+                await self._authorize(method, checked)
+        except TimeoutError:
+            raise CallTimeoutError(method, timeout) from None
+        self._check_usable(handshake)
+        return await self._request(method, text, deadline, timeout)
+
+    async def _checked_notify(
+        self, method: str, params: Any, timeout: float, *, handshake: bool = False
+    ) -> None:
+        text, checked = self._freeze(params)
+        try:
+            async with asyncio.timeout(timeout):
+                await self._authorize(method, checked)
+                self._check_usable(handshake)
+                await self._write(
+                    encode_notification_text(
+                        method, text, max_line_bytes=self._limits.max_line_bytes
+                    )
+                )
+        except TimeoutError:
+            raise CallTimeoutError(method, timeout) from None
 
     def _effective_timeout(self, timeout: float | None) -> float:
         if timeout is None:
@@ -523,18 +572,20 @@ class AppServerClient:
         if allowed is not True:
             raise PolicyDeniedError(method, reason if isinstance(reason, str) else "denied")
 
-    async def _request(self, method: str, params: Any, timeout: float) -> Any:
+    async def _request(
+        self, method: str, params_text: str | None, deadline: float, timeout: float
+    ) -> Any:
         if len(self._pending) >= self._limits.max_pending_calls:
             raise ResourceLimitError("too many pending calls")
         request_id = self._next_id
-        data = encode_request(
-            request_id, method, params, max_line_bytes=self._limits.max_line_bytes
+        data = encode_request_text(
+            request_id, method, params_text, max_line_bytes=self._limits.max_line_bytes
         )
         self._next_id += 1
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout_at(deadline):
                 await self._write(data)
                 return await future
         except TimeoutError:
@@ -619,7 +670,9 @@ class AppServerClient:
     async def _shutdown(self) -> TerminationReport:
         """Await teardown to completion even if the caller is cancelled meanwhile."""
         if self._process is None:
-            return TerminationReport(None, False, False, True)
+            if self._termination is None:
+                self._termination = TerminationReport(None, False, False, True)
+            return self._termination
         task = self._ensure_teardown()
         cancelled = False
         while not task.done():
@@ -802,6 +855,16 @@ class AppServerClient:
                 if result is None:
                     raise ValueError("handler returned no result")
                 data = encode_result(request.id, result, max_line_bytes=self._limits.max_line_bytes)
+            except asyncio.CancelledError:
+                # Cancelled by its own owner (for example an approval future): decline so the
+                # turn does not hang. When this task itself is being cancelled the client is
+                # tearing down, which closes stdin and kills the child deterministically.
+                task = asyncio.current_task()
+                if task is not None and task.cancelling() > 0:
+                    raise
+                logger.warning("server request %s handler was cancelled", method)
+                await self._send_fallback(request)
+                return
             except Exception as exc:
                 logger.warning(
                     "server request %s not answered by handler (%s)", method, type(exc).__name__
@@ -815,7 +878,7 @@ class AppServerClient:
             logger.warning("could not answer server request %s (%s)", method, type(exc).__name__)
 
     async def _send_fallback(self, request: JsonRpcRequest) -> None:
-        decline = _DECLINE_RESULTS.get(request.method)
+        decline = DECLINE_RESULTS.get(request.method)
         if decline is not None:
             await self._send_raw(
                 encode_result(request.id, dict(decline), max_line_bytes=self._limits.max_line_bytes)

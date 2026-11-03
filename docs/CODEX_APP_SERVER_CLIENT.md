@@ -46,13 +46,16 @@ async with client:  # or: await client.start() ... await client.close()
 - `await client.start() -> Mapping[str, Any]`: spawn, send `initialize` (clientInfo name
   `agent-harness`, capabilities `{experimentalApi: false}`), validate the result is an
   object, send `initialized`, become READY, return the initialize result (also
-  `client.initialize_result`). Handshake traffic does not go through `check_outgoing`. Any
+  `client.initialize_result`). `initialize` and `initialized` go through `check_outgoing` like
+  every other message (the method policy allowlists both). Any
   failure, including cancellation, terminates the child tree before raising
   (`LaunchError`, `HandshakeError`, or the original failure).
 - `await client.call(method, params=None, *, timeout=None) -> Any`: READY only
   (`AppServerStateError` before the handshake completes; nothing is written). Order:
-  `check_outgoing` -> encode -> write -> await response. `timeout` defaults to
-  `limits.default_call_timeout`; there is no unbounded call. Errors: `PolicyDeniedError`
+  params are serialized once, `check_outgoing` sees a copy decoded from exactly that
+  serialization, and the same bytes are written (later caller mutation cannot bypass the
+  check). The async check, write and response share one `timeout` deadline (default
+  `limits.default_call_timeout`); there is no unbounded call. Errors: `PolicyDeniedError`
   (nothing written), `JsonRpcProtocolError` (unserializable or oversize outgoing message; the
   client stays healthy), `JsonRpcError(code, message)` for a JSON-RPC error response,
   `CallTimeoutError`, `ResourceLimitError` (too many pending calls), or the failure that
@@ -93,10 +96,17 @@ form of that method's response schema:
 | Method | Fallback result |
 |---|---|
 | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` | `{"decision": "decline"}` (agent continues the turn; `cancel` would also interrupt it) |
-| `applyPatchApproval`, `execCommandApproval` (legacy) | `{"decision": "denied"}` |
+| `applyPatchApproval`, `execCommandApproval` (legacy) | `{"decision": {"denied": {"rejection": "declined by harness"}}}` (ReviewDecision has no plain `"denied"` string) |
 | `item/permissions/requestApproval` | `{"permissions": {}}` (grants nothing) |
 | `mcpServer/elicitation/request` | `{"action": "decline"}` |
 | `item/tool/requestUserInput`, `item/tool/call`, `account/chatgptAuthTokens/refresh`, `attestation/generate`, `currentTime/read` | JSON-RPC error `-32603` (no decline form) |
+
+A handler that raises `CancelledError` on its own (for example an approval future cancelled by
+its owner) is declined the same way; only when the client's own task is being cancelled
+(teardown) is the cancellation propagated, and teardown then closes stdin and kills the
+child, so the request cannot hang. The fallback payloads are validated against the generated
+response schemas by a test that runs when `AGENT_HARNESS_CODEX_SCHEMA_DIR` points at the
+0.166.0 schema bundle.
 
 More than `max_concurrent_server_requests` simultaneous server requests is a fail-closed
 `ResourceLimitError`.
@@ -126,6 +136,10 @@ responses are ignored; more is fatal); `max_concurrent_server_requests` 32;
   records `exit_code`, `escalated_term`, `escalated_kill` and `group_gone`;
   `group_gone=False` means termination could not be observed and the caller must treat
   containment as UNKNOWN (RECOVERY_REQUIRED territory in `docs/LOCAL_RUNTIME_LIFECYCLE.md`).
+- `start()` cancelled while the process is being spawned leaves `state` CLOSED with
+  `failure` set; `termination` reports `group_gone=False` (asyncio kills the leader it was
+  spawning but no handle reaches the client, so containment is unverified). A failed launch
+  reports `group_gone=True` (nothing started).
 - Cancellation: `close()`, `start()` and `async with` exit run teardown to completion even
   when the caller is cancelled; the `CancelledError` is re-raised only afterwards. A
   cancelled or timed-out `call()` abandons only its own id.

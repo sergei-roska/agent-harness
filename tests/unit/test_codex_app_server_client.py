@@ -14,7 +14,9 @@ from typing import Any
 
 import pytest
 
+from agent_harness.providers.codex import method_policy
 from agent_harness.providers.codex.client import (
+    DECLINE_RESULTS,
     SERVER_REQUEST_METHODS,
     AppServerClient,
     AppServerStateError,
@@ -241,7 +243,8 @@ async def test_handshake_order_and_payload(rig: Rig) -> None:
     assert "jsonrpc" not in first
     assert second == {"method": "initialized"}
     assert third["method"] == "test/echo"
-    assert rig.policy.seen == ["test/echo"]  # handshake traffic bypasses the outgoing check
+    # handshake traffic goes through the outgoing check like everything else
+    assert rig.policy.seen == ["initialize", "initialized", "test/echo"]
 
 
 async def test_call_before_handshake_completes_is_refused_and_writes_nothing(rig: Rig) -> None:
@@ -367,22 +370,37 @@ async def test_policy_denial_raises_and_writes_nothing(rig: Rig) -> None:
     assert await client.call("test/echo", 5) == 5  # ordering fence: earlier writes would be logged
     methods = [m.get("method") for m in rig.received()]
     assert "account/rateLimits/read" not in methods
-    assert policy.seen == ["account/rateLimits/read", "account/rateLimits/read", "test/echo"]
+    assert policy.seen == [
+        "initialize",
+        "initialized",
+        "account/rateLimits/read",
+        "account/rateLimits/read",
+        "test/echo",
+    ]
+
+
+LEGACY_DENIED = {"denied": {"rejection": "declined by harness"}}
+HANDSHAKE_METHODS = frozenset({"initialize", "initialized"})
 
 
 async def test_policy_failures_deny_fail_closed(rig: Rig) -> None:
     class Raising:
         def __call__(self, method: str, params: Any) -> OutgoingDecision:
+            if method in HANDSHAKE_METHODS:
+                return OutgoingVerdict(True)
             raise RuntimeError("policy broke")
 
     class Truthy:
         def __call__(self, method: str, params: Any) -> Any:
-            return type("D", (), {"allowed": "yes", "reason": ""})()
+            allowed: Any = True if method in HANDSHAKE_METHODS else "yes"
+            return type("D", (), {"allowed": allowed, "reason": ""})()
 
     class Async:
         async def __call__(self, method: str, params: Any) -> OutgoingDecision:
             await asyncio.sleep(0)
-            return OutgoingVerdict(method == "test/echo", "async says no")
+            return OutgoingVerdict(
+                method in HANDSHAKE_METHODS or method == "test/echo", "async says no"
+            )
 
     for policy in (Raising(), Truthy()):
         client = await rig.start(policy=policy)
@@ -393,6 +411,62 @@ async def test_policy_failures_deny_fail_closed(rig: Rig) -> None:
     assert await client.call("test/echo", 2) == 2
     with pytest.raises(PolicyDeniedError, match="async says no"):
         await client.call("test/other")
+
+
+async def test_handshake_denied_by_policy_writes_nothing_and_kills_child(rig: Rig) -> None:
+    client = rig.build(policy=Policy(deny=frozenset({"initialize"})))
+    with pytest.raises(PolicyDeniedError):
+        await client.start()
+    assert client.state is ClientState.CLOSED
+    assert rig.received() == []
+    assert client.pid is not None
+    await client.close()
+    await assert_gone(client.pid)
+
+    client = rig.build(policy=Policy(deny=frozenset({"initialized"})))
+    with pytest.raises(PolicyDeniedError):
+        await client.start()
+    assert [m.get("method") for m in rig.received()] == ["initialize"]
+
+
+async def test_async_policy_check_counts_against_the_call_timeout(rig: Rig) -> None:
+    class Slow:
+        async def __call__(self, method: str, params: Any) -> OutgoingDecision:
+            if method not in HANDSHAKE_METHODS:
+                await asyncio.sleep(5)
+            return OutgoingVerdict(True)
+
+    client = await rig.start(
+        policy=Slow(), limits=dataclasses.replace(FAST, default_call_timeout=0.3)
+    )
+    started = time.monotonic()
+    with pytest.raises(CallTimeoutError):
+        await client.call("test/echo", 1, timeout=0.2)
+    assert time.monotonic() - started < 2.0
+    with pytest.raises(CallTimeoutError):
+        await client.notify("test/echo")  # bounded by default_call_timeout
+    assert client.failure is None
+
+
+async def test_params_are_serialized_once_and_the_checked_bytes_are_written(rig: Rig) -> None:
+    seen: list[Any] = []
+
+    class Mutating:
+        async def __call__(self, method: str, params: Any) -> OutgoingDecision:
+            if method == "test/echo":
+                seen.append(params)
+                await asyncio.sleep(0.1)  # the caller mutates its params during the check
+            return OutgoingVerdict(True)
+
+    client = await rig.start(policy=Mutating())
+    params: dict[str, Any] = {"value": "checked", "nested": {"list": [1, 2]}}
+    task = asyncio.create_task(client.call("test/echo", params))
+    await asyncio.sleep(0.03)
+    params["value"] = "mutated"
+    params["nested"]["list"].append(3)
+    assert await task == {"value": "checked", "nested": {"list": [1, 2]}}
+    assert seen == [{"value": "checked", "nested": {"list": [1, 2]}}]
+    assert rig.received()[-1]["params"] == {"value": "checked", "nested": {"list": [1, 2]}}
 
 
 # ---- notifications --------------------
@@ -451,8 +525,8 @@ async def test_handler_result_is_sent_back_verbatim(rig: Rig) -> None:
     [
         ("item/commandExecution/requestApproval", {"result": {"decision": "decline"}}),
         ("item/fileChange/requestApproval", {"result": {"decision": "decline"}}),
-        ("applyPatchApproval", {"result": {"decision": "denied"}}),
-        ("execCommandApproval", {"result": {"decision": "denied"}}),
+        ("applyPatchApproval", {"result": {"decision": LEGACY_DENIED}}),
+        ("execCommandApproval", {"result": {"decision": LEGACY_DENIED}}),
         ("item/permissions/requestApproval", {"result": {"permissions": {}}}),
         ("mcpServer/elicitation/request", {"result": {"action": "decline"}}),
         (
@@ -702,3 +776,198 @@ async def test_cancellation_inside_context_manager_terminates_the_tree(rig: Rig)
     with pytest.raises(asyncio.CancelledError):
         await task
     assert not any(alive(pid) for pid in pids)
+
+
+async def test_start_cancelled_during_spawn_leaves_a_terminal_failed_state(rig: Rig) -> None:
+    client = rig.build()
+    starter = asyncio.create_task(client.start())
+    await asyncio.sleep(0)  # let start() reach the spawn
+    starter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await starter
+    assert client.state is ClientState.CLOSED
+    assert isinstance(client.failure, ClientClosedError)
+    assert client.termination is not None
+    if client.pid is None:  # cancelled before a handle existed: containment is unverified
+        assert client.termination.group_gone is False
+    assert await client.close() == client.termination
+    with pytest.raises(ClientClosedError):
+        await client.call("test/echo")
+
+
+async def test_launch_error_reports_a_terminal_termination(tmp_path: Path) -> None:
+    client = AppServerClient(
+        LaunchSpec(argv=(str(tmp_path / "missing"),), env={}, cwd=str(tmp_path)),
+        check_outgoing=Policy(),
+    )
+    with pytest.raises(LaunchError):
+        await client.start()
+    assert isinstance(client.failure, LaunchError)
+    assert client.termination is not None and client.termination.group_gone
+
+
+# ---- handler cancellation -------------------------------------------------------------------
+
+
+async def test_handler_cancelled_by_its_owner_is_answered_with_a_decline(rig: Rig) -> None:
+    approval: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+
+    async def handler(request: JsonRpcRequest) -> Any:
+        return await approval
+
+    client = await rig.start(handler=handler)
+    await client.call("test/serverRequest", {"method": "item/commandExecution/requestApproval"})
+    await asyncio.sleep(0.1)
+    approval.cancel()  # for example an approval UI future cancelled by its owner
+    assert await server_reply(client) == {"id": "srv-1", "result": {"decision": "decline"}}
+    assert client.failure is None
+    assert await client.call("test/echo", 1) == 1
+
+
+async def test_close_with_a_pending_handler_cancels_it_and_still_tears_down(rig: Rig) -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def handler(request: JsonRpcRequest) -> Any:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    client = await rig.start(handler=handler)
+    await client.call("test/serverRequest", {"method": "item/commandExecution/requestApproval"})
+    await asyncio.wait_for(started.wait(), 2.0)
+    report = await client.close()
+    assert report.group_gone and cancelled.is_set()
+
+
+# ---- fallback payloads against the generated response schemas -----------------------------
+
+_SCHEMA_DIR = os.environ.get("AGENT_HARNESS_CODEX_SCHEMA_DIR")
+_RESPONSE_SCHEMAS = {
+    "item/commandExecution/requestApproval": "CommandExecutionRequestApprovalResponse",
+    "item/fileChange/requestApproval": "FileChangeRequestApprovalResponse",
+    "applyPatchApproval": "ApplyPatchApprovalResponse",
+    "execCommandApproval": "ExecCommandApprovalResponse",
+    "item/permissions/requestApproval": "PermissionsRequestApprovalResponse",
+    "mcpServer/elicitation/request": "McpServerElicitationRequestResponse",
+}
+_JSON_TYPES: dict[str, Any] = {
+    "string": str,
+    "object": dict,
+    "array": list,
+    "boolean": bool,
+    "number": (int, float),
+}
+
+
+def schema_valid(value: Any, schema: Any, root: dict[str, Any]) -> bool:
+    """Minimal draft-07 structural validator for the generated response schemas."""
+    if schema is True or schema == {}:
+        return True
+    if schema is False:
+        return False
+    if "$ref" in schema:
+        node: Any = root
+        for part in schema["$ref"].removeprefix("#/").split("/"):
+            node = node[part]
+        return schema_valid(value, node, root)
+    if "allOf" in schema and not all(schema_valid(value, s, root) for s in schema["allOf"]):
+        return False
+    if "anyOf" in schema and not any(schema_valid(value, s, root) for s in schema["anyOf"]):
+        return False
+    if "oneOf" in schema and sum(schema_valid(value, s, root) for s in schema["oneOf"]) != 1:
+        return False
+    if "enum" in schema and value not in schema["enum"]:
+        return False
+    declared = schema.get("type")
+    if declared is not None:
+        names = declared if isinstance(declared, list) else [declared]
+        if not any(_type_matches(value, name) for name in names):
+            return False
+    if isinstance(value, dict):
+        properties = schema.get("properties", {})
+        if any(key not in value for key in schema.get("required", [])):
+            return False
+        for key, item in value.items():
+            if key in properties:
+                if not schema_valid(item, properties[key], root):
+                    return False
+            elif schema.get("additionalProperties") is False:
+                return False
+    if isinstance(value, list) and "items" in schema:
+        return all(schema_valid(item, schema["items"], root) for item in value)
+    return True
+
+
+def _type_matches(value: Any, name: str) -> bool:
+    if name == "null":
+        return value is None
+    if name == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if name == "number" and isinstance(value, bool):
+        return False
+    return isinstance(value, _JSON_TYPES[name])
+
+
+def _load_response_schema(name: str) -> dict[str, Any]:
+    assert _SCHEMA_DIR is not None
+    for sub in ("", "v2", "v1"):
+        path = Path(_SCHEMA_DIR) / sub / f"{name}.json"
+        if path.is_file():
+            document = json.loads(path.read_text())
+            assert isinstance(document, dict)
+            return document
+    raise AssertionError(f"{name}.json not found in the schema bundle")
+
+
+requires_schema = pytest.mark.skipif(
+    not _SCHEMA_DIR or not Path(_SCHEMA_DIR or "/nonexistent").is_dir(),
+    reason="AGENT_HARNESS_CODEX_SCHEMA_DIR (generated 0.166.0 schema bundle) is not set",
+)
+
+
+@requires_schema
+def test_every_decline_fallback_is_valid_against_its_generated_response_schema() -> None:
+    assert set(DECLINE_RESULTS) == set(_RESPONSE_SCHEMAS)
+    for method, payload in DECLINE_RESULTS.items():
+        schema = _load_response_schema(_RESPONSE_SCHEMAS[method])
+        assert schema_valid(json.loads(json.dumps(payload)), schema, schema), method
+
+
+@requires_schema
+def test_schema_check_rejects_the_old_invalid_legacy_payload() -> None:
+    schema = _load_response_schema("ExecCommandApprovalResponse")
+    assert not schema_valid({"decision": "denied"}, schema, schema)
+    assert not schema_valid({"decision": {"denied": {}}}, schema, schema)
+    assert schema_valid({"decision": "abort"}, schema, schema)
+    assert schema_valid({"decision": LEGACY_DENIED}, schema, schema)
+
+
+# ---- real method policy ----------------------------------------------------------------------
+
+
+async def test_real_method_policy_gates_the_client_end_to_end(rig: Rig) -> None:
+    client = await rig.start(policy=method_policy.check_outgoing)  # initialize/initialized pass
+    assert client.state is ClientState.READY
+    with pytest.raises(JsonRpcError) as allowed:
+        await client.call("account/read", {})  # allowed: reaches the fake, which refuses it
+    assert allowed.value.code == -32601
+    for method, params in (
+        ("account/login/start", {"type": "apiKey"}),
+        ("account/rateLimitResetCredit/consume", {"idempotencyKey": "k"}),
+        ("test/echo", {"x": 1}),  # not on the allowlist
+        ("thread/start", {"allowProviderModelFallback": False, "sandbox": "danger-full-access"}),
+    ):
+        with pytest.raises(PolicyDeniedError):
+            await client.call(method, params)
+    with pytest.raises(PolicyDeniedError):
+        await client.notify("thread/archive")
+    assert [m.get("method") for m in rig.received()] == [
+        "initialize",
+        "initialized",
+        "account/read",
+    ]
+    assert client.failure is None

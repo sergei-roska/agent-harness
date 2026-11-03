@@ -127,6 +127,52 @@ def _dump(obj: dict[str, Any], max_line_bytes: int) -> bytes:
     return data
 
 
+def dump_params(params: Any, *, max_line_bytes: int = DEFAULT_MAX_LINE_BYTES) -> str | None:
+    """Serialize params once (None stays None) so what is checked is what is written."""
+    if params is None:
+        return None
+    try:
+        text = json.dumps(params, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        raise JsonRpcProtocolError("message is not JSON serializable") from None
+    if len(text) >= max_line_bytes:
+        raise JsonRpcProtocolError("message exceeds the maximum line size")
+    return text
+
+
+def _frame(head: str, params_text: str | None, max_line_bytes: int) -> bytes:
+    text = head if params_text is None else f'{head},"params":{params_text}'
+    data = ("{" + text + "}").encode("ascii") + b"\n"
+    if len(data) > max_line_bytes:
+        raise JsonRpcProtocolError("message exceeds the maximum line size")
+    return data
+
+
+def encode_request_text(
+    request_id: JsonRpcId,
+    method: str,
+    params_text: str | None,
+    *,
+    max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
+) -> bytes:
+    """Build a request frame from params already serialized by dump_params."""
+    try:
+        head = f'"id":{json.dumps(request_id)},"method":{json.dumps(method)}'
+    except (TypeError, ValueError):
+        raise JsonRpcProtocolError("message is not JSON serializable") from None
+    return _frame(head, params_text, max_line_bytes)
+
+
+def encode_notification_text(
+    method: str, params_text: str | None, *, max_line_bytes: int = DEFAULT_MAX_LINE_BYTES
+) -> bytes:
+    try:
+        head = f'"method":{json.dumps(method)}'
+    except (TypeError, ValueError):
+        raise JsonRpcProtocolError("message is not JSON serializable") from None
+    return _frame(head, params_text, max_line_bytes)
+
+
 def encode_request(
     request_id: JsonRpcId,
     method: str,
@@ -134,19 +180,20 @@ def encode_request(
     *,
     max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
 ) -> bytes:
-    message: dict[str, Any] = {"id": request_id, "method": method}
-    if params is not None:
-        message["params"] = params
-    return _dump(message, max_line_bytes)
+    return encode_request_text(
+        request_id,
+        method,
+        dump_params(params, max_line_bytes=max_line_bytes),
+        max_line_bytes=max_line_bytes,
+    )
 
 
 def encode_notification(
     method: str, params: Any = None, *, max_line_bytes: int = DEFAULT_MAX_LINE_BYTES
 ) -> bytes:
-    message: dict[str, Any] = {"method": method}
-    if params is not None:
-        message["params"] = params
-    return _dump(message, max_line_bytes)
+    return encode_notification_text(
+        method, dump_params(params, max_line_bytes=max_line_bytes), max_line_bytes=max_line_bytes
+    )
 
 
 def encode_result(
