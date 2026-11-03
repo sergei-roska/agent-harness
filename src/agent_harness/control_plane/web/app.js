@@ -24,7 +24,11 @@
     requestIds: new Map(),
     busy: false,
     polling: false,
+    pollInFlight: false,
     timer: null,
+    runtimeRequest: 0,
+    detailRequest: 0,
+    cancellationUnavailable: false,
   };
 
   function localStorageValue(key) {
@@ -197,7 +201,11 @@
     };
     try {
       const serialized = localStorage.getItem('harness-ui-draft:' + key);
-      if (serialized) Object.assign(draft, JSON.parse(serialized), { baseRevision: project ? project.revision : null, dirty: true });
+      const stored = serialized ? JSON.parse(serialized) : null;
+      const storedBase = stored ? stored.baseRevision : undefined;
+      // A restored draft keeps the saved revision it was based on; a draft without a valid base is not restored.
+      const usable = project ? Number.isInteger(storedBase) && storedBase >= 1 : storedBase === null;
+      if (stored && usable) Object.assign(draft, stored, { dirty: true });
     } catch (error) {}
     state.drafts.set(key, draft);
     return draft;
@@ -245,7 +253,7 @@
   }
 
   function renderOverview() {
-    app.append(heading('Workspace', 'Control Plane overview', 'Review local Runtime state and move into a project-scoped workflow.', button('Refresh status', refreshOverview, '', state.busy)));
+    app.append(heading('Workspace', 'Control Plane overview', 'Review local Runtime state and move into a project-scoped workflow.', button('Refresh status', readRuntime, '', state.busy)));
     const grid = el('div', { className: 'grid overview-grid' });
     const runtimeBody = el('div', { className: 'runtime-summary' });
     if (state.runtime) {
@@ -304,7 +312,7 @@
     fields.forEach(item => form.append(item.wrapper));
     const message = el('div', { className: 'form-message', id: 'projectMessage', role: 'status', 'aria-live': 'polite' });
     const actionsRow = el('div', { className: 'actions' });
-    const save = button(project ? 'Save new revision' : 'Create project', () => saveProject(project, fields, message), 'primary', state.busy);
+    const save = button(project ? 'Save new revision' : 'Create project', () => saveProject(project, fields, message, draft), 'primary', state.busy);
     save.type = 'button';
     actionsRow.append(save, el('span', { className: 'save-state', text: draft.dirty ? 'Unsaved draft' : 'No unsaved changes' }));
     form.append(message, actionsRow);
@@ -337,13 +345,14 @@
     };
   }
 
-  async function saveProject(project, fields, message) {
+  async function saveProject(project, fields, message, draft) {
     if (state.busy) return;
     state.busy = true;
     let savedProject = null;
     try {
       const body = currentProjectPayload(fields);
-      const saved = project ? await api('/projects/' + encodeURIComponent(project.project_id) + '/revisions', { method: 'POST', body: { ...body, expected_revision: project.revision } }) : await api('/projects', { method: 'POST', body });
+      // The CAS base is the revision the draft was written against, not the revision currently rendered.
+      const saved = project ? await api('/projects/' + encodeURIComponent(project.project_id) + '/revisions', { method: 'POST', body: { ...body, expected_revision: draft.baseRevision } }) : await api('/projects', { method: 'POST', body });
       clearDraft(project ? project.project_id : 'new');
       state.projectId = saved.project_id;
       try { localStorage.setItem('harness-ui-project', state.projectId); } catch (error) {}
@@ -492,6 +501,7 @@
       const message = document.getElementById('taskListMessage');
       if (message) message.replaceChildren();
     } catch (error) {
+      if (state.projectId !== project.project_id || activeRoute() !== 'tasks') return;
       const message = document.getElementById('taskListMessage');
       if (message) panelMessage(message, describeError(error), 'error');
     } finally { state.polling = false; }
@@ -540,15 +550,16 @@
     const headingRow = el('div', { className: 'detail-status' });
     headingRow.append(statusBadge(detail.status.status, detail.status.basis), el('span', { className: 'help', text: detail.status.basis }));
     const cancelState = detail.status.cancellation;
-    const canCancel = ['QUEUED', 'DISPATCHED'].includes(detail.status.status) && !cancelState;
+    const cancellationUnavailable = state.cancellationUnavailable || detail.status.cancellation_read === 'UNAVAILABLE';
+    const canCancel = ['QUEUED', 'DISPATCHED'].includes(detail.status.status) && !cancelState && !cancellationUnavailable;
     const cancelBox = el('div', { className: 'actions' });
     const cancelButton = button('Request cancellation', () => cancelTask(project, detail.submission.submission_id), '', !canCancel || state.busy);
     cancelBox.append(cancelButton);
     if (cancelState) cancelBox.append(statusBadge(cancelState));
     if (cancelState === 'UNRESOLVED') cancelBox.append(el('span', { className: 'help', text: 'Cancellation was requested, but this Task remains unresolved.' }));
     if (cancelState === 'FINISHED_FIRST') cancelBox.append(el('span', { className: 'help', text: 'The Task finished before cancellation took effect.' }));
-    if (detail.status.cancellation_read === 'UNAVAILABLE') cancelBox.append(el('span', { className: 'help', text: 'Cancellation is unavailable in this API build.' }));
-    if (!canCancel && detail.status.cancellation_read !== 'UNAVAILABLE' && !cancelState) {
+    if (cancellationUnavailable) cancelBox.append(el('span', { className: 'help', text: 'Cancellation is unavailable in this API build.' }));
+    if (!canCancel && !cancellationUnavailable && !cancelState) {
       const reason = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(detail.status.status) ? 'This Task is already terminal.' : 'Cancellation is disabled while the Task status is ' + detail.status.status.replaceAll('_', ' ').toLowerCase() + '.';
       cancelBox.append(el('span', { className: 'help', text: reason }));
     }
@@ -562,15 +573,26 @@
     target.append(summary);
 
     const resultBody = el('div', { className: 'result-body' });
-    if (detail.result) {
-      resultBody.append(el('pre', { className: 'result-text', text: detail.result.text || 'The verified result is empty.' }));
-      resultBody.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'SHA-256' }), el('code', { text: detail.result.sha256 })]));
-      resultBody.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Verified bytes' }), el('span', { text: String(detail.result.byte_count) })]));
-    } else resultBody.append(el('p', { className: 'help', text: 'No verified result artifact is available in this detail response.' }));
+    const result = detail.result;
+    const resultVerified = Boolean(result && result.verified === true);
+    if (resultVerified) {
+      resultBody.append(el('pre', { className: 'result-text', text: result.text || 'The verified result is empty.' }));
+      resultBody.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'SHA-256' }), el('code', { text: result.sha256 })]));
+      resultBody.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Verified bytes' }), el('span', { text: String(result.byte_count) })]));
+    } else if (result) resultBody.append(el('p', { className: 'inline-message warning', role: 'status', text: 'Unverified: ' + (result.message || 'the result artifact could not be verified.') }));
+    else resultBody.append(el('p', { className: 'help', text: 'No verified result artifact is available in this detail response.' }));
     const evaluationBody = el('div', { className: 'fact-list' });
-    if (detail.evaluation) Object.entries(detail.evaluation).forEach(([key, value]) => evaluationBody.append(el('div', { className: 'fact-row' }, [el('strong', { text: key.replaceAll('_', ' ') }), el('span', { text: typeof value === 'string' ? value : JSON.stringify(value) })])));
+    const evaluation = detail.evaluation;
+    const evaluationVerified = Boolean(evaluation && evaluation.verified === true);
+    if (evaluationVerified) Object.entries(evaluation).forEach(([key, value]) => {
+      if (key !== 'verified') evaluationBody.append(el('div', { className: 'fact-row' }, [el('strong', { text: key.replaceAll('_', ' ') }), el('span', { text: typeof value === 'string' ? value : JSON.stringify(value) })]));
+    });
+    else if (evaluation) evaluationBody.append(el('p', { className: 'inline-message warning', role: 'status', text: 'Unverified: ' + (evaluation.message || 'the evaluation report could not be verified.') }));
     else evaluationBody.append(el('p', { className: 'help', text: 'No verified evaluation report is available.' }));
-    target.append(el('div', { className: 'grid detail-grid' }, [card('Result artifact', 'Byte-verified result', resultBody), card('Evaluation report', 'Acceptance evidence', evaluationBody)]));
+    target.append(el('div', { className: 'grid detail-grid' }, [
+      card('Result artifact', resultVerified ? 'Byte-verified result' : 'Unverified result', resultBody),
+      card('Evaluation report', evaluationVerified ? 'Verified acceptance evidence' : 'Unverified acceptance evidence', evaluationBody),
+    ]));
 
     const reportBody = el('div', { className: 'report-list' });
     if (detail.dispatch.reports.length) detail.dispatch.reports.forEach(report => {
@@ -585,18 +607,25 @@
     target.append(card('Dispatch evidence', 'Observation audit', reportBody));
   }
 
+  // A response may be applied only while the same Project and Task are selected on the detail route.
+  function detailContextIs(projectId, submissionId) {
+    return state.projectId === projectId && state.selectedSubmission === submissionId && activeRoute() === 'task-detail';
+  }
+
   async function loadDetail() {
     const project = selectedProject();
     const submissionId = state.selectedSubmission;
     if (!project || !submissionId || state.busy || state.polling) return;
+    const request = ++state.detailRequest;
     state.polling = true;
     try {
       const result = await api('/projects/' + encodeURIComponent(project.project_id) + '/tasks/' + encodeURIComponent(submissionId));
-      if (state.projectId !== project.project_id || state.selectedSubmission !== submissionId || activeRoute() !== 'task-detail') return;
+      if (request !== state.detailRequest || !detailContextIs(project.project_id, submissionId)) return;
       state.detail = result;
       const target = document.getElementById('detailBody');
       if (target) renderDetailBody(target);
     } catch (error) {
+      if (request !== state.detailRequest || !detailContextIs(project.project_id, submissionId)) return;
       state.detail = null;
       const target = document.getElementById('detailBody');
       if (target) panelMessage(target, describeError(error), 'error');
@@ -606,19 +635,29 @@
   async function cancelTask(project, submissionId) {
     if (state.busy) return;
     state.busy = true;
+    let response = null;
+    let failure = null;
     try {
-      const response = await api('/projects/' + encodeURIComponent(project.project_id) + '/tasks/' + encodeURIComponent(submissionId) + '/cancel', { method: 'POST', body: {} });
-      state.detail = response.task;
-      const target = document.getElementById('detailBody');
-      if (target) renderDetailBody(target);
+      response = await api('/projects/' + encodeURIComponent(project.project_id) + '/tasks/' + encodeURIComponent(submissionId) + '/cancel', { method: 'POST', body: {} });
     } catch (error) {
-      const target = document.getElementById('detailBody');
-      if (target) {
-        const note = el('div', { className: 'form-message' });
-        panelMessage(note, describeError(error), 'error');
-        target.prepend(note);
-      }
+      failure = error;
     } finally { state.busy = false; }
+    // Unavailability is a build-wide fact and is kept even when the response itself is discarded.
+    if (failure && (failure.status === 501 || failure.code === 'cancellation_unavailable')) state.cancellationUnavailable = true;
+    // A late response for another Project or Task is discarded; reads started before it are superseded.
+    if (!detailContextIs(project.project_id, submissionId)) return;
+    if (response && response.task && response.task.submission && response.task.submission.submission_id === submissionId) {
+      state.detailRequest += 1;
+      state.detail = response.task;
+    }
+    const target = document.getElementById('detailBody');
+    if (!target) return;
+    renderDetailBody(target);
+    if (failure) {
+      const note = el('div', { className: 'form-message' });
+      panelMessage(note, describeError(failure), 'error');
+      target.prepend(note);
+    }
   }
 
   function renderHistory() {
@@ -684,16 +723,21 @@
     return state.projects.find(item => item.project_id === state.projectId) || null;
   }
 
-  async function refreshOverview() {
-    try { await refreshRuntime(); renderRoute(); }
-    catch (error) { state.runtimeError = describeError(error); renderRoute(); }
-  }
-
-  async function refreshRuntime() {
-    const runtime = await api('/runtime');
-    state.runtime = runtime;
-    state.runtimeError = null;
-    return runtime;
+  // Runtime reads are ordered: only the newest read or command result may update the Runtime state.
+  // A failed read clears the previous Runtime state, which disables the state-dependent controls.
+  async function readRuntime() {
+    const request = ++state.runtimeRequest;
+    try {
+      const runtime = await api('/runtime');
+      if (request !== state.runtimeRequest) return;
+      state.runtime = runtime;
+      state.runtimeError = null;
+    } catch (error) {
+      if (request !== state.runtimeRequest) return;
+      state.runtime = null;
+      state.runtimeError = describeError(error);
+    }
+    if (activeRoute() === 'overview') renderRoute();
   }
 
   async function sendRuntimeCommand(operation) {
@@ -702,13 +746,21 @@
     setNotice(operation.toUpperCase() + ' command requested. Waiting for a durable Runtime result...', '');
     try {
       const result = await api('/runtime/' + operation, { method: 'POST', body: {} });
+      state.runtimeRequest += 1;
       state.runtime = result.runtime;
+      state.runtimeError = null;
       if (result.outcome === 'PENDING') setNotice(operation.toUpperCase() + ' is pending. The UI will poll for a later result.', 'subtle');
       else if (result.outcome === 'SUCCEEDED') setNotice(operation.toUpperCase() + ' completed.', '');
       else setNotice(operation.toUpperCase() + ' outcome: ' + (result.outcome || 'unknown') + (result.reason ? ' (' + result.reason + ')' : ''), 'error');
     } catch (error) {
+      state.runtimeRequest += 1;
       if (error.status === 409 && error.code) setNotice('Runtime command was refused: ' + describeError(error), 'error');
-      else setNotice('Runtime command outcome is unknown: ' + describeError(error), 'error');
+      else {
+        // The outcome is unknown, so the previous Runtime state no longer justifies enabled controls.
+        state.runtime = null;
+        state.runtimeError = describeError(error);
+        setNotice('Runtime command outcome is unknown: ' + describeError(error), 'error');
+      }
     } finally { state.busy = false; renderRoute(); }
   }
 
@@ -721,6 +773,7 @@
       if (status.status !== 'ok' || status.service !== 'agent-harness-control-plane') throw new Error('The API status response did not match the Control Plane contract.');
       state.configured = status.fixture_runtime_configured === true;
       state.scenarios = Array.isArray(status.enabled_scenarios) ? status.enabled_scenarios : [];
+      state.runtimeRequest += 1;
       state.runtime = status.runtime || null;
       state.runtimeError = status.runtime_error ? status.runtime_error.message : null;
       if (!state.configured) throw new Error('The fixture Runtime is not configured. Start the local server with an explicit fixture root.');
@@ -732,16 +785,28 @@
     } finally {
       state.busy = false;
       renderRoute();
-      if (!state.timer) state.timer = window.setInterval(poll, 5000);
+      schedulePoll();
     }
   }
 
+  function schedulePoll() {
+    if (!state.timer) state.timer = window.setTimeout(poll, 5000);
+  }
+
+  // Self-scheduling poll: the next tick is armed only after this one finishes, so at most one poll is in flight.
   async function poll() {
-    if (state.busy || state.polling || !state.configured) return;
-    if (activeRoute() === 'overview') {
-      try { await refreshRuntime(); renderRoute(); } catch (error) { state.runtimeError = describeError(error); }
-    } else if (activeRoute() === 'tasks') await loadTasks();
-    else if (activeRoute() === 'task-detail' && state.selectedSubmission) await loadDetail();
+    state.timer = null;
+    if (state.pollInFlight) return;
+    state.pollInFlight = true;
+    try {
+      if (state.busy || state.polling || !state.configured) return;
+      if (activeRoute() === 'overview') await readRuntime();
+      else if (activeRoute() === 'tasks') await loadTasks();
+      else if (activeRoute() === 'task-detail' && state.selectedSubmission) await loadDetail();
+    } finally {
+      state.pollInFlight = false;
+      schedulePoll();
+    }
   }
 
   document.getElementById('themeButton').addEventListener('click', () => setTheme(state.theme === 'light' ? 'dark' : 'light'));

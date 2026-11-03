@@ -68,3 +68,63 @@ def test_ui_routes_do_not_expose_arbitrary_files() -> None:
 
     assert traversal.status_code == 404
     assert arbitrary.status_code == 404
+
+
+def test_ui_restored_draft_keeps_the_revision_it_was_based_on() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "Object.assign(draft, stored, { dirty: true })" in script
+    assert "baseRevision: project ? project.revision : null, dirty: true" not in script
+    assert "expected_revision: draft.baseRevision" in script
+    assert "{ ...body, expected_revision: project.revision }" not in script
+
+
+def test_ui_labels_results_verified_only_when_the_api_says_so() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "result.verified === true" in script
+    assert "evaluation.verified === true" in script
+    assert "resultVerified ? 'Byte-verified result' : 'Unverified result'" in script
+    assert (
+        "evaluationVerified ? 'Verified acceptance evidence' : 'Unverified acceptance evidence'"
+        in script
+    )
+    assert "'Byte-verified result', resultBody" not in script
+    assert "Unverified: " in script
+
+
+def test_ui_runtime_poll_is_single_flight_and_fails_closed() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "setInterval" not in script
+    assert "window.setTimeout(poll, 5000)" in script
+    assert "if (state.pollInFlight) return;" in script
+    assert "await readRuntime();" in script
+    assert "if (request !== state.runtimeRequest) return;" in script
+    assert "state.runtime = null;" in script
+
+
+def test_ui_applies_cancellation_responses_only_to_their_task_context() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    guard = "if (!detailContextIs(project.project_id, submissionId)) return;"
+    assert "function detailContextIs(projectId, submissionId)" in script
+    assert guard in script
+    assert "response.task.submission.submission_id === submissionId" in script
+    assert script.index(guard) < script.index("state.detail = response.task;")
+
+
+def test_ui_disables_cancellation_when_the_api_reports_it_unavailable() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert (
+        "state.cancellationUnavailable || detail.status.cancellation_read === 'UNAVAILABLE'"
+        in script
+    )
+    assert "&& !cancellationUnavailable;" in script
+    assert "failure.status === 501 || failure.code === 'cancellation_unavailable'" in script
