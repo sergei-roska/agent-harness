@@ -71,7 +71,8 @@ button:focus-visible,
 a:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
-select:focus-visible {
+select:focus-visible,
+[tabindex="-1"]:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
@@ -497,6 +498,107 @@ button:disabled {
 .empty-state .help {
   max-width: 330px;
 }
+.inline-message {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--inset);
+  color: var(--ink);
+  font-size: 12px;
+}
+.inline-message.success { color: var(--good); background: var(--good-bg); }
+.inline-message.warning,
+.inline-message.pending { color: var(--warn); background: var(--warn-bg); }
+.inline-message.error { color: var(--bad); background: var(--bad-bg); }
+.form-message:empty { display: none; }
+.page-heading .actions { margin-top: 0; }
+.project-summary,
+.runtime-summary { display: grid; gap: 14px; }
+.runtime-state,
+.detail-status,
+.revision-line,
+.layer-title,
+.task-row-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.revision-line { margin: -10px 0 18px; color: var(--muted); font-size: 12px; }
+.runtime-summary .actions { margin: 2px 0 0; }
+.command-control { display: grid; gap: 5px; }
+.config-form,
+.task-form { min-width: 0; }
+.config-form .field textarea { min-height: 112px; }
+.preview-pane { min-width: 0; }
+.preview-pane .field textarea { min-height: 90px; }
+.preview-output { margin-top: 14px; }
+.preview-output > p { margin: 10px 0; }
+.layer-list,
+.check-list,
+.task-list,
+.fact-list,
+.report-list,
+.history-output { display: grid; gap: 10px; }
+.layer-item,
+.task-row {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--surface-strong);
+}
+.layer-title { justify-content: space-between; margin-bottom: 5px; }
+.layer-item .draft-preview { min-height: 0; max-height: 220px; margin-top: 7px; }
+.check-row,
+.fact-row {
+  display: grid;
+  grid-template-columns: minmax(120px,.7fr) minmax(0,1.3fr);
+  gap: 10px;
+  align-items: start;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.check-row { grid-template-columns: auto minmax(0,1fr); }
+.fact-row strong { font-size: 11px; }
+.fact-row span,
+.fact-row code { font-size: 12px; }
+.task-row { display: grid; gap: 8px; }
+.task-row-summary { justify-content: space-between; }
+.task-row button { justify-self: start; }
+.empty-copy { color: var(--muted); font-size: 12px; }
+.detail-grid { grid-template-columns: repeat(2,minmax(0,1fr)); margin-bottom: 18px; }
+.detail-status-block { display: grid; gap: 10px; }
+.detail-status .help { max-width: 560px; }
+.result-text {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 11px;
+  padding: 12px;
+  background: var(--inset);
+  box-shadow: var(--shadow-inset);
+  font: 12px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+.result-body > .fact-row { grid-template-columns: 100px minmax(0,1fr); }
+.history-grid { grid-template-columns: minmax(220px,.7fr) minmax(0,1.3fr); }
+.history-grid .card { min-width: 0; }
+.history-output .card { box-shadow: var(--shadow-inset); }
+.history-output .draft-preview { min-height: 0; max-height: 260px; }
+select,
+input[type="text"],
+input[type="number"] {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 10px 12px;
+  background: var(--inset);
+  box-shadow: var(--shadow-inset);
+}
+.project-context select { color: var(--ink); }
+.notice.error { color: var(--bad); background: var(--bad-bg); border-color: var(--bad); }
 .mobile-menu {
   display: none;
 }
@@ -514,7 +616,9 @@ button:disabled {
     padding-inline: 24px;
   }
   .overview-grid,
-  .config-grid {
+  .config-grid,
+  .detail-grid,
+  .history-grid {
     grid-template-columns: 1fr;
   }
   .domain-grid {
@@ -574,6 +678,7 @@ button:disabled {
   .card {
     padding: 17px;
   }
+  .fact-row { grid-template-columns: 1fr; gap: 3px; }
 }
 @media(max-width:390px) {
   .preview-label {

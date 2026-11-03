@@ -16,7 +16,7 @@ def test_ui_routes_serve_package_shell_and_assets() -> None:
     assert root.headers["location"] == "/ui/"
     assert ui.status_code == 200
     assert ui.headers["content-type"].startswith("text/html")
-    assert b"Control Plane overview" in ui.content
+    assert b'id="app"' in ui.content
     assert b"/ui/styles.css" in ui.content
     assert b"/ui/app.js" in ui.content
     theme_bootstrap = ui.text.index("localStorage.getItem('harness-ui-theme')")
@@ -27,26 +27,38 @@ def test_ui_routes_serve_package_shell_and_assets() -> None:
     assert b"--canvas:" in stylesheet.content
     assert script.status_code == 200
     assert script.headers["content-type"].startswith("text/javascript")
-    assert b"fetch('/health'" in script.content
+    assert b"'/status'" in script.content
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
     assert docs.status_code == 200
 
 
-def test_ui_shell_does_not_claim_fixture_product_records_or_runtime_state() -> None:
+def test_ui_shell_connects_only_to_project_scoped_fixture_routes() -> None:
     with TestClient(app) as client:
         html = client.get("/ui/").text
         script = client.get("/ui/app.js").text
 
-    for unsupported_claim in ("TASK-104", "Good morning, Alex", "Project pulse", "Start Runtime"):
+    for unsupported_claim in ("TASK-104", "Good morning, Alex", "Project pulse"):
         assert unsupported_claim not in html
-    assert "Task records are unavailable" in html
-    assert "Project selection is not connected yet" in html
-    assert "process liveness only" in script
-    assert "Runtime status remains unknown" in script
-    assert "localStorage.setItem('harness-ui-instruction-draft'" in script
-    assert "fetch('/health'" in script
+    assert "'/api/v1'" in script
+    assert "X-Agent-Harness" in script
+    assert "stale_revision" in script
+    assert "client_request_id" in script
+    assert "FINISHED_FIRST" in script
+    assert "UNRESOLVED" in script
+    assert "innerHTML" not in script
     assert "fetch('http" not in script
+
+
+def test_ui_uses_saved_preview_revision_and_distinguishes_report_claims() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "revision: String(project.revision)" in script
+    assert "result.revision !== project.revision" in script
+    assert "Caller report" in script
+    assert "journal-verified" not in script
+    assert "outcome may be unknown" in script
 
 
 def test_ui_routes_do_not_expose_arbitrary_files() -> None:
@@ -56,3 +68,171 @@ def test_ui_routes_do_not_expose_arbitrary_files() -> None:
 
     assert traversal.status_code == 404
     assert arbitrary.status_code == 404
+
+
+def test_ui_restored_draft_keeps_the_revision_it_was_based_on() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "Object.assign(draft, stored, { dirty: true })" in script
+    assert "baseRevision: project ? project.revision : null, dirty: true" not in script
+    assert "expected_revision: draft.baseRevision" in script
+    assert "{ ...body, expected_revision: project.revision }" not in script
+
+
+def test_ui_labels_results_verified_only_when_the_api_says_so() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "result.verified === true" in script
+    assert "evaluation.verified === true" in script
+    assert "resultVerified ? 'Byte-verified result' : 'Unverified result'" in script
+    assert (
+        "evaluationVerified ? 'Verified acceptance evidence' : 'Unverified acceptance evidence'"
+        in script
+    )
+    assert "'Byte-verified result', resultBody" not in script
+    assert "Unverified: " in script
+
+
+def test_ui_runtime_poll_is_single_flight_and_fails_closed() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "setInterval" not in script
+    assert "window.setTimeout(poll, 5000)" in script
+    assert "if (state.pollInFlight) return;" in script
+    assert "await readRuntime();" in script
+    assert "if (request !== state.runtimeRequest) return;" in script
+    assert "state.runtime = null;" in script
+
+
+def test_ui_applies_cancellation_responses_only_to_their_task_context() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    guard = "if (!detailContextIs(project.project_id, submissionId)) return;"
+    assert "function detailContextIs(projectId, submissionId)" in script
+    assert guard in script
+    assert "response.task.submission.submission_id === submissionId" in script
+    assert script.index(guard) < script.index("state.detail = response.task;")
+
+
+def test_ui_disables_cancellation_when_the_api_reports_it_unavailable() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert (
+        "state.cancellationUnavailable || detail.status.cancellation_read === 'UNAVAILABLE'"
+        in script
+    )
+    assert "&& !cancellationUnavailable;" in script
+    assert "failure.status === 501 || failure.code === 'cancellation_unavailable'" in script
+
+
+def test_ui_renders_only_the_detail_of_the_selected_task() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "function detailMatchesSelection()" in script
+    assert "const detail = detailMatchesSelection() ? state.detail : null;" in script
+    assert "detail.submission.project_id === state.projectId" in script
+
+
+def test_ui_queues_route_driven_task_reads_instead_of_dropping_them() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "if (!project || state.busy || state.polling) return;" not in script
+    assert "if (!project || !submissionId || state.busy || state.polling) return;" not in script
+    assert script.count("{ state.taskReadQueued = true; return; }") == 2
+    assert "function drainTaskRead()" in script
+    assert "} finally { state.polling = false; drainTaskRead(); }" in script
+
+
+def test_ui_poll_refresh_keeps_keyboard_focus_and_skips_unchanged_renders() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+        stylesheet = client.get("/ui/styles.css").text
+
+    assert "function renderKeepingFocus(region, render)" in script
+    assert "renderKeepingFocus(app, renderRoute)" in script
+    assert "renderKeepingFocus(rows, renderTaskRows)" in script
+    assert "renderKeepingFocus(target, () => renderDetailBody(target))" in script
+    assert "data-focus-key" in script
+    assert "if (changed && activeRoute() === 'overview')" in script
+    assert "if (rows && changed)" in script
+    assert "tabIndex = -1" in script
+    assert '[tabindex="-1"]:focus-visible' in stylesheet
+
+
+def test_ui_late_save_and_submit_responses_keep_the_selected_project() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "const origin = state.projectId;" in script
+    assert "if (state.projectId === origin) {" in script
+    assert "await refreshProjectList();" in script
+    assert "function configContextIs(projectId)" in script
+    assert "function tasksContextIs(projectId)" in script
+    guard = "if (!tasksContextIs(project.project_id)) {"
+    assert guard in script
+    selection = "state.selectedSubmission = response.submission.submission_id;"
+    assert script.index(guard) < script.index(selection)
+    assert script.index("if (state.projectId === origin) {") < script.index(
+        "state.currentProject = saved;"
+    )
+
+
+def test_ui_keeps_stale_task_rows_marked_and_their_actions_disabled() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "state.taskRowsStale = true;" in script
+    assert "Last known status: the latest Task list read failed" in script
+    assert "state.taskRowsStale), 'open:' + task.submission_id" in script
+    assert "state.taskRowsStale || JSON.stringify(result.tasks)" in script
+
+
+def test_ui_poll_rerender_keeps_the_mobile_navigation_state() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    render_route = script[
+        script.index("function renderRoute() {") : script.index("function updateSelector() {")
+    ]
+    assert "closeMenu" not in render_route
+    assert "function navigate(route) {\n    closeMenu(false);" in script
+    assert (
+        "window.addEventListener('hashchange', () => { closeMenu(false); renderRoute(); });"
+        in script
+    )
+
+
+def test_ui_detail_read_failure_keeps_focus_and_does_not_repeat_the_render() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "const failure = describeError(error);" in script
+    assert "const changed = state.detail !== null || state.detailError !== failure;" in script
+    assert "state.detailError = failure;" in script
+    assert "renderKeepingFocus(target, () => panelMessage(target, failure, 'error'));" in script
+    detail_route = script[
+        script.index("function renderDetail() {") : script.index(
+            "function renderDetailBody(target) {"
+        )
+    ]
+    assert "state.detailError = null;" in detail_route
+
+
+def test_ui_committed_save_reports_a_failed_project_list_refresh_separately() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    save = script[
+        script.index("async function saveProject(") : script.index("async function loadPreview(")
+    ]
+    assert "loadProjects(false)" not in save
+    assert save.index("savedProject = saved;") < save.index("await refreshProjectList();")
+    assert "refreshFailure = describeError(refreshError);" in save
+    assert "The save is committed, but the follow-up Project list refresh failed: " in save
