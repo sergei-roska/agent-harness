@@ -15,6 +15,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -35,7 +36,6 @@ from agent_harness.contracts.providers import (
     ProviderEventBatch,
     ProviderExecutionRequest,
     ProviderExecutionResult,
-    ProviderIdentity,
     ProviderObservationEvidence,
     ProviderProgressPayload,
     ProviderTerminalPayload,
@@ -60,6 +60,10 @@ from agent_harness.providers.codex.client import (
     PolicyDeniedError,
     TerminationReport,
 )
+from agent_harness.providers.codex.identity import (
+    IDENTITY,
+    PROVIDER_VERSION,
+)
 from agent_harness.providers.codex.jsonrpc import (
     JsonRpcError,
     JsonRpcNotification,
@@ -72,18 +76,6 @@ from agent_harness.providers.codex.profile_home import (
     CodexProfileHomeInvalidInput,
     prepare_launch,
     validate_config_read_layers,
-)
-
-PROVIDER_ID = "provider.codex"
-ADAPTER_ID = "adapter.codex-app-server"
-ADAPTER_VERSION = "0.1.0-offline.1"
-PROVIDER_VERSION = "0.166.0"
-
-IDENTITY = ProviderIdentity(
-    provider_id=PROVIDER_ID,
-    adapter_id=ADAPTER_ID,
-    adapter_version=ADAPTER_VERSION,
-    provider_version=PROVIDER_VERSION,
 )
 
 # Kick-off user text. The task itself travels as thread developerInstructions; the request
@@ -117,6 +109,7 @@ _BENIGN_ITEM_TYPES = frozenset(
 _TERMINAL_ITEM_STATUSES = frozenset({"completed", "failed", "declined"})
 _MAX_ERROR_CODE_CHARS = 64
 # No process was started, so no process remains.
+_VERSION_IN_USER_AGENT = re.compile(r"/(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)(?![0-9A-Za-z.+-])")
 _NOTHING_STARTED = TerminationReport(None, False, False, True)
 
 
@@ -509,7 +502,8 @@ class CodexAppServerAdapter:
             limits=settings.client_limits,
         )
         session.client = client
-        await self._race(session, client.start())
+        initialized = await self._race(session, client.start())
+        self._check_cli_version(initialized)
         await self._check_account(session, client)
         await self._check_config(session, client, launch, workspace)
         await self._start_thread(session, client, workspace)
@@ -540,6 +534,23 @@ class CodexAppServerAdapter:
                 if not pending.done():
                     pending.cancel()
             await asyncio.gather(task, stop, return_exceptions=True)
+
+    @staticmethod
+    def _check_cli_version(initialized: Any) -> None:
+        """Fail closed unless initialize reports exactly the declared CLI version."""
+        agent = initialized.get("userAgent") if isinstance(initialized, Mapping) else None
+        match = _VERSION_IN_USER_AGENT.search(agent) if isinstance(agent, str) else None
+        if match is not None and match.group(1) == PROVIDER_VERSION:
+            return
+        detail = "differs from" if match is not None else "could not be read to match"
+        raise _Refused(
+            _Outcome(
+                "FAILED",
+                "UNSUPPORTED_CAPABILITY",
+                f"the app-server version {detail} the declared {PROVIDER_VERSION}",
+                "codex.cli_version_unsupported",
+            )
+        )
 
     async def _check_account(self, session: _Session, client: AppServerClient) -> None:
         result = await self._call(session, client, "account/read", {"refreshToken": False})

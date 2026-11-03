@@ -10,7 +10,8 @@ request method (`test/...`) so a test can drive every failure mode. Arguments:
                      config/read, thread/start, turn/start, turn/interrupt) from a JSON script
   app-server, --strict-config, --listen URL are accepted and ignored (the real argv shape)
 
-Codex-mode scenario keys (all optional): account (object or null), requires_auth, layers
+Codex-mode scenario keys (all optional): user_agent (initialize userAgent), account (object
+or null), requires_auth, layers
 ("generated" | "project" | "extra_user"), account_read/thread_start/turn_start
 ("ok" | "error" | "hang" | "exit"), effective (thread/start echo overrides), turn (list of
 steps: notify, item, server_request, await_reply, sleep, wait_interrupt, error, complete,
@@ -31,6 +32,7 @@ from typing import Any
 
 _WRITE_LOCK = threading.Lock()
 _STATE: dict[str, Any] = {"ignore_stdin_close": False}
+DEFAULT_USER_AGENT = "codex_cli_rs/0.166.0 (Fake; x86_64) fake"
 _THREAD_ID = "thr-1"
 _TURN_ID = "turn-1"
 _REPLIES: dict[Any, dict[str, Any]] = {}
@@ -291,15 +293,17 @@ def handle_request(request_id: Any, method: str, params: Any, args: dict[str, An
         if args["init_error"]:
             respond_error(request_id, -32600, "initialize refused")
             return
-        respond(
-            request_id,
-            {
-                "userAgent": "fake/0",
-                "codexHome": "/fake",
-                "platformFamily": "unix",
-                "platformOs": "linux",
-            },
-        )
+        result: dict[str, Any] = {
+            "userAgent": (args["scenario"] or {}).get(
+                "user_agent", "fake/0" if args["scenario"] is None else DEFAULT_USER_AGENT
+            ),
+            "codexHome": "/fake",
+            "platformFamily": "unix",
+            "platformOs": "linux",
+        }
+        if result["userAgent"] is None:
+            del result["userAgent"]
+        respond(request_id, result)
         emit({"method": "remoteControl/status/changed", "params": {"status": "disabled"}})
     elif method == "test/process":
         respond(

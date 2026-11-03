@@ -19,7 +19,8 @@ absolute `codex_binary`, `profiles_root` (Harness-owned), the explicit child `pa
 path), `client_limits`, `interrupt_grace_seconds` (10), `approval_timeout_seconds` (60) and
 progress/argument bounds. Nothing is read from the environment. The adapter identity is
 `provider.codex` / `adapter.codex-app-server` / adapter `0.1.0-offline.1` / provider version
-`0.166.0` (the schema version; the real binary version is not checked against it).
+`0.166.0` (the schema version), declared in `src/agent_harness/providers/codex/identity.py`
+(constants only, shared with other Codex modules).
 
 ## execute() sequence
 
@@ -30,22 +31,27 @@ an existing absolute directory. Then:
 
 1. `prepare_launch(profile_id)`; start the client with the real `method_policy.check_outgoing`
    (every message of every phase passes it) and an approval handler.
-2. `account/read {refreshToken: false}`: only a `chatgpt` account proceeds. A missing account is
+2. After `initialize`, the version is read from the result's `userAgent` (the first
+   `/<major.minor.patch[-suffix]>` token) and must equal `0.166.0` exactly. A different,
+   unparseable or missing version is refused with `UNSUPPORTED_CAPABILITY`
+   (`codex.cli_version_unsupported`) before any other call. The real `userAgent` format is not
+   yet observed; the parser accepts `<name>/<version> ...` and fails closed otherwise.
+3. `account/read {refreshToken: false}`: only a `chatgpt` account proceeds. A missing account is
    `AUTHENTICATION`; `apiKey`, `amazonBedrock`, `gcp` or an unrecognized kind is
    `INVALID_REQUEST` with a billing reason. Nothing further is sent.
-3. `config/read {includeLayers: true, cwd: <workspace>}` and `validate_config_read_layers`;
+4. `config/read {includeLayers: true, cwd: <workspace>}` and `validate_config_read_layers`;
    any other layer (for example a project layer found through the workspace cwd) is
    `PROVIDER_FAILURE` (`codex.config_layer_refused`). Nothing further is sent.
-4. `thread/start` with `cwd` = workspace, `sandbox` `workspace-write`, `approvalPolicy`
+5. `thread/start` with `cwd` = workspace, `sandbox` `workspace-write`, `approvalPolicy`
    `on-request`, `approvalsReviewer` `user`, `allowProviderModelFallback` false,
    `developerInstructions` = `request.instructions` and `model` = `request.model_selection`
    when set. The response must echo the same effective settings (approval policy, reviewer,
    `workspaceWrite` sandbox without network, same workspace after `realpath`); otherwise the
    run stops before any turn (`codex.effective_settings_mismatch`). The thread id becomes
    `provider_session_ref` from this point on.
-5. `turn/start` with one fixed text item (`TURN_PROMPT`). The request contract has no separate
+6. `turn/start` with one fixed text item (`TURN_PROMPT`). The request contract has no separate
    prompt field, so the task text travels only as developer instructions.
-6. Consume notifications until `turn/completed`; close the client; build the result after
+7. Consume notifications until `turn/completed`; close the client; build the result after
    teardown so `process_terminated` reflects it.
 
 ## Events
@@ -150,7 +156,6 @@ Codex thread id once `thread/start` succeeded. See [CONTRACTS.md](CONTRACTS.md).
   fake; the real approval flow, `turn/completed` item lists, auth-required signalling (a
   JSON-RPC auth error is currently a plain `PROVIDER_FAILURE`) and `usageLimitExceeded`
   delivery need a live, user-authorized probe.
-- The binary version is not compared with the declared provider version.
 - The kick-off turn text is fixed; a separate prompt field would need a request-contract change.
 - Two concurrent executes for one profile would share one `CODEX_HOME`; callers must serialize
   per profile. Process-group containment is best effort (see the client document).
