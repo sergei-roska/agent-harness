@@ -1047,3 +1047,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Limits: process-group containment is best effort (a descendant calling setsid escapes it); an owned boundary such as a cgroup remains a gate before live execution. The schema checks run only when `AGENT_HARNESS_CODEX_SCHEMA_DIR` is set.
 - Follow-ups: vendor the needed response schemas so default runs check them; investigate the intermittent `test_empty_owner.py` failures under full-suite load.
 - Next: M2-01c Codex adapter (thread/turn mapping to provider contracts, approvals routed to the Harness authorizer, interrupt/cancel, layer validation after initialize) and quota observation through `account/rateLimits/read`.
+
+## 93. M2-01d Codex read-only quota observation
+
+- Outcome: `agent_harness.providers.codex.quota.observe_codex_quota` runs a short-lived app-server per profile and sends only initialize, initialized, config/read (layers validated), account/read and account/rateLimits/read (supportsLunaReserve=false, excludeResetCreditDetails=true). It returns a `QuotaObservation` with READ_ONLY_SNAPSHOT evidence plus a PII-free snapshot of windows, buckets and plan. AVAILABLE only with `ordinaryUsageAllowed` true and no reached signal in any bucket; SUBSCRIPTION_INCLUDED only for allowlisted plan types with strictly typed, inactive credit and spend signals; anything malformed or unrecognized is UNKNOWN. Reset times are hints only. See [Codex quota observation](CODEX_QUOTA.md).
+- Evidence: fake-server tests and an opt-in live check against an empty unauthenticated profile (AUTH_REQUIRED, UNKNOWN). The authenticated response shape has not been observed.
+- Acceptance: independent Opus review REJECTED once (malformed credit data and unrecognized plan types classified as subscription), fixed in `0fad843` and approved.
+- Open: a reached signal in a non-primary bucket only demotes to UNKNOWN; whether such buckets gate ordinary usage needs live evidence after the user logs in and authorizes the read.
