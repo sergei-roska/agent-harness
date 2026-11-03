@@ -26,10 +26,15 @@ prepared spec, then checks the current Task's immutable inputs and evaluation
 plan. A terminal Task is SETTLED only with its closure, the exact terminal Run
 revision and snapshot, and the exact RECEIVED invocation and closure fingerprint;
 any disagreement is a CONFLICT. A Task that is PENDING or RUNNING whose present
-facts all match the spec is UNRESOLVED: no Task database (or a zero-length one
-with no header and only safe companion files) only after every present
-predecessor store has been validated read-only against its format and exact
-configuration pins and has no Run, invocation or artifact facts; no Task yet; an
+facts all match the spec is UNRESOLVED: no Task database, or exactly one
+zero-length store with no header and only safe companion files (a crash during
+first store initialization). The zero-length store must be the first
+non-initialized one in the fixed creation order (configuration, execution,
+invocations, artifacts, tasks): every later store, including the Task database,
+is absent and every earlier present store has been validated read-only against
+its format and exact configuration pins and has no Run, invocation or artifact
+facts (a gap, a later store present, a second zero-length file, non-empty
+garbage or a zero-length configuration store is a CONFLICT); no Task yet; an
 absent, PLANNED, DISPATCHED or unsettled invocation with nothing published; or a
 settled receipt with a nonterminal Run or the exact receipt projection and only
 spec-exact, byte-verified published results and report (a crash before Task

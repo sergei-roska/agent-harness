@@ -921,6 +921,7 @@ import sys
 from pathlib import Path
 
 import agent_harness.core.fixture_task as fixture_task
+import agent_harness.core.offline_run as offline_run
 import agent_harness.runtime.fixture_dispatch_lane as lane
 from agent_harness.providers.fake import FakeProviderAdapter
 from agent_harness.runtime.fixture_owner import _OwnerCandidate
@@ -962,13 +963,22 @@ elif window == "report_run_before_task_ref":
         return write_task(self, request)
 
     SQLiteTaskStore.write_task = write_report_ref
-elif window == "zero_length_task_database":
+elif window.startswith("zero_length_"):
 
     def create_empty(path, *arguments, **keywords):
         os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
         die()
 
-    fixture_task.SQLiteTaskStore = create_empty
+    if window == "zero_length_task_database":
+        fixture_task.SQLiteTaskStore = create_empty
+    elif window == "zero_length_artifact_database":
+        fixture_task.SQLiteArtifactContentStore = create_empty
+    elif window == "zero_length_invocation_database":
+        offline_run.SQLiteProviderInvocationStore = create_empty
+    elif window == "zero_length_execution_database":
+        offline_run.SQLiteExecutionStore = create_empty
+    else:
+        raise SystemExit(3)
 else:
     raise SystemExit(3)
 raise SystemExit(_OwnerCandidate(resources, lambda: False, None).run(command_id))
@@ -983,6 +993,22 @@ _PARKING_WINDOWS = {
     "report_run_before_task_ref": ("RECEIVED", "RUNNING"),
     "before_closure": ("RECEIVED", "RUNNING"),
     "zero_length_task_database": (None, None),
+    "zero_length_artifact_database": (None, None),
+    "zero_length_invocation_database": (None, None),
+    "zero_length_execution_database": (None, None),
+}
+# Zero-length window -> (the zero-length store, the stores that must be absent behind it).
+_ZERO_LENGTH_WINDOWS = {
+    "zero_length_task_database": ("tasks.sqlite", ()),
+    "zero_length_artifact_database": ("artifacts.sqlite", ("tasks.sqlite",)),
+    "zero_length_invocation_database": (
+        "invocations.sqlite",
+        ("artifacts.sqlite", "tasks.sqlite"),
+    ),
+    "zero_length_execution_database": (
+        "execution.sqlite",
+        ("invocations.sqlite", "artifacts.sqlite", "tasks.sqlite"),
+    ),
 }
 
 
@@ -1116,8 +1142,13 @@ def test_real_crash_parks_the_unresolved_original_and_the_next_start_runs_new_wo
         task_state if window != "after_intent" else None
     )
     assert (None if invocation is None else invocation.phase) == phase
-    if window == "zero_length_task_database":
-        assert ("tasks.sqlite", 0) in sizes
+    if window in _ZERO_LENGTH_WINDOWS:
+        zero_store, absent_stores = _ZERO_LENGTH_WINDOWS[window]
+        assert (zero_store, 0) in sizes
+        assert not {name for name, _size in sizes} & set(absent_stores)
+        assert [name for name, size in sizes if size == 0 and name.endswith(".sqlite")] == [
+            zero_store
+        ]
     if window == "before_closure":
         assert run is not None and run.bundle.run.state == "COMPLETED"
         assert task is not None and task.closure is None
@@ -1377,6 +1408,119 @@ def test_zero_length_task_database_with_garbage_or_unsafe_companion_is_a_conflic
         _assess(rt, resources)
 
 
+_GARBAGE = b"not a sqlite database header, deliberately corrupted!!"
+
+
+def _reshape_task_root(
+    root: Path,
+    *,
+    zero: tuple[str, ...] = (),
+    garbage: tuple[str, ...] = (),
+    remove: tuple[str, ...] = (),
+) -> None:
+    for name in remove:
+        (root / name).unlink()
+    for name in zero:
+        (root / name).write_bytes(b"")
+    for name in garbage:
+        (root / name).write_bytes(_GARBAGE)
+
+
+@pytest.mark.parametrize(
+    ("zero", "remove"),
+    [
+        (("artifacts.sqlite",), ("tasks.sqlite",)),
+        (("invocations.sqlite",), ("artifacts.sqlite", "tasks.sqlite")),
+        (("execution.sqlite",), ("invocations.sqlite", "artifacts.sqlite", "tasks.sqlite")),
+    ],
+    ids=["artifacts", "invocations", "execution"],
+)
+def test_zero_length_predecessor_store_with_a_safe_companion_is_unresolved(
+    tmp_path: Path, zero: tuple[str, ...], remove: tuple[str, ...]
+) -> None:
+    rt, resources, submission = _crashed(tmp_path, "zero_length_task_database")
+    root = rt.task_root(submission)
+    _reshape_task_root(root, zero=zero, remove=remove)
+    assert _assess(rt, resources).unresolved_submission_ids == (submission,)
+    journal = root / f"{zero[0]}-journal"
+    journal.write_bytes(b"")
+    journal.chmod(0o600)
+    sizes = _tree(root)
+    assert _assess(rt, resources).unresolved_submission_ids == (submission,)
+    assert _tree(root) == sizes
+
+
+@pytest.mark.parametrize(
+    ("zero", "garbage", "remove"),
+    [
+        # a later store (here invocations is zero-length but artifacts is initialized)
+        (("invocations.sqlite",), (), ("tasks.sqlite",)),
+        (("execution.sqlite",), (), ("tasks.sqlite",)),
+        # more than one zero-length file
+        (("invocations.sqlite", "artifacts.sqlite"), (), ("tasks.sqlite",)),
+        (("artifacts.sqlite",), (), ()),
+        (("execution.sqlite", "tasks.sqlite"), (), ("invocations.sqlite", "artifacts.sqlite")),
+        # a gap in the creation order
+        (("artifacts.sqlite",), (), ("invocations.sqlite", "tasks.sqlite")),
+        ((), (), ("execution.sqlite", "tasks.sqlite")),
+        # non-empty garbage instead of a zero-length file
+        ((), ("artifacts.sqlite",), ("tasks.sqlite",)),
+        ((), ("execution.sqlite",), ("invocations.sqlite", "artifacts.sqlite", "tasks.sqlite")),
+        # configuration is never a legal zero-length predecessor
+        (
+            ("configuration.sqlite",),
+            (),
+            ("execution.sqlite", "invocations.sqlite", "artifacts.sqlite", "tasks.sqlite"),
+        ),
+    ],
+    ids=[
+        "invocations-with-later-store",
+        "execution-with-later-stores",
+        "two-zero-predecessors",
+        "zero-predecessor-and-zero-task",
+        "zero-execution-and-zero-task-with-gap",
+        "zero-artifacts-after-gap",
+        "missing-execution-with-later-stores",
+        "garbage-artifacts",
+        "garbage-execution",
+        "zero-configuration",
+    ],
+)
+def test_other_zero_length_store_placements_are_conflicts_and_change_nothing(
+    tmp_path: Path, zero: tuple[str, ...], garbage: tuple[str, ...], remove: tuple[str, ...]
+) -> None:
+    rt, resources, submission = _crashed(tmp_path, "zero_length_task_database")
+    root = rt.task_root(submission)
+    _reshape_task_root(root, zero=zero, garbage=garbage, remove=remove)
+    before = _tree(root)
+    with pytest.raises(FixtureRestartConflict):
+        _assess(rt, resources)
+    assert _tree(root) == before
+
+
+def test_zero_length_predecessor_with_an_unsafe_companion_is_a_conflict(tmp_path: Path) -> None:
+    rt, resources, submission = _crashed(tmp_path, "zero_length_task_database")
+    root = rt.task_root(submission)
+    _reshape_task_root(root, zero=("artifacts.sqlite",), remove=("tasks.sqlite",))
+    companion = root / "artifacts.sqlite-journal"
+    companion.write_bytes(b"")
+    companion.chmod(0o666)
+    with pytest.raises(FixtureRestartConflict):
+        _assess(rt, resources)
+    companion.chmod(0o600)
+    assert _assess(rt, resources).unresolved_submission_ids == (submission,)
+
+
+def test_zero_length_predecessor_after_retained_run_facts_is_a_conflict(tmp_path: Path) -> None:
+    rt, resources, submission = _crashed(tmp_path, "in_adapter")
+    root = rt.task_root(submission)
+    _reshape_task_root(root, zero=("artifacts.sqlite",), remove=("tasks.sqlite",))
+    before = _tree(root)
+    with pytest.raises(FixtureRestartConflict, match="incomplete or unsupported"):
+        _assess(rt, resources)
+    assert _tree(root) == before
+
+
 @pytest.mark.parametrize("task_database", ["missing", "zero"])
 @pytest.mark.parametrize("corrupt_execution_metadata", [False, True])
 def test_missing_or_zero_task_database_validates_retained_predecessor_stores(
@@ -1491,7 +1635,14 @@ def _report_record(spec: Any, content: bytes) -> ArtifactRecord:
     )
 
 
-def _retain_result(spec: Any, task_resources: Any, record: ArtifactRecord, content: bytes) -> None:
+def _retain_result(
+    spec: Any,
+    task_resources: Any,
+    record: ArtifactRecord,
+    content: bytes,
+    *,
+    declare: bool = True,
+) -> None:
     task_resources.content.save_artifact(record, content)
     current_run = task_resources.runs.get_run_bundle(spec.scope)
     assert current_run is not None
@@ -1510,6 +1661,11 @@ def _retain_result(spec: Any, task_resources: Any, record: ArtifactRecord, conte
             bundle=bundle,
         )
     )
+    if declare:
+        _declare_result(spec, task_resources, record)
+
+
+def _declare_result(spec: Any, task_resources: Any, record: ArtifactRecord) -> None:
     key = TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
     task_head = task_resources.tasks.get_task(key)
     assert task_head is not None
@@ -1636,6 +1792,73 @@ def test_forged_report_with_complete_results_is_a_conflict(tmp_path: Path) -> No
 
     with pytest.raises(FixtureRestartConflict, match="does not match verified results"):
         _assess(rt, resources)
+
+
+def test_partial_result_publication_prefixes_after_receipt_remain_unresolved(
+    tmp_path: Path,
+) -> None:
+    rt, resources, submission = _crashed(tmp_path, "after_receipt")
+
+    def apply(step: Callable[[Any, Any, Any], None]) -> None:
+        # The assessment needs the preparation lock, so each step releases it first.
+        with resources.preparer.prepare(submission) as prepared:
+            task_resources = open_existing_fixture_task_resources(prepared, fixture_test_only=True)
+            for output in prepared.spec.outputs:
+                step(prepared.spec, task_resources, output)
+        assert _assess(rt, resources).unresolved_submission_ids == (submission,)
+
+    assert _assess(rt, resources).unresolved_submission_ids == (submission,)
+    # Content bytes only, then the Run artifact without its Task reference, then the reference.
+    apply(lambda spec, tr, output: tr.content.save_artifact(output.record, output.content))
+    apply(
+        lambda spec, tr, output: _retain_result(
+            spec, tr, output.record, output.content, declare=False
+        )
+    )
+    apply(lambda spec, tr, output: _declare_result(spec, tr, output.record))
+    with resources.preparer.prepare(submission) as prepared:
+        spec = prepared.spec
+        task_head = open_existing_fixture_task_resources(
+            prepared, fixture_test_only=True
+        ).tasks.get_task(TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id))
+        assert task_head is not None
+        assert len(task_head.task.result_artifact_refs) == len(spec.outputs)
+        assert task_head.task.validation_artifact_refs == ()
+
+
+def test_validation_reference_committed_while_the_run_is_nonterminal_is_unresolved(
+    tmp_path: Path,
+) -> None:
+    rt, resources, submission = _crashed(tmp_path, "after_receipt")
+    with resources.preparer.prepare(submission) as prepared:
+        task_resources = open_existing_fixture_task_resources(prepared, fixture_test_only=True)
+        spec = prepared.spec
+        key = TaskKey(project_id=spec.task.project_id, task_id=spec.task.task_id)
+        for output in spec.outputs:
+            _retain_result(spec, task_resources, output.record, output.content)
+        task_head = task_resources.tasks.get_task(key)
+        assert task_head is not None
+        report = evaluate_fixture_task(
+            task_head.task,
+            spec.evaluation_plan,
+            task_resources.runs,
+            task_resources.content,
+            evaluated_at=spec.evaluated_at,
+            fixture_test_only=True,
+        )
+        _retain_report(spec, task_resources, report, declare=True)
+        run = task_resources.runs.get_run_bundle(spec.scope)
+        task_head = task_resources.tasks.get_task(key)
+        assert run is not None and task_head is not None
+        assert run.bundle.run.state not in ("COMPLETED", "FAILED", "CANCELLED")
+        assert task_head.task.validation_artifact_refs == (
+            ArtifactReference(artifact_id=spec.report_artifact_id, scope=spec.scope),
+        )
+        assert task_head.closure is None
+
+    assessment = _assess(rt, resources)
+    assert assessment.unresolved_submission_ids == (submission,)
+    assert assessment.settled_submission_ids == ()
 
 
 def test_valid_complete_publication_after_receipt_remains_unresolved(tmp_path: Path) -> None:

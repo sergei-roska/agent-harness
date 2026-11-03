@@ -399,10 +399,14 @@ def _task_stores_uninitialized(
 ) -> tuple[tuple[str, tuple[int, int]], ...] | None:
     """Validate a legitimate Task-store initialization prefix without creating any store.
 
-    When tasks.sqlite is absent or zero-length, every initialized predecessor store is
+    The stores are created strictly in _TASK_FORMATS order, each with its initialization
+    committed before the next file exists, so a crash leaves a prefix of that order whose
+    last file may be a zero-length (not yet initialized) store. Every initialized store is
     opened read-only, checked against its format and the bound spec, and required to have
-    no execution, invocation or artifact facts. Their identities are returned for the
-    assessment's second-pass comparison.
+    no execution, invocation or artifact facts. At most one zero-length file is accepted,
+    only as the last present store and never for configuration.sqlite (the preparation
+    completes it before any intent exists). Identities are returned for the assessment's
+    second-pass comparison.
     """
     try:
         info = root.lstat()
@@ -415,7 +419,8 @@ def _task_stores_uninitialized(
 
     identities: dict[str, tuple[int, int]] = {".": _safety._identity(info)}
     paths: dict[str, tuple[Path, int, int]] = {}
-    task_size: int | None = None
+    existing: list[str] = []
+    zero_length: list[str] = []
     for name, (application_id, version) in _TASK_FORMATS.items():
         path = root / name
         try:
@@ -428,12 +433,11 @@ def _task_stores_uninitialized(
             return None
         identity = _safety._identity(info)
         identities[name] = identity
-        if name == "tasks.sqlite":
-            task_size = info.st_size
-            if task_size != 0:
-                return None
-            continue
+        existing.append(name)
         if info.st_size == 0:
+            zero_length.append(name)
+            continue
+        if name == "tasks.sqlite":
             return None
         try:
             _safety._read_header(path, identity, (application_id, version))
@@ -441,11 +445,11 @@ def _task_stores_uninitialized(
             return None
         paths[name] = (path, application_id, version)
 
-    ordered_predecessors = tuple(name for name in _TASK_FORMATS if name != "tasks.sqlite")
-    present = tuple(name for name in ordered_predecessors if name in paths)
-    if present != ordered_predecessors[: len(present)]:
+    if tuple(existing) != tuple(_TASK_FORMATS)[: len(existing)]:
         return None
-    if task_size == 0 and present != ordered_predecessors:
+    if len(zero_length) > 1 or (
+        zero_length and (zero_length[0] != existing[-1] or zero_length[0] == "configuration.sqlite")
+    ):
         return None
 
     for name in _TASK_FORMATS:
@@ -473,13 +477,15 @@ def _task_stores_uninitialized(
     except (sqlite3.DatabaseError, StorageCorruptionError, UnsupportedStorageFormat, ValueError):
         return None
 
-    for name, (path, _application_id, _version) in paths.items():
+    for name in existing:
         try:
-            current = path.lstat()
+            current = (root / name).lstat()
         except (OSError, ValueError):
             return None
-        if _safety._identity(current) != identities[name] or not _safety._safe_mode(
-            current, directory=False
+        if (
+            _safety._identity(current) != identities[name]
+            or not _safety._safe_mode(current, directory=False)
+            or (name in zero_length and current.st_size != 0)
         ):
             return None
     try:

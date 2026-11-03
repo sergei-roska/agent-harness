@@ -25,12 +25,20 @@ invocation.
 Classification (each original is exactly one of three classes):
 
 - SETTLED: journal closure, unchanged rules below.
-- UNRESOLVED: no Task database (absent root or file), or a zero-length Task
-  database with no header and only safe companion files while the fixed Task
-  database is the one not initialized, after every present predecessor store is
+- UNRESOLVED: no Task database (absent root or file), or exactly one zero-length
+  store file with no header and only safe companion files (a crash between the
+  file's creation and its committed initialization). The stores are created
+  strictly in the fixed order configuration, execution, invocations, artifacts,
+  tasks, each initialized before the next file is created, so the zero-length
+  file must be the first non-initialized store in that order: every later store
+  (including the Task database) is absent, and every earlier present store is
   read-only validated against its format and pins and has no Run, invocation or
-  artifact facts; a Task store without a Task; a PENDING or
-  RUNNING Task whose inputs, evaluation plan, snapshot and Run equal the spec; an
+  artifact facts (the configuration store is never a legal zero-length
+  predecessor, because the preparation completes it before any intent exists; a
+  gap in the order, a later store present, more than one zero-length file or
+  non-empty garbage is a CONFLICT; nothing is created, minted or repaired); a
+  Task store without a Task; a PENDING or RUNNING Task whose inputs, evaluation
+  plan, snapshot and Run equal the spec; an
   invocation that is absent, PLANNED, DISPATCHED without receipt, or RECEIVED with
   an unsettled receipt, with no published artifact or report; an invocation
   RECEIVED with a settled receipt whose plan matches the spec, where the Run is
@@ -128,12 +136,13 @@ preparation; no runner/bridge lock is acquired. The candidate must not hold
    summary/receipt and Runtime. Every observation must name the identical
    retained original; orphan or mismatched observations refuse the assessment.
 3. For each original, bind that original and validate the bound preparation.
-   Open existing Task resources. If the Task database is missing or zero-length,
-   validate every present predecessor store read-only, including exact
-   configuration pins and empty Run, invocation and artifact histories; wrong
-   format metadata, skipped initialization order, or any retained execution fact
-   is a CONFLICT. Preserve root, store and safe companion identities for the
-   final pass. A genuinely absent Task record after these checks is UNRESOLVED,
+   Open existing Task resources. If a Task store is missing or zero-length (the
+   Task database or exactly one trailing predecessor store, see the
+   classification), validate every present initialized store read-only,
+   including exact configuration pins and empty Run, invocation and artifact
+   histories; wrong format metadata, skipped initialization order, a second
+   zero-length file, or any retained execution fact is a CONFLICT. Preserve
+   root, store and safe companion identities for the final pass. A genuinely absent Task record after these checks is UNRESOLVED,
    not absence of execution. Read current Task, Task revision 1, current Run,
    Run revision 1 and the exact invocation for the pinned Attempt.
 4. Require initial Task equal to `spec.task`, its evaluation-plan pin equal to
@@ -243,16 +252,18 @@ its exact refusal; do not reuse an earlier unverified reason after facts change.
 - Real crash after intent before visit, before the DISPATCHED mark (Task
   RUNNING, invocation PLANNED), inside the adapter (DISPATCHED without receipt),
   after a settled receipt, after Run projection before Task closure, during first
-  Task store initialization (zero-length database), and a STOP that left
-  CANCELLED_BEFORE_DISPATCH: the next START succeeds with generation +1, the old
+  store initialization (a zero-length execution, invocations, artifacts or Task
+  database), and a STOP that left CANCELLED_BEFORE_DISPATCH: the next START succeeds with generation +1, the old
   intent, observation, Task, Run and invocation facts are unchanged, nothing is
   re-invoked, and a new submission is dispatched and closed in the new
   generation; the assessment lists the parked submission as unresolved.
 - Invocation plan mismatch, a foreign published reference, a terminal closure
   that disagrees with its Run or receipt, corrupt or non-empty-garbage stores, an
   unsafe companion, orphan or forged observations and mutated pins all refuse
-  (CONFLICT). Terminal FAILED/CANCELLED Tasks with verified closure pass, not
-  only COMPLETED. A MATCH or UNKNOWN previous process refuses even with
+  (CONFLICT), as do a zero-length store with a later store present, two
+  zero-length stores, a gap in the store creation order and a zero-length
+  configuration store. Terminal FAILED/CANCELLED Tasks with verified closure
+  pass, not only COMPLETED. A MATCH or UNKNOWN previous process refuses even with
   unresolved originals.
 - A dead RUNNING owner with settled history is recovered although each guarded
   assessment outlasts the former 2 s and 5 s budgets.
