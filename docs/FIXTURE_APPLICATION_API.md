@@ -204,10 +204,12 @@ therefore reads only the control head and reports lock `NOT_PROBED`.
   is rejected as a 409 with the journal reason; unresolved originals no longer refuse it.
 - A START that registers but fails to spawn (unsupported Python, missing installed package) stays
   PENDING until its 600-second deadline and a new START may be rejected meanwhile.
-- A Task whose stores are a creation-order prefix ending in one zero-length store (a crash during
-  first store initialization, the shape the R gate parks as UNRESOLVED) reads as UNRESOLVED once its
-  owner generation is no longer active; no store is opened or repaired. Any other unreadable Task
-  directory still reads as UNKNOWN.
+- A Task without a Task database or with a zero-length one reads through the restart gate's own
+  read-only check (`classify_uninitialized_task_stores` in `runtime/fixture_restart.py`, no lease
+  or lock, no file written): a shape the gate parks as UNRESOLVED (a crash during first store
+  initialization) reads UNRESOLVED once its owner generation is no longer active; any other shape
+  (garbage or symlinked predecessor, a second zero-length store, a zero-length Task database behind
+  another one) reads UNKNOWN, unverified. A zero-length Task database is never opened.
 - Status is derived per read from retained facts; a parked original is never reported as QUEUED,
   DISPATCHED or terminal after a restart. In the list, an original of an earlier generation beyond
   the 16-row verification budget reads UNKNOWN (not verified) until its detail is read.
@@ -226,6 +228,7 @@ PENDING and refused Runtime commands, durable first-wins cancellation and restar
 isolation, GET purity by tree comparison, and the write-protection matrix),
 `tests/unit/test_fixture_api_restart.py` (a real child owner crash in every R parking window, a real
 API restart to generation 2, UNRESOLVED list and detail, a cancellation of the parked original
-reporting UNRESOLVED with unchanged execution facts, and the zero-length-store shape) and
+reporting UNRESOLVED with unchanged execution facts, and zero-length-store shapes the gate accepts
+(UNRESOLVED, no file touched) or refuses (UNKNOWN)) and
 `tests/unit/test_launcher.py` (argument handling, a real launcher run with a fixture root that
 advertises the supported F2 scenarios, refusal of an unsafe root).

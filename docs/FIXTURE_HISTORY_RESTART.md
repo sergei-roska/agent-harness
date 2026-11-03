@@ -164,3 +164,7 @@ Evidence: `tests/unit/test_fixture_core_integration.py` (real child owner crash 
 cancellation request in the pre-mark and in-adapter windows, STOP leaving CANCELLED_BEFORE_DISPATCH
 with a user request, then START; UNSAFE_ACTION and PROVIDER_AUTH_ERROR new work in generation 2
 over a parked original with a retained request).
+
+The initialization-prefix check is also exposed read-only as `classify_uninitialized_task_stores`
+(no lease or lock, no file written, behavior of the private check unchanged) so that the fixture
+application API reads exactly the shapes this gate parks as UNRESOLVED and nothing weaker.

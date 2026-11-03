@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_fixture_api import API, WRITE, create_project, make_client, submit, wait_for
+from test_fixture_api import API, WRITE, create_project, make_client, submit, tree, wait_for
 from test_fixture_restart import _PARKING_CRASH, _PARKING_WINDOWS
 
 from agent_harness.contracts.runtime import RuntimeCommand
@@ -178,46 +178,91 @@ def test_original_parked_by_a_real_restart_reads_unresolved_and_cancel_changes_n
     assert after_detail["task"] == detail["task"]
 
 
+_ZERO_LENGTH_WINDOWS = [
+    "zero_length_execution_database",
+    "zero_length_invocation_database",
+    "zero_length_artifact_database",
+    "zero_length_task_database",
+]
+
+
+def _state_directory(service: FixtureApplicationService, submission_id: str) -> Path:
+    stored = service._resources.submissions.get_submission(submission_id)
+    assert stored is not None
+    with service._resources.preparer.read_existing(stored) as prepared:
+        directory: Path = prepared.state_directory
+        return directory
+
+
+@pytest.mark.parametrize("window", _ZERO_LENGTH_WINDOWS)
+def test_zero_length_shape_the_gate_accepts_reads_unresolved_without_touching_a_file(
+    tmp_path: Path, window: str
+) -> None:
+    root = tmp_path / "fixture-root"
+    with make_client(root) as client:
+        project_id = create_project(client)["project_id"]
+        submission_id = submit(client, project_id).json()["submission"]["submission_id"]
+        service: FixtureApplicationService = client.app.state.fixture_service  # type: ignore[attr-defined]
+        _crash_owner(root, window)
+        before = tree(root)
+
+        detail = client.get(f"{API}/projects/{project_id}/tasks/{submission_id}").json()
+        listing = client.get(f"{API}/projects/{project_id}/tasks").json()["tasks"]
+
+        assert tree(root) == before
+        assert _state_directory(service, submission_id).is_dir()
+
+    assert detail["status"]["status"] == "UNRESOLVED"
+    assert detail["status"]["verified"] is True
+    assert [row["status"] for row in listing] == ["UNRESOLVED"]
+
+
+def _garbage_predecessor(directory: Path) -> None:
+    (directory / "invocations.sqlite").write_bytes(b"not a sqlite database at all" * 8)
+
+
+def _second_zero_length(directory: Path) -> None:
+    (directory / "execution.sqlite").write_bytes(b"")
+
+
+def _zero_length_task_database_behind(directory: Path) -> None:
+    (directory / "tasks.sqlite").write_bytes(b"")
+
+
+def _symlinked_predecessor(directory: Path) -> None:
+    target = directory / "elsewhere"
+    target.write_bytes((directory / "invocations.sqlite").read_bytes())
+    (directory / "invocations.sqlite").unlink()
+    (directory / "invocations.sqlite").symlink_to(target)
+
+
 @pytest.mark.parametrize(
-    ("stores", "expected"),
+    "mutate",
     [
-        ({}, False),
-        ({"execution.sqlite": 0}, True),
-        ({"execution.sqlite": 5, "invocations.sqlite": 0}, True),
-        ({"execution.sqlite": 5, "invocations.sqlite": 5, "artifacts.sqlite": 0}, True),
-        (
-            {
-                "execution.sqlite": 5,
-                "invocations.sqlite": 5,
-                "artifacts.sqlite": 5,
-                "tasks.sqlite": 0,
-            },
-            True,
-        ),
-        # Every present store initialized: nothing is a crashed initialization.
-        ({"execution.sqlite": 5, "invocations.sqlite": 5}, False),
-        # A gap in the creation order, a second zero-length file or an early zero-length file.
-        ({"execution.sqlite": 5, "artifacts.sqlite": 0}, False),
-        ({"execution.sqlite": 0, "invocations.sqlite": 0}, False),
-        ({"execution.sqlite": 0, "invocations.sqlite": 5}, False),
-        ({"tasks.sqlite": 0}, False),
+        _garbage_predecessor,
+        _second_zero_length,
+        _zero_length_task_database_behind,
+        _symlinked_predecessor,
     ],
 )
-def test_crashed_store_initialization_shape_is_the_restart_gate_prefix(
-    tmp_path: Path, stores: dict[str, int], expected: bool
+def test_zero_length_shape_the_gate_would_refuse_reads_unknown_never_unresolved(
+    tmp_path: Path, mutate: Any
 ) -> None:
-    from agent_harness.control_plane.fixture_service import _crashed_store_initialization
+    root = tmp_path / "fixture-root"
+    with make_client(root) as client:
+        project_id = create_project(client)["project_id"]
+        submission_id = submit(client, project_id).json()["submission"]["submission_id"]
+        service: FixtureApplicationService = client.app.state.fixture_service  # type: ignore[attr-defined]
+        # Crash with executions and invocations initialized and the artifact store zero-length.
+        _crash_owner(root, "zero_length_artifact_database")
+        mutate(_state_directory(service, submission_id))
+        before = tree(root)
 
-    for name, size in stores.items():
-        (tmp_path / name).write_bytes(b"x" * size)
+        detail = client.get(f"{API}/projects/{project_id}/tasks/{submission_id}").json()
+        listing = client.get(f"{API}/projects/{project_id}/tasks").json()["tasks"]
 
-    assert _crashed_store_initialization(tmp_path) is expected
+        assert tree(root) == before
 
-
-def test_non_regular_task_store_is_not_a_crashed_initialization(tmp_path: Path) -> None:
-    from agent_harness.control_plane.fixture_service import _crashed_store_initialization
-
-    (tmp_path / "elsewhere").write_bytes(b"")
-    (tmp_path / "execution.sqlite").symlink_to(tmp_path / "elsewhere")
-
-    assert _crashed_store_initialization(tmp_path) is False
+    assert detail["status"]["status"] == "UNKNOWN", detail
+    assert detail["status"]["verified"] is False
+    assert [row["status"] for row in listing] == ["UNKNOWN"]
