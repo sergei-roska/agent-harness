@@ -16,6 +16,9 @@
   --bad: #a64650;
   --bad-bg: #f8e5e7;
   --disabled: #596779;
+  --disabled-surface: #dfe5ed;
+  --disabled-ink: #4a5667;
+  --disabled-line: #8a96a6;
   --focus: #244eb3;
   --shadow-raised: 7px 7px 16px #cfd5de,-7px -7px 16px #fff;
   --shadow-soft: 3px 3px 8px #d0d6df,-3px -3px 8px #fff;
@@ -42,6 +45,9 @@
   --bad: #f0a0a6;
   --bad-bg: #4a2d34;
   --disabled: #8793a3;
+  --disabled-surface: #1d2430;
+  --disabled-ink: #a2adbd;
+  --disabled-line: #5b6779;
   --focus: #c1d0ff;
   --shadow-raised: 7px 7px 16px #171d25,-7px -7px 16px #303b49;
   --shadow-soft: 3px 3px 8px #171e27,-3px -3px 8px #303b49;
@@ -79,12 +85,15 @@ select:focus-visible,
 button {
   cursor: pointer;
 }
+/* Disabled applies to every button variant: recessed surface, dashed border, inset shadow and the
+   not-allowed cursor. Enabled variant rules below are scoped to :not(:disabled) so they cannot override it. */
 button:disabled {
   cursor: not-allowed;
-  color: var(--disabled);
-  background: var(--inset);
-  border-color: var(--line);
-  box-shadow: none;
+  color: var(--disabled-ink);
+  background: var(--disabled-surface);
+  border: 1px dashed var(--disabled-line);
+  box-shadow: var(--shadow-inset);
+  transform: none;
   opacity: 1;
 }
 .shell {
@@ -225,18 +234,14 @@ button:disabled {
 .button:hover:not(:disabled) {
   transform: translateY(-1px);
 }
-.button.primary {
+.button.primary:not(:disabled) {
   background: var(--accent);
   border-color: transparent;
   color: #fff;
   box-shadow: 0 5px 12px color-mix(in srgb,var(--accent) 35%,transparent);
 }
-:root[data-theme="dark"] .button.primary {
+:root[data-theme="dark"] .button.primary:not(:disabled) {
   color: #162039;
-}
-.button:disabled {
-  box-shadow: none;
-  transform: none;
 }
 .mobile-menu {
   display: none;

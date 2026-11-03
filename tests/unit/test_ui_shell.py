@@ -1,3 +1,5 @@
+import re
+
 from fastapi.testclient import TestClient
 
 from agent_harness.control_plane.app import app
@@ -294,3 +296,82 @@ def test_ui_dispatch_evidence_badges_keep_their_inline_width() -> None:
     assert "className: 'report-line'" in script
     assert ".report-line > .status { flex: 0 0 auto; }" in stylesheet
     assert ".fact-row > .status { justify-self: start; }" in stylesheet
+
+
+def _css_tokens(block: str) -> dict[str, str]:
+    return dict(re.findall(r"(--[a-z-]+):\s*(#[0-9a-fA-F]{6})\s*;", block))
+
+
+def _relative_luminance(hex_color: str) -> float:
+    channels = []
+    for index in (1, 3, 5):
+        value = int(hex_color[index : index + 2], 16) / 255
+        channels.append(value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4)
+    red, green, blue = channels
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(foreground: str, background: str) -> float:
+    lighter, darker = sorted(
+        (_relative_luminance(foreground), _relative_luminance(background)), reverse=True
+    )
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_ui_disabled_buttons_read_as_disabled_in_every_variant_and_theme() -> None:
+    with TestClient(app) as client:
+        css = client.get("/ui/styles.css").text
+
+    light = css[css.index(":root {") : css.index(':root[data-theme="dark"] {')]
+    dark = css[css.index(':root[data-theme="dark"] {') : css.index("* {")]
+    light_tokens = _css_tokens(light)
+    dark_tokens = _css_tokens(dark)
+    for tokens in (light_tokens, dark_tokens):
+        assert _contrast(tokens["--disabled-ink"], tokens["--disabled-surface"]) >= 4.5
+    assert _contrast("#ffffff", light_tokens["--accent"]) >= 4.5
+    assert _contrast("#162039", dark_tokens["--accent"]) >= 4.5
+
+    start = css.index("button:disabled {")
+    disabled_rule = css[start : css.index("}", start)]
+    assert "background: var(--disabled-surface);" in disabled_rule
+    assert "border: 1px dashed var(--disabled-line);" in disabled_rule
+    assert "box-shadow: var(--shadow-inset);" in disabled_rule
+    assert "cursor: not-allowed;" in disabled_rule
+    assert ".button.primary {" not in css
+    assert ':root[data-theme="dark"] .button.primary {' not in css
+    assert ".button.primary:not(:disabled) {" in css
+
+
+def test_ui_replaces_a_command_notice_that_a_later_runtime_read_made_stale() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    read_runtime = script[
+        script.index("async function readRuntime() {") : script.index(
+            "async function sendRuntimeCommand("
+        )
+    ]
+    assert "reviewCommandNotice(null);" in read_runtime
+    assert "reviewCommandNotice(failure);" in read_runtime
+    assert (
+        "if (failure === null && runtimeCondition(state.runtime) === notice.key) return;" in script
+    )
+    assert "state.commandNotice = { text, key: runtimeCondition(state.runtime) };" in script
+    assert "setNotice(operation.toUpperCase() + ' completed.'" not in script
+    assert "setCommandNotice(operation.toUpperCase() + ' completed.'" in script
+
+
+def test_ui_does_not_invent_a_failure_cause_the_task_detail_omits() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    detail_body = script[
+        script.index("function renderDetailBody(target) {") : script.index(
+            "// A response may be applied only while"
+        )
+    ]
+    assert "detail.task.run_state" in detail_body
+    assert "detail.task.invocation_phase" in detail_body
+    assert "detail.status.basis" in detail_body
+    for field in ("receipt", "PROVIDER_FAILURE", "failure_cause", "action_states"):
+        assert field not in script

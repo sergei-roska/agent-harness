@@ -31,6 +31,7 @@
     taskReadQueued: false,
     taskRowsStale: false,
     detailError: null,
+    commandNotice: null,
     cancellationUnavailable: false,
   };
 
@@ -145,6 +146,33 @@
   function setNotice(text, kind) {
     document.getElementById('globalNoticeText').textContent = text;
     document.getElementById('globalNotice').className = 'notice' + (kind ? ' ' + kind : '');
+  }
+
+  // The Runtime facts a command result depends on. A later read that differs makes the result stale.
+  function runtimeCondition(runtime) {
+    if (!runtime) return 'UNKNOWN';
+    return JSON.stringify([runtime.state, runtime.owner_condition, runtime.generation, runtime.process, runtime.lock,
+      runtime.recovery_only, runtime.recovery_available, (runtime.start_command || {}).outcome || null,
+      (runtime.stop_command || {}).outcome || null]);
+  }
+
+  // A command result is shown with the Runtime condition it was read under.
+  function setCommandNotice(text, kind) {
+    setNotice(text, kind);
+    state.commandNotice = { text, key: runtimeCondition(state.runtime) };
+  }
+
+  // Replaces a command notice that a later Runtime read made stale (a different condition, or a failed read).
+  // A notice that was already replaced by another message is left alone.
+  function reviewCommandNotice(failure) {
+    const notice = state.commandNotice;
+    if (!notice) return;
+    if (failure === null && runtimeCondition(state.runtime) === notice.key) return;
+    state.commandNotice = null;
+    const shown = document.getElementById('globalNoticeText');
+    if (!shown || shown.textContent !== notice.text) return;
+    if (failure !== null) setNotice('The Runtime status could not be read: ' + failure + ' Start and Stop stay disabled until it is read again.', 'error');
+    else setNotice('The Runtime now shows ' + ownerView(state.runtime).badge.replaceAll('_', ' ') + '. The earlier command result no longer applies.', 'subtle');
   }
 
   async function api(path, options) {
@@ -900,12 +928,14 @@
       changed = state.runtimeError !== null || JSON.stringify(runtime) !== JSON.stringify(state.runtime);
       state.runtime = runtime;
       state.runtimeError = null;
+      reviewCommandNotice(null);
     } catch (error) {
       if (request !== state.runtimeRequest) return;
       const failure = describeError(error);
       changed = state.runtime !== null || state.runtimeError !== failure;
       state.runtime = null;
       state.runtimeError = failure;
+      reviewCommandNotice(failure);
     }
     // An unchanged read does not re-render; a changed one keeps keyboard focus on the same control.
     if (changed && activeRoute() === 'overview') renderKeepingFocus(app, renderRoute);
@@ -914,23 +944,24 @@
   async function sendRuntimeCommand(operation) {
     if (state.busy) return;
     state.busy = true;
+    state.commandNotice = null;
     setNotice(operation.toUpperCase() + ' command requested. Waiting for a durable Runtime result...', '');
     try {
       const result = await api('/runtime/' + operation, { method: 'POST', body: {} });
       state.runtimeRequest += 1;
       state.runtime = result.runtime;
       state.runtimeError = null;
-      if (result.outcome === 'PENDING') setNotice(operation.toUpperCase() + ' is pending. The UI will poll for a later result.', 'subtle');
-      else if (result.outcome === 'SUCCEEDED') setNotice(operation.toUpperCase() + ' completed.', '');
-      else setNotice(operation.toUpperCase() + ' outcome: ' + (result.outcome || 'unknown') + (result.reason ? ' (' + result.reason + ')' : ''), 'error');
+      if (result.outcome === 'PENDING') setCommandNotice(operation.toUpperCase() + ' is pending. The UI will poll for a later result.', 'subtle');
+      else if (result.outcome === 'SUCCEEDED') setCommandNotice(operation.toUpperCase() + ' completed.', '');
+      else setCommandNotice(operation.toUpperCase() + ' outcome: ' + (result.outcome || 'unknown') + (result.reason ? ' (' + result.reason + ')' : ''), 'error');
     } catch (error) {
       state.runtimeRequest += 1;
-      if (error.status === 409 && error.code) setNotice('Runtime command was refused: ' + describeError(error), 'error');
+      if (error.status === 409 && error.code) setCommandNotice('Runtime command was refused: ' + describeError(error), 'error');
       else {
         // The outcome is unknown, so the previous Runtime state no longer justifies enabled controls.
         state.runtime = null;
         state.runtimeError = describeError(error);
-        setNotice('Runtime command outcome is unknown: ' + describeError(error), 'error');
+        setCommandNotice('Runtime command outcome is unknown: ' + describeError(error), 'error');
       }
     } finally { state.busy = false; renderKeepingFocus(app, renderRoute); }
   }
@@ -938,6 +969,7 @@
   async function boot() {
     if (state.busy) return;
     state.busy = true;
+    state.commandNotice = null;
     setNotice('Connecting to the local fixture API...', '');
     try {
       const status = await api('/status');
