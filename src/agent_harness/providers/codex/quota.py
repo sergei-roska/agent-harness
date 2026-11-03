@@ -1,0 +1,403 @@
+"""Read-only Codex quota observation for one profile.
+
+Starts one short-lived `codex app-server` for a Harness-owned profile home, sends only
+`initialize`, `initialized`, `config/read`, `account/read` and `account/rateLimits/read`
+(through the method policy), maps the answer to a `QuotaObservation` and always closes the
+process. It never starts a thread or turn, never calls a login, switch or reset-credit method
+and never retries. Percentages and reset times are never used to infer recovery. See
+docs/CODEX_QUOTA.md.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
+from agent_harness.providers.codex.client import (
+    AppServerClient,
+    AppServerError,
+    ClientLimits,
+    LaunchSpec,
+    PolicyDeniedError,
+    ProtocolViolationError,
+)
+from agent_harness.providers.codex.jsonrpc import JsonRpcError
+from agent_harness.providers.codex.method_policy import check_outgoing
+from agent_harness.providers.codex.profile_home import (
+    CodexProfileLayout,
+    prepare_launch,
+    validate_config_read_layers,
+)
+
+AccountKind = Literal["chatgpt", "apiKey", "amazonBedrock", "gcp"]
+UnknownReason = Literal[
+    "AUTH_REQUIRED",
+    "NO_ACCOUNT",
+    "UNSUPPORTED_ACCOUNT",
+    "QUOTA_NOT_APPLICABLE",
+    "INCOMPLETE_SNAPSHOT",
+]
+
+_KNOWN_ACCOUNTS: frozenset[str] = frozenset({"chatgpt", "apiKey", "amazonBedrock", "gcp"})
+_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}$")
+_VERSION = re.compile(r"/([0-9][A-Za-z0-9_.+-]{0,63})")
+_CREDITS_DEPLETED = frozenset(
+    {"workspace_owner_credits_depleted", "workspace_member_credits_depleted"}
+)
+_AUTH_ERROR_CODE = -32600
+
+
+class CodexQuotaError(Exception):
+    """Base class of typed quota observation failures (messages carry no provider output)."""
+
+
+class CodexQuotaProcessError(CodexQuotaError):
+    """The app-server could not be started, died, timed out or could not be contained."""
+
+
+class CodexQuotaProtocolError(CodexQuotaError):
+    """The app-server answered with an error or a shape the observer cannot accept."""
+
+
+@dataclass(frozen=True)
+class CodexQuotaSettings:
+    """Explicit inputs of one observation. Nothing is read from the environment."""
+
+    codex_binary: Path
+    profiles_root: Path
+    path: str
+    limits: ClientLimits = field(default_factory=ClientLimits)
+
+
+@dataclass(frozen=True)
+class CodexQuotaWindow:
+    """Raw numbers of one rate-limit window (resets_at is unix seconds)."""
+
+    used_percent: int
+    window_duration_mins: int | None
+    resets_at: int | None
+
+
+@dataclass(frozen=True)
+class CodexQuotaSnapshot:
+    """Display and bucket-identity data; carries no email, workspace name or token."""
+
+    account_kind: AccountKind
+    plan_type: str | None
+    limit_id: str | None
+    primary: CodexQuotaWindow | None
+    secondary: CodexQuotaWindow | None
+    rate_limit_reached_type: str | None
+    ordinary_usage_allowed: bool | None
+    has_credits: bool | None
+    credits_unlimited: bool | None
+    spend_control_reached: bool | None
+    account_id_sha256: str | None
+
+
+@dataclass(frozen=True)
+class CodexQuotaResult:
+    """The contract observation plus the raw details kept beside it."""
+
+    observation: QuotaObservation
+    snapshot: CodexQuotaSnapshot | None
+    unknown_reason: UnknownReason | None
+    cli_version: str
+    observed_at: datetime
+
+
+def _mapping(value: object) -> Mapping[str, Any] | None:
+    return value if isinstance(value, Mapping) else None
+
+
+def _int_or_none(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _bool_or_none(value: object) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _token_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) and _TOKEN.match(value) else None
+
+
+def _cli_version(initialize_result: Mapping[str, Any] | None) -> str:
+    agent = initialize_result.get("userAgent") if initialize_result is not None else None
+    if isinstance(agent, str):
+        match = _VERSION.search(agent.split(" ", 1)[0])
+        if match:
+            return match.group(1)
+    return "unknown"
+
+
+def _window(value: object) -> CodexQuotaWindow | None:
+    data = _mapping(value)
+    if data is None:
+        return None
+    used = _int_or_none(data.get("usedPercent"))
+    if used is None:
+        return None
+    return CodexQuotaWindow(
+        used_percent=used,
+        window_duration_mins=_int_or_none(data.get("windowDurationMins")),
+        resets_at=_int_or_none(data.get("resetsAt")),
+    )
+
+
+def _to_utc(epoch_seconds: int) -> datetime | None:
+    try:
+        return datetime.fromtimestamp(epoch_seconds, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _reset_hint(windows: tuple[CodexQuotaWindow | None, ...]) -> datetime | None:
+    """Latest reset of the windows reported as fully used; a hint, never a recovery proof."""
+    stamps = [
+        w.resets_at
+        for w in windows
+        if w is not None and w.used_percent >= 100 and w.resets_at is not None
+    ]
+    return _to_utc(max(stamps)) if stamps else None
+
+
+def _evidence(reference: str, observed_at: datetime) -> ProviderObservationEvidence:
+    return ProviderObservationEvidence(
+        source="READ_ONLY_SNAPSHOT", reference=reference, observed_at=observed_at
+    )
+
+
+def _classify_chatgpt_billing(
+    plan_types: tuple[str | None, ...],
+    reached: object,
+    credits: Mapping[str, Any] | None,
+    individual_limit: object,
+    spend_control_reached: bool | None,
+) -> Literal["SUBSCRIPTION_INCLUDED", "METERED", "UNKNOWN"]:
+    """Fail closed: SUBSCRIPTION_INCLUDED only when nothing suggests metered usage."""
+    if any(p is not None and "usage_based" in p for p in plan_types):
+        return "METERED"
+    if isinstance(reached, str) and reached in _CREDITS_DEPLETED:
+        return "METERED"
+    if credits is not None:
+        if credits.get("unlimited") is True or credits.get("hasCredits") is True:
+            return "METERED"
+        if not isinstance(credits.get("hasCredits"), bool):
+            return "UNKNOWN"
+    if individual_limit is not None or spend_control_reached is True:
+        return "UNKNOWN"
+    if all(p is None or p == "unknown" for p in plan_types):
+        return "UNKNOWN"
+    return "SUBSCRIPTION_INCLUDED"
+
+
+def _unknown_result(
+    reason: UnknownReason,
+    *,
+    cli_version: str,
+    now: datetime,
+    snapshot: CodexQuotaSnapshot | None = None,
+    metered_evidence: str | None = None,
+) -> CodexQuotaResult:
+    billing: Literal["METERED", "UNKNOWN"] = "UNKNOWN"
+    billing_evidence = None
+    if metered_evidence is not None:
+        billing = "METERED"
+        billing_evidence = _evidence(metered_evidence, now)
+    observation = QuotaObservation(
+        availability="UNKNOWN", billing=billing, billing_evidence=billing_evidence
+    )
+    return CodexQuotaResult(observation, snapshot, reason, cli_version, now)
+
+
+def _map_rate_limits(
+    account: Mapping[str, Any],
+    response: object,
+    *,
+    cli_version: str,
+    now: datetime,
+) -> CodexQuotaResult:
+    body = _mapping(response)
+    snap = _mapping(body.get("rateLimits")) if body is not None else None
+    if body is None or snap is None:
+        raise CodexQuotaProtocolError("account/rateLimits/read result has no rateLimits object")
+    reference = f"codex app-server account/rateLimits/read {cli_version}"
+    billing_reference = f"codex app-server account/read + account/rateLimits/read {cli_version}"
+
+    plan = _token_or_none(snap.get("planType")) or _token_or_none(account.get("planType"))
+    reached = snap.get("rateLimitReachedType")
+    allowed = _bool_or_none(body.get("ordinaryUsageAllowed"))
+    credits = _mapping(snap.get("credits"))
+    spend_reached = _bool_or_none(snap.get("spendControlReached"))
+    primary = _window(snap.get("primary"))
+    secondary = _window(snap.get("secondary"))
+    account_id = body.get("accountId")
+    detail = CodexQuotaSnapshot(
+        account_kind="chatgpt",
+        plan_type=plan,
+        limit_id=_token_or_none(snap.get("limitId")),
+        primary=primary,
+        secondary=secondary,
+        rate_limit_reached_type=(
+            None if reached is None else (reached if _token_or_none(reached) else "unrecognized")
+        ),
+        ordinary_usage_allowed=allowed,
+        has_credits=_bool_or_none(credits.get("hasCredits")) if credits is not None else None,
+        credits_unlimited=_bool_or_none(credits.get("unlimited")) if credits is not None else None,
+        spend_control_reached=spend_reached,
+        account_id_sha256=(
+            hashlib.sha256(account_id.encode("utf-8")).hexdigest()
+            if isinstance(account_id, str) and account_id
+            else None
+        ),
+    )
+
+    availability: Literal["AVAILABLE", "EXHAUSTED", "UNKNOWN"]
+    reset_at: datetime | None = None
+    if reached is not None or allowed is False:
+        availability = "EXHAUSTED"
+        reset_at = _reset_hint((primary, secondary))
+    elif allowed is True:
+        availability = "AVAILABLE"
+    else:
+        availability = "UNKNOWN"
+
+    billing = _classify_chatgpt_billing(
+        (_token_or_none(snap.get("planType")), _token_or_none(account.get("planType"))),
+        reached,
+        credits,
+        snap.get("individualLimit"),
+        spend_reached,
+    )
+    observation = QuotaObservation(
+        availability=availability,
+        observed_at=now,
+        reset_at=reset_at,
+        billing=billing,
+        quota_evidence=_evidence(reference, now),
+        billing_evidence=_evidence(billing_reference, now) if billing != "UNKNOWN" else None,
+    )
+    reason: UnknownReason | None = "INCOMPLETE_SNAPSHOT" if availability == "UNKNOWN" else None
+    return CodexQuotaResult(observation, detail, reason, cli_version, now)
+
+
+def _translate(exc: AppServerError) -> CodexQuotaError:
+    if isinstance(exc, ProtocolViolationError | PolicyDeniedError):
+        return CodexQuotaProtocolError(f"app-server exchange refused: {type(exc).__name__}")
+    return CodexQuotaProcessError(f"app-server failed: {type(exc).__name__}")
+
+
+def _is_auth_required(exc: JsonRpcError) -> bool:
+    return exc.code == _AUTH_ERROR_CODE and "authentication required" in exc.message.lower()
+
+
+async def observe_codex_quota(
+    settings: CodexQuotaSettings,
+    profile_id: str,
+    *,
+    clock: Callable[[], datetime] | None = None,
+) -> CodexQuotaResult:
+    """Observe one profile's quota without a model turn; never retries.
+
+    Raises CodexQuotaProcessError or CodexQuotaProtocolError for transport, process and
+    protocol failures. Profile-home errors (CodexProfileHomeError, including
+    CodexConfigLayerError for a foreign config layer) propagate unchanged. Authentication
+    required is a result (availability UNKNOWN, reason AUTH_REQUIRED), not an exception.
+    """
+    launch = prepare_launch(
+        settings.profiles_root, profile_id, settings.codex_binary, path=settings.path
+    )
+    spec = LaunchSpec(argv=launch.argv, env=launch.env, cwd=str(launch.layout.home))
+    client = AppServerClient(spec, check_outgoing=check_outgoing, limits=settings.limits)
+    result: CodexQuotaResult | None = None
+    failure: BaseException | None = None
+    try:
+        result = await _observe(client, launch.layout, clock)
+    except BaseException as exc:
+        failure = exc
+        raise
+    finally:
+        # close() finishes teardown even when this task is being cancelled.
+        report = await client.close()
+        if failure is None and not report.group_gone:
+            raise CodexQuotaProcessError("app-server process containment could not be verified")
+    assert result is not None
+    return result
+
+
+async def _observe(
+    client: AppServerClient,
+    layout: CodexProfileLayout,
+    clock: Callable[[], datetime] | None,
+) -> CodexQuotaResult:
+    try:
+        initialize_result = await client.start()
+        cli_version = _cli_version(initialize_result)
+        config = await client.call("config/read", {"includeLayers": True})
+        config_map = _mapping(config)
+        if config_map is None:
+            raise CodexQuotaProtocolError("config/read result is not an object")
+        validate_config_read_layers(config_map, layout)
+        account_result = _mapping(await client.call("account/read", {"refreshToken": False}))
+        if account_result is None:
+            raise CodexQuotaProtocolError("account/read result is not an object")
+        account = _mapping(account_result.get("account"))
+        now = (clock or (lambda: datetime.now(UTC)))()
+        if account is None:
+            reason: UnknownReason = (
+                "AUTH_REQUIRED"
+                if account_result.get("requiresOpenaiAuth") is True
+                else "NO_ACCOUNT"
+            )
+            return _unknown_result(reason, cli_version=cli_version, now=now)
+        kind = account.get("type")
+        if not isinstance(kind, str) or kind not in _KNOWN_ACCOUNTS:
+            return _unknown_result("UNSUPPORTED_ACCOUNT", cli_version=cli_version, now=now)
+        if kind != "chatgpt":
+            # Quota windows exist only for ChatGPT plans; this account is billed per use.
+            detail = CodexQuotaSnapshot(
+                account_kind=kind,  # type: ignore[arg-type]
+                plan_type=None,
+                limit_id=None,
+                primary=None,
+                secondary=None,
+                rate_limit_reached_type=None,
+                ordinary_usage_allowed=None,
+                has_credits=None,
+                credits_unlimited=None,
+                spend_control_reached=None,
+                account_id_sha256=None,
+            )
+            return _unknown_result(
+                "QUOTA_NOT_APPLICABLE",
+                cli_version=cli_version,
+                now=now,
+                snapshot=detail,
+                metered_evidence=f"codex app-server account/read {cli_version}",
+            )
+        try:
+            limits = await client.call(
+                "account/rateLimits/read",
+                {"supportsLunaReserve": False, "excludeResetCreditDetails": True},
+            )
+        except JsonRpcError as exc:
+            if _is_auth_required(exc):
+                return _unknown_result("AUTH_REQUIRED", cli_version=cli_version, now=now)
+            raise CodexQuotaProtocolError(
+                f"account/rateLimits/read failed with code {exc.code}"
+            ) from exc
+        now = (clock or (lambda: datetime.now(UTC)))()
+        return _map_rate_limits(account, limits, cli_version=cli_version, now=now)
+    except JsonRpcError as exc:
+        raise CodexQuotaProtocolError(f"app-server returned error code {exc.code}") from exc
+    except AppServerError as exc:
+        raise _translate(exc) from exc
