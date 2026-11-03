@@ -54,8 +54,8 @@
 ## Product Roles require individual collaboration
 
 - Develop every product Role separately with the user. Never bulk-design, bulk-implement, or automatically activate a Role catalog.
-- Agree the Role's purpose, boundaries, inputs, outputs, instructions, tools, permissions, skills, quality criteria, and representative evaluation cases with the user before implementation.
-- Implement and review that Role as its own change. Validate it with the user before activation; record the accepted version and evidence.
+- Agree the Role's purpose, boundaries, inputs, outputs, instructions, tools, permissions and skills with the user before implementation. Do not add evaluation tasks, calibration projects or pre-activation behavior trials (user decision 2026-11-03): the Harness is assembled from known components, and Role behavior is refined through the user's real use.
+- Implement and review that Role as its own change. The user approves the Role definition before activation; record the accepted version.
 - Role names in the architecture are examples, not approved implementations. Minimal fake-provider Role fixtures are test-only and must not be used for real user tasks.
 - Codex development-session roles such as worker or critic are not product Roles and must not be copied into the product catalog.
 

@@ -18,7 +18,8 @@ The proposed first-release cut is the safe one-provider milestone, M2. Exact fea
 
 The candidate includes:
 
-- One configured project using the first individually developed and accepted product Role and one verified provider/profile.
+- One configured project using the individually developed and accepted Developer and Reviewer/Tester Roles, one verified provider and its configured account profiles.
+- Automatic resume of interrupted and quota-waiting work and automatic switching between that provider's profiles. These are core requirements; the earlier plan wrongly deferred them to M3 (corrected with the user on 2026-11-03).
 - A considered neumorphic interface, light/dark themes, convenient navigation, project configuration, and an effective-context preview.
 - Separate Control Plane and Runtime lifecycle; task submission, status, validated results, cancellation, and a visible reason for waiting or failure.
 - SQLite configuration/task persistence, restart reconciliation, bounded execution, provider isolation, action authorization, secret handling, and Spending Guard.
@@ -97,15 +98,18 @@ M1 exit: a fake task can be submitted, inspected, cancelled and recovered. Proje
 
 This is a per-Role lane, not a bulk catalog milestone. Start with the user's selected Role and use the same lifecycle for every later Role.
 
-1. Discuss purpose, intended projects, boundaries, and what the Role must ask the user.
+1. Discuss purpose, boundaries, prohibited behavior and what the Role must ask the user.
 2. Draft one Role specification, including inputs/outputs, base instructions, tools/permissions, skill requirements, delegation rules if any, and resource limits.
-3. Agree representative tasks, evaluation criteria, failure cases and prohibited behavior with the user.
-4. Implement only that Role on its own topic branch/worktree using existing contracts.
-5. Review behavior and evidence with the user, revise, and record acceptance before activation.
+3. Implement only that Role on its own topic branch/worktree using existing contracts.
+4. The user approves the definition; record the accepted version before activation.
 
-Suggested artifact: `docs/roles/<role-id>.md` linked to its source-defined version. The Role implementation, examples, and acceptance evidence must remain independently reviewable. Development-session worker/critic instructions are not a starting product Role definition.
+User decision 2026-11-03: no evaluation tasks, calibration projects or pre-activation behavior trials. The Harness is assembled from known components; Role behavior is refined through the user's real use once the Harness executes work, resumes it and switches accounts automatically.
 
-The first accepted Role gates the first real user task in M2. Future Roles do not gate unrelated infrastructure work.
+User decision 2026-11-03: the first Roles are Developer and Reviewer/Tester. Each is agreed and implemented as its own change; the Reviewer/Tester independently checks the Developer's result and never edits it.
+
+Suggested artifact: `docs/roles/<role-id>.md` linked to its source-defined version. The Role definition and implementation must remain independently reviewable. Development-session worker/critic instructions are not a starting product Role definition.
+
+The accepted Developer Role gates the first real user task in M2. Future Roles do not gate unrelated infrastructure work.
 
 ## 7. M2 - One real provider and the basic release candidate
 
@@ -113,12 +117,17 @@ The first accepted Role gates the first real user task in M2. Future Roles do no
 | --- | --- | --- | --- |
 | M2-01 | First adapter with explicit Harness-owned profile/config and structured execution | M0-04, M1-03 | No ambient CLI-home/repository instructions, hooks, MCP, skills, sessions, credentials or billing configuration are loaded |
 | M2-02 | Enforceable action authorization, Spending Guard and scoped approvals | M2-01, approved boundary contract | Denied tools/writes cannot bypass the boundary; unknown billing is blocked; revocation and changed action arguments invalidate permission |
-| M2-03 | Real task path, bounded process execution, cancellation and diagnostics | M1-04/05, M2-01/02, R0 | Accepted Role completes one representative task with independently validated artifacts; process-tree cancellation and timeout work |
+| M2-03 | Real task path, bounded process execution, cancellation and diagnostics | M1-04/05, M2-01/02, R0 | A real Task with an accepted Role runs end to end through the real adapter with recorded artifacts; process-tree cancellation and timeout work |
 | M2-04 | Crash/quota/auth/partial-effect handling with real adapter fixtures and scoped integration evidence | M0-05, M2-03 | No blind replay after an ambiguous effect; process identity checked before cleanup; observed quota exhaustion records a safe wait |
-| M2-05 | Finish first-release UI workflows and operating documentation | M1-06, M2-03/04 | Both themes, readable states, working navigation, known limitations, startup/stop/recovery instructions |
-| M2-06 | User review of the minimal release candidate | M2-01 through M2-05 | Explicit component list, baseline commit, acceptance evidence and remaining limitations |
+| M2-07 | Automatic resume of interrupted and quota-waiting work | M2-04 | After an owner crash, restart or quota wait, work continues from the provider's resumable session or the last safe checkpoint; resume requires fresh availability evidence and rechecks current restrictions; an ambiguous external effect is never replayed blindly |
+| M2-08 | Automatic switching between the provider's configured account profiles | M2-01, M2-04, M2-07 | Observed quota exhaustion moves eligible work to another profile with a fresh distinct availability observation; a switch never enables paid use; profiles sharing a bucket are not double-counted; no native-home linking |
+| M2-09 | Developer -> Reviewer/Tester sequence | M2-03, accepted Developer and Reviewer/Tester Roles | A fixed sequence: Reviewer/Tester checks the Developer's result independently, and a REJECT returns its findings to the Developer within a bounded number of rounds |
+| M2-05 | Finish first-release UI workflows and operating documentation | M1-06, M2-03/04/07/08/09 | Both themes, readable states, working navigation, known limitations, startup/stop/recovery instructions |
+| M2-06 | User review of the minimal release candidate | All M2 items | Explicit component list, baseline commit, acceptance evidence and remaining limitations |
 
-M2 exit: a working one-provider Harness can be demonstrated without unverified isolation or spending claims. Quota waiting at this point does not require automatic switching or automatic resume. A provider that cannot satisfy isolation is unsupported; do not silently substitute a paid API or import native CLI configuration to pass the milestone.
+M2 exit: a working one-provider Harness can be demonstrated without unverified isolation or spending claims; it resumes interrupted and quota-waiting work and switches between the provider's account profiles automatically (core requirements, previously misplaced in M3). A provider that cannot satisfy isolation is unsupported; do not silently substitute a paid API or import native CLI configuration to pass the milestone.
+
+First provider (lead proposal 2026-11-03, open to the user's override): Codex CLI. The initial profile targets include two Codex accounts (Codex Work and Codex Home, Agent-Harness.md section 9.1), which automatic switching requires, and its App Server exposes the read-only `account/rateLimits/read` observation already used for development quota checks. Prefer the provider's own sandbox, approval and session-resume mechanisms over Harness-built replacements, after M0-04 verifies them.
 
 No milestone exit automatically merges or pushes into `main`. Keep the selected candidate commit identifiable on `develop`; prepare a promotion only when the user requests it.
 
@@ -126,7 +135,7 @@ No milestone exit automatically merges or pushes into `main`. Keep the selected 
 
 | Milestone | Ordered work | Exit evidence |
 | --- | --- | --- |
-| M3 | Independently verify second adapter/profile isolation; add shared-profile/bucket accounting; then agent assignment/delegation and bounded quota switch/wait/resume | Atomic capacity claims, stale/unknown observation behavior, cancelled descendants, portable handoff, no session/config inheritance |
+| M3 | Independently verify second adapter/profile isolation; add shared-profile/bucket accounting; then agent assignment/delegation and cross-provider quota switch/wait/resume | Atomic capacity claims, stale/unknown observation behavior, cancelled descendants, portable handoff, no session/config inheritance |
 | M4 | Freeze extension manifests; implement validated Plugin/MCP registration and activation; apply project/tool allowlists and connection preflight | Disabled tool unreachable; required connection failure blocks affected configuration; optional failure is visible; immutable artifact identities pinned from activation |
 | M5 | Implement skill metadata/matrix, compatibility, required/forbidden rules, dependency/conflict resolution and context-budgeted selection | Deterministic boundary cases, explained inclusion/exclusion, visible overflow, accounted selection cost |
 | M6 | Use normal Projects for skill/MCP/plugin factories; extend tested activation, artifact history and rollback | Generated code is not auto-activated; rollback preserves existing run artifacts and live revocation |
@@ -142,7 +151,7 @@ Each additional product Role goes through R0 independently. Full catalogs, remot
 - Isolation: poisoned native homes/repository files, ambient credentials, hooks and MCP/skill discovery must not affect Harness execution. Test both launch and resumed runs.
 - Concurrency: shared-profile slots, two simultaneous task claims, workspace ownership, lease expiry and cancellation before increasing throughput.
 - UI: representative browser flows and visual review in both themes, keyboard navigation, responsive layout, real empty/stale/wait/error/approval states.
-- Role behavior: user-agreed evaluation tasks for each Role, with separate acceptance evidence and no automatic approval of the next Role.
+- Roles: the user approves each Role definition, recorded per Role; no evaluation tasks or calibration projects (user decision 2026-11-03) and no automatic approval of the next Role. Harness behavior (execution, resume, switching, isolation, spending) is still verified by tests and failure-path evidence.
 
 Risky contracts need independent review. Add adversarial probes when a concrete failure hypothesis remains. Do not add a broad test suite for a reversible text edit or repeat passing checks without a changed risk.
 

@@ -76,7 +76,7 @@ Agents may share roles and account profiles. Delegation assigns registered Agent
 
 ### 3.1.1 Product Role development lifecycle
 
-Develop each product Role separately in collaboration with the user. For one Role at a time, discuss and agree its purpose, boundaries, instructions, required inputs, expected outputs, and quality criteria. Then implement that scoped definition and review/validate it with the user before activation. Do not bulk-implement a Role catalog or autonomously design or activate new product Roles. Codex session worker and critic delegation roles are internal development workflow roles, not product Roles in the Harness. Minimal Role fixtures used to test the fake-provider slice are test fixtures only and are not approved production Roles.
+Develop each product Role separately in collaboration with the user. For one Role at a time, discuss and agree its purpose, boundaries, instructions, required inputs, and expected outputs. Then implement that scoped definition and have the user approve it before activation. Activation is not gated on evaluation tasks, calibration projects or behavior trials; Role behavior is refined through the user's real use once the Harness executes, resumes and switches accounts. Do not bulk-implement a Role catalog or autonomously design or activate new product Roles. Codex session worker and critic delegation roles are internal development workflow roles, not product Roles in the Harness. Minimal Role fixtures used to test the fake-provider slice are test fixtures only and are not approved production Roles.
 
 ### 3.2 Per-execution records
 
@@ -314,11 +314,11 @@ Establish design tokens and navigation, and prepare representative light and dar
 
 ### Milestone 2: One real CLI
 
-Before the first real user task, complete the individual user-collaborative development and acceptance of the first product Role under Section 3.1.1; no illustrative or unapproved example Role may be substituted. Then enable one real CLI only after its auth, billing, and enforcement gates are evidenced. Support real task submission and results, timeout, cancellation, approval flow where applicable, logs, and recovery evidence. Do not rely on a pre-launch Spending Guard to control unmediated actions inside the CLI.
+Before the first real user task, complete the individual user-collaborative development and acceptance of the first product Role under Section 3.1.1; no illustrative or unapproved example Role may be substituted. Then enable one real CLI only after its auth, billing, and enforcement gates are evidenced. Support real task submission and results, timeout, cancellation, approval flow where applicable, logs, and recovery evidence. Include automatic resume of interrupted and quota-waiting work and automatic switching between that CLI's configured account profiles, both driven by verified signals and never enabling paid use. These are core requirements, not later increments; the user confirmed on 2026-11-03 that earlier plans wrongly deferred them to Milestone 3. Do not rely on a pre-launch Spending Guard to control unmediated actions inside the CLI.
 
 ### Milestone 3: Second CLI and registered-agent delegation
 
-Add the second CLI when supported by the feasibility matrix, additional supported profiles, assignments of registered Agents to steps, and shared-profile concurrency controls. Add quota switching, wait/resume, and bounded concurrency only for signals and controls that have been verified.
+Add the second CLI when supported by the feasibility matrix, additional supported profiles, assignments of registered Agents to steps, and shared-profile concurrency controls. Extend quota switching and wait/resume across providers, and add bounded concurrency, only for signals and controls that have been verified.
 
 ### Milestone 4: Project-scoped integrations
 
@@ -359,9 +359,9 @@ These are required observable outcomes for implementation; they are not tests al
 | --- | --- |
 | 0-1 | Fake-provider task completes with a validated result; configuration and extension identities are pinned; restart restores a coherent task/run; project settings and secrets do not cross project boundaries. |
 | 1 | Unsafe simulated actions are denied; effective instructions and compatibility issues are visible before execution. |
-| 2 | A supported real task completes with a validated result; provider death or verified quota exhaustion records evidence and enters a safe wait/recovery path; cancellation terminates the CLI process tree; poisoned native CLI homes/repository configuration cannot change Harness instructions, tools, credentials, billing, skills, plugins, MCP, hooks, or history/session state; an adapter that cannot demonstrate isolation fails closed; no unapproved spending occurs. |
+| 2 | A supported real task completes with a validated result; provider death or verified quota exhaustion records evidence and enters a safe wait/recovery path; cancellation terminates the CLI process tree; poisoned native CLI homes/repository configuration cannot change Harness instructions, tools, credentials, billing, skills, plugins, MCP, hooks, or history/session state; an adapter that cannot demonstrate isolation fails closed; no unapproved spending occurs; interrupted or quota-waiting work resumes automatically without blind replay, and observed quota exhaustion switches eligible work to another configured profile of the same CLI. |
 | 2-3 | A crash between external side effect and checkpoint triggers reconciliation; ambiguous outcomes are not blindly retried; revoked permission is blocked on resume. |
-| 3 | Shared-profile concurrency is enforced across Agents; cancellation reaches delegated work; automatic quota switching and wait/resume follow verified signals and bounded scheduling policy. |
+| 3 | Shared-profile concurrency is enforced across Agents; cancellation reaches delegated work; quota switching and wait/resume across providers follow verified signals and bounded scheduling policy. |
 | 4 | A disabled plugin, MCP server, or tool cannot be called by that Project; action authorization applies to external writes. |
 | 5 | Invalid skill requirements, conflicts, and context overflow are rejected or explained; selected skills and exclusions have recorded reasons. |
 | 6 | Extension factory workflows use validated activation and pinned identities; rollback is available; configuration rollback or extension updates do not mutate artifacts pinned by a running task or override live revocation. |
