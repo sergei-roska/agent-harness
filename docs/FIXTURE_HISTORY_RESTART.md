@@ -99,6 +99,11 @@ A guard that outlasts the deadline still fails closed (the START expires or the
 candidate exits with START pending); a slow assessment alone no longer prevents
 recovery of a dead owner.
 
+Initialization limitation. A crash during a store's initialization COMMIT itself
+(a non-empty file with a hot journal) is classified CONFLICT and blocks START until
+an operator resolves it. Only the zero-length shape left before that COMMIT is
+accepted as UNRESOLVED. This window is narrow and fails closed.
+
 Latency limitation. Assessment cost grows linearly with the retained originals
 (about one second each under load) and runs at the pre-recovery check, the
 recovery guard, the claim guard and the READY guard, so about four times per START
