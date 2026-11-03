@@ -11,6 +11,7 @@ docs/CODEX_QUOTA.md.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -35,6 +36,8 @@ from agent_harness.providers.codex.profile_home import (
     validate_config_read_layers,
 )
 
+logger = logging.getLogger(__name__)
+
 AccountKind = Literal["chatgpt", "apiKey", "amazonBedrock", "gcp"]
 UnknownReason = Literal[
     "AUTH_REQUIRED",
@@ -52,6 +55,11 @@ _CREDITS_DEPLETED = frozenset(
     {"workspace_owner_credits_depleted", "workspace_member_credits_depleted"}
 )
 _AUTH_ERROR_CODE = -32600
+# Plan types (all present in the 0.166.0 PlanType enum) for which usage is included in a
+# subscription. Anything else (unknown, *_cbp_*, sci, ent26, future values) is not assumed.
+_SUBSCRIPTION_PLANS = frozenset(
+    {"free", "go", "plus", "pro", "prolite", "promax", "team", "business", "enterprise", "edu"}
+)
 
 
 class CodexQuotaError(Exception):
@@ -188,36 +196,60 @@ def _evidence(reference: str, observed_at: datetime) -> ProviderObservationEvide
     )
 
 
+def _signal_shape_ok(snap: Mapping[str, Any]) -> bool:
+    """credits, spendControlReached and individualLimit have their schema shapes (or are null)."""
+    credits = snap.get("credits")
+    if credits is not None:
+        data = _mapping(credits)
+        if (
+            data is None
+            or not isinstance(data.get("hasCredits"), bool)
+            or not isinstance(data.get("unlimited"), bool)
+        ):
+            return False
+    spend = snap.get("spendControlReached")
+    if spend is not None and not isinstance(spend, bool):
+        return False
+    limit = snap.get("individualLimit")
+    return limit is None or isinstance(limit, Mapping)
+
+
 def _snapshot_billing_signal(snap: Mapping[str, Any]) -> Literal["METERED", "UNKNOWN"] | None:
     """METERED or UNKNOWN when this bucket suggests metered usage; None when it shows none."""
+    if not _signal_shape_ok(snap):
+        return "UNKNOWN"
     reached = snap.get("rateLimitReachedType")
     if isinstance(reached, str) and reached in _CREDITS_DEPLETED:
         return "METERED"
     credits = _mapping(snap.get("credits"))
-    if credits is not None:
-        if credits.get("unlimited") is True or credits.get("hasCredits") is True:
-            return "METERED"
-        if not isinstance(credits.get("hasCredits"), bool):
-            return "UNKNOWN"
+    if credits is not None and (credits["unlimited"] is True or credits["hasCredits"] is True):
+        return "METERED"
     if snap.get("individualLimit") is not None or snap.get("spendControlReached") is True:
         return "UNKNOWN"
     return None
 
 
+def _plan_verdict(plan_types: tuple[object, ...]) -> Literal["METERED", "UNKNOWN"] | None:
+    """Allowlist: only known subscription plans pass; usage-based plans are metered."""
+    present = [p for p in plan_types if p is not None]
+    if any(isinstance(p, str) and "usage_based" in p for p in present):
+        return "METERED"
+    if not present or any(not isinstance(p, str) or p not in _SUBSCRIPTION_PLANS for p in present):
+        return "UNKNOWN"
+    return None
+
+
 def _classify_chatgpt_billing(
-    plan_types: tuple[str | None, ...],
+    plan_types: tuple[object, ...],
     snapshots: tuple[Mapping[str, Any], ...],
     malformed_buckets: bool,
 ) -> Literal["SUBSCRIPTION_INCLUDED", "METERED", "UNKNOWN"]:
     """Fail closed: SUBSCRIPTION_INCLUDED only when no bucket suggests metered usage."""
-    if any(p is not None and "usage_based" in p for p in plan_types):
-        return "METERED"
+    plan = _plan_verdict(plan_types)
     signals = [_snapshot_billing_signal(snap) for snap in snapshots]
-    if "METERED" in signals:
+    if plan == "METERED" or "METERED" in signals:
         return "METERED"
-    if malformed_buckets or "UNKNOWN" in signals:
-        return "UNKNOWN"
-    if all(p is None or p == "unknown" for p in plan_types):
+    if plan == "UNKNOWN" or malformed_buckets or "UNKNOWN" in signals:
         return "UNKNOWN"
     return "SUBSCRIPTION_INCLUDED"
 
@@ -319,13 +351,14 @@ def _map_rate_limits(
     )
 
     other_reached = any(m.get("rateLimitReachedType") is not None for m in bucket_maps)
+    malformed_signals = not all(_signal_shape_ok(m) for m in (snap, *bucket_maps))
     availability: Literal["AVAILABLE", "EXHAUSTED", "UNKNOWN"]
     reset_at: datetime | None = None
     if reached is not None or allowed is False:
         availability = "EXHAUSTED"
         reset_at = _reset_hint((primary, secondary))
-    elif other_reached or malformed_buckets:
-        # A reached signal in a non-primary bucket (or unreadable bucket data) is never AVAILABLE.
+    elif other_reached or malformed_buckets or malformed_signals:
+        # A reached signal in a non-primary bucket or unreadable data is never AVAILABLE.
         availability = "UNKNOWN"
     elif allowed is True:
         availability = "AVAILABLE"
@@ -334,9 +367,9 @@ def _map_rate_limits(
 
     billing = _classify_chatgpt_billing(
         (
-            _token_or_none(snap.get("planType")),
-            _token_or_none(account.get("planType")),
-            *(_token_or_none(m.get("planType")) for m in bucket_maps),
+            snap.get("planType"),
+            account.get("planType"),
+            *(m.get("planType") for m in bucket_maps),
         ),
         (snap, *bucket_maps),
         malformed_buckets,
@@ -353,6 +386,13 @@ def _map_rate_limits(
     if availability == "UNKNOWN":
         reason = "OTHER_BUCKET_REACHED" if other_reached else "INCOMPLETE_SNAPSHOT"
     return CodexQuotaResult(observation, detail, reason, cli_version, now)
+
+
+def _now(clock: Callable[[], datetime] | None) -> datetime:
+    value = clock() if clock is not None else datetime.now(UTC)
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise CodexQuotaError("clock must return a timezone-aware datetime")
+    return value.astimezone(UTC)
 
 
 def _translate(exc: AppServerError) -> CodexQuotaError:
@@ -393,8 +433,12 @@ async def observe_codex_quota(
     finally:
         # close() finishes teardown even when this task is being cancelled.
         report = await client.close()
-        if failure is None and not report.group_gone:
-            raise CodexQuotaProcessError("app-server process containment could not be verified")
+        if not report.group_gone:
+            message = "app-server process containment could not be verified"
+            if failure is None or isinstance(failure, Exception):
+                # Never drop it: the original failure (if any) stays as the cause.
+                raise CodexQuotaProcessError(message) from failure
+            logger.error(message)  # cancellation must keep propagating
     assert result is not None
     return result
 
@@ -416,7 +460,7 @@ async def _observe(
         if account_result is None:
             raise CodexQuotaProtocolError("account/read result is not an object")
         account = _mapping(account_result.get("account"))
-        now = (clock or (lambda: datetime.now(UTC)))()
+        now = _now(clock)
         if account is None:
             reason: UnknownReason = (
                 "AUTH_REQUIRED"
@@ -459,10 +503,10 @@ async def _observe(
                 return _unknown_result("AUTH_REQUIRED", cli_version=cli_version, now=now)
             raise CodexQuotaProtocolError(
                 f"account/rateLimits/read failed with code {exc.code}"
-            ) from exc
-        now = (clock or (lambda: datetime.now(UTC)))()
+            ) from None
+        now = _now(clock)
         return _map_rate_limits(account, limits, cli_version=cli_version, now=now)
     except JsonRpcError as exc:
-        raise CodexQuotaProtocolError(f"app-server returned error code {exc.code}") from exc
+        raise CodexQuotaProtocolError(f"app-server returned error code {exc.code}") from None
     except AppServerError as exc:
-        raise _translate(exc) from exc
+        raise _translate(exc) from None

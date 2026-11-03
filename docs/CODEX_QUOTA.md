@@ -45,16 +45,29 @@ pass the method policy. No thread, turn, login, switch or reset-credit consume i
 `reset_at` is only set when EXHAUSTED: the latest `resetsAt` among windows reporting
 `usedPercent >= 100`; otherwise None. It is a hint, not proof of renewal.
 
-ChatGPT billing (fail closed), evaluated over `rateLimits` and every bucket of
-`rateLimitsByLimitId`: METERED when any plan type contains `usage_based`, any reached type is a
-`*_credits_depleted` value, or any credits show `hasCredits` or `unlimited` true. UNKNOWN when
-any credits lack a boolean `hasCredits`, any bucket has an `individualLimit` or
-`spendControlReached` true, bucket data is unreadable, or all plan types are missing/`unknown`. Otherwise SUBSCRIPTION_INCLUDED (credits
-absent or `hasCredits` false). Evidence: `READ_ONLY_SNAPSHOT`, reference
-`codex app-server account/rateLimits/read <cli version>` (billing evidence names
-`account/read + account/rateLimits/read`, or `account/read` for non-ChatGPT accounts);
-`observed_at` is the local UTC time after the response. UNKNOWN results without a snapshot carry
-no `observed_at`.
+ChatGPT billing (fail closed), evaluated over `rateLimits`, every bucket of
+`rateLimitsByLimitId` and the account:
+
+- METERED: any plan type string containing `usage_based`, any reached type that is a
+  `*_credits_depleted` value, or any credits with `hasCredits` or `unlimited` true.
+- UNKNOWN: any plan type that is not null and not in the subscription allowlist (`free`, `go`,
+  `plus`, `pro`, `prolite`, `promax`, `team`, `business`, `enterprise`, `edu`; each exists in the
+  0.166.0 PlanType enum), including `unknown`, `enterprise_cbp_*`, `ent26`, `sci*`, `edu_plus`,
+  `edu_pro`, `self_serve_business_prolite`, future values and non-strings; no plan type at all;
+  any `individualLimit` or `spendControlReached` true; unreadable bucket data.
+- Strict shapes: `credits` must be null/absent or an object with boolean `hasCredits` and
+  `unlimited`; `spendControlReached` null/absent or boolean; `individualLimit` null/absent or an
+  object. Any other shape in any bucket gives billing UNKNOWN and availability UNKNOWN with reason
+  INCOMPLETE_SNAPSHOT (never AVAILABLE).
+- Otherwise SUBSCRIPTION_INCLUDED.
+
+Evidence: `READ_ONLY_SNAPSHOT`, reference `codex app-server account/rateLimits/read <cli
+version>` (billing evidence names `account/read + account/rateLimits/read`, or `account/read`
+for non-ChatGPT accounts). `observed_at` is the UTC time (from the injected or system clock, which
+must be timezone-aware) taken after the response and is set whenever a rate-limits snapshot was
+read. Results without rate-limit evidence (AUTH_REQUIRED, NO_ACCOUNT, UNSUPPORTED_ACCOUNT and
+the non-ChatGPT QUOTA_NOT_APPLICABLE, which still carries a minimal snapshot with the account
+kind) leave `QuotaObservation.observed_at` None; `CodexQuotaResult.observed_at` is always set.
 
 `CodexQuotaSnapshot` holds raw windows (`used_percent`, `window_duration_mins`, `resets_at` unix
 seconds), account kind, plan type, limit id, reached type, `ordinary_usage_allowed`, credit
@@ -67,7 +80,10 @@ windows and reached type come from `rateLimits`; `buckets` lists every `rateLimi
 
 `CodexQuotaProcessError` (launch, exit, timeout, unverified containment) and
 `CodexQuotaProtocolError` (JSON-RPC error other than auth-required, policy refusal, malformed
-result) carry no provider output. Profile-home errors propagate unchanged. Each call is bounded by
+result) carry no provider output and do not chain the provider error (`from None`). Unverified
+containment is raised as `CodexQuotaProcessError` even after an earlier failure (the earlier
+failure is its `__cause__`); under cancellation it is logged and the cancellation propagates. A
+naive clock value raises `CodexQuotaError`. Profile-home errors propagate unchanged. Each call is bounded by
 `ClientLimits` (defaults 30 s).
 
 ## Open items

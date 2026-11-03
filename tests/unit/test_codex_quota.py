@@ -13,12 +13,13 @@ from typing import Any
 
 import pytest
 
-from agent_harness.providers.codex.client import ClientLimits
+from agent_harness.providers.codex.client import AppServerClient, ClientLimits, TerminationReport
 from agent_harness.providers.codex.profile_home import (
     CodexConfigLayerError,
     CodexProfileHomeInvalidInput,
 )
 from agent_harness.providers.codex.quota import (
+    CodexQuotaError,
     CodexQuotaProcessError,
     CodexQuotaProtocolError,
     CodexQuotaResult,
@@ -420,7 +421,6 @@ async def test_primary_exhaustion_wins_over_other_bucket_state(tmp_path: Path) -
         (other_bucket(credits={"hasCredits": True, "unlimited": False}), "METERED"),
         (other_bucket(credits={"hasCredits": False, "unlimited": True}), "METERED"),
         (other_bucket(planType="enterprise_cbp_usage_based"), "METERED"),
-        (other_bucket(credits={"unlimited": False}), "UNKNOWN"),
         (other_bucket(spendControlReached=True), "UNKNOWN"),
         (
             other_bucket(
@@ -461,3 +461,140 @@ async def test_unreadable_bucket_data_is_never_available_or_subscription(
     assert result.observation.availability == "UNKNOWN"
     assert result.unknown_reason == "INCOMPLETE_SNAPSHOT"
     assert result.observation.billing == "UNKNOWN"
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"credits": [1]},
+        {"credits": "yes"},
+        {"credits": {"hasCredits": False, "unlimited": "true"}},
+        {"credits": {"hasCredits": False}},
+        {"credits": {"unlimited": False}},
+        {"spendControlReached": "true"},
+        {"spendControlReached": 1},
+        {"individualLimit": "x"},
+    ],
+)
+async def test_malformed_billing_signals_are_unknown_and_never_available(
+    tmp_path: Path, over: dict[str, Any]
+) -> None:
+    rig = Rig(tmp_path)
+    result = await rig.observe({"account": CHATGPT, "rateLimits": body(snapshot(**over))})
+    assert result.observation.billing == "UNKNOWN"
+    assert result.observation.billing_evidence is None
+    assert result.observation.availability == "UNKNOWN"
+    assert result.unknown_reason == "INCOMPLETE_SNAPSHOT"
+
+
+@pytest.mark.parametrize(
+    "bucket",
+    [
+        other_bucket(credits={"hasCredits": False, "unlimited": "yes"}),
+        other_bucket(credits={"hasCredits": False}),
+        other_bucket(credits=[1]),
+        other_bucket(spendControlReached="true"),
+    ],
+)
+async def test_malformed_billing_signals_in_a_bucket_are_unknown(
+    tmp_path: Path, bucket: dict[str, Any]
+) -> None:
+    rig = Rig(tmp_path)
+    result = await rig.observe(
+        {"account": CHATGPT, "rateLimits": with_buckets({"codex_other": bucket})}
+    )
+    assert result.observation.billing == "UNKNOWN"
+    assert result.observation.availability == "UNKNOWN"
+
+
+@pytest.mark.parametrize(
+    "plan",
+    ["free", "go", "plus", "pro", "prolite", "promax", "team", "business", "enterprise", "edu"],
+)
+async def test_allowlisted_plans_are_subscription_included(tmp_path: Path, plan: str) -> None:
+    rig = Rig(tmp_path)
+    account = dict(CHATGPT, planType=plan)
+    result = await rig.observe({"account": account, "rateLimits": body(snapshot(planType=plan))})
+    assert result.observation.billing == "SUBSCRIPTION_INCLUDED"
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        "flex_credits",
+        "enterprise_cbp_automation",
+        "ent26",
+        "sci",
+        "edu_plus",
+        "self_serve_business_prolite",
+        "unknown",
+        "usage based",
+        "",
+        5,
+        ["plus"],
+    ],
+)
+@pytest.mark.parametrize("where", ["snapshot", "account", "bucket"])
+async def test_plan_outside_allowlist_anywhere_is_unknown_billing(
+    tmp_path: Path, plan: Any, where: str
+) -> None:
+    rig = Rig(tmp_path)
+    account = dict(CHATGPT, planType=plan) if where == "account" else CHATGPT
+    snap = snapshot(planType=plan) if where == "snapshot" else snapshot()
+    buckets = (
+        {"codex_other": other_bucket(planType=plan, primary=None)} if where == "bucket" else None
+    )
+    result = await rig.observe(
+        {"account": account, "rateLimits": body(snap, rateLimitsByLimitId=buckets)}
+    )
+    assert result.observation.billing == "UNKNOWN"
+    assert result.observation.billing_evidence is None
+
+
+async def test_usage_based_plan_wins_over_other_unknown_signals(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    result = await rig.observe(
+        {
+            "account": CHATGPT,
+            "rateLimits": body(snapshot(planType="enterprise_cbp_usage_based", credits=[1])),
+        }
+    )
+    assert result.observation.billing == "METERED"
+
+
+async def test_naive_clock_is_a_typed_error(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    with pytest.raises(CodexQuotaError):
+        await observe_codex_quota(
+            rig.settings({"account": CHATGPT, "rateLimits": body()}),
+            "p1",
+            clock=lambda: datetime(2026, 11, 3, 12, 0),
+        )
+
+
+async def test_provider_error_text_is_not_chained(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    with pytest.raises(CodexQuotaProtocolError) as info:
+        await rig.observe(
+            {"account": CHATGPT, "rateLimitsError": {"code": -32000, "message": "secret-detail"}}
+        )
+    assert info.value.__cause__ is None
+    assert info.value.__suppress_context__ is True
+
+
+async def test_unverified_containment_is_reported_even_after_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = AppServerClient.close
+
+    async def close_unverified(self: AppServerClient) -> TerminationReport:
+        report = await original(self)
+        return TerminationReport(report.exit_code, False, False, False)
+
+    monkeypatch.setattr(AppServerClient, "close", close_unverified)
+    rig = Rig(tmp_path)
+    with pytest.raises(CodexQuotaProcessError, match="containment") as info:
+        await rig.observe({"account": CHATGPT, "rateLimitsError": {"code": -32000, "message": "x"}})
+    assert isinstance(info.value.__cause__, CodexQuotaProtocolError)
+    with pytest.raises(CodexQuotaProcessError, match="containment"):
+        await rig.observe({"account": CHATGPT, "rateLimits": body()})
