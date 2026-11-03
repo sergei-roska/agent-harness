@@ -995,3 +995,20 @@ Session direction: the user requested continuous authorized work while developme
 - Acceptance: exact actual API contracts/write header, scoped drafts and CAS conflict handling, stable submission identity across ambiguous HTTP retries, no synthetic terminal/cancellation/runtime outcome, verified results distinguished from caller claims, safe text rendering, both themes/focus/narrow navigation.
 - Status: implementation in progress; T final dependency/cancellation wiring and R corrections remain open.
 - Integration: `feat/m1-integration` merges the reviewed core, T `ee8d4c3` and this UI. T status derivation was checked against real R restarts (one status-layer fix for the zero-length store shape, plus API-level tests); the integrated candidate is not accepted.
+
+## 89. M1 integration candidate and quota-pause handoff (2026-11-03)
+
+Section 88 on develop records the accepted core (`feat/m1-core-integration`, merged into develop as `428e5f1`). This branch, `feat/m1-integration`, is that core plus T and U. Recorded when the five-hour developer window reached 92 percent used (reset 2026-11-03T10:50:00Z). No new task is started until a fresh reading is below 90 percent.
+
+- Source state: `d8f5261` (code), `83ae2d6` (docs). The frozen full suite on `d8f5261` passed 2077 tests; locked tools, mypy (142 files), `node --check`, wheel and sdist passed. M1 is NOT accepted.
+- Independent reviews (all approved): UI fixes `9ceb4d3..7fa1591` (nine findings); T delta `b643ce3..ee8d4c3` plus the merges at `a9f86eb`; `a9f86eb..ce0f08c` was first rejected (B1: 503 after a committed cancel), then `ce0f08c..d8f5261` was approved, covering B1 for all write routes and the derived `owner_condition` LOST/recovery projection.
+- Installed UI acceptance, first run (wheel `ce0f08c`, real browser, installed package, real fixture owner): 9 of 11 criteria passed. Criteria 6 and 7 (owner crash while idle and during HOLD) failed on DEFECT-1: the Runtime kept showing RUNNING and Start was disabled after an owner SIGKILL. The backend recovered via the API; the parked HOLD Task was shown UNRESOLVED and never re-executed. `d8f5261` fixes DEFECT-1.
+- In flight at pause: an installed UI acceptance re-run on the `d8f5261` wheel. Its result decides the next step.
+- Known limitations recorded: a queued-cancelled Task reads `QUEUED` with cancellation `REQUESTED` (unverified) while an owner is active, because the owner writes no durable skip fact (post-M1 improvement candidate); a Runtime START/STOP can answer 503 after registration; a RUNNING owner with an UNKNOWN process observation cannot be stopped from the UI; and the core limitations in [M1 core acceptance](M1_CORE_ACCEPTANCE.md).
+
+Next actions, in order:
+
+1. Revalidate the quota reading, worktree status and the acceptance re-run result. If the re-run is missing or incomplete, run it again on a wheel built from the final source.
+2. If any criterion fails, fix it on `feat/m1-integration`, have it independently reviewed, and re-run the affected acceptance criteria.
+3. Independent M1 milestone audit (critic) against [M1 remaining design acceptance](M1_REMAINING_DESIGN.md#acceptance), using the frozen suite, reviews and installed UI evidence. Present the light/dark screenshots to the user for UI review.
+4. On acceptance: merge develop into `feat/m1-integration` (resolve README/MASTER_PLAN documentation conflicts with section 88), record M1 acceptance in README, MASTER_PLAN and AGENTS status, then merge into develop. Never promote to main without the user.
