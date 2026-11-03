@@ -1,1 +1,1 @@
-"""Codex CLI provider adapter components."""
+"""Codex CLI provider support."""
