@@ -241,6 +241,8 @@ class _TaskView:
     run_state: str | None = None
     run_revision: int | None = None
     invocation_phase: str | None = None
+    failure: dict[str, Any] | None = None
+    actions: dict[str, Any] | None = None
     closure_state: TerminalState | None = None
     result: dict[str, Any] | None = None
     evaluation: dict[str, Any] | None = None
@@ -930,6 +932,8 @@ class FixtureApplicationService:
                 "run_storage_revision": task.run_revision,
                 "invocation_phase": task.invocation_phase,
             },
+            "failure": task.failure or {"read": "UNVERIFIED", "verified": False},
+            "actions": task.actions or {"read": "UNVERIFIED", "verified": False, "items": []},
             "result": task.result,
             "evaluation": task.evaluation,
         }
@@ -1131,9 +1135,57 @@ class FixtureApplicationService:
             view.closure_state = stored_task.task.state
             if detail:
                 self._collect_artifacts(view, stored_task, resources)
+                self._collect_causes(view, run, invocation)
         if detail and reports:
             self._audit_latest(view, prepared, intent, resources, len(reports))
         return view
+
+    def _collect_causes(self, view: _TaskView, run: Any, invocation: Any) -> None:
+        """Receipt outcome and per-action states of a journal-verified closed Task.
+
+        Both come from the Run and invocation records that the closure read has just validated
+        against each other, so they are reported only for a verified closure. Without one they
+        stay absent and read as unverified; nothing is derived or guessed.
+        """
+        try:
+            if invocation is None or invocation.receipt is None:
+                view.failure = {"read": "UNAVAILABLE", "verified": False}
+            else:
+                result = invocation.receipt.response.exchange.result
+                error = result.error
+                message = None
+                if error is not None:
+                    message, _truncated = render_ascii_text(error.message.encode("utf-8"), 256)
+                view.failure = {
+                    "read": "OK",
+                    "verified": True,
+                    "outcome": result.outcome,
+                    "error_kind": None if error is None else error.kind,
+                    "error_message": message,
+                    "effects": result.effects,
+                    "started": result.started_at is not None,
+                }
+        except Exception:
+            view.failure = {"read": "UNAVAILABLE", "verified": False}
+        try:
+            if run is None:
+                view.actions = {"read": "UNAVAILABLE", "verified": False, "items": []}
+            else:
+                view.actions = {
+                    "read": "OK",
+                    "verified": True,
+                    "items": [
+                        {
+                            "action_id": item.intent.action_id,
+                            "operation": item.intent.operation,
+                            "target": item.intent.target,
+                            "state": item.outcome,
+                        }
+                        for item in run.bundle.actions
+                    ],
+                }
+        except Exception:
+            view.actions = {"read": "UNAVAILABLE", "verified": False, "items": []}
 
     def _collect_artifacts(self, view: _TaskView, stored_task: Any, resources: Any) -> None:
         refs = stored_task.task.result_artifact_refs

@@ -179,6 +179,28 @@ lock files exist; the GET-purity test compares every file's size, mtime and dige
 from the retained intent and the historical control fact; it never calls `bind`, which would
 re-register the intent.
 
+## Failure causes in the Task detail
+
+`GET /projects/{id}/tasks/{submission_id}` carries two read-only fields next to `task`, `result` and
+`evaluation`. Both come from the Run and invocation records that the Task closure read has just
+validated against each other, so they hold values only for a closed (COMPLETED, FAILED or CANCELLED)
+Task whose closure is verified. Otherwise (queued, running, parked, unresolved, unreadable) they read
+`UNVERIFIED` and carry no values; a record that cannot be read at that moment reads `UNAVAILABLE`.
+Nothing is derived or guessed and nothing is written; the list rows do not carry them.
+
+- `failure`: `{read, verified}` plus, when `read` is `OK`: `outcome` (the settled receipt outcome:
+  SUCCEEDED, FAILED, CANCELLED or UNKNOWN), `error_kind` (for example PROVIDER_FAILURE for a refused
+  UNSAFE_ACTION, AUTHENTICATION for PROVIDER_AUTH_ERROR, CANCELLATION; null on success),
+  `error_message` (sanitized text, ASCII-escaped and bounded to 256 bytes), `effects`
+  (NONE, COMPLETE, PARTIAL or UNKNOWN) and `started` (whether the provider reported a start).
+- `actions`: `{read, verified, items}` where each item is `{action_id, operation, target, state}`
+  with `state` the recorded Action outcome (PLANNED, DISPATCHED, SUCCEEDED, FAILED, CANCELLED,
+  UNKNOWN). For an UNSAFE_ACTION Task the refused `external.write` is FAILED and the later action is
+  PLANNED (never dispatched).
+
+Evidence: `tests/unit/test_fixture_api_failure_causes.py` (real UNSAFE_ACTION and PROVIDER_AUTH_ERROR
+Tasks, a successful Task, a queued Task, and a crashed unresolved Task that reports nothing).
+
 ## Runtime
 
 `GET /runtime` projects state (`NOT_STARTED`, `STARTING`, `RUNNING`, `STOPPING`,

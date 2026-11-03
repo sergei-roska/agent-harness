@@ -119,6 +119,40 @@
     return { badge: head + '_UNCONFIRMED', basis: 'The owner process could not be confirmed.', message: 'The owner process is not confirmed. Start and Stop stay disabled until it is observed.', startBlocked: true, stopBlocked: true, startReason: 'The owner process is not confirmed, so recovery is not offered.', stopReason: 'The owner process is not confirmed.' };
   }
 
+  // Why a Task did not succeed, from the API's verified receipt and action facts only.
+  // Without them nothing is guessed: the card says the cause is not available.
+  function causeCard(detail) {
+    const failure = detail.failure;
+    const actions = detail.actions;
+    if (!failure || !actions) return null;
+    const items = actions.read === 'OK' && Array.isArray(actions.items) ? actions.items : [];
+    const terminalFailure = ['FAILED', 'CANCELLED'].includes(detail.status.status);
+    const verified = failure.read === 'OK' && failure.verified === true;
+    const unsuccessful = items.filter(item => item.state !== 'SUCCEEDED');
+    if (!terminalFailure && !(verified && (failure.error_kind || unsuccessful.length))) return null;
+    const body = el('div', { className: 'fact-list' });
+    if (!verified) {
+      body.append(el('p', { className: 'inline-message warning', role: 'status', text: 'The failure cause is not available: it is shown only for a closed Task with a verified closure.' }));
+      return card('Failure cause', 'Not verified', body);
+    }
+    [['Receipt outcome', failure.outcome], ['Error kind', failure.error_kind || 'none'], ['Error message', failure.error_message || 'none'], ['Effects', failure.effects], ['Provider started', failure.started ? 'yes' : 'no']].forEach(([label, value]) => body.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: String(value) })])));
+    if (actions.read === 'OK') {
+      const describe = (list) => list.map(item => item.operation + ' (' + item.state + ')').join(', ');
+      const failed = items.filter(item => item.state === 'FAILED');
+      const notDispatched = items.filter(item => item.state === 'PLANNED');
+      const other = items.filter(item => !['FAILED', 'PLANNED'].includes(item.state));
+      const parts = [];
+      if (failed.length) parts.push('Failed action: ' + describe(failed));
+      if (notDispatched.length) parts.push('Not dispatched: ' + describe(notDispatched));
+      if (other.length) parts.push('Other actions: ' + describe(other));
+      body.append(el('p', { className: 'help', text: parts.length ? parts.join('; ') + '.' : 'No Action records were retained.' }));
+      items.forEach(item => body.append(el('div', { className: 'fact-row' }, [el('strong', { text: item.operation }), el('span', { text: item.state + ' / target ' + item.target })])));
+    } else {
+      body.append(el('p', { className: 'help', text: 'The Action states are not available.' }));
+    }
+    return card('Failure cause', 'Verified receipt and Actions', body);
+  }
+
   function criterionView(item) {
     const match = item.expected_sha256 === item.actual_sha256;
     const block = el('div', { className: 'criterion' });
@@ -716,6 +750,8 @@
     statusBody.append(headingRow, cancelBox);
     summary.append(card('Task facts', 'Submission ' + detail.submission.submission_id, taskFacts), card('Status and cancellation', 'Verified projection', statusBody));
     target.append(summary);
+    const cause = causeCard(detail);
+    if (cause) target.append(cause);
 
     const resultBody = el('div', { className: 'result-body' });
     const result = detail.result;

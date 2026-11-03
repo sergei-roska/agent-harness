@@ -361,7 +361,7 @@ def test_ui_replaces_a_command_notice_that_a_later_runtime_read_made_stale() -> 
     assert "setCommandNotice(operation.toUpperCase() + ' completed.'" in script
 
 
-def test_ui_does_not_invent_a_failure_cause_the_task_detail_omits() -> None:
+def test_ui_shows_the_failure_cause_only_from_the_verified_detail_fields() -> None:
     with TestClient(app) as client:
         script = client.get("/ui/app.js").text
 
@@ -373,5 +373,26 @@ def test_ui_does_not_invent_a_failure_cause_the_task_detail_omits() -> None:
     assert "detail.task.run_state" in detail_body
     assert "detail.task.invocation_phase" in detail_body
     assert "detail.status.basis" in detail_body
-    for field in ("receipt", "PROVIDER_FAILURE", "failure_cause", "action_states"):
-        assert field not in script
+    assert "causeCard(detail)" in detail_body
+    cause = script[script.index("function causeCard(detail)") :]
+    cause = cause[: cause.index("\n  function criterionView")]
+    # Only the API's verified fields feed the card; each value is inserted as text.
+    for field in (
+        "detail.failure",
+        "detail.actions",
+        "failure.verified === true",
+        "failure.error_kind",
+        "failure.outcome",
+        "item.operation",
+        "item.state",
+        "'Failed action: '",
+        "'Not dispatched: '",
+    ):
+        assert field in cause
+    assert "innerHTML" not in cause
+    # Without verification the card states that the cause is unavailable instead of guessing.
+    assert "The failure cause is not available" in cause
+    assert "a verified closure" in cause
+    # The UI never derives a cause from the scenario name or the status text.
+    assert "UNSAFE_ACTION" not in cause and "PROVIDER_AUTH_ERROR" not in cause
+    assert "detail.spec.scenario" not in cause
