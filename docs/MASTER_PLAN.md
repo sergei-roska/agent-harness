@@ -986,8 +986,13 @@ Session direction: the user requested continuous authorized work while developme
 - The same junior worker owns the scoped helper/test corrections. The accepted design is clarified: BUSY is an audited non-fact claim only; missing Task permits only other provably empty valid stores; report derivation must match actual verified results. Read-only recomputation grants no mutation, closure, retry or execution authority.
 - No new product decision or broader recovery scope is introduced. Interrupted consistent work remains parked; corruption or unsupported facts still refuse startup.
 
+## 88. M1 core integration acceptance
 
-## 88. M1-06b UI integration implementation
+- Scope: R (restart parking, including the zero-length trailing store window), F1, A and F2, merged on `feat/m1-core-integration` with integration seam tests. Record: [M1 core acceptance](M1_CORE_ACCEPTANCE.md).
+- Evidence: independent R reviews of `914f3ba` and `4bc23fd`; independent integrated-core review of `0845d02`; frozen full suite, 1883 passed; wheel/sdist; source-external installed acceptance of whole path, crash recovery, cancellation and policy.
+- Status: core accepted and merged into develop (`428e5f1`). T (API) and U (UI) are integrated on `feat/m1-integration`; see sections 89 and 90.
+
+## 89. M1-06b UI integration implementation
 
 - Objective: connect the approved shell to the source-reviewed T API: actual Project configuration/revisions, seven-layer saved-context preview, scoped Task submission/list/detail/result/evaluation/cancellation, Runtime lifecycle and honest unknown/busy/pending/unresolved states.
 - Worktree: `../agent-harness-worktrees/m1-ui-integration`, branch `feat/m1-ui-integration`, based on develop plus reviewed T and A interfaces. Lead owns Git/status; junior owns package web assets and focused UI tests/note.
@@ -996,9 +1001,9 @@ Session direction: the user requested continuous authorized work while developme
 - Status: implementation in progress; T final dependency/cancellation wiring and R corrections remain open.
 - Integration: `feat/m1-integration` merges the reviewed core, T `ee8d4c3` and this UI. T status derivation was checked against real R restarts (one status-layer fix for the zero-length store shape, plus API-level tests); the integrated candidate is not accepted.
 
-## 89. M1 integration candidate and quota-pause handoff (2026-11-03)
+## 90. M1 integration candidate and quota-pause handoff (2026-11-03)
 
-Section 88 on develop records the accepted core (`feat/m1-core-integration`, merged into develop as `428e5f1`). This branch, `feat/m1-integration`, is that core plus T and U. Recorded when the five-hour developer window reached 92 percent used (reset 2026-11-03T10:50:00Z). No new task is started until a fresh reading is below 90 percent.
+Section 88 records the accepted core (`feat/m1-core-integration`, merged into develop as `428e5f1`). This branch, `feat/m1-integration`, is that core plus T and U. Recorded when the five-hour developer window reached 92 percent used (reset 2026-11-03T10:50:00Z). No new task is started until a fresh reading is below 90 percent.
 
 - Source state: `d8f5261` (code), `83ae2d6` (docs). The frozen full suite on `d8f5261` passed 2077 tests; locked tools, mypy (142 files), `node --check`, wheel and sdist passed. M1 is NOT accepted.
 - Independent reviews (all approved): UI fixes `9ceb4d3..7fa1591` (nine findings); T delta `b643ce3..ee8d4c3` plus the merges at `a9f86eb`; `a9f86eb..ce0f08c` was first rejected (B1: 503 after a committed cancel), then `ce0f08c..d8f5261` was approved, covering B1 for all write routes and the derived `owner_condition` LOST/recovery projection.
@@ -1011,4 +1016,6 @@ Next actions, in order:
 1. Revalidate the quota reading and worktree status. The acceptance re-run passed on `d8f5261`; source after it is documentation only.
 2. If any criterion fails, fix it on `feat/m1-integration`, have it independently reviewed, and re-run the affected acceptance criteria.
 3. Independent M1 milestone audit (critic) against [M1 remaining design acceptance](M1_REMAINING_DESIGN.md#acceptance), using the frozen suite, reviews and installed UI evidence. Present the light/dark screenshots to the user for UI review.
-4. On acceptance: merge develop into `feat/m1-integration` (resolve README/MASTER_PLAN documentation conflicts with section 88), record M1 acceptance in README, MASTER_PLAN and AGENTS status, then merge into develop. Never promote to main without the user.
+4. On acceptance: record M1 acceptance in README, MASTER_PLAN and AGENTS status, then merge into develop. Never promote to main without the user.
+
+Update after the quota reset (2026-11-03): the first independent milestone audit (on `bccb254`) confirmed every behavioral criterion but rejected on one UI-quality blocker: a disabled primary button looked enabled in both themes. `f063f85` fixes the disabled states of every button variant (disabled surface, dashed border, not-allowed cursor, muted label; contrast at least 5.8:1) and replaces stale Runtime command notices. `132b421` adds verified `failure` and `actions` fields to the Task detail and a "Failure cause" card, so the UNSAFE_ACTION refusal is visible in the UI. The frozen full suite on `132b421` passed 2084 tests. A third installed UI acceptance on the `132b421` wheel (sha256 `f0b1a8164e428f22d91a0abd465c277bff5589e4b5acf52448d8b2b20dea6bc0`, origin rebuilt identically) passed all 11 criteria, plus disabled-style, failure-cause and stale-notice checks. The evidence is in `ui-acceptance-3/` under the same evidence directory. develop (the core acceptance record) is merged into this branch. Open: the audit re-check of `bccb254..132b421` with the new evidence, and the user's visual review.
