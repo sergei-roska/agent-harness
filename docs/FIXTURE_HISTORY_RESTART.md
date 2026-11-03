@@ -149,7 +149,10 @@ Runtime resource set before every assessment, and a request never changes a clas
   SETTLED like any other closure.
 - A request with a crash before the DISPATCHED mark or in the adapter leaves the original
   UNRESOLVED (Task RUNNING, invocation PLANNED or DISPATCHED). It is parked, not re-invoked, and
-  the request stays unchanged. Status reads report such a cancellation as unresolved (slice T).
+  the request stays unchanged. Reporting such a cancellation as unresolved in status reads is
+  planned for slice T and is not implemented on this branch.
+- A cancellation request made for an already-parked original has no effect on its facts: the
+  original stays UNRESOLVED and is never re-invoked.
 - A STOP before the mark leaves CANCELLED_BEFORE_DISPATCH (Task RUNNING, invocation PLANNED),
   which is UNRESOLVED and parked even when a user request exists.
 - A cancellation requested before an intent exists produces no original and never blocks restart.
