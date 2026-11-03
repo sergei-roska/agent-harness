@@ -178,6 +178,9 @@ def test_launcher_starts_from_other_directory_and_shuts_down(tmp_path: Path) -> 
         with opener.open(f"http://127.0.0.1:{port}/", timeout=3) as response:
             assert response.status == 200
             assert response.geturl().endswith("/ui/")
+            assert b'<div id="app"' in response.read()
+        with opener.open(f"http://127.0.0.1:{port}/ui/app.js", timeout=3) as response:
+            assert response.status == 200
             assert b"Control Plane overview" in response.read()
         with opener.open(f"http://127.0.0.1:{port}/ui/styles.css", timeout=3) as response:
             assert response.status == 200
