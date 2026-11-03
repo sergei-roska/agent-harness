@@ -56,6 +56,7 @@ from agent_harness.control_plane.fixture_status import (
     SubmissionFacts,
     TaskReadState,
     TerminalState,
+    project_owner_condition,
     project_submission_status,
 )
 from agent_harness.control_plane.fixture_submissions import (
@@ -1260,9 +1261,12 @@ class FixtureApplicationService:
         observed_at: datetime | None,
     ) -> dict[str, Any]:
         owner = head.owner
+        condition = project_owner_condition(None if owner is None else owner.state, process, lock)
         return {
             "runtime_id": head.runtime_id,
             "state": "NOT_STARTED" if owner is None else owner.state,
+            "owner_condition": condition,
+            "recovery_available": condition == "LOST",
             "generation": None if owner is None else owner.identity.generation,
             "last_generation": head.last_generation,
             "process": process,

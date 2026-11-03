@@ -236,3 +236,61 @@ def test_ui_committed_save_reports_a_failed_project_list_refresh_separately() ->
     assert save.index("savedProject = saved;") < save.index("await refreshProjectList();")
     assert "refreshFailure = describeError(refreshError);" in save
     assert "The save is committed, but the follow-up Project list refresh failed: " in save
+
+
+def test_ui_never_infers_a_running_owner_from_the_control_head_alone() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "function ownerView(runtime)" in script
+    assert "runtime.owner_condition" in script
+    assert "runtime.recovery_available === true" in script
+    # Only an observed owner shows the head state; a lost or unconfirmed owner shows its own badge.
+    assert "condition === 'PRESENT'" in script
+    assert "badge: 'OWNER_LOST'" in script
+    assert "head + '_UNCONFIRMED'" in script
+    assert "statusBadge(state.runtime.state)" not in script
+    assert "state.runtime.state === 'RUNNING'" not in script
+
+
+def test_ui_offers_recovery_only_for_a_lost_owner_with_text() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    lost = script[script.index("condition === 'LOST'") :]
+    lost = lost[: lost.index("return { badge: head + '_UNCONFIRMED'")]
+    assert "Owner process lost; START recovers to a new generation." in lost
+    assert "startBlocked: false, stopBlocked: true" in lost
+    assert "nothing to stop" in lost
+    unconfirmed = script[script.index("return { badge: head + '_UNCONFIRMED'") :]
+    unconfirmed = unconfirmed[: unconfirmed.index("\n")]
+    assert "startBlocked: true, stopBlocked: true" in unconfirmed
+    assert "owner process is not confirmed" in unconfirmed
+    assert "'OWNER_LOST'" in script[script.index("function statusBadge") :]
+
+
+def test_ui_renders_evaluation_criteria_as_readable_lines_with_text_nodes() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+        stylesheet = client.get("/ui/styles.css").text
+
+    criterion = script[script.index("function criterionView(item)") :]
+    criterion = criterion[: criterion.index("\n  }\n")]
+    assert "'Criterion ' + item.criterion_index" in criterion
+    assert "item.passed ? 'PASS' : 'FAIL'" in criterion
+    assert "' bytes, actual '" in criterion
+    assert "'SHA-256 match: ' + (match ? 'yes' : 'no')" in criterion
+    assert "item.expected_sha256" in criterion and "item.actual_sha256" in criterion
+    assert "innerHTML" not in criterion
+    assert "key === 'criteria' && Array.isArray(value)" in script
+    assert ".criterion-line" in stylesheet and ".criterion-hash code" in stylesheet
+
+
+def test_ui_dispatch_evidence_badges_keep_their_inline_width() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+        stylesheet = client.get("/ui/styles.css").text
+
+    assert "className: 'report-line'" in script
+    assert ".report-line > .status { flex: 0 0 auto; }" in stylesheet
+    assert ".fact-row > .status { justify-self: start; }" in stylesheet

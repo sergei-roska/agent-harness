@@ -266,3 +266,54 @@ def test_zero_length_shape_the_gate_would_refuse_reads_unknown_never_unresolved(
     assert detail["status"]["status"] == "UNKNOWN", detail
     assert detail["status"]["verified"] is False
     assert [row["status"] for row in listing] == ["UNKNOWN"]
+
+
+def test_killed_owner_reads_lost_with_recovery_available_and_start_recovers_generation_two(
+    tmp_path: Path,
+) -> None:
+    import os
+    import signal
+
+    root = tmp_path / "fixture-root"
+    with make_client(root) as client:
+        started = client.post(f"{API}/runtime/start", json={}, headers=WRITE)
+        assert started.status_code in (200, 202), started.text
+        wait_for(
+            lambda: (
+                client.get(f"{API}/runtime").json()["owner_condition"] == "PRESENT"
+                and client.get(f"{API}/runtime").json()["state"] == "RUNNING"
+            )
+        )
+        present = client.get(f"{API}/runtime").json()
+        service: FixtureApplicationService = client.app.state.fixture_service  # type: ignore[attr-defined]
+        owner = service._resources.control.get_head().owner
+        assert owner is not None
+        os.kill(owner.process.pid, signal.SIGKILL)
+        try:
+            wait_for(lambda: client.get(f"{API}/runtime").json()["process"] == "ABSENT")
+            lost = client.get(f"{API}/runtime").json()
+            status = client.get(f"{API}/status").json()["runtime"]
+
+            restarted = client.post(f"{API}/runtime/start", json={}, headers=WRITE)
+            assert restarted.status_code in (200, 202), restarted.text
+            wait_for(
+                lambda: (
+                    client.get(f"{API}/runtime").json()["generation"] == 2
+                    and client.get(f"{API}/runtime").json()["owner_condition"] == "PRESENT"
+                )
+            )
+            recovered = client.get(f"{API}/runtime").json()
+        finally:
+            client.post(f"{API}/runtime/stop", json={}, headers=WRITE)
+            wait_for(lambda: client.get(f"{API}/runtime").json()["process"] == "ABSENT")
+
+    assert present["recovery_available"] is False
+    # The head keeps its recorded state; the derived condition says the owner is gone.
+    assert lost["state"] == "RUNNING"
+    assert lost["process"] == "ABSENT"
+    assert lost["lock"] == "AVAILABLE"
+    assert lost["owner_condition"] == "LOST"
+    assert lost["recovery_available"] is True
+    assert status["owner_condition"] == "LOST" and status["recovery_available"] is True
+    assert recovered["state"] == "RUNNING" and recovered["generation"] == 2
+    assert recovered["recovery_available"] is False

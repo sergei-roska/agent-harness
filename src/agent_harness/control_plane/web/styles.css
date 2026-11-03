@@ -562,6 +562,40 @@ button:disabled {
 }
 .check-row { grid-template-columns: auto minmax(0,1fr); }
 .fact-row strong { font-size: 11px; }
+.fact-row > .status { justify-self: start; }
+.report-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.report-line > .status { flex: 0 0 auto; }
+.criteria-list { display: grid; gap: 8px; min-width: 0; }
+.criterion {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-strong);
+}
+.criterion-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 12px;
+}
+.criterion-hash { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.criterion-hash code {
+  color: var(--ink);
+  font: 11px ui-monospace,SFMono-Regular,Consolas,monospace;
+  overflow-wrap: anywhere;
+}
 .fact-row span,
 .fact-row code { font-size: 12px; }
 .task-row { display: grid; gap: 8px; }

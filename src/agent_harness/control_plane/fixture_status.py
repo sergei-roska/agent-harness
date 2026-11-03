@@ -27,6 +27,7 @@ SubmissionStatus = Literal[
     "BUSY",
     "UNKNOWN",
 ]
+OwnerCondition = Literal["NONE", "PRESENT", "LOST", "UNKNOWN", "ENDED"]
 CancellationOutcome = Literal[
     "REQUESTED", "NOT_DISPATCHED", "CANCELLED", "FINISHED_FIRST", "UNRESOLVED"
 ]
@@ -77,6 +78,7 @@ class StatusProjection:
     verified: bool
 
 
+_ACTIVE_OWNER_STATES: Final = ("STARTING", "RUNNING", "STOPPING")
 _PARKED_REPORTS: Final = ("WAITING_RECONCILIATION", "CANCELLED_BEFORE_DISPATCH")
 
 
@@ -160,6 +162,28 @@ def project_submission_status(facts: SubmissionFacts) -> StatusProjection:
     )
 
 
+def project_owner_condition(
+    owner_state: str | None, process: str | None, lock: str | None
+) -> OwnerCondition:
+    """Derive what the control head cannot say: whether an active owner is actually present.
+
+    The head state is retained data and can stay STARTING, RUNNING or STOPPING after the owner
+    process died. LOST needs both observations: the recorded process is ABSENT (or its PID now
+    belongs to another process) and the owner lock is AVAILABLE. This mirrors the restart rule
+    that START proceeds only for an ABSENT or DIFFERENT_IDENTITY previous process and refuses a
+    MATCH or UNKNOWN one. Any unread or ambiguous observation is UNKNOWN and never LOST.
+    """
+    if owner_state is None:
+        return "NONE"
+    if owner_state not in _ACTIVE_OWNER_STATES:
+        return "ENDED"
+    if process == "MATCH":
+        return "PRESENT"
+    if process in ("ABSENT", "DIFFERENT_IDENTITY") and lock == "AVAILABLE":
+        return "LOST"
+    return "UNKNOWN"
+
+
 def _cancellation_for(requested: bool, state: TerminalState) -> CancellationOutcome | None:
     if not requested:
         return None
@@ -178,6 +202,7 @@ __all__ = [
     "CancellationFact",
     "CancellationOutcome",
     "ObservationReport",
+    "OwnerCondition",
     "ReadState",
     "ReportStatus",
     "ReportSupport",
@@ -186,5 +211,6 @@ __all__ = [
     "SubmissionStatus",
     "TaskReadState",
     "TerminalState",
+    "project_owner_condition",
     "project_submission_status",
 ]

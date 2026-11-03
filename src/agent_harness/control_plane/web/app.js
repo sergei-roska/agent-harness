@@ -101,10 +101,41 @@
     target.replaceChildren(el('p', { className: 'inline-message ' + (kind || ''), role: 'status', text }));
   }
 
+  // The control head keeps the last recorded state even after the owner process died, so the
+  // head state alone never proves a running owner: the API's owner_condition decides.
+  function ownerView(runtime) {
+    const head = runtime.state;
+    const active = ['STARTING', 'RUNNING', 'STOPPING'].includes(head);
+    const condition = runtime.owner_condition;
+    if (!active) return { badge: head, basis: null, message: null, startBlocked: false, stopBlocked: true, startReason: '', stopReason: 'The Runtime is not confirmed active.' };
+    if (condition === 'PRESENT') {
+      const stoppable = ['RUNNING', 'STARTING'].includes(head);
+      return { badge: head, basis: 'Owner process observed.', message: null, startBlocked: true, stopBlocked: !stoppable, startReason: 'The Runtime is already active or starting.', stopReason: 'The Runtime is stopping.' };
+    }
+    if (condition === 'LOST' && runtime.recovery_available === true) {
+      return { badge: 'OWNER_LOST', basis: 'Control state ' + head + '; the owner process is absent and its lock is available.', message: 'Owner process lost; START recovers to a new generation.', startBlocked: false, stopBlocked: true, startReason: '', stopReason: 'The owner process is lost; there is nothing to stop. START recovers.' };
+    }
+    return { badge: head + '_UNCONFIRMED', basis: 'The owner process could not be confirmed.', message: 'The owner process is not confirmed. Start and Stop stay disabled until it is observed.', startBlocked: true, stopBlocked: true, startReason: 'The owner process is not confirmed, so recovery is not offered.', stopReason: 'The owner process is not confirmed.' };
+  }
+
+  function criterionView(item) {
+    const match = item.expected_sha256 === item.actual_sha256;
+    const block = el('div', { className: 'criterion' });
+    block.append(el('div', { className: 'criterion-line' }, [
+      el('strong', { text: 'Criterion ' + item.criterion_index }),
+      statusBadge(item.passed ? 'PASS' : 'FAIL'),
+      el('span', { text: 'Expected ' + item.expected_byte_count + ' bytes, actual ' + item.actual_byte_count + ' bytes' }),
+      el('span', { text: 'SHA-256 match: ' + (match ? 'yes' : 'no') }),
+    ]));
+    block.append(el('div', { className: 'criterion-hash' }, [el('span', { text: 'expected ' }), el('code', { text: String(item.expected_sha256) })]));
+    block.append(el('div', { className: 'criterion-hash' }, [el('span', { text: 'actual ' }), el('code', { text: String(item.actual_sha256) })]));
+    return block;
+  }
+
   function statusBadge(value, basis) {
     const status = value || 'UNKNOWN';
     const tone = ['COMPLETED', 'RUNNING', 'SUCCEEDED', 'PASS', 'CANCELLED'].includes(status) ? 'connected' :
-      ['FAILED', 'CONFLICT', 'FAIL', 'UNRESOLVED'].includes(status) ? 'unavailable' :
+      ['FAILED', 'CONFLICT', 'FAIL', 'UNRESOLVED', 'OWNER_LOST'].includes(status) ? 'unavailable' :
       ['QUEUED', 'PENDING', 'STARTING', 'STOPPING', 'REQUESTED', 'NOT_DISPATCHED'].includes(status) ? 'unknown' : 'local';
     const badge = el('span', { className: 'status ' + tone, text: status.replaceAll('_', ' ') });
     if (basis) badge.setAttribute('title', basis);
@@ -285,8 +316,10 @@
     const runtimeBody = el('div', { className: 'runtime-summary' });
     if (state.runtime) {
       const stateLine = el('div', { className: 'runtime-state' });
-      stateLine.append(statusBadge(state.runtime.state), el('span', { className: 'muted', text: 'Generation ' + (state.runtime.generation === null ? 'unknown' : state.runtime.generation) }));
+      const owner = ownerView(state.runtime);
+      stateLine.append(statusBadge(owner.badge, owner.basis), el('span', { className: 'muted', text: 'Generation ' + (state.runtime.generation === null ? 'unknown' : state.runtime.generation) }));
       runtimeBody.append(stateLine);
+      if (owner.message) runtimeBody.append(el('p', { className: 'inline-message warning', role: 'status', text: owner.message }));
       runtimeBody.append(el('p', { className: 'help', text: 'Process observation: ' + (state.runtime.process || 'unknown') + '. Owner lock: ' + (state.runtime.lock || 'unknown') + '.' }));
       if (state.runtime.recovery_only) runtimeBody.append(el('p', { className: 'inline-message warning', text: 'Recovery-only mode is active. New work may be refused.' }));
       if (state.runtime.start_command && state.runtime.start_command.outcome === 'PENDING') runtimeBody.append(el('p', { className: 'inline-message warning', text: 'START is pending. The outcome remains pending until a later status read confirms it.' }));
@@ -296,14 +329,17 @@
     }
     const commands = el('div', { className: 'actions' });
     const commandPending = ['PENDING'].includes((state.runtime && state.runtime.start_command && state.runtime.start_command.outcome) || '') || ['PENDING'].includes((state.runtime && state.runtime.stop_command && state.runtime.stop_command.outcome) || '');
-    const start = button('Start Runtime', () => sendRuntimeCommand('start'), 'primary', state.busy || commandPending || !state.runtime || state.runtime.state === 'RUNNING' || state.runtime.state === 'STARTING');
-    const stop = button('Stop Runtime', () => sendRuntimeCommand('stop'), '', state.busy || commandPending || !state.runtime || !['RUNNING', 'STARTING'].includes(state.runtime.state));
+    const owner = state.runtime ? ownerView(state.runtime) : null;
+    const startBlocked = !owner || owner.startBlocked;
+    const stopBlocked = !owner || owner.stopBlocked;
+    const start = button('Start Runtime', () => sendRuntimeCommand('start'), 'primary', state.busy || commandPending || startBlocked);
+    const stop = button('Stop Runtime', () => sendRuntimeCommand('stop'), '', state.busy || commandPending || stopBlocked);
     keyed(start, 'start');
     keyed(stop, 'stop');
     const startControl = el('div', { className: 'command-control' }, [start]);
     const stopControl = el('div', { className: 'command-control' }, [stop]);
-    if (!state.runtime || commandPending || ['RUNNING', 'STARTING'].includes(state.runtime.state)) startControl.append(el('span', { className: 'help', text: commandPending ? 'A Runtime command is pending.' : !state.runtime ? 'Runtime status is unknown.' : 'The Runtime is already active or starting.' }));
-    if (!state.runtime || commandPending || !['RUNNING', 'STARTING'].includes(state.runtime.state)) stopControl.append(el('span', { className: 'help', text: commandPending ? 'A Runtime command is pending.' : !state.runtime ? 'Runtime status is unknown.' : 'The Runtime is not confirmed active.' }));
+    if (commandPending || startBlocked) startControl.append(el('span', { className: 'help', text: commandPending ? 'A Runtime command is pending.' : !owner ? 'Runtime status is unknown.' : owner.startReason }));
+    if (commandPending || stopBlocked) stopControl.append(el('span', { className: 'help', text: commandPending ? 'A Runtime command is pending.' : !owner ? 'Runtime status is unknown.' : owner.stopReason }));
     commands.append(startControl, stopControl);
     runtimeBody.append(commands, el('p', { className: 'help', text: 'Runtime lifecycle is separate from Task submission. Provider quota and reset time are unknown.' }));
     grid.append(card('Fixture Runtime', 'Offline execution', runtimeBody));
@@ -666,7 +702,14 @@
     const evaluation = detail.evaluation;
     const evaluationVerified = Boolean(evaluation && evaluation.verified === true);
     if (evaluationVerified) Object.entries(evaluation).forEach(([key, value]) => {
-      if (key !== 'verified') evaluationBody.append(el('div', { className: 'fact-row' }, [el('strong', { text: key.replaceAll('_', ' ') }), el('span', { text: typeof value === 'string' ? value : JSON.stringify(value) })]));
+      if (key === 'verified') return;
+      if (key === 'criteria' && Array.isArray(value)) {
+        const list = el('div', { className: 'criteria-list' });
+        value.forEach(item => list.append(criterionView(item)));
+        evaluationBody.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'criteria' }), list]));
+        return;
+      }
+      evaluationBody.append(el('div', { className: 'fact-row' }, [el('strong', { text: key.replaceAll('_', ' ') }), el('span', { text: typeof value === 'string' ? value : JSON.stringify(value) })]));
     });
     else if (evaluation) evaluationBody.append(el('p', { className: 'inline-message warning', role: 'status', text: 'Unverified: ' + (evaluation.message || 'the evaluation report could not be verified.') }));
     else evaluationBody.append(el('p', { className: 'help', text: 'No verified evaluation report is available.' }));
@@ -677,7 +720,7 @@
 
     const reportBody = el('div', { className: 'report-list' });
     if (detail.dispatch.reports.length) detail.dispatch.reports.forEach(report => {
-      const row = el('div', { className: 'fact-row' });
+      const row = el('div', { className: 'report-line' });
       row.append(statusBadge(report.claimed_status), el('span', { text: 'Caller report' + (report.claimed_task_state ? ' / claimed Task state ' + report.claimed_task_state : '') }));
       if (report.audited_support) row.append(statusBadge(report.audited_support));
       else row.append(el('span', { className: 'help', text: report.audit_failed ? 'Audit failed.' : 'No audit support was returned.' }));

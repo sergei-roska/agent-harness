@@ -191,6 +191,26 @@ controller waits at most 5 seconds; a still-pending command is returned as 202 a
 status. START repeats the retained-history assessment, which grows with retained history and costs
 roughly one second per retained original at several guards, so the long deadline is intentional.
 
+Owner condition. The control head keeps its last recorded state (for example `RUNNING`) after an
+owner process was killed, so the projection adds two derived fields and leaves `state` as reported
+data: `owner_condition` and `recovery_available`
+(`project_owner_condition` in `control_plane/fixture_status.py`).
+
+| `owner_condition` | When |
+| --- | --- |
+| `NONE` | no owner was ever recorded (`NOT_STARTED`) |
+| `ENDED` | the head state is not STARTING, RUNNING or STOPPING |
+| `PRESENT` | active head state and the recorded process observed as `MATCH` |
+| `LOST` | active head state, process `ABSENT` or `DIFFERENT_IDENTITY`, and owner lock `AVAILABLE` |
+| `UNKNOWN` | anything else active: process `UNKNOWN` or unread, a lock that is contended, unknown, `NOT_PROBED` or `MISSING` |
+
+`recovery_available` is true only for `LOST`. This mirrors the restart rule: START refuses a `MATCH`
+or `UNKNOWN` previous process and proceeds for `ABSENT` or `DIFFERENT_IDENTITY`, where the new
+generation records `RecoverAbandoned`. A held or unreadable lock may be a candidate that is still
+launching, so it is never reported as lost. The fields are derived per read and never stored.
+`POST /runtime/start` already recovers a lost owner to the next generation; only the projection
+used to hide that.
+
 A status probe takes the owner lock briefly; if it held it at the instant a START candidate tries to
 acquire it, the candidate would exit. For 15 seconds after a START this service issued, status
 therefore reads only the control head and reports lock `NOT_PROBED`.
@@ -249,7 +269,7 @@ isolation, GET purity by tree comparison, and the write-protection matrix),
 cancel, submit and project create/revise, and a lazy snapshot after a committed revision),
 `tests/unit/test_fixture_api_cancel_race.py` (read order cancellation, Runtime, intent for detail
 and list, an owner active after the request keeping the status unverified, a committed cancel with a
-failed follow-up read and a safe retry), `tests/unit/test_fixture_api_restart.py` (a real child owner crash in every R parking window, a real
+failed follow-up read and a safe retry), `tests/unit/test_fixture_api_restart.py` (a real owner SIGKILL read as `LOST` with recovery available, then START to generation 2; a real child owner crash in every R parking window, a real
 API restart to generation 2, UNRESOLVED list and detail, a cancellation of the parked original
 reporting UNRESOLVED with unchanged execution facts, and zero-length-store shapes the gate accepts
 (UNRESOLVED, no file touched) or refuses (UNKNOWN)) and

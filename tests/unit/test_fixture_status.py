@@ -256,3 +256,36 @@ def test_requested_without_intent_and_no_active_owner_is_final_not_dispatched() 
     assert result.status == "NOT_DISPATCHED"
     assert result.cancellation == "NOT_DISPATCHED"
     assert result.verified is True
+
+
+@pytest.mark.parametrize(
+    ("owner_state", "process", "lock", "expected"),
+    [
+        (None, None, "AVAILABLE", "NONE"),
+        ("STOPPED", "ABSENT", "AVAILABLE", "ENDED"),
+        ("FAILED", "UNKNOWN", "UNKNOWN", "ENDED"),
+        ("RUNNING", "MATCH", "AVAILABLE", "PRESENT"),
+        ("RUNNING", "MATCH", "CONTENDED", "PRESENT"),
+        ("STARTING", "MATCH", "NOT_PROBED", "PRESENT"),
+        ("RUNNING", "ABSENT", "AVAILABLE", "LOST"),
+        ("STARTING", "ABSENT", "AVAILABLE", "LOST"),
+        ("STOPPING", "ABSENT", "AVAILABLE", "LOST"),
+        ("RUNNING", "DIFFERENT_IDENTITY", "AVAILABLE", "LOST"),
+        # A held or unreadable lock may be a candidate launching: never lost.
+        ("RUNNING", "ABSENT", "CONTENDED", "UNKNOWN"),
+        ("RUNNING", "ABSENT", "UNKNOWN", "UNKNOWN"),
+        ("RUNNING", "ABSENT", "NOT_PROBED", "UNKNOWN"),
+        ("RUNNING", "ABSENT", "MISSING", "UNKNOWN"),
+        ("RUNNING", "ABSENT", None, "UNKNOWN"),
+        # An unread or UNKNOWN process never enables recovery.
+        ("RUNNING", "UNKNOWN", "AVAILABLE", "UNKNOWN"),
+        ("RUNNING", None, "AVAILABLE", "UNKNOWN"),
+        ("RUNNING", None, "NOT_PROBED", "UNKNOWN"),
+    ],
+)
+def test_owner_condition_is_lost_only_for_an_absent_process_with_an_available_lock(
+    owner_state: str | None, process: str | None, lock: str | None, expected: str
+) -> None:
+    from agent_harness.control_plane.fixture_status import project_owner_condition
+
+    assert project_owner_condition(owner_state, process, lock) == expected
