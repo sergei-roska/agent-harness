@@ -10,3 +10,8 @@
 - "Same final state" acceptance must exclude wall-clock fields stamped by adapters and must name the fail-closed crash windows that legitimately end elsewhere.
 - Never run a guard whose cost grows with retained history inside a fixed small time budget; bound it by the command deadline and test it with non-empty history.
 - Do not call a restart gate that refuses all unclosed work "recovery" without listing every crash window it leaves permanently blocked.
+- Tightening restart validation can turn a legal crash window (a store file created zero-length before its first COMMIT) into a permanent START refusal; list every point that creates a file before classifying unknown data as CONFLICT.
+- A Runtime projection must derive owner presence from the process observation and lock, never from the control head alone; a dead owner otherwise looks RUNNING and blocks recovery from the UI.
+- A post-commit check must never turn a committed write into "not recorded"; split pre-commit validation (fail) from post-commit reads (report committed, status unavailable).
+- The wheel embeds README.md as metadata, so a docs-only commit changes its hash; pin acceptance evidence hashes to the exact build commit.
+- Source-string UI tests and route mocks do not prove behavior or visual state (a disabled primary button looked enabled under passing tests); milestone UI evidence needs a real browser against the installed API.
