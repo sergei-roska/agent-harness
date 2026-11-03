@@ -259,6 +259,9 @@ async def test_call_before_handshake_completes_is_refused_and_writes_nothing(rig
     with pytest.raises(AppServerStateError):
         await client.notify("test/echo")
     await starter
+    deadline = time.monotonic() + 5.0
+    while len(rig.received()) < 2 and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)  # the fake logs asynchronously to the client's write
     assert [m.get("method") for m in rig.received()] == ["initialize", "initialized"]
     with pytest.raises(AppServerStateError):
         await client.start()
