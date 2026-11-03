@@ -1,6 +1,6 @@
 # Fixture Runtime scenarios and fixed action policy
 
-Status: implemented on `feat/fixture-cancellation`, pending independent review.
+Status: implemented on `feat/fixture-cancellation` and integrated on `feat/m1-core-integration`; the integrated candidate is pending acceptance.
 Design source: [M1 remaining design, F2](M1_REMAINING_DESIGN.md#f2---scenario-consumption-and-fixed-action-policy)
 and the accepted authoring contracts in [fixture scenario core](../src/agent_harness/core/fixture_scenario.py).
 This note describes the offline fake-provider fixture path only. It does not grant product Runtime,

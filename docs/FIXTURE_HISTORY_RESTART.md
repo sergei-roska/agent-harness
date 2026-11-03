@@ -137,3 +137,26 @@ and READY boundaries, a crash after runner closure but before observation
 registration, and a read-only check that assessment writes nothing through any
 Task, Run, invocation, artifact, observation, control or adapter path. These tests
 are implementation evidence; independent acceptance remains pending.
+
+## Integration with durable cancellation (M1 core integration)
+
+The restart gate classifies originals from retained execution facts only. A durable user
+cancellation request ([F1](FIXTURE_CANCELLATION.md)) is a claim, not an execution fact, so the
+gate neither reads nor writes `cancellations.sqlite`; the store is validated as part of the fixed
+Runtime resource set before every assessment, and a request never changes a classification:
+
+- A cancellation that reached the fake closes the Task CANCELLED with journal closure and is
+  SETTLED like any other closure.
+- A request with a crash before the DISPATCHED mark or in the adapter leaves the original
+  UNRESOLVED (Task RUNNING, invocation PLANNED or DISPATCHED). It is parked, not re-invoked, and
+  the request stays unchanged. Status reads report such a cancellation as unresolved (slice T).
+- A STOP before the mark leaves CANCELLED_BEFORE_DISPATCH (Task RUNNING, invocation PLANNED),
+  which is UNRESOLVED and parked even when a user request exists.
+- A cancellation requested before an intent exists produces no original and never blocks restart.
+- The scenario and fixed action policy (F2) apply to new work in generation 2 exactly as in
+  generation 1.
+
+Evidence: `tests/unit/test_fixture_core_integration.py` (real child owner crash after a
+cancellation request in the pre-mark and in-adapter windows, STOP leaving CANCELLED_BEFORE_DISPATCH
+with a user request, then START; UNSAFE_ACTION and PROVIDER_AUTH_ERROR new work in generation 2
+over a parked original with a retained request).

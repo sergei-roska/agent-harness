@@ -1,6 +1,6 @@
 # Fixture Task cancellation (M1-05f, slice F1)
 
-Status: implemented on `feat/fixture-cancellation`, pending independent review.
+Status: implemented on `feat/fixture-cancellation` and integrated with restart parking on `feat/m1-core-integration`; the integrated candidate is pending acceptance.
 Design source: [M1 remaining design, F1](M1_REMAINING_DESIGN.md#f1---task-cancellation-m1-05f)
 and the amended paragraph in [Runtime control design](RUNTIME_CONTROL_DESIGN.md). This note
 describes what the code does and does not do; it grants nothing beyond the fixture, fake-provider,
