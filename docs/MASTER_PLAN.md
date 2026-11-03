@@ -985,3 +985,9 @@ Session direction: the user requested continuous authorized work while developme
 - Initial independent R review rejected two real unsafe classifications: a missing Task store bypassed validation of retained/corrupt Run and invocation data, and an orphan report with fabricated observed values was accepted without result references. The original fixed-budget liveness issue is corrected, but R remains unaccepted until these defects and relevant positive/negative cases pass.
 - The same junior worker owns the scoped helper/test corrections. The accepted design is clarified: BUSY is an audited non-fact claim only; missing Task permits only other provably empty valid stores; report derivation must match actual verified results. Read-only recomputation grants no mutation, closure, retry or execution authority.
 - No new product decision or broader recovery scope is introduced. Interrupted consistent work remains parked; corruption or unsupported facts still refuse startup.
+
+## 88. M1 core integration acceptance
+
+- Scope: R (restart parking, including the zero-length trailing store window), F1, A and F2, merged on `feat/m1-core-integration` with integration seam tests. Record: [M1 core acceptance](M1_CORE_ACCEPTANCE.md).
+- Evidence: independent R reviews of `914f3ba` and `4bc23fd`; independent integrated-core review of `0845d02`; frozen full suite, 1883 passed; wheel/sdist; source-external installed acceptance of whole path, crash recovery, cancellation and policy.
+- Status: core accepted. Next: integrate T (API) and U (UI) on `feat/m1-integration`, review T's cancellation/scenario wiring and the status of parked originals, then run installed UI acceptance per the M1 remaining design. M1 remains open.
