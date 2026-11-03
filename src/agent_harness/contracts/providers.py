@@ -262,6 +262,7 @@ class ProviderExecutionResult(ContractModel):
     artifacts: tuple[ArtifactReference, ...] = ()
     error: ProviderError | None = None
     quota: QuotaObservation | None = None
+    provider_session_ref: ProviderText | None = None
 
     @model_validator(mode="after")
     def validate_result(self) -> ProviderExecutionResult:

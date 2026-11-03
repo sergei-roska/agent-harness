@@ -1,0 +1,1464 @@
+"""Behavior of the Codex app-server provider adapter against the scriptable fake server."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import stat
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from test_codex_app_server_client import _load_response_schema, requires_schema, schema_valid
+
+from agent_harness.contracts.configuration import (
+    AccountProfile,
+    AgentDefinition,
+    ConfigurationSnapshot,
+    GlobalInstructionBundle,
+    ProjectDefinition,
+    RoleDefinition,
+)
+from agent_harness.contracts.execution import ActionIntent, AttemptRecord, RunScope
+from agent_harness.contracts.providers import (
+    ProviderExecutionRequest,
+    ProviderExecutionResult,
+    ProviderProgressPayload,
+    ProviderTerminalPayload,
+)
+from agent_harness.providers import ActionPolicyDecision, ProviderAdapterResult
+from agent_harness.providers.codex import method_policy
+from agent_harness.providers.codex.adapter import (
+    IDENTITY,
+    CodexAdapterSettings,
+    CodexAppServerAdapter,
+    _Outcome,
+)
+from agent_harness.providers.codex.client import DECLINE_RESULTS, ClientLimits, TerminationReport
+
+FAKE_SERVER = Path(__file__).resolve().parents[1] / "codex_fake_app_server.py"
+NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
+SCOPE = RunScope(project_id="project.fixture", task_id="task.fixture", run_id="run.fixture")
+FAST = ClientLimits(
+    default_call_timeout=5.0,
+    handshake_timeout=5.0,
+    server_request_timeout=5.0,
+    close_grace=0.5,
+    term_wait=0.5,
+    kill_wait=3.0,
+    exit_drain=0.1,
+)
+FAKE_SANDBOX = {"type": "workspaceWrite", "networkAccess": False}
+
+COMMAND_APPROVAL = "item/commandExecution/requestApproval"
+FILE_APPROVAL = "item/fileChange/requestApproval"
+PERMISSIONS_APPROVAL = "item/permissions/requestApproval"
+
+
+# ---- fixtures ------------------------------------------------------------------------------
+
+
+def make_snapshot() -> ConfigurationSnapshot:
+    project = ProjectDefinition(
+        project_id=SCOPE.project_id,
+        config_revision=1,
+        name="Fixture project",
+        workspace_ref="workspace:fixture",
+        project_type="test",
+        enabled_role_ids=("role.fixture",),
+        enabled_agent_ids=("agent.fixture",),
+    )
+    role = RoleDefinition(role_id="role.fixture", revision=1, name="Fixture role")
+    agent = AgentDefinition(
+        agent_id="agent.fixture",
+        revision=1,
+        name="Fixture agent",
+        role_id=role.role_id,
+        role_revision=1,
+        provider_id=IDENTITY.provider_id,
+        profile_id="profile.fixture",
+    )
+    profile = AccountProfile(
+        profile_id=agent.profile_id,
+        revision=1,
+        name="Fixture profile",
+        provider_id=agent.provider_id,
+    )
+    return ConfigurationSnapshot(
+        snapshot_id="snapshot.fixture",
+        created_at=NOW,
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.fixture", revision=1, text="Opaque fixture instructions"
+        ),
+        project=project,
+        roles=(role,),
+        agents=(agent,),
+        profiles=(profile,),
+    )
+
+
+def make_request(**changes: object) -> ProviderExecutionRequest:
+    values: dict[str, object] = {
+        "request_id": "request.fixture",
+        "snapshot_id": "snapshot.fixture",
+        "scope": SCOPE,
+        "step_id": "step.fixture",
+        "attempt_id": "attempt.fixture",
+        "agent_id": "agent.fixture",
+        "profile_id": "profile.fixture",
+        "provider": IDENTITY,
+        "instructions": "Write the answer into answer.txt",
+        "workspace_ref": "workspace:fixture",
+        "model_selection": "opaque-model",
+        "timeout_seconds": 20,
+    }
+    values.update(changes)
+    return ProviderExecutionRequest.model_validate(values)
+
+
+def make_attempt() -> AttemptRecord:
+    return AttemptRecord(
+        attempt_id="attempt.fixture",
+        scope=SCOPE,
+        step_id="step.fixture",
+        agent_id="agent.fixture",
+        provider_id=IDENTITY.provider_id,
+        profile_id="profile.fixture",
+        attempt_number=1,
+        outcome="PENDING",
+        created_at=NOW,
+        updated_at=NOW,
+    )
+
+
+def alive(pid: int) -> bool:
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat_text[stat_text.rfind(")") + 2] != "Z"
+
+
+async def assert_gone(*pids: int) -> None:
+    deadline = time.monotonic() + 3.0
+    while any(alive(pid) for pid in pids) and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    assert not [pid for pid in pids if alive(pid)]
+
+
+class Rig:
+    """Fake codex binary, profile root, workspace and a runnable adapter."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp_path = tmp_path
+        self.workspace = tmp_path / "workspace"
+        self.workspace.mkdir()
+        self.profiles = tmp_path / "profiles"
+        self.profiles.mkdir()
+        self.log = tmp_path / "received.log"
+        self.pidfile = tmp_path / "server.pid"
+        self.scenario_path = tmp_path / "scenario.json"
+        self.binary = tmp_path / "codex"
+        self.write_binary()
+
+    def write_binary(self) -> None:
+        script = (
+            "#!/bin/sh\n"
+            f'echo $$ > "{self.pidfile}"\n'
+            f'exec "{sys.executable}" -I "{FAKE_SERVER}" --log "{self.log}" '
+            f'--scenario "{self.scenario_path}" "$@"\n'
+        )
+        self.binary.write_text(script)
+        self.binary.chmod(self.binary.stat().st_mode | stat.S_IXUSR)
+
+    def scenario(self, **values: Any) -> None:
+        self.scenario_path.write_text(json.dumps(values))
+
+    def adapter(self, **changes: Any) -> CodexAppServerAdapter:
+        values: dict[str, Any] = {
+            "codex_binary": self.binary,
+            "profiles_root": self.profiles,
+            "path": "/usr/bin:/bin",
+            "workspace_resolver": lambda ref: self.workspace,
+            "client_limits": FAST,
+            "interrupt_grace_seconds": 1.0,
+            "approval_timeout_seconds": 2.0,
+        }
+        values.update(changes)
+        return CodexAppServerAdapter(CodexAdapterSettings(**values))
+
+    async def run(
+        self,
+        *,
+        adapter: CodexAppServerAdapter | None = None,
+        request: ProviderExecutionRequest | None = None,
+        **kwargs: Any,
+    ) -> ProviderAdapterResult:
+        chosen = adapter if adapter is not None else self.adapter()
+        result = await chosen.execute(
+            request if request is not None else make_request(),
+            make_snapshot(),
+            make_attempt(),
+            **kwargs,
+        )
+        await self.assert_server_gone()
+        return result
+
+    async def assert_server_gone(self) -> None:
+        if self.pidfile.exists():
+            await assert_gone(int(self.pidfile.read_text()))
+
+    def received(self) -> list[dict[str, Any]]:
+        if not self.log.exists():
+            return []
+        return [json.loads(raw) for raw in self.log.read_text().splitlines()]
+
+    def client_messages(self) -> list[dict[str, Any]]:
+        """Client requests and notifications (not answers to server requests)."""
+        return [message for message in self.received() if "method" in message]
+
+    def methods(self) -> list[str]:
+        return [message["method"] for message in self.client_messages()]
+
+    def answers(self) -> dict[Any, Any]:
+        """Wire results the client sent for server requests, by server request id."""
+        return {
+            message["id"]: message.get("result", message.get("error"))
+            for message in self.received()
+            if "method" not in message
+        }
+
+    def params_of(self, method: str) -> dict[str, Any]:
+        found = [m for m in self.client_messages() if m["method"] == method]
+        assert len(found) == 1, f"{method} sent {len(found)} times"
+        params = found[0].get("params")
+        assert isinstance(params, dict)
+        return params
+
+    async def wait_for_method(self, method: str, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while method not in self.methods():
+            assert time.monotonic() < deadline, f"{method} never reached the server"
+            await asyncio.sleep(0.02)
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    return Rig(tmp_path)
+
+
+def result_of(outcome: ProviderAdapterResult) -> ProviderExecutionResult:
+    assert outcome.exchange.result is not None
+    return outcome.exchange.result
+
+
+def messages_of(outcome: ProviderAdapterResult) -> list[str]:
+    return [
+        event.payload.message
+        for event in outcome.exchange.events
+        if isinstance(event.payload, ProviderProgressPayload)
+    ]
+
+
+def agent_message(text: str, item_id: str = "msg-1") -> list[dict[str, Any]]:
+    item = {"type": "agentMessage", "id": item_id, "text": text}
+    return [{"op": "item", "phase": "completed", "item": item}]
+
+
+def command_item(status: str, item_id: str = "cmd-1", **extra: Any) -> dict[str, Any]:
+    item = {"type": "commandExecution", "id": item_id, "command": "ls", "status": status}
+    item.update(extra)
+    return item
+
+
+def approval_turn(
+    method: str, status: str, params: dict[str, Any] | None = None, item_type: str = "command"
+) -> list[dict[str, Any]]:
+    """A turn that asks for one approval, waits for the answer, then reports the item."""
+    item_id = "cmd-1" if item_type == "command" else "fc-1"
+    item = (
+        command_item(status, exitCode=0)
+        if item_type == "command"
+        else {"type": "fileChange", "id": item_id, "changes": [], "status": status}
+    )
+    request_params = {"itemId": item_id}
+    request_params.update(params or {})
+    return [
+        {"op": "server_request", "id": "srv-1", "method": method, "params": request_params},
+        {"op": "await_reply", "id": "srv-1"},
+        {"op": "item", "phase": "completed", "item": item},
+        {"op": "complete", "status": "completed"},
+    ]
+
+
+async def allow(intent: ActionIntent) -> ActionPolicyDecision:
+    return ActionPolicyDecision(allowed=True, reason="test allow")
+
+
+async def deny(intent: ActionIntent) -> ActionPolicyDecision:
+    return ActionPolicyDecision(allowed=False, reason="test deny")
+
+
+# ---- settings, identity and request validation ---------------------------------------------
+
+
+def test_settings_validation(tmp_path: Path) -> None:
+    def build(**changes: Any) -> CodexAdapterSettings:
+        values: dict[str, Any] = {
+            "codex_binary": tmp_path / "codex",
+            "profiles_root": tmp_path,
+            "path": "/bin",
+            "workspace_resolver": lambda ref: tmp_path,
+        }
+        values.update(changes)
+        return CodexAdapterSettings(**values)
+
+    build()
+    for bad in (
+        {"codex_binary": "codex"},
+        {"profiles_root": "root"},
+        {"path": ""},
+        {"workspace_resolver": None},
+        {"interrupt_grace_seconds": 0},
+        {"approval_timeout_seconds": -1},
+        {"max_progress_events": 1},
+        {"max_progress_text_bytes": 4},
+        {"max_action_argument_bytes": 8},
+    ):
+        with pytest.raises(ValueError):
+            build(**bad)
+    with pytest.raises(AttributeError):
+        build().path = "/x"  # type: ignore[misc]
+
+
+def test_capabilities_declare_only_offline_documented_support(rig: Rig) -> None:
+    capabilities = rig.adapter().capabilities
+    assert capabilities.provider == IDENTITY
+    by_id = {item.capability_id: item for item in capabilities.capabilities}
+    supported = {key for key, item in by_id.items() if item.status == "SUPPORTED"}
+    assert supported == {
+        "execution.codex_app_server_turn",
+        "actions.approval_routing",
+        "execution.cancellation",
+    }
+    for key in supported:
+        evidence = by_id[key].evidence
+        assert evidence is not None
+        assert evidence.source == "DOCUMENTATION"
+        assert evidence.test_only is False
+        assert "offline" in evidence.reference
+    assert by_id["session.resume"].status == "UNSUPPORTED"
+    for key in (
+        "isolation.native_config",
+        "execution.process_containment",
+        "billing.metered_controls",
+        "actions.external_write_control",
+    ):
+        assert by_id[key].status == "UNKNOWN"
+
+
+async def test_request_validation_refuses_before_any_process(rig: Rig) -> None:
+    rig.scenario()
+    wrong_provider = make_request().model_copy(
+        update={"provider": IDENTITY.model_copy(update={"adapter_id": "adapter.other"})}
+    )
+    cases: list[tuple[ProviderExecutionRequest, str]] = [
+        (wrong_provider, "INVALID_REQUEST"),
+        (make_request(instructions="   "), "INVALID_REQUEST"),
+        (make_request(required_capability_ids=("session.resume",)), "UNSUPPORTED_CAPABILITY"),
+        (make_request(required_capability_ids=("no.such.capability",)), "UNSUPPORTED_CAPABILITY"),
+        (make_request(workspace_ref="workspace:other"), "INVALID_REQUEST"),
+        (make_request(profile_id="profile.other"), "INVALID_REQUEST"),
+    ]
+    for request, kind in cases:
+        outcome = await rig.run(request=request)
+        result = result_of(outcome)
+        assert result.outcome == "FAILED"
+        assert result.error is not None and result.error.kind == kind
+        assert result.effects == "NONE" and result.provider_session_ref is None
+    assert not rig.log.exists()  # no process was ever started
+
+
+async def test_preplanned_actions_are_refused(rig: Rig) -> None:
+    rig.scenario()
+    intent = ActionIntent(
+        action_id="action.fixture",
+        scope=SCOPE,
+        step_id="step.fixture",
+        attempt_id="attempt.fixture",
+        agent_id="agent.fixture",
+        snapshot_id="snapshot.fixture",
+        operation="write_fixture",
+        target="fixture://x",
+        arguments_json="{}",
+    )
+    outcome = await rig.run(actions=(intent,))
+    result = result_of(outcome)
+    assert result.error is not None and result.error.kind == "INVALID_REQUEST"
+    assert not rig.log.exists()
+
+
+async def test_cancelled_before_start_launches_nothing(rig: Rig) -> None:
+    rig.scenario()
+    event = asyncio.Event()
+    event.set()
+    outcome = await rig.run(cancellation=event)
+    result = result_of(outcome)
+    assert result.outcome == "CANCELLED" and result.effects == "NONE"
+    assert result.error is not None and result.error.kind == "CANCELLATION"
+    assert result.started_at is None and not rig.log.exists()
+
+
+async def test_unresolvable_workspace_is_refused_without_a_process(rig: Rig) -> None:
+    rig.scenario()
+
+    def broken(ref: str) -> Path:
+        raise RuntimeError("secret detail")
+
+    for resolver in (broken, lambda ref: Path("relative"), lambda ref: rig.tmp_path / "missing"):
+        outcome = await rig.run(adapter=rig.adapter(workspace_resolver=resolver))
+        result = result_of(outcome)
+        assert result.error is not None and result.error.kind == "INVALID_REQUEST"
+        assert "secret" not in result.error.message
+        assert result.effects == "NONE"
+    assert not rig.log.exists()
+
+
+# ---- success path --------------------------------------------------------------------------
+
+
+async def test_success_path_maps_events_result_and_wire_calls(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            *agent_message("the answer is 42"),
+            {"op": "notify", "method": "item/agentMessage/delta", "params": {"delta": "x"}},
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    outcome = await rig.run()
+    result = result_of(outcome)
+    assert result.outcome == "SUCCEEDED" and result.error is None
+    assert result.effects == "NONE" and result.process_terminated is True
+    assert result.provider_session_ref == "thr-1"
+    assert result.started_at is not None and result.finished_at is not None
+    assert messages_of(outcome) == ["codex turn started", "the answer is 42"]
+    events = outcome.exchange.events
+    assert [event.sequence for event in events] == [0, 1, 2]
+    terminal = events[-1].payload
+    assert isinstance(terminal, ProviderTerminalPayload) and terminal.outcome == "SUCCEEDED"
+    assert outcome.actions == () and outcome.policy_denials == ()
+
+    assert rig.methods() == [
+        "initialize",
+        "initialized",
+        "account/read",
+        "config/read",
+        "thread/start",
+        "turn/start",
+    ]
+    assert rig.params_of("account/read") == {"refreshToken": False}
+    assert rig.params_of("config/read") == {"includeLayers": True, "cwd": str(rig.workspace)}
+    assert rig.params_of("thread/start") == {
+        "allowProviderModelFallback": False,
+        "cwd": str(rig.workspace),
+        "sandbox": "workspace-write",
+        "approvalPolicy": "on-request",
+        "approvalsReviewer": "user",
+        "developerInstructions": "Write the answer into answer.txt",
+        "model": "opaque-model",
+    }
+    turn_params = rig.params_of("turn/start")
+    assert set(turn_params) == {"threadId", "input"}
+    assert turn_params["threadId"] == "thr-1"
+    assert [item["type"] for item in turn_params["input"]] == ["text"]
+
+
+async def test_every_wire_message_passes_the_real_method_policy(rig: Rig) -> None:
+    rig.scenario(turn=[*agent_message("done"), {"op": "complete", "status": "completed"}])
+    await rig.run()
+    sent = rig.client_messages()
+    assert len(sent) == 6
+    for message in sent:
+        decision = method_policy.check_outgoing(message["method"], message.get("params"))
+        assert decision.allowed, (message["method"], decision.reason)
+    forbidden = method_policy.DENIED_CLIENT_METHODS | {"thread/resume", "config/value/write"}
+    assert not forbidden & set(rig.methods())
+    assert not any(
+        method.startswith(method_policy.DENIED_METHOD_PREFIXES)
+        for method in rig.methods()
+        if method != "config/read"
+    )
+
+
+async def test_model_selection_is_optional_and_instructions_reach_the_thread(rig: Rig) -> None:
+    rig.scenario(turn=[{"op": "complete", "status": "completed"}])
+    await rig.run(request=make_request(model_selection=None, instructions="line1\n  line2"))
+    params = rig.params_of("thread/start")
+    assert "model" not in params and params["developerInstructions"] == "line1\n  line2"
+
+
+async def test_effect_items_make_a_successful_turn_complete(rig: Rig) -> None:
+    command = command_item("completed", exitCode=3)
+    change = {
+        "type": "fileChange",
+        "id": "fc-1",
+        "status": "completed",
+        "changes": [
+            {"path": f"dir/file{n}.txt", "diff": "", "kind": {"type": "add"}} for n in range(10)
+        ],
+    }
+    rig.scenario(
+        turn=[
+            {"op": "item", "phase": "started", "item": command_item("inProgress")},
+            {"op": "item", "phase": "completed", "item": command},
+            {"op": "item", "phase": "completed", "item": change},
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    outcome = await rig.run()
+    result = result_of(outcome)
+    assert result.outcome == "SUCCEEDED" and result.effects == "COMPLETE"
+    summaries = messages_of(outcome)
+    assert "command completed (exit 3)" in summaries
+    assert not any("ls" == text for text in summaries)  # command text is never a progress event
+    file_summary = next(text for text in summaries if text.startswith("file change"))
+    assert "dir/file0.txt" in file_summary and "dir/file7.txt" in file_summary
+    assert "dir/file8.txt" not in file_summary  # at most eight paths
+
+
+async def test_declined_items_have_no_effect(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {"op": "item", "phase": "completed", "item": command_item("declined")},
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    result = result_of(await rig.run())
+    assert result.outcome == "SUCCEEDED" and result.effects == "NONE"
+
+
+async def test_unfinished_effect_item_makes_the_outcome_unknown(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {"op": "item", "phase": "started", "item": command_item("inProgress")},
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    result = result_of(await rig.run())
+    assert result.outcome == "UNKNOWN" and result.effects == "UNKNOWN"
+    assert result.finished_at is None
+    assert result.error is not None and result.error.kind == "UNKNOWN_OUTCOME"
+
+
+async def test_progress_is_bounded_in_count_and_size(rig: Rig) -> None:
+    steps: list[dict[str, Any]] = []
+    for index in range(20):
+        steps += agent_message("x" * 50 + str(index), item_id=f"m{index}")
+    steps += agent_message("y" * 5000, item_id="long")
+    steps.append({"op": "complete", "status": "completed"})
+    rig.scenario(turn=steps)
+    outcome = await rig.run(adapter=rig.adapter(max_progress_events=6, max_progress_text_bytes=64))
+    messages = messages_of(outcome)
+    assert len(messages) == 6
+    assert messages[-1] == "further progress events omitted"
+    assert all(len(text.encode()) <= 64 for text in messages)
+    assert result_of(outcome).outcome == "SUCCEEDED"
+
+    rig.scenario(turn=[*agent_message("y" * 5000), {"op": "complete", "status": "completed"}])
+    outcome = await rig.run(adapter=rig.adapter(max_progress_text_bytes=100))
+    assert messages_of(outcome)[1] == "y" * 100
+
+
+async def test_notifications_of_other_threads_and_turns_are_ignored(rig: Rig) -> None:
+    other = {"type": "agentMessage", "id": "m", "text": "foreign"}
+    rig.scenario(
+        turn=[
+            {
+                "op": "notify",
+                "method": "item/completed",
+                "params": {"item": other, "threadId": "thr-9", "turnId": "turn-1"},
+            },
+            {
+                "op": "notify",
+                "method": "turn/completed",
+                "params": {
+                    "threadId": "thr-9",
+                    "turn": {"id": "turn-1", "items": [], "status": "failed"},
+                },
+            },
+            {
+                "op": "notify",
+                "method": "item/completed",
+                "params": {"item": other, "threadId": "thr-1", "turnId": "turn-9"},
+            },
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    outcome = await rig.run()
+    assert result_of(outcome).outcome == "SUCCEEDED"
+    assert messages_of(outcome) == ["codex turn started"]
+
+
+# ---- refusals before any thread ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("layers", ["project", "extra_user"])
+async def test_unexpected_config_layer_refuses_before_a_thread(rig: Rig, layers: str) -> None:
+    rig.scenario(layers=layers)
+    outcome = await rig.run()
+    result = result_of(outcome)
+    assert result.outcome == "FAILED" and result.effects == "NONE"
+    assert result.error is not None and result.error.kind == "PROVIDER_FAILURE"
+    assert result.error.native_code == "codex.config_layer_refused"
+    assert result.started_at is None and result.provider_session_ref is None
+    assert result.process_terminated is True
+    assert rig.methods() == ["initialize", "initialized", "account/read", "config/read"]
+
+
+@pytest.mark.parametrize(
+    ("account", "requires_auth", "kind", "code"),
+    [
+        ({"type": "apiKey"}, False, "INVALID_REQUEST", "codex.account_apiKey"),
+        ({"type": "amazonBedrock"}, False, "INVALID_REQUEST", "codex.account_amazonBedrock"),
+        ({"type": "gcp"}, False, "INVALID_REQUEST", "codex.account_gcp"),
+        ({"type": "somethingNew"}, False, "INVALID_REQUEST", "codex.account_somethingNew"),
+        ({"type": "weird type!"}, False, "INVALID_REQUEST", "codex.account_unrecognized"),
+        (None, True, "AUTHENTICATION", "codex.account_missing"),
+        (None, False, "AUTHENTICATION", "codex.account_missing"),
+    ],
+)
+async def test_non_chatgpt_account_is_refused_before_config_and_thread(
+    rig: Rig, account: dict[str, Any] | None, requires_auth: bool, kind: str, code: str
+) -> None:
+    rig.scenario(account=account, requires_auth=requires_auth)
+    outcome = await rig.run()
+    result = result_of(outcome)
+    assert result.outcome == "FAILED" and result.effects == "NONE"
+    assert result.error is not None and result.error.kind == kind
+    assert result.error.native_code == code
+    assert "thread/start" not in rig.methods() and "turn/start" not in rig.methods()
+    assert rig.methods() == ["initialize", "initialized", "account/read"]
+
+
+async def test_billing_refusal_names_the_reason(rig: Rig) -> None:
+    rig.scenario(account={"type": "apiKey"})
+    result = result_of(await rig.run())
+    assert result.error is not None
+    assert "billing" in result.error.message and "subscription" in result.error.message
+
+
+@pytest.mark.parametrize(
+    "effective",
+    [
+        {"sandbox": {"type": "dangerFullAccess"}},
+        {"sandbox": {"type": "workspaceWrite", "networkAccess": True}},
+        {"sandbox": None},
+        {"approvalPolicy": "never"},
+        {"approvalsReviewer": "auto_review"},
+        {"cwd": "/somewhere/else"},
+    ],
+)
+async def test_effective_thread_settings_must_match(rig: Rig, effective: dict[str, Any]) -> None:
+    rig.scenario(effective=effective)
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED" and result.effects == "NONE"
+    assert result.error is not None
+    assert result.error.native_code == "codex.effective_settings_mismatch"
+    assert result.provider_session_ref == "thr-1"  # the thread exists, no turn was started
+    assert "turn/start" not in rig.methods()
+
+
+# ---- approvals -----------------------------------------------------------------------------
+
+
+def expected_action_id(server_id: str) -> str:
+    key = json.dumps(server_id)
+    digest = hashlib.sha256(f"request.fixture\x00{key}".encode()).hexdigest()
+    return f"action.codex-{digest[:32]}"
+
+
+async def test_allowed_command_approval_answers_accept_and_records_the_action(rig: Rig) -> None:
+    rig.scenario(
+        turn=approval_turn(
+            COMMAND_APPROVAL,
+            "completed",
+            {"command": "make test", "cwd": str(rig.workspace), "reason": "run the suite"},
+        )
+    )
+    seen: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        seen.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    outcome = await rig.run(authorizer=authorizer)
+    result = result_of(outcome)
+    assert result.outcome == "SUCCEEDED" and result.effects == "COMPLETE"
+    assert rig.answers() == {"srv-1": {"decision": "accept"}}
+    assert len(seen) == 1
+    intent = seen[0]
+    assert intent.action_id == expected_action_id("srv-1")
+    assert intent.operation == "codex.command_execution.approve"
+    assert intent.target == "make test"
+    assert intent.scope == SCOPE and intent.step_id == "step.fixture"
+    assert intent.attempt_id == "attempt.fixture" and intent.agent_id == "agent.fixture"
+    assert intent.snapshot_id == "snapshot.fixture"
+    arguments = json.loads(intent.arguments_json)
+    assert arguments == {
+        "itemId": "cmd-1",
+        "command": "make test",
+        "cwd": str(rig.workspace),
+        "reason": "run the suite",
+    }
+    (record,) = outcome.actions
+    assert record.intent == intent and record.outcome == "SUCCEEDED"
+    assert record.dispatched_at is not None and record.finished_at is not None
+    assert outcome.policy_denials == ()
+
+
+async def test_denied_approval_answers_the_client_decline(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "declined", {"command": "rm -rf x"}))
+    outcome = await rig.run(authorizer=deny)
+    result = result_of(outcome)
+    assert result.outcome == "SUCCEEDED" and result.effects == "NONE"
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+    (record,) = outcome.actions
+    assert record.outcome == "FAILED" and record.dispatched_at is None
+    assert outcome.policy_denials == ("POLICY_DENIED",)
+
+
+async def test_missing_authorizer_declines(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "declined"))
+    outcome = await rig.run()
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+    assert outcome.policy_denials == ("POLICY_ABSENT",)
+    assert outcome.actions[0].outcome == "FAILED"
+
+
+async def test_authorizer_error_declines(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "declined"))
+
+    async def broken(intent: ActionIntent) -> ActionPolicyDecision:
+        raise RuntimeError("policy backend down")
+
+    outcome = await rig.run(authorizer=broken)
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+    assert outcome.policy_denials == ("POLICY_ERROR",)
+    assert "policy backend" not in outcome.model_dump_json()
+
+
+async def test_authorizer_timeout_declines_and_does_not_leak_the_task(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "declined"))
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def hang(intent: ActionIntent) -> ActionPolicyDecision:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        raise AssertionError("unreachable")
+
+    outcome = await rig.run(adapter=rig.adapter(approval_timeout_seconds=0.3), authorizer=hang)
+    assert started.is_set() and cancelled.is_set()
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+    assert outcome.policy_denials == ("POLICY_ERROR",)
+    assert result_of(outcome).outcome == "SUCCEEDED"
+
+
+async def test_malformed_authorizer_decision_declines(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "declined"))
+
+    class Fake:
+        allowed = True
+        reason = "looks allowed but is not an ActionPolicyDecision"
+
+    async def sloppy(intent: ActionIntent) -> Any:
+        return Fake()
+
+    outcome = await rig.run(authorizer=sloppy)
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+    assert outcome.policy_denials == ("POLICY_MALFORMED",)
+
+
+async def test_file_change_approval_accepts_only_plain_accept(rig: Rig) -> None:
+    rig.scenario(
+        turn=approval_turn(
+            FILE_APPROVAL, "completed", {"grantRoot": "/etc", "reason": "write"}, "file"
+        )
+    )
+    outcome = await rig.run(authorizer=allow)
+    assert rig.answers() == {"srv-1": {"decision": "accept"}}
+    (record,) = outcome.actions
+    assert record.intent.operation == "codex.file_change.approve"
+    assert record.intent.target == "/etc"
+    assert record.outcome == "SUCCEEDED"
+
+
+async def test_accept_is_withheld_when_the_server_does_not_offer_it(rig: Rig) -> None:
+    rig.scenario(
+        turn=approval_turn(
+            COMMAND_APPROVAL, "declined", {"command": "ls", "availableDecisions": ["decline"]}
+        )
+    )
+    outcome = await rig.run(authorizer=allow)
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+    assert outcome.policy_denials == ("POLICY_MALFORMED",)
+
+
+async def test_permissions_approval_grants_exactly_what_was_requested(rig: Rig) -> None:
+    requested = {
+        "fileSystem": {"write": ["/tmp/x"]},
+        "network": {"enabled": True},
+        "scope": "session",
+        "unexpected": {"all": True},
+    }
+    rig.scenario(
+        turn=[
+            {
+                "op": "server_request",
+                "id": "srv-1",
+                "method": PERMISSIONS_APPROVAL,
+                "params": {"itemId": "perm-1", "cwd": "/w", "permissions": requested},
+            },
+            {"op": "await_reply", "id": "srv-1"},
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    outcome = await rig.run(authorizer=allow)
+    assert rig.answers() == {
+        "srv-1": {
+            "permissions": {"fileSystem": {"write": ["/tmp/x"]}, "network": {"enabled": True}}
+        }
+    }
+    (record,) = outcome.actions
+    assert record.intent.operation == "codex.permissions.approve"
+    assert record.outcome == "SUCCEEDED"
+    assert json.loads(record.intent.arguments_json)["permissions"] == requested
+
+
+async def test_permissions_denial_grants_nothing(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {
+                "op": "server_request",
+                "id": "srv-1",
+                "method": PERMISSIONS_APPROVAL,
+                "params": {"itemId": "perm-1", "cwd": "/w", "permissions": {"network": {}}},
+            },
+            {"op": "await_reply", "id": "srv-1"},
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    await rig.run(authorizer=deny)
+    assert rig.answers() == {"srv-1": {"permissions": {}}}
+
+
+@pytest.mark.parametrize(
+    "method", ["applyPatchApproval", "execCommandApproval", "mcpServer/elicitation/request"]
+)
+async def test_other_server_requests_get_the_client_default_and_skip_the_authorizer(
+    rig: Rig, method: str
+) -> None:
+    rig.scenario(
+        turn=[
+            {"op": "server_request", "id": "srv-1", "method": method, "params": {}},
+            {"op": "await_reply", "id": "srv-1"},
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    calls: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        calls.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    outcome = await rig.run(authorizer=authorizer)
+    assert calls == [] and outcome.actions == ()
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[method]}
+
+
+async def test_unlisted_server_request_is_a_jsonrpc_error(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {"op": "server_request", "id": "srv-1", "method": "item/tool/call", "params": {}},
+            {"op": "await_reply", "id": "srv-1"},
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    calls: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        calls.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    await rig.run(authorizer=authorizer)
+    assert calls == []
+    answer = rig.answers()["srv-1"]
+    assert isinstance(answer, dict) and "code" in answer
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"itemId": "cmd-1", "threadId": "thr-other"},
+        {"itemId": "cmd-1", "turnId": "turn-other"},
+        {"itemId": ""},
+        {"itemId": 7},
+    ],
+)
+async def test_approval_for_a_foreign_thread_turn_or_item_is_declined_unrecorded(
+    rig: Rig, params: dict[str, Any]
+) -> None:
+    rig.scenario(
+        turn=[
+            {
+                "op": "server_request",
+                "id": "srv-1",
+                "method": COMMAND_APPROVAL,
+                "params": params,
+            },
+            {"op": "await_reply", "id": "srv-1"},
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    calls: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        calls.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    outcome = await rig.run(authorizer=authorizer)
+    assert calls == [] and outcome.actions == ()
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+
+
+async def test_duplicate_server_request_id_is_declined_without_a_second_record(rig: Rig) -> None:
+    request = {"itemId": "cmd-1", "command": "ls"}
+    rig.scenario(
+        turn=[
+            {"op": "server_request", "id": "srv-1", "method": COMMAND_APPROVAL, "params": request},
+            {"op": "await_reply", "id": "srv-1"},
+            {"op": "server_request", "id": "srv-1", "method": COMMAND_APPROVAL, "params": request},
+            {"op": "sleep", "seconds": 0.3},
+            {"op": "item", "phase": "completed", "item": command_item("completed")},
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    outcome = await rig.run(authorizer=allow)
+    assert len(outcome.actions) == 1
+    lines = [m for m in rig.received() if "method" not in m]
+    assert [line["result"] for line in lines] == [
+        {"decision": "accept"},
+        DECLINE_RESULTS[COMMAND_APPROVAL],
+    ]
+
+
+async def test_oversized_approval_arguments_are_declined_without_asking(rig: Rig) -> None:
+    rig.scenario(
+        turn=approval_turn(COMMAND_APPROVAL, "declined", {"command": "echo " + "x" * 3000})
+    )
+    calls: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        calls.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    outcome = await rig.run(
+        adapter=rig.adapter(max_action_argument_bytes=512), authorizer=authorizer
+    )
+    assert calls == []
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+    assert outcome.policy_denials == ("POLICY_MALFORMED",)
+    assert json.loads(outcome.actions[0].intent.arguments_json) == {
+        "argumentsOmitted": True,
+        "itemId": "cmd-1",
+    }
+
+
+async def test_approved_item_that_never_finishes_is_an_unknown_action(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {
+                "op": "server_request",
+                "id": "srv-1",
+                "method": COMMAND_APPROVAL,
+                "params": {"itemId": "cmd-1", "command": "sleep 99"},
+            },
+            {"op": "await_reply", "id": "srv-1"},
+            {"op": "wait_interrupt"},
+        ]
+    )
+    outcome = await rig.run(request=make_request(timeout_seconds=1), authorizer=allow)
+    result = result_of(outcome)
+    assert result.error is not None and result.error.kind == "TIMEOUT"
+    assert result.effects == "UNKNOWN"
+    (record,) = outcome.actions
+    assert record.outcome == "UNKNOWN" and record.dispatched_at is not None
+
+
+async def test_approval_arriving_during_stop_is_declined_and_cancelled(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {"op": "wait_interrupt"},
+            {
+                "op": "server_request",
+                "id": "srv-1",
+                "method": COMMAND_APPROVAL,
+                "params": {"itemId": "cmd-1", "command": "ls"},
+            },
+            {"op": "await_reply", "id": "srv-1", "timeout": 3},
+            {"op": "complete", "status": "interrupted"},
+        ],
+        on_interrupt="ignore",
+    )
+    calls: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        calls.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    outcome = await rig.run(
+        adapter=rig.adapter(interrupt_grace_seconds=3.0),
+        request=make_request(timeout_seconds=1),
+        authorizer=authorizer,
+    )
+    assert calls == []
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+    (record,) = outcome.actions
+    assert record.outcome == "CANCELLED"
+    assert outcome.policy_denials == ("POLICY_CANCELLED",)
+
+
+@requires_schema
+@pytest.mark.parametrize(
+    ("method", "schema_name"),
+    [
+        (COMMAND_APPROVAL, "CommandExecutionRequestApprovalResponse"),
+        (FILE_APPROVAL, "FileChangeRequestApprovalResponse"),
+        (PERMISSIONS_APPROVAL, "PermissionsRequestApprovalResponse"),
+    ],
+)
+async def test_wire_answers_validate_against_the_generated_response_schemas(
+    rig: Rig, method: str, schema_name: str
+) -> None:
+    schema = _load_response_schema(schema_name)
+    params: dict[str, Any] = {"itemId": "cmd-1", "command": "ls", "cwd": "/w"}
+    if method == PERMISSIONS_APPROVAL:
+        params["permissions"] = {"network": {"enabled": True}}
+    for authorizer in (allow, deny):
+        rig.log.unlink(missing_ok=True)
+        rig.scenario(
+            turn=[
+                {"op": "server_request", "id": "srv-1", "method": method, "params": params},
+                {"op": "await_reply", "id": "srv-1"},
+                {"op": "complete", "status": "completed"},
+            ]
+        )
+        await rig.run(authorizer=authorizer)
+        assert schema_valid(rig.answers()["srv-1"], schema, schema)
+
+
+# ---- timeout and cancellation --------------------------------------------------------------
+
+
+def interrupts(rig: Rig) -> list[dict[str, Any]]:
+    return [m for m in rig.client_messages() if m["method"] == "turn/interrupt"]
+
+
+async def test_timeout_interrupts_once_and_reports_a_known_timeout(rig: Rig) -> None:
+    rig.scenario(turn=[*agent_message("working"), {"op": "wait_interrupt"}])
+    outcome = await rig.run(request=make_request(timeout_seconds=1))
+    result = result_of(outcome)
+    assert result.outcome == "FAILED" and result.effects == "NONE"
+    assert result.error is not None and result.error.kind == "TIMEOUT"
+    assert result.started_at is not None and result.finished_at is not None
+    assert result.process_terminated is True and result.provider_session_ref == "thr-1"
+    (interrupt,) = interrupts(rig)
+    assert interrupt["params"] == {"threadId": "thr-1", "turnId": "turn-1"}
+    assert messages_of(outcome) == ["codex turn started", "working"]
+
+
+async def test_cancellation_interrupts_once_and_reports_cancelled(rig: Rig) -> None:
+    rig.scenario(turn=[{"op": "wait_interrupt"}])
+    event = asyncio.Event()
+    task = asyncio.create_task(rig.run(cancellation=event))
+    await rig.wait_for_method("turn/start")
+    await asyncio.sleep(0.1)
+    event.set()
+    outcome = await asyncio.wait_for(task, 10)
+    result = result_of(outcome)
+    assert result.outcome == "CANCELLED" and result.effects == "NONE"
+    assert result.error is not None and result.error.kind == "CANCELLATION"
+    assert len(interrupts(rig)) == 1 and result.process_terminated is True
+
+
+async def test_interrupted_turn_with_effect_items_has_unknown_effects(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {"op": "item", "phase": "started", "item": command_item("inProgress")},
+            {"op": "wait_interrupt"},
+        ]
+    )
+    result = result_of(await rig.run(request=make_request(timeout_seconds=1)))
+    assert result.outcome == "FAILED" and result.effects == "UNKNOWN"
+    assert result.error is not None and result.error.kind == "TIMEOUT"
+
+
+async def test_ignored_interrupt_is_torn_down_after_the_grace(rig: Rig) -> None:
+    rig.scenario(turn=[{"op": "wait_interrupt"}, {"op": "hang"}], on_interrupt="ignore")
+    started = time.monotonic()
+    outcome = await rig.run(
+        adapter=rig.adapter(interrupt_grace_seconds=0.5),
+        request=make_request(timeout_seconds=1),
+    )
+    assert time.monotonic() - started < 8
+    result = result_of(outcome)
+    assert result.outcome == "FAILED" and result.error is not None
+    assert result.error.kind == "TIMEOUT" and result.effects == "UNKNOWN"
+    assert result.process_terminated is True
+    assert len(interrupts(rig)) == 1
+
+
+async def test_process_dying_during_the_interrupt_grace_is_unresolved_effects(rig: Rig) -> None:
+    rig.scenario(turn=[{"op": "wait_interrupt"}, {"op": "hang"}], on_interrupt="exit")
+    event = asyncio.Event()
+    task = asyncio.create_task(rig.run(cancellation=event))
+    await rig.wait_for_method("turn/start")
+    event.set()
+    result = result_of(await asyncio.wait_for(task, 10))
+    assert result.outcome == "CANCELLED" and result.effects == "UNKNOWN"
+    assert result.error is not None and result.error.kind == "CANCELLATION"
+
+
+async def test_completed_turn_wins_over_a_late_timeout(rig: Rig) -> None:
+    rig.scenario(turn=[{"op": "complete", "status": "completed"}])
+    result = result_of(await rig.run(request=make_request(timeout_seconds=1)))
+    assert result.outcome == "SUCCEEDED" and not interrupts(rig)
+
+
+async def test_provider_interrupt_without_a_request_is_a_provider_failure(rig: Rig) -> None:
+    rig.scenario(turn=[{"op": "complete", "status": "interrupted"}])
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED" and result.error is not None
+    assert result.error.kind == "PROVIDER_FAILURE" and not interrupts(rig)
+
+
+async def test_timeout_during_account_read_ends_before_any_turn(rig: Rig) -> None:
+    rig.scenario(account_read="hang")
+    result = result_of(await rig.run(request=make_request(timeout_seconds=1)))
+    assert result.outcome == "FAILED" and result.effects == "NONE"
+    assert result.error is not None and result.error.kind == "TIMEOUT"
+    assert result.process_terminated is True and "turn/start" not in rig.methods()
+
+
+async def test_cancellation_during_thread_start_ends_before_any_turn(rig: Rig) -> None:
+    rig.scenario(thread_start="hang")
+    event = asyncio.Event()
+    task = asyncio.create_task(rig.run(cancellation=event))
+    await rig.wait_for_method("config/read")
+    await asyncio.sleep(0.1)
+    event.set()
+    result = result_of(await asyncio.wait_for(task, 10))
+    assert result.outcome == "CANCELLED" and result.effects == "NONE"
+    assert result.provider_session_ref is None and "turn/start" not in rig.methods()
+
+
+async def test_timeout_while_turn_start_is_unresolved_is_unknown(rig: Rig) -> None:
+    rig.scenario(turn_start="hang")
+    started = time.monotonic()
+    outcome = await rig.run(
+        adapter=rig.adapter(interrupt_grace_seconds=0.5), request=make_request(timeout_seconds=1)
+    )
+    assert time.monotonic() - started < 10
+    result = result_of(outcome)
+    assert result.outcome == "UNKNOWN" and result.effects == "UNKNOWN"
+    assert result.finished_at is None and result.started_at is None
+    assert result.error is not None and result.error.kind == "TIMEOUT"
+    assert result.process_terminated is True and result.provider_session_ref == "thr-1"
+    assert not interrupts(rig)  # no turn id is known
+
+
+# ---- failures and process death ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("scenario", [{"account_read": "exit"}, {"thread_start": "exit"}])
+async def test_process_death_before_turn_start_is_a_failure_with_no_effects(
+    rig: Rig, scenario: dict[str, Any]
+) -> None:
+    rig.scenario(**scenario)
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED" and result.effects == "NONE"
+    assert result.error is not None and result.error.kind == "PROVIDER_FAILURE"
+    assert result.started_at is None and result.process_terminated is True
+    assert "turn/start" not in rig.methods()
+
+
+async def test_launch_failure_is_a_failure_with_no_effects(rig: Rig) -> None:
+    rig.binary.write_text("#!/bin/sh\nexit 7\n")
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED" and result.effects == "NONE"
+    assert result.error is not None and result.error.kind == "PROVIDER_FAILURE"
+    assert result.process_terminated is True
+
+
+async def test_rpc_error_on_thread_or_turn_start_is_a_provider_failure(rig: Rig) -> None:
+    rig.scenario(thread_start="error")
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED" and result.effects == "NONE"
+    assert result.error is not None and result.error.kind == "PROVIDER_FAILURE"
+    assert "turn/start" not in rig.methods()
+
+    rig.scenario(turn_start="error")
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED" and result.effects == "NONE"
+    assert result.error is not None and result.error.kind == "PROVIDER_FAILURE"
+    assert result.started_at is None and result.provider_session_ref == "thr-1"
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        {"turn": [*agent_message("partial"), {"op": "exit", "code": 9}]},
+        {"turn_start": "exit"},
+    ],
+)
+async def test_process_death_after_turn_start_is_an_unknown_outcome(
+    rig: Rig, scenario: dict[str, Any]
+) -> None:
+    rig.scenario(**scenario)
+    result = result_of(await rig.run())
+    assert result.outcome == "UNKNOWN" and result.effects == "UNKNOWN"
+    assert result.finished_at is None
+    assert result.error is not None and result.error.kind == "UNKNOWN_OUTCOME"
+    assert result.provider_session_ref == "thr-1"
+    assert result.process_terminated is True
+
+
+async def test_stderr_and_environment_never_reach_the_result(rig: Rig) -> None:
+    secret = "sk-super-secret-token-123"
+    rig.scenario(turn=[{"op": "stderr", "text": secret}, {"op": "exit", "code": 1}])
+    outcome = await rig.run()
+    text = outcome.model_dump_json()
+    assert secret not in text
+    assert "/usr/bin:/bin" not in text and str(rig.profiles) not in text
+    assert str(rig.workspace) not in text
+
+
+# ---- error classification ------------------------------------------------------------------
+
+
+def failed_turn(info: Any, *, rate_limit: bool = False, via_notification: bool = False) -> Any:
+    steps: list[dict[str, Any]] = []
+    if rate_limit:
+        steps.append(
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": {"rateLimits": {"rateLimitReachedType": "rate_limit_reached"}},
+            }
+        )
+    error = {"message": "provider words that must not be copied", "codexErrorInfo": info}
+    if via_notification:
+        steps.append(
+            {
+                "op": "error",
+                "params": {
+                    "error": error,
+                    "threadId": "thr-1",
+                    "turnId": "turn-1",
+                    "willRetry": False,
+                },
+            }
+        )
+        error = {"message": "failed"}
+    steps.append({"op": "complete", "status": "failed", "error": error})
+    return steps
+
+
+@pytest.mark.parametrize(
+    ("steps", "kind", "code"),
+    [
+        (failed_turn("usageLimitExceeded"), "VERIFIED_QUOTA", "usageLimitExceeded"),
+        (
+            failed_turn("usageLimitExceeded", via_notification=True),
+            "VERIFIED_QUOTA",
+            "usageLimitExceeded",
+        ),
+        (failed_turn("rateLimitExceeded", rate_limit=True), "VERIFIED_QUOTA", "rateLimitExceeded"),
+        (failed_turn("rateLimitExceeded"), "PROVIDER_FAILURE", "rateLimitExceeded"),
+        (failed_turn("serverOverloaded"), "PROVIDER_FAILURE", "serverOverloaded"),
+        (failed_turn({"httpConnectionFailed": {}}), "PROVIDER_FAILURE", "codex.turn_failed"),
+        (failed_turn(None), "PROVIDER_FAILURE", "codex.turn_failed"),
+        (failed_turn("unauthorized"), "AUTHENTICATION", "unauthorized"),
+        (failed_turn("unauthorized", via_notification=True), "AUTHENTICATION", "unauthorized"),
+    ],
+)
+async def test_failed_turn_classification(
+    rig: Rig, steps: list[dict[str, Any]], kind: str, code: str
+) -> None:
+    rig.scenario(turn=steps)
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED" and result.effects == "NONE"
+    assert result.error is not None and result.error.kind == kind
+    assert result.error.native_code == code
+    assert "provider words" not in result.error.message
+    if kind == "VERIFIED_QUOTA":
+        assert result.quota is not None and result.quota.availability == "EXHAUSTED"
+        assert result.quota.quota_evidence is not None
+        assert result.quota.quota_evidence.source == "DECLARATION"
+        assert result.quota.billing == "UNKNOWN" and result.quota.reset_at is None
+    else:
+        assert result.quota is None
+
+
+async def test_retrying_error_notification_is_not_a_classification(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {
+                "op": "error",
+                "params": {
+                    "error": {"message": "x", "codexErrorInfo": "usageLimitExceeded"},
+                    "threadId": "thr-1",
+                    "turnId": "turn-1",
+                    "willRetry": True,
+                },
+            },
+            {"op": "complete", "status": "failed", "error": {"message": "failed"}},
+        ]
+    )
+    result = result_of(await rig.run())
+    assert result.error is not None and result.error.kind == "PROVIDER_FAILURE"
+    assert result.quota is None
+
+
+async def test_failed_turn_with_effects_has_unknown_effects(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {"op": "item", "phase": "completed", "item": command_item("completed")},
+            {"op": "complete", "status": "failed", "error": {"message": "x"}},
+        ]
+    )
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED" and result.effects == "UNKNOWN"
+
+
+# ---- caller cancellation and teardown ------------------------------------------------------
+
+
+async def test_caller_task_cancellation_tears_everything_down(rig: Rig) -> None:
+    ready = rig.tmp_path / "grandchild.ready"
+    pidfile = rig.tmp_path / "grandchild.pid"
+    rig.scenario(
+        turn=[
+            {
+                "op": "spawn_grandchild",
+                "readyFile": str(ready),
+                "pidFile": str(pidfile),
+                "ignoreTerm": True,
+            },
+            {"op": "hang"},
+        ]
+    )
+    task = asyncio.create_task(rig.run(request=make_request(timeout_seconds=60)))
+    deadline = time.monotonic() + 10
+    while not pidfile.exists() and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    assert pidfile.exists()
+    grandchild = int(pidfile.read_text())
+    server = int(rig.pidfile.read_text())
+    assert alive(grandchild) and alive(server)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await assert_gone(server, grandchild)
+
+
+async def test_caller_cancellation_during_setup_tears_down(rig: Rig) -> None:
+    rig.scenario(thread_start="hang")
+    task = asyncio.create_task(rig.run(request=make_request(timeout_seconds=60)))
+    await rig.wait_for_method("config/read")
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await assert_gone(int(rig.pidfile.read_text()))
+
+
+async def test_caller_cancellation_while_waiting_for_an_authorizer(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "declined"))
+    entered = asyncio.Event()
+
+    async def hang(intent: ActionIntent) -> ActionPolicyDecision:
+        entered.set()
+        await asyncio.sleep(60)
+        raise AssertionError("unreachable")
+
+    task = asyncio.create_task(
+        rig.run(
+            adapter=rig.adapter(approval_timeout_seconds=30),
+            request=make_request(timeout_seconds=60),
+            authorizer=hang,
+        )
+    )
+    await asyncio.wait_for(entered.wait(), 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await assert_gone(int(rig.pidfile.read_text()))
+
+
+async def test_no_process_survives_a_normal_run(rig: Rig) -> None:
+    rig.scenario(turn=[{"op": "complete", "status": "completed"}])
+    result = result_of(await rig.run())
+    assert result.process_terminated is True
+    await assert_gone(int(rig.pidfile.read_text()))
+
+
+# ---- result assembly -----------------------------------------------------------------------
+
+
+def test_unconfirmed_teardown_downgrades_a_forced_outcome(rig: Rig) -> None:
+    from agent_harness.providers.codex.adapter import _Session
+
+    adapter = rig.adapter()
+    request = make_request()
+    session = _Session(request)
+    session.thread_id = "thr-1"
+    draft = _Outcome("FAILED", "TIMEOUT", "request timeout elapsed", None, "UNKNOWN", forced=True)
+    gone = adapter._finish(session, draft, TerminationReport(1, True, True, True))
+    assert result_of(gone).outcome == "FAILED" and result_of(gone).process_terminated is True
+    survived = adapter._finish(session, draft, TerminationReport(None, True, True, False))
+    result = result_of(survived)
+    assert result.outcome == "UNKNOWN" and result.effects == "UNKNOWN"
+    assert result.finished_at is None and result.process_terminated is None
+    assert result.error is not None and result.error.kind == "TIMEOUT"
+    unseen = adapter._finish(session, draft, None)
+    assert result_of(unseen).outcome == "UNKNOWN" and result_of(unseen).process_terminated is None
+
+
+def test_provider_session_ref_contract() -> None:
+    base: dict[str, Any] = {
+        "request_id": "request.fixture",
+        "scope": SCOPE,
+        "attempt_id": "attempt.fixture",
+        "outcome": "UNKNOWN",
+        "observed_at": NOW,
+        "effects": "UNKNOWN",
+    }
+    assert ProviderExecutionResult.model_validate(base).provider_session_ref is None
+    assert (
+        ProviderExecutionResult.model_validate(
+            {**base, "provider_session_ref": "0192-thread"}
+        ).provider_session_ref
+        == "0192-thread"
+    )
+    for bad in ("", "x" * 513, 7):
+        with pytest.raises(ValidationError):
+            ProviderExecutionResult.model_validate({**base, "provider_session_ref": bad})

@@ -6,6 +6,15 @@ request method (`test/...`) so a test can drive every failure mode. Arguments:
   --init-delay S     delay the initialize response
   --init-error       answer initialize with a JSON-RPC error
   --no-init          never answer initialize
+  --scenario PATH    codex mode: answer the Codex methods the adapter uses (account/read,
+                     config/read, thread/start, turn/start, turn/interrupt) from a JSON script
+  app-server, --strict-config, --listen URL are accepted and ignored (the real argv shape)
+
+Codex-mode scenario keys (all optional): account (object or null), requires_auth, layers
+("generated" | "project" | "extra_user"), account_read/thread_start/turn_start
+("ok" | "error" | "hang" | "exit"), effective (thread/start echo overrides), turn (list of
+steps: notify, item, server_request, await_reply, sleep, wait_interrupt, error, complete,
+exit, hang, stderr, spawn_grandchild) and on_interrupt ("complete" | "ignore" | "exit").
 """
 
 from __future__ import annotations
@@ -17,10 +26,17 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from typing import Any
 
 _WRITE_LOCK = threading.Lock()
-_STATE = {"ignore_stdin_close": False}
+_STATE: dict[str, Any] = {"ignore_stdin_close": False}
+_THREAD_ID = "thr-1"
+_TURN_ID = "turn-1"
+_REPLIES: dict[Any, dict[str, Any]] = {}
+_REPLY_CV = threading.Condition()
+_INTERRUPTED = threading.Event()
+_TURN_DONE = threading.Event()
 
 _GRANDCHILD_CODE = (
     "import signal, sys, time, pathlib\n"
@@ -73,8 +89,201 @@ def spawn_grandchild(params: dict[str, Any]) -> dict[str, Any]:
     return {"grandchild": child.pid, "self": os.getpid()}
 
 
+# ---- codex mode ---------------------------------------------------------------------------
+
+
+def codex_config_layers(kind: str) -> list[dict[str, Any]]:
+    home = os.environ["CODEX_HOME"]
+    path = os.path.join(home, "config.toml")
+    with open(path, "rb") as handle:
+        content = tomllib.load(handle)
+    user = {
+        "name": {"type": "user", "file": path, "profile": None},
+        "version": "v1",
+        "config": content,
+    }
+    system = {
+        "name": {"type": "system", "file": "/etc/codex/config.toml"},
+        "version": "v1",
+        "config": {},
+    }
+    layers = [system, user]
+    if kind == "project":
+        layers.append(
+            {
+                "name": {"type": "project", "dotCodexFolder": "/workspace/.codex"},
+                "version": "v1",
+                "config": {"approval_policy": "never"},
+            }
+        )
+    elif kind == "extra_user":
+        user["config"] = dict(content, approval_policy="never")
+    return layers
+
+
+def thread_start_result(params: dict[str, Any], scenario: dict[str, Any]) -> dict[str, Any]:
+    cwd = params.get("cwd") or os.getcwd()
+    effective = scenario.get("effective", {})
+    return {
+        "approvalPolicy": effective.get("approvalPolicy", params.get("approvalPolicy")),
+        "approvalsReviewer": effective.get("approvalsReviewer", params.get("approvalsReviewer")),
+        "cwd": effective.get("cwd", cwd),
+        "model": params.get("model") or "fake-model",
+        "modelProvider": "openai",
+        "sandbox": effective.get(
+            "sandbox", {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [cwd]}
+        ),
+        "thread": {
+            "cliVersion": "0.166.0",
+            "createdAt": 1,
+            "cwd": cwd,
+            "ephemeral": False,
+            "id": _THREAD_ID,
+            "modelProvider": "openai",
+            "preview": "",
+            "projectId": None,
+            "sessionId": "sess-1",
+            "source": "appServer",
+            "status": {"type": "idle"},
+            "turns": [],
+            "updatedAt": 1,
+        },
+    }
+
+
+def turn_object(status: str, error: Any = None) -> dict[str, Any]:
+    return {"id": _TURN_ID, "items": [], "status": status, "error": error}
+
+
+def emit_turn_completed(status: str, error: Any = None) -> None:
+    if _TURN_DONE.is_set():
+        return
+    _TURN_DONE.set()
+    emit(
+        {
+            "method": "turn/completed",
+            "params": {"threadId": _THREAD_ID, "turn": turn_object(status, error)},
+        }
+    )
+
+
+def run_turn_steps(steps: list[dict[str, Any]], scenario: dict[str, Any]) -> None:
+    for step in steps:
+        op = step["op"]
+        if op == "notify":
+            emit({"method": step["method"], "params": step.get("params", {})})
+        elif op == "item":
+            item = dict(step["item"])
+            emit(
+                {
+                    "method": "item/started" if step["phase"] == "started" else "item/completed",
+                    "params": {
+                        "item": item,
+                        "threadId": _THREAD_ID,
+                        "turnId": _TURN_ID,
+                        "startedAtMs" if step["phase"] == "started" else "completedAtMs": 1,
+                    },
+                }
+            )
+        elif op == "server_request":
+            params = {"threadId": _THREAD_ID, "turnId": _TURN_ID, "startedAtMs": 1}
+            params.update(step.get("params", {}))
+            emit({"id": step["id"], "method": step["method"], "params": params})
+        elif op == "await_reply":
+            deadline = time.monotonic() + step.get("timeout", 5)
+            with _REPLY_CV:
+                while step["id"] not in _REPLIES and time.monotonic() < deadline:
+                    _REPLY_CV.wait(0.05)
+        elif op == "sleep":
+            time.sleep(step["seconds"])
+        elif op == "wait_interrupt":
+            _INTERRUPTED.wait(step.get("timeout", 30))
+        elif op == "error":
+            emit({"method": "error", "params": step["params"]})
+        elif op == "complete":
+            emit_turn_completed(step.get("status", "completed"), step.get("error"))
+        elif op == "exit":
+            os._exit(step.get("code", 0))
+        elif op == "hang":
+            while True:
+                time.sleep(1)
+        elif op == "spawn_grandchild":
+            info = spawn_grandchild(
+                {"readyFile": step["readyFile"], "ignoreTerm": step.get("ignoreTerm")}
+            )
+            with open(step["pidFile"], "w", encoding="utf-8") as handle:
+                handle.write(str(info["grandchild"]))
+        elif op == "stderr":
+            sys.stderr.write(step["text"])
+            sys.stderr.flush()
+        else:
+            raise SystemExit(f"unknown step {op}")
+
+
+def handle_codex_request(
+    request_id: Any, method: str, params: dict[str, Any], scenario: dict[str, Any]
+) -> bool:
+    """Answer one Codex method; return False when the method is not a Codex method."""
+    if method == "account/read":
+        mode = scenario.get("account_read", "ok")
+        if mode == "hang":
+            return True
+        if mode == "exit":
+            os._exit(3)
+        account = scenario.get("account", {"type": "chatgpt", "email": None, "planType": "plus"})
+        respond(
+            request_id,
+            {"account": account, "requiresOpenaiAuth": bool(scenario.get("requires_auth"))},
+        )
+    elif method == "config/read":
+        respond(
+            request_id,
+            {
+                "config": {},
+                "origins": {},
+                "layers": codex_config_layers(scenario.get("layers", "generated")),
+            },
+        )
+    elif method == "thread/start":
+        mode = scenario.get("thread_start", "ok")
+        if mode == "hang":
+            return True
+        if mode == "exit":
+            os._exit(3)
+        if mode == "error":
+            respond_error(request_id, -32000, "thread refused")
+        else:
+            respond(request_id, thread_start_result(params, scenario))
+    elif method == "turn/start":
+        mode = scenario.get("turn_start", "ok")
+        if mode == "hang":
+            return True
+        if mode == "exit":
+            os._exit(3)
+        if mode == "error":
+            respond_error(request_id, -32000, "turn refused")
+            return True
+        respond(request_id, {"turn": turn_object("inProgress")})
+        steps = scenario.get("turn", [])
+        threading.Thread(target=run_turn_steps, args=(steps, scenario), daemon=True).start()
+    elif method == "turn/interrupt":
+        respond(request_id, {})
+        _INTERRUPTED.set()
+        mode = scenario.get("on_interrupt", "complete")
+        if mode == "complete":
+            emit_turn_completed("interrupted")
+        elif mode == "exit":
+            os._exit(3)
+    else:
+        return False
+    return True
+
+
 def handle_request(request_id: Any, method: str, params: Any, args: dict[str, Any]) -> None:
     params = params or {}
+    scenario = args["scenario"]
+    if scenario is not None and handle_codex_request(request_id, method, params, scenario):
+        return
     if method == "initialize":
         if args["no_init"]:
             return
@@ -156,7 +365,13 @@ def handle_request(request_id: Any, method: str, params: Any, args: dict[str, An
 
 def main() -> None:
     argv = sys.argv[1:]
-    args: dict[str, Any] = {"log": None, "init_delay": 0.0, "init_error": False, "no_init": False}
+    args: dict[str, Any] = {
+        "log": None,
+        "init_delay": 0.0,
+        "init_error": False,
+        "no_init": False,
+        "scenario": None,
+    }
     index = 0
     while index < len(argv):
         flag = argv[index]
@@ -172,6 +387,14 @@ def main() -> None:
         elif flag == "--no-init":
             args["no_init"] = True
             index += 1
+        elif flag == "--scenario":
+            with open(argv[index + 1], encoding="utf-8") as handle:
+                args["scenario"] = json.load(handle)
+            index += 2
+        elif flag == "--listen":
+            index += 2
+        elif flag in ("app-server", "--strict-config"):
+            index += 1
         else:
             raise SystemExit(f"unknown flag {flag}")
     log = open(args["log"], "a", encoding="utf-8") if args["log"] else None
@@ -182,6 +405,10 @@ def main() -> None:
         message = json.loads(raw)
         if "method" in message and "id" in message:
             handle_request(message["id"], message["method"], message.get("params"), args)
+        elif "method" not in message and args["scenario"] is not None:
+            with _REPLY_CV:
+                _REPLIES[message["id"]] = message
+                _REPLY_CV.notify_all()
         elif "method" not in message:
             note: dict[str, Any] = {"id": message["id"]}
             note["error" if "error" in message else "result"] = message.get(
