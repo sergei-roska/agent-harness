@@ -11,6 +11,7 @@ import errno
 import os
 import secrets
 import stat
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,6 +91,14 @@ class CodexProfileHomeInvalidInput(CodexProfileHomeError):
 
 class CodexProfileHomePathError(CodexProfileHomeError):
     """A layout component is unsafe (symlink, wrong type, foreign owner)."""
+
+
+class CodexProfileHomeIntegrityError(CodexProfileHomeError):
+    """The home holds an instruction or extension source the Harness did not write."""
+
+
+class CodexConfigLayerError(CodexProfileHomeError):
+    """A config/read result reports a layer other than the generated one."""
 
 
 @dataclass(frozen=True)
@@ -294,6 +303,92 @@ def build_app_server_argv(codex_binary: Path) -> tuple[str, ...]:
     return (str(codex_binary), "app-server", "--strict-config", "--listen", "stdio://")
 
 
+# Top-level CODEX_HOME names that are instruction or extension sources. Codex runtime
+# state (sqlite files, installation_id, tmp/, sessions/, archived_sessions/, log
+# directories, auth.json) is deliberately not listed. skills/.system is bundled by
+# Codex and treated as pending live verification.
+_FORBIDDEN_CODEX_HOME_NAMES = frozenset(
+    {"agents.md", "agents.override.md", "hooks.json", "rules", "prompts", "plugins"}
+)
+_BUNDLED_SKILLS_DIR = ".system"
+_FORBIDDEN_HOME_NAMES = frozenset({".agents", ".codex"})
+
+
+def _scan_names(directory: Path) -> list[str]:
+    try:
+        with os.scandir(directory) as entries:
+            return sorted(entry.name for entry in entries)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise CodexProfileHomePathError(f"{directory} cannot be listed") from exc
+
+
+def verify_home_integrity(layout: CodexProfileLayout) -> None:
+    """Refuse a home that holds instruction or extension sources the Harness did not write.
+
+    Only paths are reported, never file content.
+    """
+    for name in _scan_names(layout.codex_home):
+        lowered = name.lower()
+        if (
+            lowered in _FORBIDDEN_CODEX_HOME_NAMES
+            or lowered.endswith(".md")
+            or lowered.endswith(".rules")
+        ):
+            raise CodexProfileHomeIntegrityError(
+                f"unexpected instruction or extension source: {layout.codex_home / name}"
+            )
+    skills = layout.codex_home / "skills"
+    if skills.is_symlink():
+        raise CodexProfileHomeIntegrityError(f"skills must not be a symlink: {skills}")
+    for name in _scan_names(skills):
+        if name != _BUNDLED_SKILLS_DIR:
+            raise CodexProfileHomeIntegrityError(f"unexpected user skill source: {skills / name}")
+    bundled = skills / _BUNDLED_SKILLS_DIR
+    if bundled.is_symlink():
+        raise CodexProfileHomeIntegrityError(f"bundled skills must not be a symlink: {bundled}")
+    for name in _scan_names(layout.home):
+        if name in _FORBIDDEN_HOME_NAMES:
+            raise CodexProfileHomeIntegrityError(
+                f"unexpected instruction or extension source: {layout.home / name}"
+            )
+
+
+def validate_config_read_layers(result: Mapping[str, object], layout: CodexProfileLayout) -> None:
+    """Validate the `layers` of a config/read result (requested with includeLayers).
+
+    Accepts only the generated user layer (its file is this profile's config.toml and
+    its content equals the generated config) plus system layers with an empty config.
+    Any other layer (non-empty system, managed, mdm, project, other user file) or a
+    missing layer list raises CodexConfigLayerError.
+    """
+    layers = result.get("layers")
+    if not isinstance(layers, list):
+        raise CodexConfigLayerError("config/read result has no layers list")
+    expected = tomllib.loads(CODEX_CONFIG_TOML)
+    seen_user = 0
+    for layer in layers:
+        name = layer.get("name") if isinstance(layer, Mapping) else None
+        if not isinstance(name, Mapping):
+            raise CodexConfigLayerError("config layer has no name object")
+        kind = name.get("type")
+        config = layer.get("config")
+        if kind == "user":
+            if name.get("file") != str(layout.config_path) or name.get("profile") is not None:
+                raise CodexConfigLayerError(f"unexpected user layer: {name.get('file')!r}")
+            if config != expected:
+                raise CodexConfigLayerError("user layer content differs from the generated config")
+            seen_user += 1
+        elif kind == "system":
+            if config != {}:
+                raise CodexConfigLayerError(f"non-empty system layer: {name.get('file')!r}")
+        else:
+            raise CodexConfigLayerError(f"unexpected config layer type: {kind!r}")
+    if seen_user != 1:
+        raise CodexConfigLayerError("the generated user layer is missing or duplicated")
+
+
 def prepare_launch(
     root: Path, profile_id: str, codex_binary: Path, *, path: str
 ) -> CodexLaunchSpec:
@@ -301,5 +396,6 @@ def prepare_launch(
     argv = build_app_server_argv(codex_binary)
     layout = prepare_profile_home(root, profile_id)
     env = build_child_environment(layout, path=path)
+    verify_home_integrity(layout)
     write_config(layout)
     return CodexLaunchSpec(argv=argv, env=env, layout=layout)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import os
 import stat
 import tomllib
@@ -11,12 +12,17 @@ from agent_harness.providers.codex.profile_home import (
     CHILD_ENVIRONMENT_KEYS,
     CODEX_CONFIG_TOML,
     DISABLED_FEATURES,
+    CodexConfigLayerError,
+    CodexProfileHomeIntegrityError,
     CodexProfileHomeInvalidInput,
     CodexProfileHomePathError,
+    CodexProfileLayout,
     build_app_server_argv,
     build_child_environment,
     prepare_launch,
     prepare_profile_home,
+    validate_config_read_layers,
+    verify_home_integrity,
     write_config,
 )
 
@@ -274,3 +280,138 @@ def test_prepare_launch_failure_creates_nothing(root: Path, tmp_path: Path) -> N
     with pytest.raises(CodexProfileHomeInvalidInput):
         prepare_launch(root, "acct-main", tmp_path / "missing", path="/usr/bin")
     assert list(root.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "AGENTS.md",
+        "AGENTS.override.md",
+        "agents.MD",
+        "notes.md",
+        "README.md",
+        "hooks.json",
+        "rules",
+        "my.rules",
+        "prompts",
+        "plugins",
+        "skills/my-skill",
+        "skills/notes.md",
+    ],
+)
+def test_integrity_refuses_foreign_instruction_sources_in_codex_home(
+    root: Path, relative: str
+) -> None:
+    layout = prepare_profile_home(root, "acct-main")
+    target = layout.codex_home / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if relative in ("rules", "prompts", "plugins", "skills/my-skill"):
+        target.mkdir()
+    else:
+        target.write_text("SECRET-CONTENT")
+    with pytest.raises(CodexProfileHomeIntegrityError) as info:
+        verify_home_integrity(layout)
+    assert str(target) in str(info.value)
+    assert "SECRET-CONTENT" not in str(info.value)
+
+
+@pytest.mark.parametrize("name", [".agents", ".codex"])
+def test_integrity_refuses_foreign_sources_in_child_home(root: Path, name: str) -> None:
+    layout = prepare_profile_home(root, "acct-main")
+    (layout.home / name).mkdir()
+    with pytest.raises(CodexProfileHomeIntegrityError) as info:
+        verify_home_integrity(layout)
+    assert str(layout.home / name) in str(info.value)
+
+
+def test_integrity_refuses_symlinked_skills(tmp_path: Path, root: Path) -> None:
+    layout = prepare_profile_home(root, "acct-main")
+    outside = tmp_path / "outside-skills"
+    (outside / ".system").mkdir(parents=True)
+    (layout.codex_home / "skills").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(CodexProfileHomeIntegrityError):
+        verify_home_integrity(layout)
+    (layout.codex_home / "skills").unlink()
+    (layout.codex_home / "skills").mkdir()
+    (layout.codex_home / "skills" / ".system").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(CodexProfileHomeIntegrityError):
+        verify_home_integrity(layout)
+
+
+def test_integrity_allows_codex_runtime_state(root: Path) -> None:
+    layout = prepare_profile_home(root, "acct-main")
+    for name in ("state_5.sqlite", "state_5.sqlite-wal", "logs_2.sqlite", "installation_id"):
+        (layout.codex_home / name).write_text("x")
+    (layout.codex_home / "auth.json").write_text("{}")
+    for name in ("tmp", "sessions", "archived_sessions", "log"):
+        (layout.codex_home / name).mkdir()
+    (layout.codex_home / "skills" / ".system" / "skill-installer").mkdir(parents=True)
+    (layout.home / ".cache" / "x").mkdir()
+    verify_home_integrity(layout)
+
+
+def test_prepare_launch_refuses_foreign_source_and_writes_nothing(root: Path, binary: Path) -> None:
+    layout = prepare_profile_home(root, "acct-main")
+    (layout.codex_home / "AGENTS.md").write_text("x")
+    with pytest.raises(CodexProfileHomeIntegrityError):
+        prepare_launch(root, "acct-main", binary, path="/usr/bin")
+    assert not layout.config_path.exists()
+
+
+def test_prepare_launch_accepts_second_launch_with_runtime_state(root: Path, binary: Path) -> None:
+    first = prepare_launch(root, "acct-main", binary, path="/usr/bin")
+    (first.layout.codex_home / "skills" / ".system" / "x").mkdir(parents=True)
+    (first.layout.codex_home / "state_5.sqlite").write_text("x")
+    second = prepare_launch(root, "acct-main", binary, path="/usr/bin")
+    assert second.layout == first.layout
+
+
+def _layers_result(root: Path) -> tuple[dict[str, object], CodexProfileLayout]:
+    layout = prepare_profile_home(root, "acct-main")
+    user = {
+        "name": {"type": "user", "file": str(layout.config_path), "profile": None},
+        "version": "sha256:x",
+        "config": tomllib.loads(CODEX_CONFIG_TOML),
+    }
+    return {"layers": [user]}, layout
+
+
+def test_layer_validator_accepts_user_layer_alone_or_with_empty_system(root: Path) -> None:
+    result, layout = _layers_result(root)
+    validate_config_read_layers(result, layout)
+    system = {"name": {"type": "system", "file": "/etc/codex/config.toml"}, "config": {}}
+    with_system = {"layers": [*result["layers"], system]}  # type: ignore[misc]
+    validate_config_read_layers(with_system, layout)
+
+
+def test_layer_validator_refuses_everything_else(root: Path) -> None:
+    result, layout = _layers_result(root)
+    user = result["layers"][0]  # type: ignore[index]
+
+    def refused(layers: object) -> None:
+        with pytest.raises(CodexConfigLayerError):
+            validate_config_read_layers({"layers": layers}, layout)
+
+    system_nonempty = {
+        "name": {"type": "system", "file": "/etc/codex/config.toml"},
+        "config": {"approval_policy": "never"},
+    }
+    refused([user, system_nonempty])
+    for kind in ("mdm", "legacyManagedConfigTomlFromFile", "project", "sessionFlags"):
+        refused([user, {"name": {"type": kind, "file": "/x"}, "config": {}}])
+    other_user = copy.deepcopy(user)
+    other_user["name"]["file"] = "/home/someone/.codex/config.toml"
+    refused([other_user])
+    refused([user, copy.deepcopy(user)])
+    tampered = copy.deepcopy(user)
+    tampered["config"]["sandbox_mode"] = "danger-full-access"
+    refused([tampered])
+    profiled = copy.deepcopy(user)
+    profiled["name"]["profile"] = "p"
+    refused([profiled])
+    refused([])
+    refused(None)
+    refused([{"config": {}}])
+    refused(["x"])
+    with pytest.raises(CodexConfigLayerError):
+        validate_config_read_layers({}, layout)

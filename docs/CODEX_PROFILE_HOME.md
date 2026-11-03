@@ -91,7 +91,37 @@ scratch and never reads `os.environ`. Exactly these keys: `CODEX_HOME`, `HOME`,
 without `..`, an existing file and executable; there is no PATH lookup.
 `prepare_launch(root, profile_id, binary, path=...)` validates the binary first,
 then prepares the layout, regenerates the config and returns a `CodexLaunchSpec`
-(argv, env, layout).
+(argv, env, layout). Between layout preparation and the config write it runs
+the home integrity check below.
+
+## Home integrity check
+
+`verify_home_integrity(layout)` runs inside `prepare_launch` and raises
+`CodexProfileHomeIntegrityError` (the message names the path, never file content)
+if the Harness-owned home holds an instruction or extension source the Harness did
+not write:
+
+- In CODEX_HOME (top level): `AGENTS.md`, `AGENTS.override.md`, any `*.md`,
+  `hooks.json`, `rules` or any `*.rules`, `prompts`, `plugins` (case-insensitive).
+- `CODEX_HOME/skills`: any entry other than the bundled `.system` directory;
+  `skills` and `skills/.system` must not be symlinks. `skills/.system` is treated as
+  bundled by Codex, pending live verification.
+- In the child HOME: `.agents` and `.codex`.
+
+Codex runtime state is allowed: sqlite files, `installation_id`, `tmp/`,
+`sessions/`, `archived_sessions/`, log directories and `auth.json`. The check is a
+top-level and `skills/` scan, not a recursive content audit.
+
+## Config layer validation
+
+`validate_config_read_layers(result, layout)` is a pure validator the adapter runs
+on the `config/read` result (requested with `includeLayers: true`) after
+`initialize`. It accepts exactly one user layer whose file is this profile's
+`config.toml`, with no profile name and content equal to the generated config, plus
+system layers whose config is empty (for example an absent or empty
+`/etc/codex/config.toml`). Anything else raises `CodexConfigLayerError`: a
+non-empty system layer, managed or mdm layers, project layers, another user file, a
+duplicated or missing user layer, or a missing layer list. The opt-in live test uses it.
 
 ## Method policy
 
@@ -107,15 +137,15 @@ Evaluation order: explicit denylist, denied prefixes (exact exemption: only
   `account/login/cancel`, `accountSession/switch`, `review/start`, and any method
   starting with `plugin/`, `mcpServer/`, `skills/`, `hooks/`, `fs/`, `command/`,
   `process/`, `config/` (except `config/read`).
-- Guards: `thread/start` and `thread/resume` need `allowProviderModelFallback` to
-  be exactly `false` when sent (the 0.166.0 `thread/resume` schema has no such
-  field; omission on `thread/start` is allowed per the lead decision, its default
-  is unverified). `account/rateLimits/read` must send `supportsLunaReserve=false`
+- Guards: `thread/start` must carry `allowProviderModelFallback` as exactly
+  `false`; omission is denied (fail closed, the omitted default is unverified).
+  `thread/resume` has no such field in the 0.166.0 schema; if sent it must be
+  exactly `false`. `account/rateLimits/read` must send `supportsLunaReserve=false`
   and `excludeResetCreditDetails=true`.
-- Additional guards beyond the lead brief (small, risk-driven; droppable):
-  `thread/start`, `thread/resume` and `turn/start` refuse `sandbox` =
-  `danger-full-access`, `sandboxPolicy.type` = `dangerFullAccess`,
-  `approvalPolicy` = `never`, and an `approvalsReviewer` other than `user`.
+- Accepted decisions beyond the original brief: `thread/start`, `thread/resume` and
+  `turn/start` refuse `sandbox` = `danger-full-access`, `sandboxPolicy.type` =
+  `dangerFullAccess`, `approvalPolicy` = `never`, and an `approvalsReviewer` other
+  than `user`.
 - `SERVER_APPROVAL_REQUEST_METHODS` lists the five approval-style server requests in
   the schema (`item/commandExecution/requestApproval`,
   `item/fileChange/requestApproval`, `item/permissions/requestApproval`,
@@ -133,7 +163,7 @@ Verified on 0.166.0 (read-only, no model turn, no login):
   the generated home and env, `initialize` reports `codexHome` equal to the
   generated directory, and `config/read` (with layers) reports the generated
   values, empty `mcp_servers` and `profiles`, null instructions, every listed
-  feature false, and exactly one user layer, the generated file. It sends only
+  feature false, and exactly one user layer (the generated file) plus an empty system layer, accepted by the layer validator. It sends only
   `initialize`, `initialized` and `config/read`, then closes stdin; exit status 0.
 
 Pending or known limits:
@@ -144,12 +174,12 @@ Pending or known limits:
 - Codex creates files in CODEX_HOME at startup: SQLite state, `installation_id`, `tmp/`
   and bundled system skills under `skills/.system/`. These are Codex-shipped, not
   user content; whether bundled system skills can be disabled by config is not verified.
-- A user-authored `AGENTS.md`, `hooks.json`, `skills/` or rules already inside the
-  Harness-owned CODEX_HOME would be read by Codex; only `config.toml` is
-  regenerated. Nothing may write them there, and no scan for them exists yet.
+- Foreign instruction sources in the home are refused before launch by the integrity
+  check (top-level and `skills/` scan only); `skills/.system` is trusted as bundled
+  until live verification.
 - A host-level system config layer (`/etc/codex/config.toml`) is outside the
-  Harness's control; it was absent on the dev host. The live check fails if such a
-  layer has non-empty content.
+  Harness's control; it was absent on the dev host. The layer validator refuses a
+  non-empty one, so such a host cannot launch.
 - Whether `OPENAI_API_KEY`/`CODEX_API_KEY` would override file credentials is moot
   because they are never passed; keyring behavior is not exercised (file store).
 - `mcp_oauth_credentials_store` reports `auto`; harmless while MCP is unused.

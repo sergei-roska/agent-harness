@@ -11,9 +11,9 @@ RATE_OK = {"supportsLunaReserve": False, "excludeResetCreditDetails": True}
     "method,params",
     [
         ("initialize", {"clientInfo": {"name": "h", "version": "1"}}),
-        ("thread/start", {}),
         ("thread/start", {"allowProviderModelFallback": False}),
         ("thread/resume", {"threadId": "t"}),
+        ("thread/resume", {"threadId": "t", "allowProviderModelFallback": False}),
         ("thread/read", {"threadId": "t"}),
         ("turn/start", {"threadId": "t", "input": []}),
         ("turn/interrupt", {"threadId": "t", "turnId": "u"}),
@@ -104,6 +104,15 @@ def test_fallback_flag_must_be_false_when_sent(method: str, value: object) -> No
     assert mp.check_outgoing(method, {"allowProviderModelFallback": False}).allowed
 
 
+@pytest.mark.parametrize("params", [None, {}, {"model": "m"}])
+def test_thread_start_requires_explicit_fallback_false(params: dict[str, object] | None) -> None:
+    assert not mp.check_outgoing("thread/start", params).allowed
+
+
+def test_thread_resume_may_omit_fallback_flag() -> None:
+    assert mp.check_outgoing("thread/resume", {"threadId": "t"}).allowed
+
+
 @pytest.mark.parametrize(
     "params",
     [
@@ -141,7 +150,12 @@ def test_dangerous_sandbox_and_approval_params_are_denied(
 def test_safe_sandbox_params_are_allowed() -> None:
     assert mp.check_outgoing(
         "thread/start",
-        {"sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user"},
+        {
+            "allowProviderModelFallback": False,
+            "sandbox": "workspace-write",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+        },
     ).allowed
     assert mp.check_outgoing(
         "turn/start", {"sandboxPolicy": {"type": "workspaceWrite", "networkAccess": False}}

@@ -74,7 +74,6 @@ KNOWN_SERVER_REQUEST_METHODS: frozenset[str] = SERVER_APPROVAL_REQUEST_METHODS |
     }
 )
 
-_FALLBACK_METHODS = frozenset({"thread/start", "thread/resume"})
 _SANDBOX_GUARDED_METHODS = frozenset({"thread/start", "thread/resume", "turn/start"})
 
 
@@ -92,7 +91,9 @@ def _deny(reason: str) -> MethodDecision:
 
 def _guard_params(method: str, params: Mapping[str, object] | None) -> MethodDecision | None:
     values: Mapping[str, object] = params if params is not None else {}
-    if method in _FALLBACK_METHODS and "allowProviderModelFallback" in values:
+    if method == "thread/start" and values.get("allowProviderModelFallback") is not False:
+        return _deny("thread/start must send allowProviderModelFallback=false explicitly")
+    if method == "thread/resume" and "allowProviderModelFallback" in values:
         if values["allowProviderModelFallback"] is not False:
             return _deny("allowProviderModelFallback must be false when sent")
     if method == "account/rateLimits/read":

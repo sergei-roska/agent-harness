@@ -19,6 +19,7 @@ from agent_harness.providers.codex.method_policy import check_outgoing
 from agent_harness.providers.codex.profile_home import (
     DISABLED_FEATURES,
     prepare_launch,
+    validate_config_read_layers,
 )
 
 _BIN = os.environ.get("AGENT_HARNESS_CODEX_BIN")
@@ -108,10 +109,5 @@ def test_generated_home_is_accepted_and_reported_by_config_read(tmp_path: Path) 
     assert config["developer_instructions"] is None
     for name in DISABLED_FEATURES:
         assert config["features"][name] is False, name
-    layers = result["layers"]  # type: ignore[index]
-    user_layers = [layer for layer in layers if layer["name"]["type"] == "user"]
-    assert [layer["name"]["file"] for layer in user_layers] == [str(spec.layout.config_path)]
-    for layer in layers:
-        if layer["name"]["type"] != "user":
-            assert layer["config"] == {}, f"unexpected host layer: {layer['name']}"
+    validate_config_read_layers(result, spec.layout)  # type: ignore[arg-type]
     assert proc.returncode == 0
