@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -23,6 +25,13 @@ from agent_harness.state.product_catalog import ProjectRunnerLimits
 FailureClass = Literal["QUOTA", "NOT_STARTED", "PROVIDER"]
 
 _NOT_STARTED_MESSAGE = "the Harness-owned boundary failed before any provider exchange"
+_SEAL_MARK = "; runner-seal:"
+
+
+def not_started_seal(key: bytes, request: ProviderExecutionRequest) -> str:
+    """HMAC (runner-private key) over the request identity: only the runner can produce it."""
+    material = f"{request.request_id}|{request.attempt_id}|{request.scope.model_dump_json()}"
+    return hmac.new(key, material.encode("ascii"), hashlib.sha256).hexdigest()[:32]
 
 
 def build_instructions(
@@ -76,6 +85,7 @@ def not_started_response(
     now: datetime,
     contained: bool,
     code: str,
+    seal_key: bytes,
 ) -> ProviderAdapterResult:
     """The definite "not started" record: FAILED, effects NONE, no start time.
 
@@ -94,7 +104,7 @@ def not_started_response(
         effects="NONE",
         error=ProviderError(
             kind="NOT_STARTED",
-            message=_NOT_STARTED_MESSAGE,
+            message=_NOT_STARTED_MESSAGE + _SEAL_MARK + not_started_seal(seal_key, request),
             observed_at=now,
             native_code=code[:512] if code else None,
         ),
@@ -120,15 +130,29 @@ def error_kind(invocation: ProviderInvocationRecord | None) -> str | None:
     return None if result is None or result.error is None else result.error.kind
 
 
-def is_not_started(invocation: ProviderInvocationRecord | None) -> bool:
-    return error_kind(invocation) == "NOT_STARTED"
+def is_not_started(invocation: ProviderInvocationRecord | None, seal_key: bytes) -> bool:
+    """True only for a "not started" result the runner itself recorded (carries its seal).
+
+    An adapter-reported NOT_STARTED kind is not trusted: it would let an adapter dodge the model
+    turn limit. Such a result is classed as an ordinary provider failure.
+    """
+    result = _result(invocation)
+    if invocation is None or result is None or result.error is None:
+        return False
+    if result.error.kind != "NOT_STARTED":
+        return False
+    expected = (
+        _NOT_STARTED_MESSAGE + _SEAL_MARK + not_started_seal(seal_key, invocation.plan.request)
+    )
+    return hmac.compare_digest(result.error.message.encode("ascii", "replace"), expected.encode())
 
 
-def failure_class(invocation: ProviderInvocationRecord | None) -> FailureClass:
-    """Class of a FAILED Attempt: quota evidence, never started, or a provider failure."""
+def failure_class(invocation: ProviderInvocationRecord | None, seal_key: bytes) -> FailureClass:
+    """Class of a FAILED Attempt: quota evidence, never started (runner-sealed only), or a
+    provider failure."""
     result = _result(invocation)
     kind = None if result is None or result.error is None else result.error.kind
-    if kind == "NOT_STARTED":
+    if is_not_started(invocation, seal_key):
         return "NOT_STARTED"
     if kind == "VERIFIED_QUOTA" or (
         result is not None and result.quota is not None and result.quota.availability == "EXHAUSTED"

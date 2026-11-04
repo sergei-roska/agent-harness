@@ -102,7 +102,9 @@ of the projected Attempt.
   in the same call; later calls select afresh. Any other provider failure takes the quota-aware
   rule: the profile is observed right after the failure; only when it is AVAILABLE with
   SUBSCRIPTION_INCLUDED billing and a known window below the margin (90 percent) is it retried,
-  at most once per Step (`max_unverified_failure_retries`) because usage-limit and auth signals
+  at most once per Step (`max_unverified_failure_retries`), with the live restrictions re-read
+  from the catalog before and after that observation (a disabled profile or a revoked Role gets
+  no retry), because usage-limit and auth signals
   are not live-verified; otherwise it is treated as quota. A second provider failure in a Step
   ends the Step, Run and Task FAILED.
 - After a quota-class failure another eligible Agent gets a SWITCH (the Step ends FAILED with
@@ -127,6 +129,9 @@ by a test produced on develop 2a69531), native code from the exception's `code`.
 leftover `units`); otherwise it is unknown and the Attempt takes the UNKNOWN path. A not-started
 Attempt does not count as a model turn and its profile is not eligible for the same call's
 selection round.
+Only the runner's own record counts: its error message carries an HMAC seal made with a
+runner-private key (`<state_root>/runner-locks/seal.key`, 0600), and an adapter-reported
+`NOT_STARTED` without the seal is an ordinary provider failure that uses its model turn.
 
 ## Result and review (R4)
 

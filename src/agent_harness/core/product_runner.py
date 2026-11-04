@@ -77,7 +77,7 @@ from agent_harness.core.product_runner_rules import (
     not_started_response,
     reset_hint,
 )
-from agent_harness.core.product_runner_select import select_agent
+from agent_harness.core.product_runner_select import agent_permits, select_agent
 from agent_harness.core.product_runner_types import (
     AdapterContext,
     AdapterFactory,
@@ -190,6 +190,7 @@ class ProductRunner:
         self._clock = clock
         self._lock_dir = state_root / "runner-locks"
         self._lock_dir.mkdir(mode=0o700, exist_ok=True)
+        self._seal_key = self._load_seal_key()
 
     # ---- public API ---------------------------------------------------------------------
 
@@ -478,7 +479,7 @@ class ProductRunner:
         step = next(item for item in bundle.steps if item.step_id == step_id)
         attempts = attempts_of(bundle, step_id)
         invocation = await self._invocation(scope, last.attempt_id)
-        klass = failure_class(invocation)
+        klass = failure_class(invocation, self._seal_key)
         limits = await self._call(self._catalog.get_limits, self._project_id)
         check = LimitCheck(
             attempts_in_step=len(attempts),
@@ -495,20 +496,31 @@ class ProductRunner:
             for item in attempts:
                 if (
                     item.outcome == "FAILED"
-                    and failure_class(await self._invocation(scope, item.attempt_id)) == "PROVIDER"
+                    and failure_class(
+                        await self._invocation(scope, item.attempt_id), self._seal_key
+                    )
+                    == "PROVIDER"
                 ):
                     failures += 1
             if failures > self._settings.max_unverified_failure_retries:
                 return await self._end_step(scope, last, limit=False)
-            reading = await self._observe(last.profile_id)
+            chosen = next(a for a in bundle.snapshot.agents if a.agent_id == step.agent_id)
+            role_revision = self._role_revision(bundle.snapshot)
+
+            async def permitted() -> bool:
+                # Live restrictions are re-read from the catalog before the retry, as for any
+                # Attempt (D8): a disabled profile or a revoked Role gets no second turn.
+                return await agent_permits(self._catalog, chosen, self._role_id, role_revision)
+
+            reading = await self._observe(last.profile_id) if await permitted() else None
             if (
                 reading is not None
                 and is_eligible(reading)
                 and below_margin(reading, self._settings.usage_margin_percent)
+                and await permitted()
             ):
                 if check.step_attempts_exhausted:
                     return await self._end_step(scope, last, limit=True)
-                chosen = next(a for a in bundle.snapshot.agents if a.agent_id == step.agent_id)
                 retry = Selection(agent=chosen, reading=reading)
                 return await self._start_attempt(
                     key,
@@ -697,6 +709,7 @@ class ProductRunner:
                 now=self._now(),
                 contained=containment_proven(error),
                 code=str(getattr(error, "code", "NON_PROVIDER_FAILURE")),
+                seal_key=self._seal_key,
             )
         except Exception as error:
             # The invocation stays DISPATCHED without a receipt: ambiguous, never retried here.
@@ -981,7 +994,7 @@ class ProductRunner:
         turns = 0
         for attempt in bundle.attempts:
             invocation = await self._invocation(bundle.run.scope, attempt.attempt_id)
-            if not is_not_started(invocation):
+            if not is_not_started(invocation, self._seal_key):
                 turns += 1
         return turns
 
@@ -1107,6 +1120,36 @@ class ProductRunner:
             return self._workspaces.resolve(workspace_ref(task_id))
 
         return resolve
+
+    def _load_seal_key(self) -> bytes:
+        """Runner-private key (0600, in the state root) sealing the "not started" results."""
+        path = self._lock_dir / "seal.key"
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_CLOEXEC", 0)
+        try:
+            descriptor = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except FileExistsError:
+            pass
+        except OSError as error:
+            raise RunnerRefused("could not create the runner seal key") from error
+        else:
+            try:
+                os.write(descriptor, os.urandom(32))
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        try:
+            read = os.open(
+                path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            )
+            try:
+                key = os.read(read, 64)
+            finally:
+                os.close(read)
+        except OSError as error:
+            raise RunnerRefused("could not read the runner seal key") from error
+        if len(key) != 32:
+            raise RunnerRefused("the runner seal key is damaged")
+        return key
 
     # ---- plumbing -----------------------------------------------------------------------
 

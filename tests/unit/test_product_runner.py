@@ -1074,3 +1074,80 @@ async def test_a_cancelled_attempt_ends_the_step_and_closes_the_task_cancelled(
     assert outcome.status == "CLOSED" and outcome.task_state == "CANCELLED"
     bundle = env.bundle()
     assert [s.state for s in bundle.steps] == ["CANCELLED"] and bundle.run.state == "CANCELLED"
+
+
+# ---- live restrictions on the retry path, forged not-started ----------------------------
+
+
+def _disabling_fake(env: RunnerEnv, change: Any) -> Any:
+    from agent_harness.providers import FakeProviderAdapter
+
+    class Changing(FakeProviderAdapter):
+        async def execute(self, *args: Any, **kwargs: Any) -> Any:
+            result = await super().execute(*args, **kwargs)
+            change()  # the catalog changes during the failing turn
+            return result
+
+    return lambda context: Changing(fixture_test_only=True, scenario="TRANSIENT_FAILURE")
+
+
+def _disable_alpha(env: RunnerEnv) -> None:
+    from agent_harness.state.product_catalog import CatalogProfile
+
+    stored = env.catalog.get_profile("profile.alpha")
+    assert stored is not None
+    env.catalog.put_profile(
+        CatalogProfile.model_validate(
+            {**stored.model_dump(mode="python"), "settings_revision": 2, "enabled": False}
+        ),
+        stored.settings_revision,
+    )
+
+
+def _revoke_role(env: RunnerEnv) -> None:
+    from agent_harness.state.product_catalog import RoleApprovalEvent  # noqa: F401
+
+    env.catalog.revoke_role_approval(
+        "role.dev", 1, actor="user.owner", at=datetime_now(), expected_events=1
+    )
+
+
+@pytest.mark.parametrize("change", [_disable_alpha, _revoke_role], ids=["disabled", "revoked"])
+async def test_a_retry_gets_no_model_turn_after_the_restrictions_changed(
+    tmp_path: Path, change: Any
+) -> None:
+    env = make_env(tmp_path, profiles=("alpha",))
+    await submit(env)
+    env.factory_queue.append(_disabling_fake(env, lambda: change(env)))
+    env.factory_queue.append(env.fake("SUCCESS"))
+    outcome = await env.runner.run(env.key())
+    assert [c.agent.agent_id for c in env.contexts] == ["agent.alpha"]  # no second adapter
+    assert outcome.status == "WAITING_FOR_QUOTA"
+    assert [a.outcome for a in env.bundle().attempts] == ["FAILED"]
+    assert len(env.factory_queue) == 1
+
+
+async def test_a_disabled_profile_is_not_retried_and_the_other_agent_takes_over(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await submit(env)
+    env.factory_queue.append(_disabling_fake(env, lambda: _disable_alpha(env)))
+    env.factory_queue.append(env.fake("SUCCESS"))
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    assert [c.agent.agent_id for c in env.contexts] == ["agent.alpha", "agent.beta"]
+
+
+async def test_an_adapter_reported_not_started_still_counts_as_a_model_turn(
+    tmp_path: Path,
+) -> None:
+    # Only the runner's own sealed record is excluded from the turn count: an adapter that
+    # claims NOT_STARTED uses its turn (and is an ordinary provider failure).
+    env = make_env(tmp_path, limits=(3, 4, 1))
+    await submit(env)
+    env.factory_queue.append(env.scripted(outcome="FAILED", error_kind="NOT_STARTED"))
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "CLOSED" and outcome.task_state == "FAILED"
+    bundle = env.bundle()
+    assert bundle.steps[-1].end_reason == "LIMIT_REACHED" and len(bundle.attempts) == 1

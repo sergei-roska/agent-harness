@@ -81,7 +81,7 @@ async def select_agent(
         key = account_key(catalog, snapshot, agent.profile_id)
         if key in seen_accounts:
             continue
-        if not await _permits(catalog, agent, role_id, role_revision):
+        if not await agent_permits(catalog, agent, role_id, role_revision):
             continue
         reading = await _observe(observer, agent.profile_id)
         considered.append(agent.agent_id)
@@ -98,7 +98,7 @@ async def select_agent(
             if reset is not None:
                 reset_hints.append(reset)
             continue
-        if not await _permits(catalog, agent, role_id, role_revision):
+        if not await agent_permits(catalog, agent, role_id, role_revision):
             continue
         return Selection(agent=agent, reading=reading)
     return NoEligibleAgent(
@@ -106,7 +106,7 @@ async def select_agent(
     )
 
 
-async def _permits(
+async def agent_permits(
     catalog: ProductCatalog, agent: AgentDefinition, role_id: str, role_revision: int
 ) -> bool:
     """Live restrictions are re-read from the catalog; the pinned snapshot is not consulted."""
@@ -128,4 +128,4 @@ async def _observe(observer: QuotaObserver, profile_id: str) -> QuotaReading | N
     return reading
 
 
-__all__ = ["account_key", "candidate_agents", "select_agent"]
+__all__ = ["account_key", "agent_permits", "candidate_agents", "select_agent"]
