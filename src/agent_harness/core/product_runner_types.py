@@ -75,6 +75,26 @@ AdapterFactory = Callable[[AdapterContext], ProviderAdapter]
 
 
 @dataclass(frozen=True)
+class BoundaryProof:
+    """Result of the process-boundary check of one profile after a crash.
+
+    `empty` is True only when the profile's leftover units were stopped and proven empty while
+    the profile lock was held. Anything else (a busy lock, a unit that would not stop, an
+    unavailable launcher) is `empty=False`; the runner then writes nothing and stays put.
+    """
+
+    empty: bool
+    detail: str = ""
+
+
+ProcessBoundary = Callable[[str], Awaitable[BoundaryProof]]
+"""Restart boundary of one profile id. For Codex the wiring acquires the profile lock first, then
+stops every leftover unit of that profile and confirms its cgroups are empty (M2-03b order, D5);
+tests use a fake. A raised exception counts as "not proven" (fail closed). Without this port the
+runner never reconciles an interrupted Attempt by itself."""
+
+
+@dataclass(frozen=True)
 class ProductRunnerSettings:
     """Immutable runner inputs. Limits come from the product catalog, not from here."""
 
@@ -88,8 +108,17 @@ class ProductRunnerSettings:
     # provider exchange (for Codex: CodexNonProviderError). They are recorded as "not started".
     non_provider_errors: tuple[type[Exception], ...] = ()
     task_workspace_ref: str = TASK_WORKSPACE_REF
+    # Quota wait: the next observation is due this long after the earliest reset hint (a hint is
+    # never proof of availability); an unknown observation backs off exponentially.
+    quota_check_delay_seconds: int = 60
+    quota_backoff_seconds: int = 300
+    quota_backoff_max_seconds: int = 3600
 
     def __post_init__(self) -> None:
+        if self.quota_check_delay_seconds < 0:
+            raise ValueError("quota_check_delay_seconds cannot be negative")
+        if not 1 <= self.quota_backoff_seconds <= self.quota_backoff_max_seconds <= 86400:
+            raise ValueError("quota backoff must satisfy 1 <= base <= max <= 86400")
         if not 1 <= self.attempt_timeout_seconds <= 86400:
             raise ValueError("attempt_timeout_seconds must be 1..86400")
         if not 1 <= self.usage_margin_percent <= 100:
@@ -108,7 +137,6 @@ RunnerStatus = Literal[
     "WAITING_FOR_QUOTA",
     "CLOSED",
     "RECOVERING",
-    "RECOVERY_REQUIRED",
 ]
 
 
@@ -117,10 +145,11 @@ class RunnerOutcome:
     """Where one explicit runner call stopped; the stores stay authoritative.
 
     WAITING_FOR_APPROVAL: the change report is published and the user's review is awaited.
-    WAITING_FOR_QUOTA: no Agent was eligible; `reset_hint` is the earliest hint (never proof).
+    WAITING_FOR_QUOTA: no Agent was eligible; `reset_hint` is the earliest hint (never proof) and
+    `next_check_at` is when the Runtime owner should call `run` again (see `due_quota_waits`).
     CLOSED: the Task is terminal (`closure` is set when this call closed it).
-    RECOVERING: an Attempt is UNKNOWN; resolving it is restart recovery (d3b) or a reconcile call.
-    RECOVERY_REQUIRED: a crash window the runner does not resolve itself (d3b).
+    RECOVERING: an interrupted Attempt is not resolved yet: the process boundary is missing or
+    not proven, or an authorized action has an unknown outcome and the user must reconcile.
     """
 
     status: RunnerStatus
@@ -128,6 +157,7 @@ class RunnerOutcome:
     reset_hint: datetime | None = None
     closure: TaskClosure | None = None
     detail: str = ""
+    next_check_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -167,7 +197,9 @@ def below_margin(reading: QuotaReading, margin_percent: int) -> bool:
 __all__ = [
     "AdapterContext",
     "AdapterFactory",
+    "BoundaryProof",
     "NoEligibleAgent",
+    "ProcessBoundary",
     "ProductRunnerError",
     "ProductRunnerSettings",
     "QuotaObserver",
