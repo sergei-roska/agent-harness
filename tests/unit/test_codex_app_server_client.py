@@ -848,7 +848,10 @@ async def test_close_with_a_pending_handler_cancels_it_and_still_tears_down(rig:
 
 # ---- fallback payloads against the generated response schemas -----------------------------
 
-_SCHEMA_DIR = os.environ.get("AGENT_HARNESS_CODEX_SCHEMA_DIR")
+# The vendored 0.166.0 bundle is the default; AGENT_HARNESS_CODEX_SCHEMA_DIR overrides it.
+_SCHEMA_DIR = os.environ.get("AGENT_HARNESS_CODEX_SCHEMA_DIR") or str(
+    Path(__file__).resolve().parents[1] / "fixtures" / "codex_schema_0_166_0"
+)
 _RESPONSE_SCHEMAS = {
     "item/commandExecution/requestApproval": "CommandExecutionRequestApprovalResponse",
     "item/fileChange/requestApproval": "FileChangeRequestApprovalResponse",
@@ -926,13 +929,6 @@ def _load_response_schema(name: str) -> dict[str, Any]:
     raise AssertionError(f"{name}.json not found in the schema bundle")
 
 
-requires_schema = pytest.mark.skipif(
-    not _SCHEMA_DIR or not Path(_SCHEMA_DIR or "/nonexistent").is_dir(),
-    reason="AGENT_HARNESS_CODEX_SCHEMA_DIR (generated 0.166.0 schema bundle) is not set",
-)
-
-
-@requires_schema
 def test_every_decline_fallback_is_valid_against_its_generated_response_schema() -> None:
     assert set(DECLINE_RESULTS) == set(_RESPONSE_SCHEMAS)
     for method, payload in DECLINE_RESULTS.items():
@@ -940,7 +936,6 @@ def test_every_decline_fallback_is_valid_against_its_generated_response_schema()
         assert schema_valid(json.loads(json.dumps(payload)), schema, schema), method
 
 
-@requires_schema
 def test_schema_check_rejects_the_old_invalid_legacy_payload() -> None:
     schema = _load_response_schema("ExecCommandApprovalResponse")
     assert not schema_valid({"decision": "denied"}, schema, schema)

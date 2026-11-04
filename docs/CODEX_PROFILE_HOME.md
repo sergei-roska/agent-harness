@@ -143,8 +143,9 @@ Evaluation order: explicit denylist, denied prefixes (exact exemption: only
   `process/`, `config/` (except `config/read`).
 - Parameter policy: an allowlist of keys per method (`ALLOWED_PARAM_KEYS`); an
   unknown key is refused and a `null` counts as present and must pass the key's
-  value check. Every key name was checked against the 0.166.0 generated schema (an
-  opt-in test does this when `AGENT_HARNESS_CODEX_SCHEMA_DIR` points at the bundle).
+  value check. Every key name was checked against the 0.166.0 generated schema (a
+  default test does this against the vendored bundle in `tests/fixtures/codex_schema_0_166_0/`;
+  `AGENT_HARNESS_CODEX_SCHEMA_DIR` overrides the bundle).
   Thread-level settings are the only source of sandbox, approval, model and cwd.
   - `initialize`: `clientInfo` (name, version, optional title; required) and
     `capabilities` with only `experimentalApi=false`.

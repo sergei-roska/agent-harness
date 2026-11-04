@@ -173,6 +173,7 @@ Codex thread id once `thread/start` succeeded. See [CONTRACTS.md](CONTRACTS.md).
 
 ## Checks
 
-`uv run --locked pytest tests/unit/test_codex_adapter.py -q` (set
-`AGENT_HARNESS_CODEX_SCHEMA_DIR` to the generated schema bundle to also validate wire answers
-against the response schemas), plus the standard ruff and mypy commands in README.
+`uv run --locked pytest tests/unit/test_codex_adapter.py -q`, plus the standard ruff and mypy
+commands in README. Wire answers are validated against the response schemas by the default tests
+in `tests/unit/test_codex_app_server_client.py`, which use the vendored 0.166.0 bundle in
+`tests/fixtures/codex_schema_0_166_0/` (`AGENT_HARNESS_CODEX_SCHEMA_DIR` overrides it).
