@@ -21,3 +21,4 @@
 - A receipt model that defers part of its validation to an external journal no longer validates itself; every consumer must load it through the verifying store or call the pure validator with the journal.
 - A cgroup v2 emptiness check must read `cgroup.events` populated (covers child cgroups), never only `cgroup.procs`: a process in a user-owned scope can move itself into a child cgroup.
 - An immutable journal fact combined with closure rules can leave no legal terminal write; test every irreversible fact against every terminal outcome.
+- Every path that starts a model turn, retries included, must re-check live restrictions (profile, Role approval, credit switch), not only the quota reading.
