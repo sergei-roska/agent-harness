@@ -4,8 +4,10 @@ Drives one Codex thread and one turn per Attempt through a private `codex app-se
 process and maps the outcome onto the provider-neutral exchange contracts. Built on the
 profile home / method policy (M2-01a) and the stdio client (M2-01b). It reads no
 environment, resolves no path itself (the workspace comes from an injected resolver) and
-never launches a model turn unless every pre-turn check passed. Verified only against the
-scriptable fake app-server; see docs/CODEX_ADAPTER.md for the mapping and its limits.
+never launches a model turn unless every pre-turn check passed. It runs only inside the
+M2-03b boundary: the profile lock, then a systemd user scope (docs/CODEX_SCOPE_LAUNCH.md).
+Verified only against the scriptable fake app-server; see docs/CODEX_ADAPTER.md for the
+mapping and its limits.
 """
 
 from __future__ import annotations
@@ -72,6 +74,16 @@ from agent_harness.providers.codex.jsonrpc import (
     JsonRpcNotification,
     JsonRpcRequest,
 )
+from agent_harness.providers.codex.launch import (
+    LaunchBoundaryUnavailableError,
+    LeftoverUnitError,
+    ProfileBusy,
+    ProfileHolder,
+    ProfileLock,
+    ScopeLaunch,
+    ScopeSettings,
+    acquire_profile,
+)
 from agent_harness.providers.codex.profile_home import (
     CodexConfigLayerError,
     CodexLaunchSpec,
@@ -120,6 +132,55 @@ _VERSION_IN_USER_AGENT = re.compile(r"/(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)(?
 _NOTHING_STARTED = TerminationReport(None, False, False, True)
 
 
+class CodexNonProviderError(Exception):
+    """Base of the failures that are about the Harness-owned boundary, not about the provider.
+
+    Raised by `execute()` instead of a `ProviderExecutionResult`: no provider exchange took
+    place, so nothing is recorded as a provider failure or as quota exhaustion. The caller
+    treats the profile as not eligible now. Messages are fixed text.
+    """
+
+    code = "NON_PROVIDER_FAILURE"
+
+    def __init__(self, message: str, profile_id: str) -> None:
+        super().__init__(message)
+        self.profile_id = profile_id
+
+
+class CodexProfileBusyError(CodexNonProviderError):
+    """Another execution holds the profile lock; no process was started, no config written."""
+
+    code = "PROFILE_BUSY"
+
+    def __init__(self, profile_id: str, holder: ProfileHolder) -> None:
+        super().__init__("profile is busy", profile_id)
+        self.holder = holder
+
+
+class CodexLaunchBoundaryError(CodexNonProviderError):
+    """The owned process boundary (systemd user scope) could not be created or queried.
+
+    `contained` is False when a started launcher could not be proven gone; the next
+    acquisition of the profile then has to clear it.
+    """
+
+    code = "LAUNCH_BOUNDARY_UNAVAILABLE"
+
+    def __init__(self, profile_id: str, *, contained: bool = True) -> None:
+        super().__init__("the process boundary is unavailable", profile_id)
+        self.contained = contained
+
+
+class CodexLeftoverUnitError(CodexNonProviderError):
+    """A leftover scope unit of the profile could not be proven empty; the lock was released."""
+
+    code = "LEFTOVER_UNIT_NOT_EMPTY"
+
+    def __init__(self, profile_id: str, units: tuple[str, ...]) -> None:
+        super().__init__("a leftover scope unit could not be proven empty", profile_id)
+        self.units = units
+
+
 @dataclass(frozen=True)
 class CodexAdapterSettings:
     """Immutable adapter inputs. Nothing is read from the environment."""
@@ -128,6 +189,9 @@ class CodexAdapterSettings:
     profiles_root: Path
     path: str
     workspace_resolver: Callable[[str], Path]
+    # Required: the adapter never runs unscoped. Every execution takes the profile lock and
+    # runs the app-server in a systemd user scope (docs/CODEX_SCOPE_LAUNCH.md).
+    scope: ScopeSettings
     client_limits: ClientLimits = field(default_factory=ClientLimits)
     interrupt_grace_seconds: float = 10.0
     approval_timeout_seconds: float = 60.0
@@ -142,6 +206,8 @@ class CodexAdapterSettings:
             raise ValueError("path must be a non-empty string")
         if not callable(self.workspace_resolver):
             raise ValueError("workspace_resolver must be callable")
+        if not isinstance(self.scope, ScopeSettings):
+            raise ValueError("scope must be ScopeSettings: the adapter refuses to run unscoped")
         if self.interrupt_grace_seconds <= 0 or self.approval_timeout_seconds <= 0:
             raise ValueError("grace and approval timeouts must be positive")
         if self.max_progress_events < 2 or self.max_progress_text_bytes < 16:
@@ -200,6 +266,8 @@ class _Session:
         self.stop = asyncio.Event()
         self.stop_reason: Literal["TIMEOUT", "CANCELLATION"] | None = None
         self.client: AppServerClient | None = None
+        self.lock: ProfileLock | None = None
+        self.unit_full: str | None = None
         self.thread_id: str | None = None
         self.turn_id: str | None = None
         self.turn_start_sent = False
@@ -370,8 +438,15 @@ class CodexAppServerAdapter:
     async def _cleanup(session: _Session, watcher: asyncio.Future[None]) -> None:
         watcher.cancel()
         await asyncio.gather(watcher, return_exceptions=True)
-        if session.client is not None:
-            await session.client.close()
+        try:
+            if session.client is not None:
+                await session.client.close()
+        finally:
+            # Only after teardown: the scope was stopped and its cgroup observed. A scope not
+            # proven empty still holds the inherited descriptor, so the profile stays busy
+            # until its last process exits and the next acquisition clears the unit.
+            if session.lock is not None:
+                session.lock.release()
 
     @staticmethod
     async def _shielded(cleanup: Awaitable[None]) -> None:
@@ -419,6 +494,16 @@ class CodexAppServerAdapter:
             return refused.outcome
         except _Stopped:
             return self._stop_outcome(session)
+        except CodexNonProviderError:
+            raise
+        except LaunchBoundaryUnavailableError as error:
+            # Includes the client's LaunchBoundaryError, which is also an AppServerError and
+            # must never reach the provider-failure mapping below.
+            raise CodexLaunchBoundaryError(
+                session.request.profile_id, contained=error.contained
+            ) from None
+        except LeftoverUnitError as error:
+            raise CodexLeftoverUnitError(session.request.profile_id, error.units) from None
         except PolicyDeniedError as error:
             if error.method == "turn/start":
                 session.turn_start_sent = False
@@ -508,6 +593,8 @@ class CodexAppServerAdapter:
     ) -> _Outcome:
         request = session.request
         settings = self._settings
+        # The profile lock comes first; config regeneration and every launch run under it.
+        lock = await self._acquire_profile(session)
         try:
             launch = prepare_launch(
                 settings.profiles_root,
@@ -515,26 +602,22 @@ class CodexAppServerAdapter:
                 settings.codex_binary,
                 path=settings.path,
             )
-        except CodexProfileHomeInvalidInput:
+        except (CodexProfileHomeError, OSError) as error:
+            raise self._profile_refusal(error) from None
+        try:
+            scope = ScopeLaunch(settings.scope, lock, request.attempt_id)
+        except ValueError:
             raise _Refused(
                 _Outcome(
                     "FAILED",
                     "INVALID_REQUEST",
-                    "profile or Codex binary input was refused",
-                    "codex.profile_input_refused",
+                    "profile or Attempt id cannot name a scope unit",
+                    "codex.scope_unit_invalid",
                 )
             ) from None
-        except (CodexProfileHomeError, OSError) as error:
-            raise _Refused(
-                _Outcome(
-                    "FAILED",
-                    "PROVIDER_FAILURE",
-                    f"profile home preparation failed ({type(error).__name__})",
-                    "codex.profile_home_failed",
-                )
-            ) from None
+        session.unit_full = scope.unit_full
         client = AppServerClient(
-            self._launch_spec(launch),
+            self._launch_spec(launch, scope),
             check_outgoing=method_policy.check_outgoing,
             server_request_handler=self._make_handler(session, authorizer),
             limits=settings.client_limits,
@@ -550,8 +633,53 @@ class CodexAppServerAdapter:
         return self._turn_outcome(session)
 
     @staticmethod
-    def _launch_spec(launch: CodexLaunchSpec) -> LaunchSpec:
-        return LaunchSpec(argv=launch.argv, env=launch.env, cwd=str(launch.layout.home))
+    def _profile_refusal(error: Exception) -> _Refused:
+        if isinstance(error, CodexProfileHomeInvalidInput):
+            return _Refused(
+                _Outcome(
+                    "FAILED",
+                    "INVALID_REQUEST",
+                    "profile or Codex binary input was refused",
+                    "codex.profile_input_refused",
+                )
+            )
+        return _Refused(
+            _Outcome(
+                "FAILED",
+                "PROVIDER_FAILURE",
+                f"profile home preparation failed ({type(error).__name__})",
+                "codex.profile_home_failed",
+            )
+        )
+
+    async def _acquire_profile(self, session: _Session) -> ProfileLock:
+        """Take the profile lock and clear leftover units; busy is a non-provider failure.
+
+        The lock is recorded on the session the moment it exists, so cleanup releases it even
+        if the stop event fires while the leftover units are still being cleared.
+        """
+        settings = self._settings
+        profile_id = session.request.profile_id
+
+        async def acquire() -> ProfileLock | ProfileBusy:
+            acquired = await acquire_profile(settings.scope, settings.profiles_root, profile_id)
+            if isinstance(acquired, ProfileLock):
+                session.lock = acquired  # no await between the lock and its record
+            return acquired
+
+        try:
+            acquired: ProfileLock | ProfileBusy = await self._race(session, acquire())
+        except (CodexProfileHomeError, OSError) as error:
+            raise self._profile_refusal(error) from None
+        if isinstance(acquired, ProfileBusy):
+            raise CodexProfileBusyError(acquired.profile_id, acquired.holder)
+        return acquired
+
+    @staticmethod
+    def _launch_spec(launch: CodexLaunchSpec, scope: ScopeLaunch) -> LaunchSpec:
+        return LaunchSpec(
+            argv=launch.argv, env=launch.env, cwd=str(launch.layout.home), scope=scope
+        )
 
     async def _call(
         self, session: _Session, client: AppServerClient, method: str, params: Any
@@ -707,6 +835,11 @@ class CodexAppServerAdapter:
             or sandbox is None
             or sandbox.get("type") != "workspaceWrite"
             or sandbox.get("networkAccess") is True
+            # The generated config sets both exclusions; the schema default of an absent
+            # field is false, so only an explicit true is accepted (/tmp and $TMPDIR are not
+            # silently writable).
+            or sandbox.get("excludeSlashTmp") is not True
+            or sandbox.get("excludeTmpdirEnvVar") is not True
             or not isinstance(cwd, str)
         ):
             return False
@@ -1333,6 +1466,21 @@ class CodexAppServerAdapter:
         outcome = _Outcome("CANCELLED" if cancelled else "FAILED", kind, message, None, "NONE")
         return self._finish(_Session(request), outcome, _NOTHING_STARTED)
 
+    @staticmethod
+    def _scope_empty(session: _Session, termination: TerminationReport | None) -> bool:
+        """True only for the recorded fact "scope cgroup empty" (or no process ever started).
+
+        A client's report counts only when it names this execution's own scope unit, so a
+        process-group observation of an unscoped launch is never taken as containment.
+        """
+        if termination is None:
+            return False
+        if termination is _NOTHING_STARTED:
+            return True
+        return termination.group_gone and (
+            session.unit_full is not None and termination.scope_unit == session.unit_full
+        )
+
     def _finish(
         self,
         session: _Session,
@@ -1340,7 +1488,7 @@ class CodexAppServerAdapter:
         termination: TerminationReport | None,
     ) -> ProviderAdapterResult:
         request = session.request
-        group_gone = termination is not None and termination.group_gone
+        group_gone = self._scope_empty(session, termination)
         outcome = draft
         if draft.forced and not group_gone and draft.outcome != "UNKNOWN":
             # The turn was never confirmed finished and teardown was not observed to

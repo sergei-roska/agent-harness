@@ -42,6 +42,7 @@ from agent_harness.providers import ActionPolicyDecision, ProviderAdapterResult
 from agent_harness.providers.codex import method_policy
 from agent_harness.providers.codex.adapter import CodexAdapterSettings, CodexAppServerAdapter
 from agent_harness.providers.codex.client import ClientLimits, LaunchSpec
+from agent_harness.providers.codex.launch import ScopeSettings
 from agent_harness.providers.codex.profile_home import (
     prepare_launch,
     prepare_profile_home,
@@ -105,6 +106,7 @@ async def run_adapter(
             profiles_root=env.profiles_root,
             path=CHILD_PATH,
             workspace_resolver=lambda ref: repo,
+            scope=ScopeSettings(),
             client_limits=LIMITS,
         )
     )

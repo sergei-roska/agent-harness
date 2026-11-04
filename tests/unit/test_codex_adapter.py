@@ -5,9 +5,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import signal
 import stat
+import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -15,8 +19,10 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 from receipt_digest_fixture import build_pinned_receipt
+from scope_support import USER_MANAGER_AVAILABLE, stop_units, unit_loaded
 from test_codex_app_server_client import _load_response_schema, schema_valid
 
+import agent_harness.providers.codex.adapter as adapter_module
 from agent_harness.contracts.configuration import (
     AccountProfile,
     AgentDefinition,
@@ -46,10 +52,28 @@ from agent_harness.providers.codex import method_policy
 from agent_harness.providers.codex.adapter import (
     CodexAdapterSettings,
     CodexAppServerAdapter,
+    CodexLaunchBoundaryError,
+    CodexLeftoverUnitError,
+    CodexNonProviderError,
+    CodexProfileBusyError,
     _Outcome,
 )
-from agent_harness.providers.codex.client import DECLINE_RESULTS, ClientLimits, TerminationReport
+from agent_harness.providers.codex.client import (
+    DECLINE_RESULTS,
+    AppServerClient,
+    ClientLimits,
+    LaunchSpec,
+    TerminationReport,
+)
 from agent_harness.providers.codex.identity import IDENTITY
+from agent_harness.providers.codex.launch import (
+    ProfileHolder,
+    ScopeSettings,
+    list_profile_units,
+    scope_cgroup_empty,
+    stop_unit_and_prove_empty,
+    try_lock_profile,
+)
 from agent_harness.state import (
     ExecutionWriteRequest,
     ProviderInvocationPlan,
@@ -71,7 +95,14 @@ FAST = ClientLimits(
     kill_wait=3.0,
     exit_drain=0.1,
 )
-FAKE_SANDBOX = {"type": "workspaceWrite", "networkAccess": False}
+FAKE_SANDBOX = {
+    "type": "workspaceWrite",
+    "networkAccess": False,
+    "excludeSlashTmp": True,
+    "excludeTmpdirEnvVar": True,
+}
+
+FIXTURE_PROFILE = "profile.fixture"
 
 COMMAND_APPROVAL = "item/commandExecution/requestApproval"
 FILE_APPROVAL = "item/fileChange/requestApproval"
@@ -183,6 +214,7 @@ class Rig:
         self.scenario_path = tmp_path / "scenario.json"
         self.binary = tmp_path / "codex"
         self.write_binary()
+        self.scenario()
 
     def write_binary(self) -> None:
         script = (
@@ -195,6 +227,11 @@ class Rig:
         self.binary.chmod(self.binary.stat().st_mode | stat.S_IXUSR)
 
     def scenario(self, **values: Any) -> None:
+        # The fake's own default sandbox lacks the two /tmp exclusions the adapter now
+        # requires, so every scenario gets the real (hardened) shape unless it sets one.
+        effective = dict(values.get("effective", {}))
+        effective.setdefault("sandbox", dict(FAKE_SANDBOX))
+        values["effective"] = effective
         self.scenario_path.write_text(json.dumps(values))
 
     def adapter(self, **changes: Any) -> CodexAppServerAdapter:
@@ -203,6 +240,7 @@ class Rig:
             "profiles_root": self.profiles,
             "path": "/usr/bin:/bin",
             "workspace_resolver": lambda ref: self.workspace,
+            "scope": ScopeSettings(),
             "client_limits": FAST,
             "interrupt_grace_seconds": 1.0,
             "approval_timeout_seconds": 2.0,
@@ -266,8 +304,15 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path: Path) -> Rig:
-    return Rig(tmp_path)
+def rig(tmp_path: Path) -> Iterator[Rig]:
+    # Every execution runs in a real transient scope named after the fixture profile; stop
+    # whatever a failing test left behind so the next test starts clean.
+    if not USER_MANAGER_AVAILABLE:
+        pytest.skip("no reachable systemd user manager")
+    try:
+        yield Rig(tmp_path)
+    finally:
+        stop_units(FIXTURE_PROFILE)
 
 
 def result_of(outcome: ProviderAdapterResult) -> ProviderExecutionResult:
@@ -332,6 +377,7 @@ def test_settings_validation(tmp_path: Path) -> None:
             "profiles_root": tmp_path,
             "path": "/bin",
             "workspace_resolver": lambda ref: tmp_path,
+            "scope": ScopeSettings(),
         }
         values.update(changes)
         return CodexAdapterSettings(**values)
@@ -342,6 +388,8 @@ def test_settings_validation(tmp_path: Path) -> None:
         {"profiles_root": "root"},
         {"path": ""},
         {"workspace_resolver": None},
+        {"scope": None},
+        {"scope": "systemd"},
         {"interrupt_grace_seconds": 0},
         {"approval_timeout_seconds": -1},
         {"max_progress_events": 1},
@@ -352,6 +400,16 @@ def test_settings_validation(tmp_path: Path) -> None:
             build(**bad)
     with pytest.raises(AttributeError):
         build().path = "/x"  # type: ignore[misc]
+
+
+def test_scope_settings_are_required_and_the_adapter_never_runs_unscoped(tmp_path: Path) -> None:
+    with pytest.raises(TypeError):
+        CodexAdapterSettings(  # type: ignore[call-arg]
+            codex_binary=tmp_path / "codex",
+            profiles_root=tmp_path,
+            path="/bin",
+            workspace_resolver=lambda ref: tmp_path,
+        )
 
 
 def test_capabilities_declare_only_offline_documented_support(rig: Rig) -> None:
@@ -730,6 +788,13 @@ async def test_billing_refusal_names_the_reason(rig: Rig) -> None:
         {"sandbox": None},
         {"sandbox": {**FAKE_SANDBOX, "writableRoots": ["/etc"]}},
         {"sandbox": {**FAKE_SANDBOX, "writableRoots": "/workspace"}},
+        {"sandbox": {**FAKE_SANDBOX, "excludeSlashTmp": False}},
+        {"sandbox": {**FAKE_SANDBOX, "excludeTmpdirEnvVar": False}},
+        {"sandbox": {**FAKE_SANDBOX, "excludeSlashTmp": "true"}},
+        {"sandbox": {**FAKE_SANDBOX, "excludeTmpdirEnvVar": 1}},
+        {"sandbox": {"type": "workspaceWrite", "networkAccess": False}},
+        {"sandbox": {**{k: v for k, v in FAKE_SANDBOX.items() if k != "excludeSlashTmp"}}},
+        {"sandbox": {**{k: v for k, v in FAKE_SANDBOX.items() if k != "excludeTmpdirEnvVar"}}},
         {"approvalPolicy": "never"},
         {"approvalsReviewer": "auto_review"},
         {"cwd": "/somewhere/else"},
@@ -743,6 +808,16 @@ async def test_effective_thread_settings_must_match(rig: Rig, effective: dict[st
     assert result.error.native_code == "codex.effective_settings_mismatch"
     assert result.provider_session_ref == "thr-1"  # the thread exists, no turn was started
     assert "turn/start" not in rig.methods()
+
+
+@pytest.mark.parametrize("roots", [None, [], "workspace"])
+async def test_hardened_sandbox_echo_is_accepted(rig: Rig, roots: Any) -> None:
+    sandbox: dict[str, Any] = dict(FAKE_SANDBOX)
+    if roots is not None:
+        sandbox["writableRoots"] = [str(rig.workspace)] if roots == "workspace" else roots
+    rig.scenario(effective={"sandbox": sandbox}, turn=[{"op": "complete", "status": "completed"}])
+    result = result_of(await rig.run())
+    assert result.outcome == "SUCCEEDED"
 
 
 # ---- approvals -----------------------------------------------------------------------------
@@ -1905,9 +1980,16 @@ def test_unconfirmed_teardown_downgrades_a_forced_outcome(rig: Rig) -> None:
     session = _Session(request)
     session.thread_id = "thr-1"
     draft = _Outcome("FAILED", "TIMEOUT", "request timeout elapsed", None, "UNKNOWN", forced=True)
-    gone = adapter._finish(session, draft, TerminationReport(1, True, True, True))
+    unit = "agent-harness-profile.fixture-attempt.fixture.scope"
+    session.unit_full = unit
+    gone = adapter._finish(session, draft, TerminationReport(1, True, True, True, unit))
     assert result_of(gone).outcome == "FAILED" and result_of(gone).process_terminated is True
-    survived = adapter._finish(session, draft, TerminationReport(None, True, True, False))
+    # A process-group observation without the scope unit (or of another unit) is no proof.
+    for foreign in (None, "agent-harness-other-attempt.scope"):
+        unscoped = adapter._finish(session, draft, TerminationReport(1, True, True, True, foreign))
+        assert result_of(unscoped).outcome == "UNKNOWN"
+        assert result_of(unscoped).process_terminated is None
+    survived = adapter._finish(session, draft, TerminationReport(None, True, True, False, unit))
     result = result_of(survived)
     assert result.outcome == "UNKNOWN" and result.effects == "UNKNOWN"
     assert result.finished_at is None and result.process_terminated is None
@@ -1984,3 +2066,272 @@ def test_session_ref_round_trips_and_changes_the_digest() -> None:
     assert (
         ProviderExecutionResult.model_validate_json(PINNED_RESULT_JSON).provider_session_ref is None
     )
+
+
+# ---- profile lock and scope (M2-03b wiring) -------------------------------------------------
+
+UNIT = f"agent-harness-{FIXTURE_PROFILE}-attempt.fixture.scope"
+PROFILE_DIR = "profile.fixture"
+CRASH_RUNNER = Path(__file__).resolve().parents[1] / "codex_adapter_runner_process.py"
+SUCCESS_TURN = [{"op": "complete", "status": "completed"}]
+
+
+def config_file(rig: Rig) -> Path:
+    return rig.profiles / PROFILE_DIR / "codex" / "config.toml"
+
+
+def assert_lock_free(rig: Rig) -> None:
+    lock = try_lock_profile(rig.profiles, FIXTURE_PROFILE)
+    assert lock is not None, "the profile lock is still held"
+    lock.release()
+
+
+def start_leftover(unit: str) -> subprocess.Popen[bytes]:
+    runtime = f"/run/user/{os.getuid()}"
+    return subprocess.Popen(
+        ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect"]
+        + [f"--unit={unit}", "--", "/usr/bin/sleep", "120"],
+        env={"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": runtime},
+        start_new_session=True,
+    )
+
+
+async def wait_unit_loaded(unit: str, timeout: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not unit_loaded(unit) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert unit_loaded(unit)
+
+
+async def test_execution_runs_in_the_attempt_named_scope_under_the_lock(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    specs: list[LaunchSpec] = []
+
+    class Recording(AppServerClient):
+        def __init__(self, spec: LaunchSpec, **kwargs: Any) -> None:
+            specs.append(spec)
+            super().__init__(spec, **kwargs)
+
+    monkeypatch.setattr(adapter_module, "AppServerClient", Recording)
+    rig.scenario(turn=[{"op": "sleep", "seconds": 1.0}, *SUCCESS_TURN])
+    adapter = rig.adapter()
+    task = asyncio.ensure_future(adapter.execute(make_request(), make_snapshot(), make_attempt()))
+    await rig.wait_for_method("turn/start")
+    # Mid-turn the profile is busy for everyone else, and the unit carries the Attempt id.
+    assert try_lock_profile(rig.profiles, FIXTURE_PROFILE) is None
+    assert unit_loaded(UNIT)
+    outcome = await task
+    assert len(specs) == 1 and specs[0].scope is not None
+    assert specs[0].scope.unit_full == UNIT
+    assert specs[0].scope.lock.profile_id == FIXTURE_PROFILE
+    result = result_of(outcome)
+    assert result.outcome == "SUCCEEDED" and result.process_terminated is True
+    # Settled: the scope is gone and its cgroup empty, then the lock was released.
+    assert await scope_cgroup_empty(ScopeSettings(), UNIT) is True
+    assert not unit_loaded(UNIT)
+    assert_lock_free(rig)
+
+
+async def test_busy_profile_is_a_non_provider_failure_without_process_or_config(
+    rig: Rig,
+) -> None:
+    holder = try_lock_profile(rig.profiles, FIXTURE_PROFILE)
+    assert holder is not None
+    rig.scenario(turn=SUCCESS_TURN)
+    try:
+        with pytest.raises(CodexProfileBusyError) as info:
+            await rig.run()
+    finally:
+        holder.release()
+    error = info.value
+    assert isinstance(error, CodexNonProviderError)
+    assert error.code == "PROFILE_BUSY" and error.profile_id == FIXTURE_PROFILE
+    assert isinstance(error.holder, ProfileHolder)
+    assert not rig.pidfile.exists() and rig.received() == []  # no process was started
+    assert not config_file(rig).exists()  # nothing was regenerated
+    assert await list_profile_units(ScopeSettings(), FIXTURE_PROFILE) == ()
+    result = result_of(await rig.run())  # free again
+    assert result.outcome == "SUCCEEDED"
+
+
+async def test_unavailable_boundary_is_a_non_provider_failure(rig: Rig, tmp_path: Path) -> None:
+    scope = ScopeSettings(runtime_dir=tmp_path / "no-runtime-dir")
+    adapter = rig.adapter(scope=scope)
+    with pytest.raises(CodexLaunchBoundaryError) as info:
+        await rig.run(adapter=adapter)
+    assert info.value.code == "LAUNCH_BOUNDARY_UNAVAILABLE"
+    assert info.value.contained is True and isinstance(info.value, CodexNonProviderError)
+    assert not rig.pidfile.exists() and rig.received() == []
+    assert not config_file(rig).exists()
+    assert_lock_free(rig)
+
+
+async def test_scope_creation_failure_is_a_boundary_failure_not_a_provider_failure(
+    rig: Rig, tmp_path: Path
+) -> None:
+    launcher = tmp_path / "systemd-run"
+    launcher.write_text("#!/bin/sh\nexit 1\n")
+    launcher.chmod(0o755)
+    adapter = rig.adapter(scope=ScopeSettings(systemd_run=launcher, join_timeout=5.0))
+    with pytest.raises(CodexLaunchBoundaryError) as info:
+        await rig.run(adapter=adapter)
+    assert info.value.code == "LAUNCH_BOUNDARY_UNAVAILABLE"
+    assert not rig.pidfile.exists() and rig.received() == []  # the provider never ran
+    assert not unit_loaded(UNIT)
+    assert_lock_free(rig)
+
+
+async def test_leftover_units_are_cleared_after_the_lock_and_before_the_run(
+    rig: Rig,
+) -> None:
+    other = "agent-harness-profile.fixture-b-x1"  # a different profile (id "profile.fixture-b")
+    leftover_unit = f"agent-harness-{FIXTURE_PROFILE}-old1"
+    procs = [start_leftover(leftover_unit), start_leftover(other)]
+    try:
+        await wait_unit_loaded(f"{leftover_unit}.scope")
+        await wait_unit_loaded(f"{other}.scope")
+        rig.scenario(turn=SUCCESS_TURN)
+        result = result_of(await rig.run())
+        assert result.outcome == "SUCCEEDED" and result.process_terminated is True
+        assert not unit_loaded(f"{leftover_unit}.scope")  # the profile's leftover was stopped
+        assert unit_loaded(f"{other}.scope")  # another profile's unit was not touched
+    finally:
+        for unit in (f"{other}.scope", f"{leftover_unit}.scope"):
+            subprocess.run(
+                ["/usr/bin/systemctl", "--user", "stop", unit],
+                env={"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"},
+                capture_output=True,
+                check=False,
+                timeout=30,
+            )
+        for proc in procs:
+            proc.kill()
+            proc.wait()
+
+
+async def test_unprovable_leftover_is_a_non_provider_failure_and_frees_the_lock(
+    rig: Rig, tmp_path: Path
+) -> None:
+    from test_codex_scope_launch import FakeSystemctl
+
+    prepare_lock = try_lock_profile(rig.profiles, FIXTURE_PROFILE)  # creates the lock file
+    assert prepare_lock is not None
+    prepare_lock.release()
+    fake = FakeSystemctl(tmp_path / "fs", rig.profiles / PROFILE_DIR / "profile.lock")
+    fake.state["effective"] = False  # neither stop nor kill empties the cgroup
+    fake.save()
+    stuck = f"agent-harness-{FIXTURE_PROFILE}-stuck.scope"
+    fake.add_unit(stuck, populated=True)
+    adapter = rig.adapter(scope=fake.settings())
+    with pytest.raises(CodexLeftoverUnitError) as info:
+        await rig.run(adapter=adapter)
+    assert info.value.code == "LEFTOVER_UNIT_NOT_EMPTY" and info.value.units == (stuck,)
+    assert isinstance(info.value, CodexNonProviderError)
+    assert not rig.pidfile.exists() and rig.received() == []
+    assert not config_file(rig).exists()
+    assert_lock_free(rig)
+
+
+async def test_unproven_scope_teardown_never_claims_process_terminated(
+    rig: Rig, tmp_path: Path
+) -> None:
+    from test_codex_scope_launch import FakeSystemctl
+
+    prepare_lock = try_lock_profile(rig.profiles, FIXTURE_PROFILE)
+    assert prepare_lock is not None
+    # Real systemd-run, but a systemctl that never shows the scope empty: teardown cannot
+    # observe "scope cgroup empty", so the receipt must not claim it.
+    fake = FakeSystemctl(tmp_path / "fs", prepare_lock.path)
+    prepare_lock.release()
+    fake.state["effective"] = False
+    fake.state["first_show_not_found"] = True  # the pre-launch name check sees no unit
+    fake.save()
+    fake.add_unit(UNIT, populated=True, listed=False)
+    rig.scenario(turn=SUCCESS_TURN)
+    result = result_of(await rig.run(adapter=rig.adapter(scope=fake.settings())))
+    assert result.outcome == "SUCCEEDED"  # the turn itself was confirmed finished
+    assert result.process_terminated is None
+    assert_lock_free(rig)  # released after teardown; the unit's descriptor is gone with it
+
+
+async def test_crashed_runner_leaves_the_lock_held_by_the_scoped_child(
+    rig: Rig, tmp_path: Path
+) -> None:
+    # The scoped codex shim leaves a background process in the scope, so the scope outlives
+    # the app-server (which exits when the runner dies) and keeps the inherited lock.
+    shim = tmp_path / "codex-crash"
+    shim.write_text(f'#!/bin/sh\nsleep 300 >/dev/null 2>&1 &\nexec "{rig.binary}" "$@"\n')
+    shim.chmod(0o755)
+    rig.scenario(turn=[{"op": "hang"}])
+    runner = subprocess.Popen(
+        [sys.executable, str(CRASH_RUNNER), str(rig.profiles), str(shim), str(rig.workspace)],
+        start_new_session=True,
+    )
+    try:
+        await rig.wait_for_method("turn/start", timeout=30.0)
+        runner.send_signal(signal.SIGKILL)
+        runner.wait(timeout=10)
+        await asyncio.sleep(0.5)
+        assert unit_loaded(UNIT)  # the scope survived its runner
+        with pytest.raises(CodexProfileBusyError) as info:
+            await rig.run()
+        assert info.value.holder.units == (UNIT,)
+        assert try_lock_profile(rig.profiles, FIXTURE_PROFILE) is None
+        # Stopping the scope proves the cgroup empty; only then is the profile free again.
+        assert await stop_unit_and_prove_empty(ScopeSettings(), UNIT) is True
+        rig.scenario(turn=SUCCESS_TURN)
+        result = result_of(await rig.run())
+        assert result.outcome == "SUCCEEDED" and result.process_terminated is True
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+            runner.wait()
+
+
+async def test_caller_cancellation_empties_the_scope_before_the_lock_is_released(
+    rig: Rig,
+) -> None:
+    rig.scenario(turn=[{"op": "hang"}])
+    task = asyncio.ensure_future(
+        rig.adapter().execute(make_request(), make_snapshot(), make_attempt())
+    )
+    await rig.wait_for_method("turn/start")
+    assert unit_loaded(UNIT)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not unit_loaded(UNIT)
+    assert await scope_cgroup_empty(ScopeSettings(), UNIT) is True
+    assert_lock_free(rig)
+
+
+async def test_boundary_error_subclass_of_app_server_error_is_not_a_provider_failure(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_harness.providers.codex.client import LaunchBoundaryError
+    from agent_harness.providers.codex.launch import LaunchBoundaryUnavailableError
+
+    async def refuse(self: AppServerClient) -> Any:
+        raise LaunchBoundaryError(LaunchBoundaryUnavailableError("x", contained=False))
+
+    monkeypatch.setattr(AppServerClient, "start", refuse)
+    with pytest.raises(CodexLaunchBoundaryError) as info:
+        await rig.run()
+    assert info.value.contained is False
+    assert_lock_free(rig)  # released even though the launcher was not proven gone
+
+
+async def test_other_app_server_errors_are_still_provider_failures(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_harness.providers.codex.client import TransportError
+
+    async def refuse(self: AppServerClient) -> Any:
+        raise TransportError("x")
+
+    monkeypatch.setattr(AppServerClient, "start", refuse)
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED" and result.error is not None
+    assert result.error.kind == "PROVIDER_FAILURE"
+    assert result.error.native_code == "codex.app_server_failure"

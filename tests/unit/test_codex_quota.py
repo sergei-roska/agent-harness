@@ -29,7 +29,10 @@ from agent_harness.providers.codex.quota import (
     CodexQuotaProtocolError,
     CodexQuotaResult,
     CodexQuotaSettings,
+    CodexQuotaUnscopedError,
     observe_codex_quota,
+    observe_codex_quota_scoped,
+    scoped_quota_settings,
 )
 
 FAKE = Path(__file__).resolve().parents[1] / "codex_quota_fake_server.py"
@@ -718,3 +721,45 @@ async def test_scoped_unverified_containment_keeps_the_boundary_code(
     lock = try_lock_profile(rig.root, profile)
     assert lock is not None
     lock.release()
+
+
+# ---- live entry point: scope is not optional -----------------------------------------------
+
+
+def test_scoped_quota_settings_always_carry_a_scope(tmp_path: Path) -> None:
+    default = scoped_quota_settings(Path("/bin/true"), tmp_path, "/usr/bin:/bin")
+    assert isinstance(default.scope, ScopeSettings)
+    custom = ScopeSettings(join_timeout=3.0)
+    assert scoped_quota_settings(Path("/bin/true"), tmp_path, "/bin", scope=custom).scope is custom
+    limits = ClientLimits(default_call_timeout=1.0)
+    assert (
+        scoped_quota_settings(Path("/bin/true"), tmp_path, "/bin", limits=limits).limits is limits
+    )
+
+
+async def test_scoped_entry_point_refuses_unscoped_settings_before_touching_anything(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    unscoped = rig.settings({"account": CHATGPT, "rateLimits": body()})
+    assert unscoped.scope is None
+    with pytest.raises(CodexQuotaUnscopedError):
+        await observe_codex_quota_scoped(unscoped, "p1", clock=lambda: NOW)
+    assert not rig.log.exists()  # no app-server was started
+    assert not (rig.root / "p1").exists()  # no profile home or lock file was created
+    assert isinstance(CodexQuotaUnscopedError("x"), CodexQuotaError)
+    assert not isinstance(CodexQuotaUnscopedError("x"), CodexQuotaProcessError)
+
+
+@requires_user_manager
+async def test_scoped_entry_point_observes_in_a_scope(tmp_path: Path, profile: str) -> None:
+    rig = Rig(tmp_path)
+    base = rig.settings({"account": CHATGPT, "rateLimits": body()})
+    settings = scoped_quota_settings(base.codex_binary, base.profiles_root, base.path, limits=FAST)
+    result = await observe_codex_quota_scoped(settings, profile, clock=lambda: NOW)
+    assert result.observation.availability == "AVAILABLE"
+    assert not alive(int(rig.pid_file.read_text()))
+    lock = try_lock_profile(rig.root, profile)
+    assert lock is not None
+    lock.release()
+    assert await list_profile_units(ScopeSettings(), profile) == ()

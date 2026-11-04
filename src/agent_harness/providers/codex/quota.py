@@ -96,6 +96,10 @@ class CodexQuotaProfileBusyError(CodexQuotaError):
         self.holder = holder
 
 
+class CodexQuotaUnscopedError(CodexQuotaError):
+    """The settings carry no scope; the scoped observation entry point refuses to run."""
+
+
 class CodexQuotaProtocolError(CodexQuotaError):
     """The app-server answered with an error or a shape the observer cannot accept."""
 
@@ -112,6 +116,24 @@ class CodexQuotaSettings:
     # leftover units) and runs the app-server in a systemd user scope. None keeps the direct,
     # unlocked launch.
     scope: ScopeSettings | None = None
+
+
+def scoped_quota_settings(
+    codex_binary: Path,
+    profiles_root: Path,
+    path: str,
+    *,
+    scope: ScopeSettings | None = None,
+    limits: ClientLimits | None = None,
+) -> CodexQuotaSettings:
+    """The construction path for any live use: the scope is always set (default settings)."""
+    return CodexQuotaSettings(
+        codex_binary,
+        profiles_root,
+        path,
+        limits=limits if limits is not None else ClientLimits(),
+        scope=scope if scope is not None else ScopeSettings(),
+    )
 
 
 @dataclass(frozen=True)
@@ -464,6 +486,23 @@ async def observe_codex_quota(
     finally:
         if lock is not None:
             lock.release()
+
+
+async def observe_codex_quota_scoped(
+    settings: CodexQuotaSettings,
+    profile_id: str,
+    *,
+    clock: Callable[[], datetime] | None = None,
+) -> CodexQuotaResult:
+    """`observe_codex_quota` for live use: refuses settings without a scope.
+
+    Nothing is created or started when the guard fires. The runner calls this entry point,
+    never `observe_codex_quota` with an unscoped `CodexQuotaSettings`, so a quota observation
+    can never run outside the profile lock and the owned process boundary.
+    """
+    if settings.scope is None:
+        raise CodexQuotaUnscopedError("quota observation requires scope settings")
+    return await observe_codex_quota(settings, profile_id, clock=clock)
 
 
 async def _observe_locked(
