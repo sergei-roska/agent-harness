@@ -129,9 +129,10 @@ by a test produced on develop 2a69531), native code from the exception's `code`.
 leftover `units`); otherwise it is unknown and the Attempt takes the UNKNOWN path. A not-started
 Attempt does not count as a model turn and its profile is not eligible for the same call's
 selection round.
-Only the runner's own record counts: its error message carries an HMAC seal made with a
-runner-private key (`<state_root>/runner-locks/seal.key`, 0600), and an adapter-reported
-`NOT_STARTED` without the seal is an ordinary provider failure that uses its model turn.
+Only the runner's own record counts: before `record_response` the runner normalizes an
+adapter-returned result whose error kind is `NOT_STARTED` into an ordinary `PROVIDER_FAILURE` (the
+adapter's message kept, a fixed reason appended), so the kind in a stored receipt can only come from
+the runner's non-provider-exception path; the normalized failure uses its model turn.
 
 ## Result and review (R4)
 

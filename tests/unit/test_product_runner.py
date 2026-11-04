@@ -1142,7 +1142,7 @@ async def test_a_disabled_profile_is_not_retried_and_the_other_agent_takes_over(
 async def test_an_adapter_reported_not_started_still_counts_as_a_model_turn(
     tmp_path: Path,
 ) -> None:
-    # Only the runner's own sealed record is excluded from the turn count: an adapter that
+    # Only the runner's own record is excluded from the turn count: an adapter that
     # claims NOT_STARTED uses its turn (and is an ordinary provider failure).
     env = make_env(tmp_path, limits=(3, 4, 1))
     await submit(env)
@@ -1151,3 +1151,20 @@ async def test_an_adapter_reported_not_started_still_counts_as_a_model_turn(
     assert outcome.status == "CLOSED" and outcome.task_state == "FAILED"
     bundle = env.bundle()
     assert bundle.steps[-1].end_reason == "LIMIT_REACHED" and len(bundle.attempts) == 1
+
+
+async def test_an_adapter_reported_not_started_is_stored_as_a_provider_failure(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await submit(env)
+    env.factory_queue.append(env.scripted(outcome="FAILED", error_kind="NOT_STARTED"))
+    env.factory_queue.append(env.fake("SUCCESS"))
+    await env.runner.run(env.key())
+    scope = env.bundle().run.scope
+    stored = env.invocation_store.get_invocation_for_attempt(scope, "attempt.1.1")
+    assert stored is not None and stored.receipt is not None
+    result = stored.receipt.response.exchange.result
+    assert result is not None and result.error is not None
+    assert result.error.kind == "PROVIDER_FAILURE"
+    assert "adapter-reported NOT_STARTED" in result.error.message
