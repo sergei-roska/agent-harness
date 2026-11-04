@@ -20,3 +20,4 @@
 - Classify billing/quota from provider data with allowlists and strict types; a denylist or an `is True` check fails open on malformed or unrecognized values.
 - A receipt model that defers part of its validation to an external journal no longer validates itself; every consumer must load it through the verifying store or call the pure validator with the journal.
 - A cgroup v2 emptiness check must read `cgroup.events` populated (covers child cgroups), never only `cgroup.procs`: a process in a user-owned scope can move itself into a child cgroup.
+- An immutable journal fact combined with closure rules can leave no legal terminal write; test every irreversible fact against every terminal outcome.
