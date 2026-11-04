@@ -50,6 +50,8 @@ extend `OfflineRunDriver` or the fixture owner, lane and visit, which stay test-
 they encode fixture-only rules (planned actions only, single Attempt, TEST evidence, fixture
 catalogs), and bending them would weaken accepted invariants without giving resume or switching.
 
+Amended 2026-11-04: the single-Step runner (M2-03d) drives explicit calls without a graph, see
+[M2 runner design](M2_RUNNER_DESIGN.md) R5; the LangGraph workflow below arrives with M2-09.
 The workflow graph uses LangGraph with a SQLite checkpointer; its single writer is the Task's runner
 lock. The stores are authoritative and the checkpoint is a projection rebuilt from them after a
 restart, the reconciliation approach accepted in M1-04c; restart safety is claimed only with tests

@@ -109,11 +109,15 @@ applies these rules in single CAS bundle writes:
 
 ### R5. Runner
 
-- LangGraph graph with a SQLite checkpointer, single writer = a product runner lock per Task under
-  the product state root; stores are authoritative, the checkpoint is rebuilt from them (M1-04c
-  approach). Nodes: create workspace -> select Agent (quota gate, D8) -> run Attempt -> project ->
-  decide (retry same Step, switch Step, wait for quota, finish Step) -> publish result -> wait for
-  review -> close.
+- Amended 2026-11-04 after M2-03d3a: the single-Step runner uses no LangGraph graph. Each explicit
+  call takes a per-Task runner lock (single writer) and re-derives the next transition from the
+  authoritative stores; a checkpoint would be a projection that is never read. Sequence: create
+  workspace -> select Agent (quota gate, D8) -> run Attempt -> project -> decide (retry same Step,
+  switch Step, wait for quota, finish Step) -> publish result -> wait for review -> close.
+  LangGraph enters as the workflow coordinator with M2-09 (the Developer -> Reviewer/Tester
+  sequence), wrapping these calls as nodes; that slice brings its own store/checkpoint
+  reconciliation contract and crash matrix (AGENTS.md: LangGraph coordinates workflow, Harness code
+  owns business rules), not an addition on top of the stores-only recovery.
 - Run Attempt: register plan with `live_actions = PROVIDER_REQUESTED`, mark dispatched, call the
   adapter with the invocation's `InvocationActionJournal` and the Task-bound resolver, record the
   response, checkpoint-commit the workspace, project.
