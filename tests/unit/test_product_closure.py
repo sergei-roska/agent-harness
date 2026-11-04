@@ -410,10 +410,14 @@ def test_closure_reads_no_live_head_and_a_manual_commit_after_the_decision_is_ha
     assert close(env).task_state == "COMPLETED"
 
 
-def test_a_review_head_that_differs_from_the_result_head_is_inconsistent(tmp_path: Path) -> None:
+def test_a_review_head_that_differs_from_the_result_head_is_refused_at_write(
+    tmp_path: Path,
+) -> None:
+    # M2-03d3a 8a(a): the journal itself refuses an unclosable review (the result records A).
     env = make_env(tmp_path)
-    build_completed_ready(env, head_commit=COMMIT_B, end_run=True)  # the result records A
-    refused(env, "differs from the head commit of the result", TaskClosureInconsistentEvidence)
+    with pytest.raises(TaskReferenceError, match="differs from the head commit of the result"):
+        build_completed_ready(env, head_commit=COMMIT_B, end_run=False)
+    assert head_task(env).review is None
 
 
 def test_undeclared_run_artifact_blocks_closure(tmp_path: Path) -> None:
@@ -1176,39 +1180,27 @@ def test_record_user_review_refusals(tmp_path: Path) -> None:
     assert head_task(bad).review is None
 
 
-def test_journal_rejects_a_closure_whose_review_head_differs_from_the_result(
+def test_journal_refuses_a_raw_review_whose_head_differs_from_the_result(
     tmp_path: Path,
 ) -> None:
     env, ref = waiting_result_env(tmp_path)
     review = make_review(env, ref, head_commit=COMMIT_B)  # raw: bypasses record_user_review
-    write_task(env, updated_at=at(41), review=review, reason="Record the decision.")
-    write_task(env, state="RUNNING", updated_at=at(42), reason="Resume.")
-    publish_report(env, make_report(env, review))
-    end_run(env, "COMPLETED", seconds=70)
-    run = head_bundle(env)
-    stored = head_task(env)
-    from agent_harness.state import TaskClosureEvaluation, TaskClosureEvidence
-    from agent_harness.state.tasks import derive_product_attempt_evidence
+    revision = task_revision(env)
+    with pytest.raises(TaskReferenceError, match="differs from the head commit of the result"):
+        write_task(env, updated_at=at(41), review=review, reason="Record the decision.")
+    assert task_revision(env) == revision and head_task(env).review is None
 
-    report_ref = stored.task.validation_artifact_refs[-1]
-    record_ = next(a for a in run.bundle.artifacts if a.artifact_id == report_ref.artifact_id)
-    claim = TaskClosureEvidence(
-        run_storage_revision=run.storage_revision,
-        run_state="COMPLETED",
-        evaluation=TaskClosureEvaluation(
-            report_ref=report_ref,
-            report_sha256=record_.content_sha256,
-            plan_sha256=env.plan_pin,
-            outcome="PASSED",
-        ),
-        product=ProductClosureEvidence(
-            attempts=derive_product_attempt_evidence(
-                run.bundle,
-                lambda scope, attempt_id: env.invocation_store.get_invocation_for_attempt(
-                    scope, attempt_id
-                ),
-            )
-        ),
-    )
-    with pytest.raises(TaskStoreConflict, match="differs from the result's head commit"):
-        write_close(env, claim)
+
+def test_journal_refuses_a_raw_review_of_a_result_that_is_not_a_change_report(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    run_attempt(env, "attempt.one", "SUCCEEDED")
+    project(env, "attempt.one", END)
+    junk = b"not a change report"
+    ref = publish_raw(env, "artifact.result", junk, 30)
+    write_task(env, state="WAITING_FOR_APPROVAL", updated_at=at(40), reason="Await review.")
+    review = make_review(env, ref, content=junk)
+    with pytest.raises(TaskReferenceError, match="not a readable change report"):
+        write_task(env, updated_at=at(41), review=review, reason="Record the decision.")
+    assert head_task(env).review is None

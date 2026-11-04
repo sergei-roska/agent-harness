@@ -23,8 +23,11 @@ from agent_harness.contracts.common import ContractModel
 from agent_harness.contracts.evaluation import (
     EvaluationValidationError,
     TaskEvaluationReport,
+    UserReviewReport,
     decode_evaluation_report,
     encode_evaluation_report,
+    encode_review_report,
+    product_task_input_sha256,
     task_evaluation_input_sha256,
 )
 from agent_harness.core.evaluation import evaluate_fixture_task
@@ -154,6 +157,49 @@ def publish_evaluation_report(
 
     def check(task_head: StoredTaskRecord) -> None:
         _check_report(task_head, report, record, ports)
+
+    return _publish(record, content, "VALIDATION", valid_key, ports, clock, check)
+
+
+def publish_review_report(
+    report: UserReviewReport,
+    *,
+    artifact_id: str,
+    created_at: datetime,
+    task_key: TaskKey,
+    task_store: TaskStore,
+    execution_store: ExecutionStore,
+    content_store: ArtifactContentStore,
+    invocation_history: ProviderInvocationHistory,
+    clock: Clock | None = None,
+) -> ArtifactPublication:
+    """Publish the user's review report as the PRODUCT Task's VALIDATION artifact, recoverably.
+
+    The report must repeat the stored review decision of the Task exactly and be pinned to the
+    Task inputs and evaluation plan; the Task must be open (RUNNING or RECOVERING) so that the
+    decision can then be closed.
+    """
+    content = encode_review_report(report)
+    valid_key = _validate_key(task_key)
+    ports = _Ports(task_store, execution_store, content_store, invocation_history)
+    head = _load_task(ports, valid_key)
+    if head is None or head.current_run is None:
+        raise ArtifactPublicationIneligible("Task has no selected Run")
+    digest = hashlib.sha256(content).hexdigest()
+    record = ArtifactRecord.model_validate(
+        {
+            "artifact_id": artifact_id,
+            "scope": head.current_run.model_dump(mode="python"),
+            "locator": artifact_locator(digest),
+            "content_sha256": digest,
+            "byte_count": len(content),
+            "media_type": _REPORT_MEDIA_TYPE,
+            "created_at": created_at,
+        }
+    )
+
+    def check(task_head: StoredTaskRecord) -> None:
+        _check_review_report(task_head, report, record)
 
     return _publish(record, content, "VALIDATION", valid_key, ports, clock, check)
 
@@ -319,6 +365,9 @@ def _check_run(stored: StoredExecutionBundle, record: ArtifactRecord, ports: _Po
     for existing in bundle.artifacts:
         if existing.artifact_id == record.artifact_id and existing != record:
             raise ArtifactPublicationConflict("Run history holds a different artifact record")
+    if bundle.task.runner_kind == "PRODUCT":
+        _check_product_attempts(bundle, ports)
+        return
     # Settled execution: the offline bridge fences the Run head it pinned, so a Run write
     # while an invocation is unsettled would leave the bridge permanently inconsistent.
     if not bundle.attempts:
@@ -341,6 +390,78 @@ def _check_run(stored: StoredExecutionBundle, record: ArtifactRecord, ports: _Po
             raise StorageCorruptionError("invocation history returned a mismatched record")
         if invocation.phase != "RECEIVED":
             raise ArtifactPublicationIneligible("an Attempt invocation is not settled")
+
+
+def _check_product_attempts(bundle: ExecutionBundle, ports: _Ports) -> None:
+    """A PRODUCT Run has no offline checkpoint; each Attempt is received or reconciled.
+
+    A reconciled crash Attempt carries a recorded reconciliation decision instead of a receipt,
+    so it no longer blocks publication (M2-03d3a, carry-over of the d2 review).
+    """
+    run = bundle.run
+    for attempt in bundle.attempts:
+        invocation = ports.invocation_history.get_invocation_for_attempt(
+            run.scope, attempt.attempt_id
+        )
+        if invocation is None:
+            raise ArtifactPublicationIneligible("an Attempt has no retained invocation")
+        if (
+            not isinstance(invocation, ProviderInvocationRecord)
+            or invocation.plan.request.scope != run.scope
+            or invocation.plan.request.attempt_id != attempt.attempt_id
+        ):
+            raise StorageCorruptionError("invocation history returned a mismatched record")
+        if attempt.reconciliation is not None:
+            if invocation.phase == "PLANNED":
+                raise ArtifactPublicationIneligible("a reconciled Attempt was never dispatched")
+            continue
+        if invocation.phase != "RECEIVED":
+            raise ArtifactPublicationIneligible("an Attempt invocation is not settled")
+
+
+def _check_review_report(
+    head: StoredTaskRecord, report: UserReviewReport, record: ArtifactRecord
+) -> None:
+    task = head.task
+    if task.runner_kind != "PRODUCT":
+        raise ArtifactPublicationIneligible("a review report belongs to a PRODUCT Task")
+    if task.state not in _REPORT_TASK_STATES:
+        raise ArtifactPublicationIneligible("Task state does not permit report publication")
+    review = head.review
+    if review is None:
+        raise ArtifactPublicationIneligible("the review decision is not stored on the Task")
+    if (report.project_id, report.task_id, report.snapshot_id) != (
+        task.project_id,
+        task.task_id,
+        task.snapshot_id,
+    ):
+        raise ArtifactPublicationIneligible("report identity does not match the Task")
+    try:
+        input_digest = product_task_input_sha256(task)
+    except EvaluationValidationError as error:
+        raise ArtifactPublicationIneligible("Task inputs cannot be evaluated") from error
+    if report.task_input_sha256 != input_digest:
+        raise ArtifactPublicationIneligible("report is pinned to different Task inputs")
+    if head.evaluation_plan_sha256 is None or head.evaluation_plan_sha256 != report.plan_sha256:
+        raise ArtifactPublicationIneligible("report plan does not match the Task evaluation pin")
+    if (
+        report.decision,
+        report.actor_id,
+        report.decided_at,
+        report.result_artifact,
+        report.result_artifact_sha256,
+        report.head_commit_id,
+    ) != (
+        review.decision,
+        review.actor_id,
+        review.decided_at,
+        review.result_artifact,
+        review.result_artifact_sha256,
+        review.head_commit_id,
+    ):
+        raise ArtifactPublicationIneligible("report differs from the stored review decision")
+    if record.created_at < report.decided_at:
+        raise ArtifactPublicationIneligible("artifact created_at precedes the review decision")
 
 
 def _check_report(
@@ -448,26 +569,27 @@ def _plan_task_write(
     if before != after or updated.state != task.state:
         raise ArtifactPublicationConflict("Task update changed fields outside the reference list")
     reason = _REASONS[category]
-    return TaskWriteRequest(
-        write_id=_write_id(
-            "pt",
-            "agent-harness-artifact-publication-task-v1",
-            {
-                "key": head.key.model_dump(mode="json"),
-                "task": updated.model_dump(mode="json"),
-                "current_run": (
-                    None if head.current_run is None else head.current_run.model_dump(mode="json")
-                ),
-                "evaluation_plan_sha256": head.evaluation_plan_sha256,
-                "reason": reason,
-                "expected_revision": head.storage_revision,
-            },
+    identity: dict[str, Any] = {
+        "key": head.key.model_dump(mode="json"),
+        "task": updated.model_dump(mode="json"),
+        "current_run": (
+            None if head.current_run is None else head.current_run.model_dump(mode="json")
         ),
+        "evaluation_plan_sha256": head.evaluation_plan_sha256,
+        "reason": reason,
+        "expected_revision": head.storage_revision,
+    }
+    if head.review is not None:
+        # Carried through, never dropped; the key exists only then, so earlier write IDs hold.
+        identity["review"] = head.review.model_dump(mode="json")
+    return TaskWriteRequest(
+        write_id=_write_id("pt", "agent-harness-artifact-publication-task-v1", identity),
         task=updated,
         current_run=head.current_run,
         evaluation_plan_sha256=head.evaluation_plan_sha256,
         reason=reason,
         expected_revision=head.storage_revision,
+        review=head.review,
     )
 
 
@@ -519,4 +641,5 @@ __all__ = [
     "encode_evaluation_report",
     "publish_evaluation_report",
     "publish_result_artifact",
+    "publish_review_report",
 ]

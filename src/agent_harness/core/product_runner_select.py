@@ -1,0 +1,131 @@
+"""Agent selection and the quota gate of the PRODUCT runner (decision D8).
+
+Candidates are the pinned Agents of one Role in priority order (lower `priority` value first,
+then Agent id), deduplicated by account identity. Each one is checked against the live
+restrictions of the product catalog and a fresh read-only observation; the first eligible one
+wins. The pinned snapshot is never changed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Collection
+from datetime import datetime
+
+from agent_harness.contracts import AgentDefinition, ConfigurationSnapshot
+from agent_harness.core.product_runner_types import (
+    NoEligibleAgent,
+    QuotaObserver,
+    QuotaReading,
+    Selection,
+    is_eligible,
+)
+from agent_harness.state.product_catalog import ProductCatalog
+
+logger = logging.getLogger(__name__)
+
+
+def candidate_agents(
+    snapshot: ConfigurationSnapshot, role_id: str, role_revision: int
+) -> tuple[AgentDefinition, ...]:
+    """Pinned Agents of the Role revision, lowest priority value first, then by Agent id."""
+    items = [
+        agent
+        for agent in snapshot.agents
+        if agent.role_id == role_id and agent.role_revision == role_revision
+    ]
+    return tuple(sorted(items, key=lambda agent: (agent.priority, agent.agent_id)))
+
+
+def account_key(catalog: ProductCatalog, snapshot: ConfigurationSnapshot, profile_id: str) -> str:
+    """Account identity of a profile: the catalog account hash, else the shared quota bucket,
+    else the profile itself. Agents with one key share one quota bucket (never counted twice)."""
+    record = catalog.get_profile(profile_id)
+    if record is not None and record.account_id_sha256 is not None:
+        return f"account:{record.account_id_sha256}"
+    pinned = next((item for item in snapshot.profiles if item.profile_id == profile_id), None)
+    if pinned is not None and pinned.shared_quota_id is not None:
+        return f"bucket:{pinned.shared_quota_id}"
+    return f"profile:{profile_id}"
+
+
+async def select_agent(
+    catalog: ProductCatalog,
+    snapshot: ConfigurationSnapshot,
+    observer: QuotaObserver,
+    *,
+    role_id: str,
+    role_revision: int,
+    exclude_profile_ids: Collection[str] = (),
+    only_agent_id: str | None = None,
+    hints: Collection[datetime] = (),
+) -> Selection | NoEligibleAgent:
+    """Pick the first eligible Agent, observing lazily in priority order.
+
+    `exclude_profile_ids` (and every profile sharing their account) are skipped for this round,
+    for example a profile whose Attempt just failed on quota or never started. `only_agent_id`
+    restricts the candidates to one Agent. `hints` seeds the earliest-reset search with hints the
+    caller already holds. The observation of a candidate is skipped when the catalog does not
+    permit an Attempt for it, and the restrictions are read once more after the observation.
+    """
+    excluded_accounts = {account_key(catalog, snapshot, item) for item in exclude_profile_ids}
+    seen_accounts: set[str] = set(excluded_accounts)
+    reset_hints: list[datetime] = list(hints)
+    considered: list[str] = []
+    for agent in candidate_agents(snapshot, role_id, role_revision):
+        if only_agent_id is not None and agent.agent_id != only_agent_id:
+            continue
+        if agent.profile_id in exclude_profile_ids:
+            continue
+        key = account_key(catalog, snapshot, agent.profile_id)
+        if key in seen_accounts:
+            continue
+        if not await _permits(catalog, agent, role_id, role_revision):
+            continue
+        reading = await _observe(observer, agent.profile_id)
+        considered.append(agent.agent_id)
+        if reading is None:
+            continue
+        if reading.account_id_sha256 is not None:
+            observed_key = f"account:{reading.account_id_sha256}"
+            if observed_key in excluded_accounts or observed_key in seen_accounts:
+                continue
+            seen_accounts.add(observed_key)
+        seen_accounts.add(key)
+        if not is_eligible(reading):
+            reset = reading.observation.reset_at
+            if reset is not None:
+                reset_hints.append(reset)
+            continue
+        if not await _permits(catalog, agent, role_id, role_revision):
+            continue
+        return Selection(agent=agent, reading=reading)
+    return NoEligibleAgent(
+        reset_hint=min(reset_hints) if reset_hints else None, considered=tuple(considered)
+    )
+
+
+async def _permits(
+    catalog: ProductCatalog, agent: AgentDefinition, role_id: str, role_revision: int
+) -> bool:
+    """Live restrictions are re-read from the catalog; the pinned snapshot is not consulted."""
+    restrictions = await asyncio.to_thread(
+        catalog.get_live_restrictions, role_id, role_revision, agent.profile_id
+    )
+    return bool(restrictions.permits_attempt)
+
+
+async def _observe(observer: QuotaObserver, profile_id: str) -> QuotaReading | None:
+    try:
+        reading = await observer(profile_id)
+    except Exception as error:  # fail closed: any observation failure means not eligible now
+        logger.warning("quota observation failed (%s); profile not eligible", type(error).__name__)
+        return None
+    if not isinstance(reading, QuotaReading):
+        logger.warning("quota observer returned an unusable value; profile not eligible")
+        return None
+    return reading
+
+
+__all__ = ["account_key", "candidate_agents", "select_agent"]

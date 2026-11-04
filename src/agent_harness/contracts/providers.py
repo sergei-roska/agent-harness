@@ -202,6 +202,7 @@ ProviderErrorKind = Literal[
     "INVALID_REQUEST",
     "PROVIDER_FAILURE",
     "UNKNOWN_OUTCOME",
+    "NOT_STARTED",
 ]
 
 
