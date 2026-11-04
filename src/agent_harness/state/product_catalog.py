@@ -70,6 +70,10 @@ class ProfileNotEnabled(CatalogEnablementRefused):
     """An account profile whose catalog enabled flag is off."""
 
 
+class ProvenanceClaimInvalid(StorageError):
+    """A provenance record claims a status, approval or Agent the catalog does not hold."""
+
+
 class RoleApprovalEvent(ContractModel):
     """One append-only approval fact for a Role revision."""
 
@@ -335,6 +339,8 @@ class ProductCatalog(Protocol):
 
     def get_provenance(self, project_id: str, snapshot_id: str) -> SnapshotProvenance | None: ...
 
+    def verify_provenance(self, provenance: SnapshotProvenance) -> None: ...
+
 
 __all__ = [
     "DEFAULT_MAX_ATTEMPTS_PER_STEP",
@@ -355,6 +361,7 @@ __all__ = [
     "ProjectRepositoryRecord",
     "ProjectRunnerLimits",
     "ProvenanceAgent",
+    "ProvenanceClaimInvalid",
     "ProvenanceRole",
     "ResolvedCatalogSet",
     "RoleApproval",

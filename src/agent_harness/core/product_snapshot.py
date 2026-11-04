@@ -24,6 +24,7 @@ from agent_harness.state.interfaces import ConfigurationStore, SaveResult
 from agent_harness.state.product_catalog import (
     ProductCatalog,
     ProvenanceAgent,
+    ProvenanceClaimInvalid,
     ProvenanceRole,
     ResolvedCatalogSet,
     SnapshotProvenance,
@@ -113,13 +114,20 @@ def build_product_snapshot(
 def check_snapshot_provenance(
     catalog: ProductCatalog, snapshot: ConfigurationSnapshot
 ) -> SnapshotProvenance:
-    """Return the provenance of exactly this snapshot or raise; never guesses."""
+    """Return the provenance of exactly this snapshot or raise; never guesses.
+
+    The recorded Role status, approval facts and Agent entries are re-verified against the catalog.
+    """
     project_id = snapshot.project.project_id
     provenance = catalog.get_provenance(project_id, snapshot.snapshot_id)
     if provenance is None:
         raise ProvenanceMissing("snapshot has no provenance record")
     if provenance.snapshot_sha256 != snapshot_sha256(snapshot):
         raise ProvenanceMismatch("provenance digest does not match the snapshot")
+    try:
+        catalog.verify_provenance(provenance)
+    except ProvenanceClaimInvalid as error:
+        raise ProvenanceMismatch("provenance claims differ from the catalog") from error
     roles = {(role.role_id, role.revision) for role in snapshot.roles}
     agents = {
         (agent.agent_id, agent.revision, agent.role_id, agent.role_revision, agent.profile_id)

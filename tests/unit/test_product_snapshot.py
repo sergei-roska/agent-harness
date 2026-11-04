@@ -44,6 +44,9 @@ from agent_harness.state.product_catalog import (
     ProductCatalog,
     ProductCatalogConflict,
     ProfileNotEnabled,
+    ProvenanceClaimInvalid,
+    ProvenanceRole,
+    RoleApproval,
     RoleNotApproved,
     SnapshotProvenance,
     snapshot_sha256,
@@ -380,7 +383,9 @@ def test_guard_fails_closed_on_missing_or_mismatching_provenance(tmp_path: Path)
     with pytest.raises(ProvenanceMismatch, match="digest"):
         require_product_snapshot(catalog, swapped)
 
-    # A provenance whose digest is right but whose listing is not the snapshot's.
+    # A provenance whose digest is right but whose listing is not the snapshot's. The Agent
+    # head moves to revision 2, so a claim of revision 2 is a stored fact the snapshot lacks.
+    catalog.put_agent(agent(revision=2), 1)
     wrong = result.provenance.model_copy(update={"snapshot_id": "snapshot.listing"})
     forged_snapshot = snapshot.model_copy(update={"snapshot_id": "snapshot.listing"})
     wrong = wrong.model_copy(update={"snapshot_sha256": snapshot_sha256(forged_snapshot)})
@@ -390,6 +395,116 @@ def test_guard_fails_closed_on_missing_or_mismatching_provenance(tmp_path: Path)
     catalog.put_provenance(listing)
     with pytest.raises(ProvenanceMismatch, match="Roles or Agents"):
         require_product_snapshot(catalog, forged_snapshot)
+
+
+def _forged_provenance_for(
+    result: ProductSnapshotBuild, snapshot_id: str
+) -> tuple[ConfigurationSnapshot, SnapshotProvenance]:
+    snapshot = result.snapshot.model_copy(update={"snapshot_id": snapshot_id})
+    provenance = result.provenance.model_copy(
+        update={"snapshot_id": snapshot_id, "snapshot_sha256": snapshot_sha256(snapshot)}
+    )
+    return snapshot, provenance
+
+
+def test_forged_product_claim_for_a_test_only_role_fails_closed(tmp_path: Path) -> None:
+    """Probe P1: a hand-written record claiming PRODUCT and an invented approval."""
+    store = config_store(tmp_path)
+    opted = open_catalog(tmp_path, opt_in=True)
+    opted.put_role(role("role.fixture", status="TEST_ONLY"), None)
+    opted.put_profile(profile(), None)
+    opted.put_agent(agent("agent.fixture", role_id="role.fixture", status="TEST_ONLY"), None)
+    real = build(opted, store, ["agent.fixture"])
+    snapshot, provenance = _forged_provenance_for(real, "snapshot.forged")
+    forged = provenance.model_copy(
+        update={
+            "roles": (
+                ProvenanceRole(
+                    role_id="role.fixture",
+                    role_revision=1,
+                    status="PRODUCT",
+                    approval=RoleApproval(
+                        role_id="role.fixture",
+                        role_revision=1,
+                        sequence=1,
+                        actor="user.owner",
+                        approved_at=NOW,
+                    ),
+                ),
+            ),
+            "agents": (provenance.agents[0].model_copy(update={"status": "PRODUCT"}),),
+        }
+    )
+    with pytest.raises(ProvenanceClaimInvalid, match="Role differs"):
+        opted.put_provenance(forged)
+    assert opted.get_provenance("project.alpha", "snapshot.forged") is None
+    with pytest.raises(ProvenanceMissing):
+        require_product_snapshot(opted, snapshot)
+
+    # Even a record written around the API is caught by the guard.
+    connection = sqlite3.connect(tmp_path / "product-catalog.sqlite")
+    try:
+        connection.execute(
+            "INSERT INTO provenance(project_id, snapshot_id, payload) VALUES (?, ?, ?)",
+            ("project.alpha", "snapshot.forged", forged.model_dump_json()),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    with pytest.raises(ProvenanceMismatch, match="claims differ"):
+        require_product_snapshot(opted, snapshot)
+
+
+def test_forged_approval_facts_and_agent_claims_are_refused(tmp_path: Path) -> None:
+    catalog = open_catalog(tmp_path)
+    seed_product(catalog)
+    catalog.revoke_role_approval(
+        "role.dev", 1, actor="user.owner", at=NOW + timedelta(hours=1), expected_events=1
+    )
+    catalog.approve_role(
+        "role.dev", 1, actor="user.second", at=NOW + timedelta(hours=2), expected_events=2
+    )
+    real = build(catalog, config_store(tmp_path), ["agent.home"])
+    (role_entry,) = real.provenance.roles
+    assert role_entry.approval is not None and role_entry.approval.sequence == 3
+    _, provenance = _forged_provenance_for(real, "snapshot.forged")
+    approval = role_entry.approval
+
+    def forged_with(**changes: object) -> SnapshotProvenance:
+        return provenance.model_copy(
+            update={
+                "roles": (
+                    role_entry.model_copy(update={"approval": approval.model_copy(update=changes)}),
+                )
+            }
+        )
+
+    for changes, message in (
+        ({"actor": "user.other"}, "stored event"),
+        ({"approved_at": NOW}, "stored event"),
+        ({"sequence": 2}, "stored event"),  # the stored event 2 is a REVOKED fact
+        ({"sequence": 4}, "not a stored event"),
+    ):
+        with pytest.raises(ProvenanceClaimInvalid, match=message):
+            catalog.put_provenance(forged_with(**changes))
+
+    status_claim = provenance.model_copy(
+        update={"agents": (provenance.agents[0].model_copy(update={"status": "TEST_ONLY"}),)}
+    )
+    with pytest.raises(DefinitionTestOnlyRefused):
+        catalog.put_provenance(status_claim)  # the opt-in refusal still comes first
+    agent_claim = provenance.model_copy(
+        update={"agents": (provenance.agents[0].model_copy(update={"profile_id": "profile.x"}),)}
+    )
+    with pytest.raises(ProvenanceClaimInvalid, match="Agent differs"):
+        catalog.put_provenance(agent_claim)
+    future = provenance.model_copy(
+        update={"agents": (provenance.agents[0].model_copy(update={"agent_revision": 5}),)}
+    )
+    with pytest.raises(ProvenanceClaimInvalid, match="not stored"):
+        catalog.put_provenance(future)
+    # The genuine record (the latest approval event) is accepted.
+    assert catalog.put_provenance(provenance) is SaveResult.CREATED
 
 
 def test_provenance_is_written_before_the_snapshot_so_a_crash_leaves_no_unguarded_snapshot(

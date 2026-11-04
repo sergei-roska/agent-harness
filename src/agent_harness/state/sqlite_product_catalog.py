@@ -31,6 +31,7 @@ from agent_harness.state.product_catalog import (
     ProfileNotEnabled,
     ProjectRepositoryRecord,
     ProjectRunnerLimits,
+    ProvenanceClaimInvalid,
     ResolvedCatalogSet,
     RoleApproval,
     RoleApprovalEvent,
@@ -513,11 +514,55 @@ class SQLiteProductCatalog:
                 if stored == provenance:
                     return SaveResult.UNCHANGED
                 raise ProductCatalogConflict("snapshot provenance key already holds different data")
+            self._verify_claims(connection, provenance)
             connection.execute(
                 "INSERT INTO provenance(project_id, snapshot_id, payload) VALUES (?, ?, ?)",
                 (provenance.project_id, provenance.snapshot_id, provenance.model_dump_json()),
             )
         return SaveResult.CREATED
+
+    def verify_provenance(self, provenance: SnapshotProvenance) -> None:
+        """Raise ProvenanceClaimInvalid unless the catalog holds every claimed fact."""
+        self._require_type(provenance, SnapshotProvenance)
+        with self._read() as connection:
+            self._verify_claims(connection, provenance)
+
+    def _verify_claims(
+        self, connection: sqlite3.Connection, provenance: SnapshotProvenance
+    ) -> None:
+        """Check each Role entry against its immutable row and approval event.
+
+        An Agent entry is checked against the stored Agent only while that revision is still the
+        head; an older revision is not kept and cannot be re-verified.
+        """
+        for entry in provenance.roles:
+            stored = self._load_role(connection, entry.role_id, entry.role_revision)
+            if stored is None or stored.definition.status != entry.status:
+                raise ProvenanceClaimInvalid("provenance Role differs from the stored revision")
+            approval = entry.approval
+            if approval is None:
+                continue
+            events = self._load_events(connection, entry.role_id, entry.role_revision)
+            if approval.sequence > len(events):
+                raise ProvenanceClaimInvalid("provenance approval is not a stored event")
+            event = events[approval.sequence - 1]
+            if (
+                event.kind != "APPROVED"
+                or event.actor != approval.actor
+                or event.at != approval.approved_at
+            ):
+                raise ProvenanceClaimInvalid("provenance approval differs from the stored event")
+        for agent_entry in provenance.agents:
+            agent = self._load_agent(connection, agent_entry.agent_id)
+            if agent is None or agent.agent.revision < agent_entry.agent_revision:
+                raise ProvenanceClaimInvalid("provenance Agent is not stored at that revision")
+            if agent.agent.revision == agent_entry.agent_revision and (
+                agent.status != agent_entry.status
+                or agent.agent.role_id != agent_entry.role_id
+                or agent.agent.role_revision != agent_entry.role_revision
+                or agent.agent.profile_id != agent_entry.profile_id
+            ):
+                raise ProvenanceClaimInvalid("provenance Agent differs from the stored Agent")
 
     def get_provenance(self, project_id: str, snapshot_id: str) -> SnapshotProvenance | None:
         self._validate_id(project_id)

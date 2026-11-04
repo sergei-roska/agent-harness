@@ -48,11 +48,13 @@ Writes use `BEGIN IMMEDIATE`; an exact retry of identical content returns `UNCHA
 3. The `ConfigurationSnapshot` is assembled from the accepted contracts, with Roles, Agents and profiles sorted by id, so the accepted validator holds.
 4. Write order: provenance first, then the Project revision (CAS on the read head), then the snapshot. A crash therefore leaves at most an orphan provenance record, never a snapshot without one; re-running with the same arguments finishes the remaining writes. Reusing a snapshot id with different content raises `ProductCatalogConflict` (provenance) or `SnapshotConflict`. The two stores are separate files and the writes are not atomic.
 
+`put_provenance` and `verify_provenance` check each claim against the catalog: a Role entry must match its immutable `roles` row (revision, status), each approval must equal a stored `APPROVED` event (sequence, actor, time), and an Agent entry must match the stored Agent while that revision is still the head (an older revision is not kept and cannot be re-verified, but a revision above the stored head is refused). A hand-written record claiming PRODUCT for a TEST_ONLY Role, or an invented approval, is refused (`ProvenanceClaimInvalid`).
+
 The provenance lists every Role (status, approval fact) and Agent (revision, Role revision, profile, status) and the SHA-256 of the exact snapshot JSON. Later revocation does not rewrite it; the live restrictions carry the current approval.
 
 ## Runner guard
 
-- `check_snapshot_provenance(catalog, snapshot)` returns the provenance of exactly that snapshot or raises `ProvenanceMissing` or `ProvenanceMismatch`.
+- `check_snapshot_provenance(catalog, snapshot)` re-verifies the recorded claims against the catalog and returns the provenance of exactly that snapshot or raises `ProvenanceMissing` or `ProvenanceMismatch` (also when a record written around the API makes claims the catalog does not hold).
 - `require_product_snapshot(catalog, snapshot)` adds `SnapshotTestOnlyRefused` when the provenance lists a `TEST_ONLY` Role or Agent. The runner calls it for every non-fake adapter and fails closed on a missing record.
 
 ## Verification
