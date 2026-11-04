@@ -45,6 +45,7 @@ from agent_harness.core.product_projection import (
 )
 from agent_harness.core.task_closure import (
     TaskClosure,
+    TaskClosureConflict,
     TaskClosureError,
     TaskClosureInconsistentEvidence,
     TaskClosureIneligible,
@@ -60,8 +61,8 @@ from agent_harness.state.tasks import ProductAttemptEvidence, ProductClosureEvid
 pytestmark = pytest.mark.filterwarnings("ignore")
 
 
-def close(env: ProductEnv, head: str | None = COMMIT_A, **overrides: Any) -> TaskClosure:
-    return close_product_task(env.key, **env.closer(current_head_commit_id=head, **overrides))
+def close(env: ProductEnv, **overrides: Any) -> TaskClosure:
+    return close_product_task(env.key, **env.closer(**overrides))
 
 
 def project(env: ProductEnv, attempt_id: str, decision: Any = CONTINUE) -> Any:
@@ -131,20 +132,20 @@ def test_replay_is_a_fixed_point_and_survives_a_reopened_store(tmp_path: Path) -
     first = close(env)
     revision = task_revision(env)
 
-    again = close(env, head=None)  # the head commit is not consulted for a closed Task
+    again = close(env)
 
     assert again.status == "ALREADY_CLOSED" and again.evidence == first.evidence
     assert task_revision(env) == revision
     reopened = env.reopen_tasks()
     assert reopened.get_task(env.key) == head_task(env)
-    assert close(env, head=COMMIT_B, task_store=reopened).status == "ALREADY_CLOSED"
+    assert close(env, task_store=reopened).status == "ALREADY_CLOSED"
 
 
 def test_rejected_review_fails_the_task_without_the_head_commit(tmp_path: Path) -> None:
     env = make_env(tmp_path)
     build_completed_ready(env, decision="REJECTED", head_commit=COMMIT_A)
 
-    closure = close(env, head=None)
+    closure = close(env)
 
     assert closure.task_state == "FAILED"
     evidence = head_task(env).closure
@@ -158,7 +159,7 @@ def test_failed_run_closes_failed_without_a_review(tmp_path: Path) -> None:
     project(env, "attempt.one", StepDecision(kind="END", end_reason="LIMIT_REACHED"))
     end_run(env, "FAILED", end_reason="LIMIT_REACHED")
 
-    assert close(env, head=None).task_state == "FAILED"
+    assert close(env).task_state == "FAILED"
     head = head_task(env)
     assert head.review is None
     assert head.closure is not None and head.closure.evaluation is None
@@ -170,7 +171,7 @@ def test_cancelled_run_closes_cancelled(tmp_path: Path) -> None:
     run_attempt(env, "attempt.one", "CANCELLED")
     project(env, "attempt.one", END)
     end_run(env, "CANCELLED")
-    assert close(env, head=None).task_state == "CANCELLED"
+    assert close(env).task_state == "CANCELLED"
 
 
 def test_cancel_while_a_review_waits_closes_cancelled(tmp_path: Path) -> None:
@@ -181,7 +182,7 @@ def test_cancel_while_a_review_waits_closes_cancelled(tmp_path: Path) -> None:
     write_task(env, state="RUNNING", updated_at=at(41), reason="Cancel requested.")
     project(env, "attempt.one", StepDecision(kind="CANCEL"))
     end_run(env, "CANCELLED")
-    assert close(env, head=None).task_state == "CANCELLED"
+    assert close(env).task_state == "CANCELLED"
 
 
 @pytest.mark.parametrize("run_state", ["FAILED", "CANCELLED"])
@@ -192,7 +193,7 @@ def test_reconciled_final_attempt_closes_failed_or_cancelled(
     reconciled_attempt(env, END if run_state == "FAILED" else StepDecision(kind="CANCEL"))
     end_run(env, run_state, seconds=95)
 
-    closure = close(env, head=None)
+    closure = close(env)
 
     assert closure.task_state == run_state
     evidence = head_task(env).closure
@@ -219,7 +220,7 @@ def test_reconciled_task_closes_from_recovering_without_resuming(tmp_path: Path)
     end_run(env, "FAILED")
     assert head_task(env).task.state == "RECOVERING"
 
-    assert close(env, head=None).task_state == "FAILED"
+    assert close(env).task_state == "FAILED"
 
 
 def test_switch_then_success_completes_with_both_steps_and_attempts(tmp_path: Path) -> None:
@@ -397,12 +398,22 @@ def test_report_for_other_task_inputs_is_not_selected(tmp_path: Path) -> None:
     refused(env, "no published user review report")
 
 
-def test_a_commit_after_the_review_invalidates_it(tmp_path: Path) -> None:
+def test_closure_reads_no_live_head_and_a_manual_commit_after_the_decision_is_harmless(
+    tmp_path: Path,
+) -> None:
     env = make_env(tmp_path)
     build_completed_ready(env, head_commit=COMMIT_A)
-    refused(env, "branch head moved", head=COMMIT_B)
-    refused(env, "needs the current head commit", head=None)
-    assert close(env, head=COMMIT_A).task_state == "COMPLETED"
+    # A manual commit moves the branch to COMMIT_B after the decision is stored; closure has no
+    # branch input at all and completes from the stored facts.
+    with pytest.raises(TypeError):
+        close(env, current_head_commit_id=COMMIT_B)
+    assert close(env).task_state == "COMPLETED"
+
+
+def test_a_review_head_that_differs_from_the_result_head_is_inconsistent(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    build_completed_ready(env, head_commit=COMMIT_B, end_run=True)  # the result records A
+    refused(env, "differs from the head commit of the result", TaskClosureInconsistentEvidence)
 
 
 def test_undeclared_run_artifact_blocks_closure(tmp_path: Path) -> None:
@@ -459,7 +470,7 @@ def test_invalid_key_is_rejected_before_any_store_call() -> None:
 def test_dispatcher_selects_the_product_rules(tmp_path: Path) -> None:
     env = make_env(tmp_path)
     build_completed_ready(env)
-    closure = close_task_for_runner_kind(env.key, **env.closer(), current_head_commit_id=COMMIT_A)
+    closure = close_task_for_runner_kind(env.key, **env.closer())
     assert closure.task_state == "COMPLETED" and head_task(env).closure is not None
 
 
@@ -482,7 +493,7 @@ def test_dispatcher_keeps_the_fixture_rules_and_their_gate(tmp_path: Path) -> No
 
 def closing_request_parts(env: ProductEnv) -> tuple[Any, Any]:
     """The head and a valid closure evidence of a ready COMPLETED Task (nothing written)."""
-    closure = close_product_task(env.key, **env.closer(current_head_commit_id=COMMIT_A))
+    closure = close_product_task(env.key, **env.closer())
     return head_task(env), closure.evidence
 
 
@@ -929,7 +940,7 @@ def _outcome_scenario(tmp_path: Path, start: str, outcome: str, review: str | No
         write_task(env, state="RUNNING", updated_at=at(42), reason="Resume to close.")
         publish_report(env, make_report(env, decision))
         end_run(env, "COMPLETED", seconds=70)
-        return close(env, head=COMMIT_A).task_state
+        return close(env).task_state
     if outcome == "FAILED":
         run_attempt(env, "attempt.one", "FAILED")
         project(env, "attempt.one", StepDecision(kind="END", end_reason="LIMIT_REACHED"))
@@ -942,7 +953,7 @@ def _outcome_scenario(tmp_path: Path, start: str, outcome: str, review: str | No
         pass  # closing from RECOVERING is itself a legal transition
     else:
         resume()
-    return close(env, head=None).task_state
+    return close(env).task_state
 
 
 @pytest.mark.parametrize(
@@ -1081,4 +1092,123 @@ def test_planned_actions_with_an_unknown_outcome_count_in_the_precondition(
     result = reconcile_product_attempt(env.scope, "attempt.one", runner(rules), END, **env.ports())
     assert result.status == "RECONCILED"
     end_run(env, "FAILED")
-    assert close(env, head=None).task_state == "FAILED"
+    assert close(env).task_state == "FAILED"
+
+
+# ---------------------------------------------------------------------------
+# The live head is checked once, when the decision is written
+# ---------------------------------------------------------------------------
+
+
+def waiting_result_env(tmp_path: Path) -> tuple[ProductEnv, Any]:
+    env = make_env(tmp_path)
+    run_attempt(env, "attempt.one", "SUCCEEDED")
+    project(env, "attempt.one", END)
+    ref = publish_raw(env, "artifact.result", RESULT_BYTES, 30)
+    write_task(env, state="WAITING_FOR_APPROVAL", updated_at=at(40), reason="Await review.")
+    return env, ref
+
+
+def record(env: ProductEnv, ref: Any, head: str, decision: str = "APPROVED") -> Any:
+    from agent_harness.core.product_closure import record_user_review
+
+    return record_user_review(
+        env.key,
+        decision=decision,  # type: ignore[arg-type]
+        actor_id="user.reviewer",
+        decided_at=at(50),
+        result_artifact=ref,
+        current_head_commit_id=head,
+        task_store=env.task_store,
+        execution_store=env.execution_store,
+        content_store=env.content_store,
+    )
+
+
+def test_a_commit_after_the_result_and_before_the_decision_refuses_the_review(
+    tmp_path: Path,
+) -> None:
+    env, ref = waiting_result_env(tmp_path)
+    revision = task_revision(env)
+    with pytest.raises(TaskClosureIneligible, match="branch head moved"):
+        record(env, ref, COMMIT_B)
+    assert task_revision(env) == revision and head_task(env).review is None
+
+
+def test_recorded_decision_pins_the_result_head_and_survives_a_later_commit(
+    tmp_path: Path,
+) -> None:
+    env, ref = waiting_result_env(tmp_path)
+    review = record(env, ref, COMMIT_A)
+    assert review.head_commit_id == COMMIT_A and review.dispatch_forbidden is True
+    assert head_task(env).review == review and head_task(env).task.state == "WAITING_FOR_APPROVAL"
+    assert record(env, ref, COMMIT_A) == review  # an exact repeat returns the stored decision
+    with pytest.raises(TaskClosureConflict):
+        record(env, ref, COMMIT_A, decision="REJECTED")
+    # A manual commit now moves the branch; nothing in the closure path reads it.
+    write_task(env, state="RUNNING", updated_at=at(52), reason="Resume to close.")
+    publish_report(env, make_report(env, review))
+    end_run(env, "COMPLETED", seconds=70)
+    assert close(env).task_state == "COMPLETED"
+
+
+def test_record_user_review_refusals(tmp_path: Path) -> None:
+    from agent_harness.contracts import ArtifactReference
+
+    env = make_env(tmp_path)
+    run_attempt(env, "attempt.one", "SUCCEEDED")
+    project(env, "attempt.one", END)
+    ref = publish_raw(env, "artifact.result", RESULT_BYTES, 30)
+    with pytest.raises(TaskClosureIneligible, match="not waiting"):
+        record(env, ref, COMMIT_A)  # the Task is RUNNING
+    write_task(env, state="WAITING_FOR_APPROVAL", updated_at=at(40), reason="Await review.")
+    other = ArtifactReference(artifact_id="artifact.other", scope=env.scope)
+    with pytest.raises(TaskClosureIneligible, match="declared Task result"):
+        record(env, other, COMMIT_A)
+
+    bad = make_env(tmp_path / "bad")
+    run_attempt(bad, "attempt.one", "SUCCEEDED")
+    project(bad, "attempt.one", END)
+    not_a_report = publish_raw(bad, "artifact.result", b"free text, no commit recorded\n", 30)
+    write_task(bad, state="WAITING_FOR_APPROVAL", updated_at=at(40), reason="Await review.")
+    with pytest.raises(TaskClosureInconsistentEvidence, match="change report"):
+        record(bad, not_a_report, COMMIT_A)
+    assert head_task(bad).review is None
+
+
+def test_journal_rejects_a_closure_whose_review_head_differs_from_the_result(
+    tmp_path: Path,
+) -> None:
+    env, ref = waiting_result_env(tmp_path)
+    review = make_review(env, ref, head_commit=COMMIT_B)  # raw: bypasses record_user_review
+    write_task(env, updated_at=at(41), review=review, reason="Record the decision.")
+    write_task(env, state="RUNNING", updated_at=at(42), reason="Resume.")
+    publish_report(env, make_report(env, review))
+    end_run(env, "COMPLETED", seconds=70)
+    run = head_bundle(env)
+    stored = head_task(env)
+    from agent_harness.state import TaskClosureEvaluation, TaskClosureEvidence
+    from agent_harness.state.tasks import derive_product_attempt_evidence
+
+    report_ref = stored.task.validation_artifact_refs[-1]
+    record_ = next(a for a in run.bundle.artifacts if a.artifact_id == report_ref.artifact_id)
+    claim = TaskClosureEvidence(
+        run_storage_revision=run.storage_revision,
+        run_state="COMPLETED",
+        evaluation=TaskClosureEvaluation(
+            report_ref=report_ref,
+            report_sha256=record_.content_sha256,
+            plan_sha256=env.plan_pin,
+            outcome="PASSED",
+        ),
+        product=ProductClosureEvidence(
+            attempts=derive_product_attempt_evidence(
+                run.bundle,
+                lambda scope, attempt_id: env.invocation_store.get_invocation_for_attempt(
+                    scope, attempt_id
+                ),
+            )
+        ),
+    )
+    with pytest.raises(TaskStoreConflict, match="differs from the result's head commit"):
+        write_close(env, claim)

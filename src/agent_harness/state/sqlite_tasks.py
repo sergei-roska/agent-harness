@@ -21,6 +21,7 @@ from agent_harness.contracts import (
     TaskRecord,
 )
 from agent_harness.contracts.evaluation import (
+    decode_change_report,
     decode_evaluation_report,
     decode_review_report,
     product_task_input_sha256,
@@ -813,6 +814,19 @@ class SQLiteTaskStore(TaskStore):
         ):
             _closure_failure(
                 stored, "closure report does not match the stored review decision", claim=True
+            )
+        try:
+            result_bytes = read_verified_artifact(
+                review.result_artifact, self._execution_store, content_store
+            )
+            change = decode_change_report(result_bytes)
+        except (ArtifactHistoryError, TypeError, ValueError) as error:
+            _closure_failure(
+                stored, "the reviewed result is not a readable change report", cause=error
+            )
+        if change.head_commit_id != review.head_commit_id:
+            _closure_failure(
+                stored, "the review head commit differs from the result's head commit", claim=True
             )
 
     def _initialize_or_validate(self) -> None:

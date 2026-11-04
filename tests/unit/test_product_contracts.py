@@ -579,3 +579,45 @@ NEW_REQUEST_REVIEW = "c88e16a67c6162610fd0b8e963e7f106de7081f6281c0da6346bca470f
 NEW_STORED_REVIEW = "abde902a1a26323f54427722c3a9dc0d503073c6a826d79b6e0ac93ba15361d9"
 NEW_PRODUCT_CLOSURE = "19a286355e44e2df1054b7de8ab5495947809acc9c0ce298082595cf4f4da518"
 NEW_BUNDLE = "8d27b86fa003b8e47a46f7bf9950deef8a0aa6e8d393f70fb976340bb8d0bbaf"
+
+
+def change_report(**changes: Any) -> Any:
+    from agent_harness.contracts.evaluation import ProductChangeReport
+
+    values: dict[str, Any] = {
+        "project_id": "project.product",
+        "task_id": "task.product",
+        "branch_name": "task/product",
+        "base_commit_id": "0" * 40,
+        "head_commit_id": COMMIT_A,
+        "diff_stat": "1 file changed, 3 insertions(+)",
+        "final_message": "Implemented the requested change.",
+    }
+    values.update(changes)
+    return ProductChangeReport.model_validate(values)
+
+
+def test_change_report_bytes_are_canonical_strict_and_pinned() -> None:
+    from agent_harness.contracts.evaluation import decode_change_report, encode_change_report
+
+    report = change_report()
+    content = encode_change_report(report)
+    assert hashlib.sha256(content).hexdigest() == NEW_CHANGE_REPORT_BYTES
+    assert decode_change_report(content) == report
+    for bad in (
+        content + b" ",
+        content[:-1],
+        b'{"a":1,"a":2}',
+        content.replace(b"PRODUCT_CHANGE_REPORT", b"OTHER"),
+    ):
+        with pytest.raises(ValueError):
+            decode_change_report(bad)
+    with pytest.raises(ValueError):
+        decode_change_report(b"free text\n")
+    with pytest.raises(ValidationError):
+        change_report(head_commit_id="HEAD")
+    with pytest.raises(ValidationError):
+        change_report(branch_name="")
+
+
+NEW_CHANGE_REPORT_BYTES = "c5aed0f0adb64e2f3f69ad2d84e823969a6e8f0ceca1f496474039ead6a33e63"

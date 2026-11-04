@@ -83,8 +83,7 @@ The Task journal gains `review: TaskReviewDecision | None` on `StoredTaskRecord`
   as replays) and any reconciliation, and `end_product_run` allows only COMPLETED, so the stored
   decision can always close the Task: APPROVED gives a PASSED report and COMPLETED, REJECTED gives
   a FAILED report and FAILED (Run COMPLETED). Cancelling a Task that waits for review is done
-  without a review fact. A branch head that moves after an APPROVED review leaves the Task waiting
-  for a new decision path (open item).
+  without a review fact.
 - It can be introduced only by a WAITING_FOR_APPROVAL to WAITING_FOR_APPROVAL write (the
   existing same-state append rule now also accepts a write that adds the decision), so it is stored
   before the transition to RUNNING; the RUNNING write cannot introduce it. Afterwards it cannot
@@ -111,10 +110,14 @@ number of the last Step) settled by its receipt. Binding 4 (every Run artifact d
 Task) applies unchanged. The pinned Run revision, the claimed Attempt list and the review are
 verified against the stored facts on write and on every read.
 
-`close_product_task(key, ..., current_head_commit_id)`: COMPLETED needs the stored review, the
-published review report bytes (selected by plan pin and product input digest, equal to the stored
-decision), the reviewed result bytes, and a PASSED report whose head commit equals the branch head
-the caller read (a later commit invalidates the review). A REJECTED review closes FAILED
+`close_product_task(key, ...)`: COMPLETED needs the stored review, the published review report
+bytes (selected by plan pin and product input digest, equal to the stored decision) and the
+reviewed result bytes: a canonical `ProductChangeReport` (branch, base and head commit ids, diff
+stat, final message) whose head commit equals the review's pinned head commit. Closure uses stored
+facts only and has no branch input; the live head is checked once, by `record_user_review`, which
+refuses a review when the head moved after the result (a later commit invalidates the pending
+review) and otherwise stores the decision (a WAITING_FOR_APPROVAL write that pins the result digest
+and the result's head). A manual commit after the decision therefore cannot block closure. A REJECTED review closes FAILED
 (Run COMPLETED with a FAILED evaluation). A FAILED or CANCELLED Run closes without a review (a
 stored review with such a Run is refused) and accepts a reconciliation record for any Attempt,
 including the final one. Evaluation and review go together. Closure is a fixed point when the
@@ -133,9 +136,6 @@ a PRODUCT Task: the journal refuses the evidence form.
   from the first receipt; the runner must never call it for PRODUCT Tasks.
 - Exports from `agent_harness.core` and `agent_harness.state` were not extended; import from the
   submodules.
-- After an APPROVED review the branch head must still equal the reviewed commit at closure; a
-  manual commit in the workspace would leave the Task unable to complete or fail. d3 must decide
-  how a moved head is handled (for example by recording a new decision).
 - No Task-level transition writer exists for the review flow (WAITING_FOR_APPROVAL, the decision
   write, RUNNING); tests drive the journal directly.
 

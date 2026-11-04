@@ -35,8 +35,10 @@ from agent_harness.contracts import (
     TaskRecord,
 )
 from agent_harness.contracts.evaluation import (
+    ProductChangeReport,
     UserReviewPlan,
     UserReviewReport,
+    encode_change_report,
     encode_review_report,
     product_task_input_sha256,
 )
@@ -65,7 +67,17 @@ BASE = datetime(2026, 4, 1, 12, tzinfo=UTC)
 PROVIDER = FakeProviderAdapter.identity
 COMMIT_A = "a" * 40
 COMMIT_B = "b" * 40
-RESULT_BYTES = b"change report: branch task/product, head aaaa\n"
+RESULT_BYTES = encode_change_report(
+    ProductChangeReport(
+        project_id="project.product",
+        task_id="task.product",
+        branch_name="task/product",
+        base_commit_id="0" * 40,
+        head_commit_id="a" * 40,
+        diff_stat="1 file changed, 3 insertions(+)",
+        final_message="Implemented the requested change.",
+    )
+)
 PROJECT = "project.product"
 TASK = "task.product"
 RUN = "run.product"

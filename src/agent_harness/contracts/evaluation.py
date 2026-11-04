@@ -246,6 +246,57 @@ class UserReviewReport(ContractModel):
         return self.plan.plan_sha256
 
 
+class ProductChangeReport(ContractModel):
+    """The change report a PRODUCT Run publishes as its RESULT: what the review is about."""
+
+    report_kind: Literal["PRODUCT_CHANGE_REPORT"] = "PRODUCT_CHANGE_REPORT"
+    project_id: OpaqueId
+    task_id: OpaqueId
+    branch_name: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=256)]
+    base_commit_id: GitCommitId
+    head_commit_id: GitCommitId
+    diff_stat: Annotated[str, StringConstraints(strict=True, max_length=65536)]
+    final_message: Annotated[str, StringConstraints(strict=True, max_length=262144)]
+
+    @field_validator("report_kind", mode="before")
+    @classmethod
+    def require_exact_kind(cls, value: object) -> object:
+        if type(value) is not str or value != "PRODUCT_CHANGE_REPORT":
+            raise ValueError("report_kind is unsupported")
+        return value
+
+
+def encode_change_report(report: ProductChangeReport) -> bytes:
+    """Return deterministic compact sorted-key ASCII JSON bytes for one change report."""
+    if not isinstance(report, ProductChangeReport):
+        raise TypeError("report must be a ProductChangeReport")
+    try:
+        valid = ProductChangeReport.model_validate_json(report.model_dump_json())
+    except (ValidationError, ValueError, TypeError) as error:
+        raise ValueError("report is not a valid ProductChangeReport") from error
+    encoded = _canonical_json(valid.model_dump(mode="json")).encode("ascii")
+    if len(encoded) > _MAX_REPORT_BYTES:
+        raise ValueError("encoded change report exceeds the 1 MiB bound")
+    return encoded
+
+
+def decode_change_report(content: bytes) -> ProductChangeReport:
+    """Strictly decode canonical change report bytes; reject anything not byte-identical."""
+    if type(content) is not bytes:
+        raise TypeError("content must be bytes")
+    if len(content) > _MAX_REPORT_BYTES:
+        raise ValueError("change report exceeds the 1 MiB bound")
+    try:
+        text = content.decode("utf-8")
+        json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+        report = ProductChangeReport.model_validate_json(text)
+    except (UnicodeError, ValidationError, ValueError, RecursionError) as error:
+        raise ValueError("content is not a valid change report") from error
+    if encode_change_report(report) != content:
+        raise ValueError("change report bytes are not in canonical form")
+    return report
+
+
 def encode_review_report(report: UserReviewReport) -> bytes:
     """Return deterministic compact sorted-key ASCII JSON bytes for one review report."""
     if not isinstance(report, UserReviewReport):
@@ -341,12 +392,15 @@ __all__ = [
     "ArtifactExpectation",
     "EvaluationValidationError",
     "FixtureEvaluationPlan",
+    "ProductChangeReport",
     "ReviewDecision",
     "TaskEvaluationReport",
     "UserReviewPlan",
     "UserReviewReport",
+    "decode_change_report",
     "decode_evaluation_report",
     "decode_review_report",
+    "encode_change_report",
     "encode_evaluation_report",
     "encode_review_report",
     "product_task_input_sha256",

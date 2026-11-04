@@ -13,6 +13,8 @@ import base64
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
 
 from pydantic import ValidationError
 
@@ -26,6 +28,7 @@ from agent_harness.contracts import (
 from agent_harness.contracts.evaluation import (
     EvaluationValidationError,
     UserReviewReport,
+    decode_change_report,
     decode_review_report,
     product_task_input_sha256,
 )
@@ -97,24 +100,23 @@ def close_product_task(
     execution_store: ExecutionStore,
     invocation_history: ProviderInvocationHistory,
     content_store: ArtifactContentStore,
-    current_head_commit_id: str | None = None,
 ) -> TaskClosure:
     """Close a PRODUCT Task whose Run is terminal, once, from verified immutable facts.
 
-    `current_head_commit_id` is the workspace branch head read by the caller; a COMPLETED
-    closure needs it and requires the PASSED user review to approve exactly that commit (a later
-    commit invalidates the review). It is not consulted when observing an already closed Task.
+    Closure uses stored facts only: the review's pinned head commit must equal the head commit
+    recorded in the published change report. The live branch head is checked once, when the
+    decision is written (`record_user_review`), never at closure.
     """
     key = _validate_key(task_key)
     ports = _Ports(task_store, execution_store, invocation_history, content_store)
 
     # Advisory pass; nothing below this check has written yet.
-    first = _assess(ports, key, current_head_commit_id)
+    first = _assess(ports, key)
     if isinstance(first, TaskClosure):
         return first
 
     # Re-check on the exact head that becomes the CAS base (the M1-04h F1 rule).
-    second = _assess(ports, key, current_head_commit_id)
+    second = _assess(ports, key)
     if isinstance(second, TaskClosure):
         return second
     try:
@@ -133,6 +135,116 @@ def close_product_task(
     )
 
 
+def record_user_review(
+    task_key: TaskKey,
+    *,
+    decision: Literal["APPROVED", "REJECTED"],
+    actor_id: str,
+    decided_at: datetime,
+    result_artifact: ArtifactReference,
+    current_head_commit_id: str,
+    task_store: TaskStore,
+    execution_store: ExecutionStore,
+    content_store: ArtifactContentStore,
+) -> TaskReviewDecision:
+    """Store the user's review decision on a Task that waits for approval, once.
+
+    This is the only place the live branch head matters: `current_head_commit_id`, read by the
+    caller, must equal the head commit recorded in the published change report the user
+    reviewed, otherwise a later commit has invalidated the pending review and nothing is
+    written. The stored decision pins that head and the result digest; closure never reads
+    the branch again. The journal verifies the rest (the Run holds completed work, the result is a
+    declared Task result). An exact repeat returns the stored decision.
+    """
+    key = _validate_key(task_key)
+    ports = _Ports(task_store, execution_store, _NoInvocations(), content_store)
+    head = _load_task(ports, key)
+    if head.task.runner_kind != "PRODUCT":
+        raise TaskClosureIneligible("Task is not a PRODUCT Task")
+    if head.task.state != "WAITING_FOR_APPROVAL" or head.current_run is None:
+        raise TaskClosureIneligible("Task is not waiting for a review decision")
+    if result_artifact not in head.task.result_artifact_refs:
+        raise TaskClosureIneligible("the reviewed result is not a declared Task result")
+    stored = _load_run(ports, head.current_run)
+    record = next(
+        (
+            item
+            for item in stored.bundle.artifacts
+            if item.artifact_id == result_artifact.artifact_id
+            and item.scope == result_artifact.scope
+        ),
+        None,
+    )
+    if record is None:
+        raise TaskClosureIneligible("the reviewed result is not in the Run history")
+    content = read_verified_artifact(result_artifact, execution_store, content_store)
+    try:
+        change = decode_change_report(content)
+    except (TypeError, ValueError) as error:
+        raise TaskClosureInconsistentEvidence(
+            "the reviewed result is not a readable change report"
+        ) from error
+    if change.head_commit_id != current_head_commit_id:
+        raise TaskClosureIneligible("the branch head moved after the result; review again")
+    try:
+        review = TaskReviewDecision(
+            decision=decision,
+            actor_id=actor_id,
+            decided_at=decided_at,
+            result_artifact=result_artifact,
+            result_artifact_sha256=record.content_sha256,
+            head_commit_id=change.head_commit_id,
+        )
+    except ValidationError as error:
+        raise ValueError("the review decision is not valid") from error
+    if head.review is not None:
+        if head.review != review:
+            raise TaskClosureConflict("a different review decision is already stored")
+        return head.review
+    data = head.task.model_dump(mode="python")
+    data["updated_at"] = max(head.task.updated_at, decided_at)
+    task = TaskRecord.model_validate(data)
+    reason = "Review decision recorded."
+    request = TaskWriteRequest(
+        write_id="pv."
+        + _digest32(
+            {
+                "encoding": _ENCODING,
+                "key": head.key.model_dump(mode="json"),
+                "review": review.model_dump(mode="json"),
+                "expected_revision": head.storage_revision,
+            }
+        ),
+        task=task,
+        current_run=head.current_run,
+        evaluation_plan_sha256=head.evaluation_plan_sha256,
+        reason=reason,
+        expected_revision=head.storage_revision,
+        review=review,
+    )
+    try:
+        receipt = task_store.write_task(request)
+    except (TaskStoreConflict, TaskReferenceError) as error:
+        raise TaskClosureConflict("review decision write was rejected") from error
+    validate_task_write_receipt(request, receipt)
+    assert receipt.stored.review is not None
+    return receipt.stored.review
+
+
+class _NoInvocations:
+    """Invocation port placeholder for operations that never read an Attempt."""
+
+    def get_invocation_for_attempt(self, scope: RunScope, attempt_id: str) -> None:
+        raise AssertionError("review recording reads no invocation")
+
+
+def _digest32(payload: object) -> str:
+    encoded = json.dumps(
+        payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True, allow_nan=False
+    ).encode("ascii")
+    return base64.b32encode(hashlib.sha256(encoded).digest()).decode("ascii").rstrip("=").lower()
+
+
 def close_task_for_runner_kind(
     task_key: TaskKey,
     *,
@@ -141,7 +253,6 @@ def close_task_for_runner_kind(
     invocation_history: ProviderInvocationHistory,
     content_store: ArtifactContentStore,
     fixture_test_only: bool = False,
-    current_head_commit_id: str | None = None,
 ) -> TaskClosure:
     """Close a Task by the rule set of its runner kind: FIXTURE or PRODUCT."""
     key = _validate_key(task_key)
@@ -153,7 +264,6 @@ def close_task_for_runner_kind(
             execution_store=execution_store,
             invocation_history=invocation_history,
             content_store=content_store,
-            current_head_commit_id=current_head_commit_id,
         )
     return close_task(
         key,
@@ -183,7 +293,7 @@ def _load_task(ports: _Ports, key: TaskKey) -> StoredTaskRecord:
     return head
 
 
-def _assess(ports: _Ports, key: TaskKey, current_head_commit_id: str | None) -> _Plan | TaskClosure:
+def _assess(ports: _Ports, key: TaskKey) -> _Plan | TaskClosure:
     head = _load_task(ports, key)
     if head.task.runner_kind != "PRODUCT":
         raise TaskClosureIneligible("Task is not a PRODUCT Task")
@@ -197,9 +307,7 @@ def _assess(ports: _Ports, key: TaskKey, current_head_commit_id: str | None) -> 
 
     stored = _load_run(ports, head.current_run)
     attempts = _derive_attempts(ports, stored.bundle)
-    state, evidence = _derive(
-        ports, head, stored, attempts, recompute=True, current_head=current_head_commit_id
-    )
+    state, evidence = _derive(ports, head, stored, attempts, recompute=True)
     run = stored.bundle.run
 
     finished = max(head.task.updated_at, run.updated_at)
@@ -240,7 +348,7 @@ def _observe_closed(ports: _Ports, key: TaskKey, head: StoredTaskRecord) -> Task
     if before.task.state not in _CLOSABLE_TASK_STATES or before.current_run != head.current_run:
         raise TaskClosureIneligible("the Task revision before the closing one is not open")
     attempts = _derive_attempts(ports, stored.bundle)
-    state, derived = _derive(ports, before, stored, attempts, recompute=False, current_head=None)
+    state, derived = _derive(ports, before, stored, attempts, recompute=False)
     if derived != closure or state != head.task.state:
         raise TaskClosureIneligible("terminal Task does not match the current closure facts")
     return TaskClosure(
@@ -288,7 +396,6 @@ def _derive(
     attempts: ProductClosureEvidence,
     *,
     recompute: bool,
-    current_head: str | None,
 ) -> tuple[TaskState, TaskClosureEvidence]:
     """Derive the Task state and closure evidence from the Task, the Run head and the review."""
     task = head.task
@@ -316,7 +423,7 @@ def _derive(
         if selected is None:
             raise TaskClosureIneligible("Task has no published user review report")
         if recompute:
-            _recompute(ports, review, selected, bundle, current_head)
+            _recompute(ports, review, bundle)
         outcome = selected.report.outcome
         evaluation = TaskClosureEvaluation(
             report_ref=selected.reference,
@@ -373,11 +480,9 @@ def _select_report(
 def _recompute(
     ports: _Ports,
     review: TaskReviewDecision,
-    selected: _Selected,
     bundle: ExecutionBundle,
-    current_head: str | None,
 ) -> None:
-    """Verify the reviewed result bytes and, for an approval, that the head is unchanged."""
+    """Verify the reviewed result bytes and that its recorded head is the decision's head."""
     reviewed = next(
         (
             item
@@ -394,11 +499,16 @@ def _recompute(
     )
     if hashlib.sha256(content).hexdigest() != review.result_artifact_sha256:
         raise TaskClosureInconsistentEvidence("the reviewed result bytes do not match the decision")
-    if selected.report.outcome == "PASSED":
-        if current_head is None:
-            raise TaskClosureIneligible("a COMPLETED closure needs the current head commit")
-        if current_head != review.head_commit_id:
-            raise TaskClosureIneligible("the branch head moved after the review; review again")
+    try:
+        change = decode_change_report(content)
+    except (TypeError, ValueError) as error:
+        raise TaskClosureInconsistentEvidence(
+            "the reviewed result is not a readable change report"
+        ) from error
+    if change.head_commit_id != review.head_commit_id:
+        raise TaskClosureInconsistentEvidence(
+            "the review head commit differs from the head commit of the result"
+        )
 
 
 def _review_facts(report: UserReviewReport) -> tuple[object, ...]:
@@ -458,4 +568,5 @@ def _write_id(head: StoredTaskRecord, closed: TaskRecord, evidence: TaskClosureE
 __all__ = [
     "close_product_task",
     "close_task_for_runner_kind",
+    "record_user_review",
 ]
