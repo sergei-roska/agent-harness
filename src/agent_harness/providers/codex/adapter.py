@@ -1,0 +1,1645 @@
+"""Codex app-server provider adapter (M2-01c).
+
+Drives one Codex thread and one turn per Attempt through a private `codex app-server`
+process and maps the outcome onto the provider-neutral exchange contracts. Built on the
+profile home / method policy (M2-01a) and the stdio client (M2-01b). It reads no
+environment, resolves no path itself (the workspace comes from an injected resolver) and
+never launches a model turn unless every pre-turn check passed. It runs only inside the
+M2-03b boundary: the profile lock, then a systemd user scope (docs/CODEX_SCOPE_LAUNCH.md).
+Verified only against the scriptable fake app-server; see docs/CODEX_ADAPTER.md for the
+mapping and its limits.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import os
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import ValidationError
+
+from agent_harness.contracts.configuration import ConfigurationSnapshot
+from agent_harness.contracts.execution import ActionIntent, ActionRecord, AttemptRecord
+from agent_harness.contracts.providers import (
+    CapabilityDeclaration,
+    CapabilityEvidence,
+    CapabilitySet,
+    ProviderError,
+    ProviderErrorKind,
+    ProviderEvent,
+    ProviderEventBatch,
+    ProviderExecutionRequest,
+    ProviderExecutionResult,
+    ProviderObservationEvidence,
+    ProviderProgressPayload,
+    ProviderTerminalPayload,
+    QuotaObservation,
+    validate_request_capabilities,
+    validate_request_lineage,
+)
+from agent_harness.providers.base import (
+    ActionAuthorizer,
+    ActionJournal,
+    ActionPolicyDecision,
+    LiveActionDecision,
+    LiveDecisionSource,
+    PolicyDenialKind,
+    ProviderAdapterResult,
+)
+from agent_harness.providers.codex import method_policy
+from agent_harness.providers.codex.client import (
+    DECLINE_RESULTS,
+    AppServerClient,
+    AppServerError,
+    CallTimeoutError,
+    ClientLimits,
+    LaunchSpec,
+    PolicyDeniedError,
+    TerminationReport,
+)
+from agent_harness.providers.codex.identity import (
+    IDENTITY,
+    PROVIDER_VERSION,
+)
+from agent_harness.providers.codex.jsonrpc import (
+    JsonRpcError,
+    JsonRpcNotification,
+    JsonRpcRequest,
+)
+from agent_harness.providers.codex.launch import (
+    LaunchBoundaryUnavailableError,
+    LeftoverUnitError,
+    ProfileBusy,
+    ProfileHolder,
+    ProfileLock,
+    ScopeLaunch,
+    ScopeSettings,
+    acquire_profile,
+)
+from agent_harness.providers.codex.profile_home import (
+    CodexConfigLayerError,
+    CodexLaunchSpec,
+    CodexProfileHomeError,
+    CodexProfileHomeInvalidInput,
+    prepare_launch,
+    validate_config_read_layers,
+)
+
+# Kick-off user text. The task itself travels as thread developerInstructions; the request
+# contract has no separate prompt field, so this fixed text only starts the turn.
+TURN_PROMPT = (
+    "Follow the developer instructions for this thread and complete the task they describe."
+)
+
+_APPROVAL_OPERATIONS: Mapping[str, str] = {
+    "item/commandExecution/requestApproval": "codex.command_execution.approve",
+    "item/fileChange/requestApproval": "codex.file_change.approve",
+    "item/permissions/requestApproval": "codex.permissions.approve",
+}
+
+# Thread item types that cannot change the workspace or the outside world.
+_BENIGN_ITEM_TYPES = frozenset(
+    {
+        "userMessage",
+        "hookPrompt",
+        "agentMessage",
+        "reasoning",
+        "plan",
+        "functionCallOutput",
+        "contextCompaction",
+        "enteredReviewMode",
+        "exitedReviewMode",
+        "sleep",
+        "imageView",
+    }
+)
+_TERMINAL_ITEM_STATUSES = frozenset({"completed", "failed", "declined"})
+_MAX_ERROR_CODE_CHARS = 64
+_MAX_CHANGE_SUMMARY = 20
+# The approval request can overtake the item notification that carries the change set
+# (separate tasks); wait this long for it before reporting the set as not observed.
+_CHANGE_SET_WAIT_SECONDS = 1.0
+# No process was started, so no process remains.
+_VERSION_IN_USER_AGENT = re.compile(r"/(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)(?![0-9A-Za-z.+-])")
+_NOTHING_STARTED = TerminationReport(None, False, False, True)
+
+
+class CodexNonProviderError(Exception):
+    """Base of the failures that are about the Harness-owned boundary, not about the provider.
+
+    Raised by `execute()` instead of a `ProviderExecutionResult`: no provider exchange took
+    place, so nothing is recorded as a provider failure or as quota exhaustion. The caller
+    treats the profile as not eligible now. Messages are fixed text.
+    """
+
+    code = "NON_PROVIDER_FAILURE"
+
+    def __init__(self, message: str, profile_id: str) -> None:
+        super().__init__(message)
+        self.profile_id = profile_id
+
+
+class CodexProfileBusyError(CodexNonProviderError):
+    """Another execution holds the profile lock; no process was started, no config written."""
+
+    code = "PROFILE_BUSY"
+
+    def __init__(self, profile_id: str, holder: ProfileHolder) -> None:
+        super().__init__("profile is busy", profile_id)
+        self.holder = holder
+
+
+class CodexLaunchBoundaryError(CodexNonProviderError):
+    """The owned process boundary (systemd user scope) could not be created or queried.
+
+    `contained` is False when a started launcher could not be proven gone; the next
+    acquisition of the profile then has to clear it.
+    """
+
+    code = "LAUNCH_BOUNDARY_UNAVAILABLE"
+
+    def __init__(self, profile_id: str, *, contained: bool = True) -> None:
+        super().__init__("the process boundary is unavailable", profile_id)
+        self.contained = contained
+
+
+class CodexLeftoverUnitError(CodexNonProviderError):
+    """A leftover scope unit of the profile could not be proven empty; the lock was released."""
+
+    code = "LEFTOVER_UNIT_NOT_EMPTY"
+
+    def __init__(self, profile_id: str, units: tuple[str, ...]) -> None:
+        super().__init__("a leftover scope unit could not be proven empty", profile_id)
+        self.units = units
+
+
+@dataclass(frozen=True)
+class CodexAdapterSettings:
+    """Immutable adapter inputs. Nothing is read from the environment."""
+
+    codex_binary: Path
+    profiles_root: Path
+    path: str
+    workspace_resolver: Callable[[str], Path]
+    # Required: the adapter never runs unscoped. Every execution takes the profile lock and
+    # runs the app-server in a systemd user scope (docs/CODEX_SCOPE_LAUNCH.md).
+    scope: ScopeSettings
+    client_limits: ClientLimits = field(default_factory=ClientLimits)
+    interrupt_grace_seconds: float = 10.0
+    approval_timeout_seconds: float = 60.0
+    max_progress_events: int = 64
+    max_progress_text_bytes: int = 4096
+    max_action_argument_bytes: int = 32768
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.codex_binary, Path) or not isinstance(self.profiles_root, Path):
+            raise ValueError("codex_binary and profiles_root must be Path values")
+        if not isinstance(self.path, str) or not self.path:
+            raise ValueError("path must be a non-empty string")
+        if not callable(self.workspace_resolver):
+            raise ValueError("workspace_resolver must be callable")
+        if not isinstance(self.scope, ScopeSettings):
+            raise ValueError("scope must be ScopeSettings: the adapter refuses to run unscoped")
+        if self.interrupt_grace_seconds <= 0 or self.approval_timeout_seconds <= 0:
+            raise ValueError("grace and approval timeouts must be positive")
+        if self.max_progress_events < 2 or self.max_progress_text_bytes < 16:
+            raise ValueError("progress bounds are too small")
+        if self.max_action_argument_bytes < 256:
+            raise ValueError("max_action_argument_bytes is too small")
+
+
+@dataclass
+class _Outcome:
+    """Draft terminal state before process termination is known."""
+
+    outcome: Literal["SUCCEEDED", "FAILED", "CANCELLED", "UNKNOWN"]
+    kind: ProviderErrorKind | None = None
+    message: str | None = None
+    native_code: str | None = None
+    effects: Literal["NONE", "COMPLETE", "PARTIAL", "UNKNOWN"] = "NONE"
+    quota_signal: bool = False
+    # True when the turn was left unresolved and ended only by tearing the process down.
+    forced: bool = False
+
+    def __post_init__(self) -> None:
+        # An unknown outcome can never claim known effects (the contract rejects it).
+        if self.outcome == "UNKNOWN":
+            self.effects = "UNKNOWN"
+
+
+class _Stopped(Exception):
+    """The stop event (timeout or cancellation) fired while waiting."""
+
+
+class _Refused(Exception):
+    """A deterministic pre-turn refusal."""
+
+    def __init__(self, outcome: _Outcome) -> None:
+        super().__init__(outcome.message)
+        self.outcome = outcome
+
+
+@dataclass
+class _ActionEntry:
+    intent: ActionIntent
+    method: str
+    created_at: datetime
+    state: Literal["approved", "denied", "cancelled"]
+    denial: PolicyDenialKind | None = None
+    item_id: str | None = None
+    approved_at: datetime | None = None
+
+
+class _Session:
+    """Mutable state of one execute() call."""
+
+    def __init__(self, request: ProviderExecutionRequest) -> None:
+        self.request = request
+        self.stop = asyncio.Event()
+        self.stop_reason: Literal["TIMEOUT", "CANCELLATION"] | None = None
+        self.client: AppServerClient | None = None
+        self.lock: ProfileLock | None = None
+        self.unit_full: str | None = None
+        self.thread_id: str | None = None
+        self.turn_id: str | None = None
+        self.turn_start_sent = False
+        self.interrupt_sent = False
+        self.started_at: datetime | None = None
+        self.turn: Mapping[str, Any] | None = None
+        self.messages: list[tuple[datetime, str]] = []
+        self.dropped_messages = 0
+        self.items: dict[str, str] = {}
+        self.file_changes: dict[str, tuple[int, list[dict[str, str]]]] = {}
+        self.changes_seen = asyncio.Event()
+        self.item_times: dict[str, datetime] = {}
+        self.actions: list[_ActionEntry] = []
+        self.seen_server_ids: set[str] = set()
+        self.error_info: Any = None
+        self.rate_limit_reached = False
+        self.journal: ActionJournal | None = None
+        self.last_time = datetime.now(UTC)
+
+    def now(self) -> datetime:
+        """Wall clock clamped to be nondecreasing within this session."""
+        current = datetime.now(UTC)
+        if current < self.last_time:
+            current = self.last_time
+        self.last_time = current
+        return current
+
+
+def _as_dict(value: object) -> dict[str, Any] | None:
+    return value if isinstance(value, dict) else None
+
+
+def _truncate(text: str, max_bytes: int) -> str:
+    data = text.encode("utf-8")
+    if len(data) <= max_bytes:
+        return text
+    return data[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _safe_code(value: object) -> str | None:
+    if isinstance(value, str) and value.isascii() and value.isalnum():
+        return value[:_MAX_ERROR_CODE_CHARS]
+    return None
+
+
+class CodexAppServerAdapter:
+    """ProviderAdapter for `codex app-server` (one private process per execute call)."""
+
+    identity = IDENTITY
+
+    def __init__(self, settings: CodexAdapterSettings) -> None:
+        self._settings = settings
+        observed = datetime.now(UTC)
+        evidence = CapabilityEvidence(
+            source="DOCUMENTATION",
+            reference=(
+                "docs/CODEX_ADAPTER.md: implemented and verified offline against the fake "
+                "app-server only; never run against the real binary"
+            ),
+            observed_at=observed,
+        )
+        self._capabilities = CapabilitySet(
+            provider=IDENTITY,
+            capabilities=(
+                CapabilityDeclaration(
+                    capability_id="execution.codex_app_server_turn",
+                    status="SUPPORTED",
+                    evidence=evidence,
+                ),
+                CapabilityDeclaration(
+                    capability_id="actions.approval_routing",
+                    status="SUPPORTED",
+                    evidence=evidence,
+                ),
+                CapabilityDeclaration(
+                    capability_id="execution.cancellation",
+                    status="SUPPORTED",
+                    evidence=evidence,
+                ),
+                CapabilityDeclaration(capability_id="session.resume", status="UNSUPPORTED"),
+                CapabilityDeclaration(capability_id="isolation.native_config", status="UNKNOWN"),
+                CapabilityDeclaration(
+                    capability_id="execution.process_containment", status="UNKNOWN"
+                ),
+                CapabilityDeclaration(capability_id="billing.metered_controls", status="UNKNOWN"),
+                CapabilityDeclaration(
+                    capability_id="actions.external_write_control", status="UNKNOWN"
+                ),
+            ),
+        )
+
+    @property
+    def capabilities(self) -> CapabilitySet:
+        return self._capabilities
+
+    # ---- public entry point -------------------------------------------------------------
+
+    async def execute(
+        self,
+        request: ProviderExecutionRequest,
+        snapshot: ConfigurationSnapshot,
+        attempt: AttemptRecord,
+        *,
+        cancellation: asyncio.Event | None = None,
+        authorizer: ActionAuthorizer | None = None,
+        actions: tuple[ActionIntent, ...] = (),
+        action_journal: ActionJournal | None = None,
+    ) -> ProviderAdapterResult:
+        """Run one Codex turn. Caller task cancellation is propagated after teardown."""
+        now = datetime.now(UTC)
+        try:
+            validate_request_lineage(request, snapshot, attempt)
+        except (ValueError, TypeError) as error:
+            return self._refusal(request, "INVALID_REQUEST", str(error), now)
+        if request.provider != IDENTITY:
+            return self._refusal(
+                request,
+                "INVALID_REQUEST",
+                "request does not identify provider.codex / adapter.codex-app-server",
+                now,
+            )
+        try:
+            validate_request_capabilities(request, self._capabilities)
+        except ValueError as error:
+            return self._refusal(request, "UNSUPPORTED_CAPABILITY", str(error), now)
+        if actions:
+            return self._refusal(
+                request,
+                "INVALID_REQUEST",
+                "pre-planned actions are not supported; approvals are routed live",
+                now,
+            )
+        if not request.instructions.strip():
+            return self._refusal(request, "INVALID_REQUEST", "instructions must not be blank", now)
+        if cancellation is not None and cancellation.is_set():
+            return self._refusal(
+                request, "CANCELLATION", "cancelled before execution start", now, cancelled=True
+            )
+        try:
+            workspace = self._resolve_workspace(request.workspace_ref)
+        except _Refused as refused:
+            return self._finish(_Session(request), refused.outcome, _NOTHING_STARTED)
+        return await self._run(request, workspace, cancellation, authorizer, action_journal)
+
+    # ---- orchestration ------------------------------------------------------------------
+
+    async def _run(
+        self,
+        request: ProviderExecutionRequest,
+        workspace: Path,
+        cancellation: asyncio.Event | None,
+        authorizer: ActionAuthorizer | None,
+        action_journal: ActionJournal | None,
+    ) -> ProviderAdapterResult:
+        session = _Session(request)
+        session.journal = action_journal
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + request.timeout_seconds
+        watcher = asyncio.ensure_future(self._watch(session, cancellation, deadline))
+        try:
+            outcome = await self._drive(session, workspace, authorizer)
+        finally:
+            await self._shielded(self._cleanup(session, watcher))
+        termination = session.client.termination if session.client is not None else _NOTHING_STARTED
+        return self._finish(session, outcome, termination)
+
+    @staticmethod
+    async def _cleanup(session: _Session, watcher: asyncio.Future[None]) -> None:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+        try:
+            if session.client is not None:
+                await session.client.close()
+        finally:
+            # Only after teardown: the scope was stopped and its cgroup observed. A scope not
+            # proven empty still holds the inherited descriptor, so the profile stays busy
+            # until its last process exits and the next acquisition clears the unit.
+            if session.lock is not None:
+                session.lock.release()
+
+    @staticmethod
+    async def _shielded(cleanup: Awaitable[None]) -> None:
+        """Run cleanup to completion even if the caller is cancelled again meanwhile."""
+        task = asyncio.ensure_future(cleanup)
+        cancelled = False
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception:
+                break
+        if cancelled:
+            raise asyncio.CancelledError
+        task.result()
+
+    async def _watch(
+        self, session: _Session, cancellation: asyncio.Event | None, deadline: float
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        remaining = max(0.0, deadline - loop.time())
+        if cancellation is None:
+            await asyncio.sleep(remaining)
+            session.stop_reason = "TIMEOUT"
+        else:
+            waiter = asyncio.ensure_future(cancellation.wait())
+            try:
+                await asyncio.wait({waiter}, timeout=remaining)
+            finally:
+                waiter.cancel()
+                await asyncio.gather(waiter, return_exceptions=True)
+            session.stop_reason = "CANCELLATION" if cancellation.is_set() else "TIMEOUT"
+        session.stop.set()
+
+    async def _drive(
+        self,
+        session: _Session,
+        workspace: Path,
+        authorizer: ActionAuthorizer | None,
+    ) -> _Outcome:
+        try:
+            return await self._drive_inner(session, workspace, authorizer)
+        except _Refused as refused:
+            return refused.outcome
+        except _Stopped:
+            return self._stop_outcome(session)
+        except CodexNonProviderError:
+            raise
+        except LaunchBoundaryUnavailableError as error:
+            # Includes the client's LaunchBoundaryError, which is also an AppServerError and
+            # must never reach the provider-failure mapping below.
+            raise CodexLaunchBoundaryError(
+                session.request.profile_id, contained=error.contained
+            ) from None
+        except LeftoverUnitError as error:
+            raise CodexLeftoverUnitError(session.request.profile_id, error.units) from None
+        except PolicyDeniedError as error:
+            if error.method == "turn/start":
+                session.turn_start_sent = False
+            return self._fail(
+                session,
+                "the Harness method policy refused an adapter message",
+                "codex.method_policy_denied",
+            )
+        except JsonRpcError as error:
+            if session.turn_id is None:
+                session.turn_start_sent = False
+            return self._fail(
+                session,
+                "the provider answered a request with an error",
+                f"jsonrpc{error.code}".replace("-", "n"),
+            )
+        except AppServerError as error:
+            return self._fail(
+                session,
+                f"app-server exchange failed ({type(error).__name__})",
+                "codex.app_server_failure",
+            )
+        except Exception as error:
+            return self._fail(
+                session,
+                f"adapter exchange failed ({type(error).__name__})",
+                "codex.adapter_failure",
+            )
+
+    def _fail(self, session: _Session, message: str, native_code: str) -> _Outcome:
+        """Failure mapping: before turn/start FAILED/NONE, after it UNKNOWN."""
+        if session.turn_start_sent:
+            return _Outcome(
+                "UNKNOWN",
+                "UNKNOWN_OUTCOME",
+                f"{message}; the turn state is unresolved",
+                native_code,
+                "UNKNOWN",
+            )
+        return _Outcome("FAILED", "PROVIDER_FAILURE", message, native_code, "NONE")
+
+    def _stop_outcome(self, session: _Session) -> _Outcome:
+        timeout = session.stop_reason != "CANCELLATION"
+        kind: ProviderErrorKind = "TIMEOUT" if timeout else "CANCELLATION"
+        text = "request timeout elapsed" if timeout else "cancellation was requested"
+        if session.turn_start_sent:
+            return _Outcome(
+                "UNKNOWN",
+                kind,
+                f"{text} while the turn start was unresolved",
+                None,
+                "UNKNOWN",
+                forced=True,
+            )
+        outcome: Literal["FAILED", "CANCELLED"] = "FAILED" if timeout else "CANCELLED"
+        return _Outcome(outcome, kind, f"{text} before the turn started", None, "NONE")
+
+    def _resolve_workspace(self, workspace_ref: str) -> Path:
+        try:
+            resolved = self._settings.workspace_resolver(workspace_ref)
+        except Exception:
+            resolved = None
+        if (
+            not isinstance(resolved, Path)
+            or not resolved.is_absolute()
+            or ".." in resolved.parts
+            or "\x00" in str(resolved)
+            or not resolved.is_dir()
+        ):
+            raise _Refused(
+                _Outcome(
+                    "FAILED",
+                    "INVALID_REQUEST",
+                    "workspace reference did not resolve to an absolute directory",
+                    "codex.workspace_unresolved",
+                )
+            )
+        return resolved
+
+    # ---- the exchange -------------------------------------------------------------------
+
+    async def _drive_inner(
+        self,
+        session: _Session,
+        workspace: Path,
+        authorizer: ActionAuthorizer | None,
+    ) -> _Outcome:
+        request = session.request
+        settings = self._settings
+        # The profile lock comes first; config regeneration and every launch run under it.
+        lock = await self._acquire_profile(session)
+        try:
+            launch = prepare_launch(
+                settings.profiles_root,
+                request.profile_id,
+                settings.codex_binary,
+                path=settings.path,
+            )
+        except (CodexProfileHomeError, OSError) as error:
+            raise self._profile_refusal(error) from None
+        try:
+            scope = ScopeLaunch(settings.scope, lock, request.attempt_id)
+        except ValueError:
+            raise _Refused(
+                _Outcome(
+                    "FAILED",
+                    "INVALID_REQUEST",
+                    "profile or Attempt id cannot name a scope unit",
+                    "codex.scope_unit_invalid",
+                )
+            ) from None
+        session.unit_full = scope.unit_full
+        client = AppServerClient(
+            self._launch_spec(launch, scope),
+            check_outgoing=method_policy.check_outgoing,
+            server_request_handler=self._make_handler(session, authorizer),
+            limits=settings.client_limits,
+        )
+        session.client = client
+        initialized = await self._race(session, client.start())
+        self._check_cli_version(initialized)
+        await self._check_account(session, client)
+        await self._check_config(session, client, launch, workspace)
+        await self._start_thread(session, client, workspace)
+        await self._start_turn(session, client)
+        await self._turn_loop(session, client)
+        return self._turn_outcome(session)
+
+    @staticmethod
+    def _profile_refusal(error: Exception) -> _Refused:
+        if isinstance(error, CodexProfileHomeInvalidInput):
+            return _Refused(
+                _Outcome(
+                    "FAILED",
+                    "INVALID_REQUEST",
+                    "profile or Codex binary input was refused",
+                    "codex.profile_input_refused",
+                )
+            )
+        return _Refused(
+            _Outcome(
+                "FAILED",
+                "PROVIDER_FAILURE",
+                f"profile home preparation failed ({type(error).__name__})",
+                "codex.profile_home_failed",
+            )
+        )
+
+    async def _acquire_profile(self, session: _Session) -> ProfileLock:
+        """Take the profile lock and clear leftover units; busy is a non-provider failure.
+
+        The lock is recorded on the session the moment it exists, so cleanup releases it even
+        if the stop event fires while the leftover units are still being cleared.
+        """
+        settings = self._settings
+        profile_id = session.request.profile_id
+
+        async def acquire() -> ProfileLock | ProfileBusy:
+            acquired = await acquire_profile(settings.scope, settings.profiles_root, profile_id)
+            if isinstance(acquired, ProfileLock):
+                session.lock = acquired  # no await between the lock and its record
+            return acquired
+
+        try:
+            acquired: ProfileLock | ProfileBusy = await self._race(session, acquire())
+        except (CodexProfileHomeError, OSError) as error:
+            raise self._profile_refusal(error) from None
+        if isinstance(acquired, ProfileBusy):
+            raise CodexProfileBusyError(acquired.profile_id, acquired.holder)
+        return acquired
+
+    @staticmethod
+    def _launch_spec(launch: CodexLaunchSpec, scope: ScopeLaunch) -> LaunchSpec:
+        return LaunchSpec(
+            argv=launch.argv, env=launch.env, cwd=str(launch.layout.home), scope=scope
+        )
+
+    async def _call(
+        self, session: _Session, client: AppServerClient, method: str, params: Any
+    ) -> Any:
+        return await self._race(session, client.call(method, params))
+
+    async def _race(self, session: _Session, awaitable: Awaitable[Any]) -> Any:
+        """Await a coroutine unless the stop event fires first (then raise _Stopped)."""
+        task = asyncio.ensure_future(awaitable)
+        stop = asyncio.ensure_future(session.stop.wait())
+        try:
+            await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+            if task.done():
+                return task.result()
+            raise _Stopped
+        finally:
+            for pending in (task, stop):
+                if not pending.done():
+                    pending.cancel()
+            await asyncio.gather(task, stop, return_exceptions=True)
+
+    @staticmethod
+    def _check_cli_version(initialized: Any) -> None:
+        """Fail closed unless initialize reports exactly the declared CLI version."""
+        agent = initialized.get("userAgent") if isinstance(initialized, Mapping) else None
+        match = _VERSION_IN_USER_AGENT.search(agent) if isinstance(agent, str) else None
+        if match is not None and match.group(1) == PROVIDER_VERSION:
+            return
+        detail = "differs from" if match is not None else "could not be read to match"
+        raise _Refused(
+            _Outcome(
+                "FAILED",
+                "UNSUPPORTED_CAPABILITY",
+                f"the app-server version {detail} the declared {PROVIDER_VERSION}",
+                "codex.cli_version_unsupported",
+            )
+        )
+
+    async def _check_account(self, session: _Session, client: AppServerClient) -> None:
+        result = await self._call(session, client, "account/read", {"refreshToken": False})
+        body = _as_dict(result)
+        if body is None:
+            raise _Refused(
+                _Outcome(
+                    "FAILED",
+                    "PROVIDER_FAILURE",
+                    "account/read returned a malformed result",
+                    "codex.account_malformed",
+                )
+            )
+        account = body.get("account")
+        if account is None:
+            raise _Refused(
+                _Outcome(
+                    "FAILED",
+                    "AUTHENTICATION",
+                    "no authenticated Codex account is available",
+                    "codex.account_missing",
+                )
+            )
+        kind = account.get("type") if isinstance(account, dict) else None
+        if kind == "chatgpt":
+            return
+        label = _safe_code(kind) or "unrecognized"
+        raise _Refused(
+            _Outcome(
+                "FAILED",
+                "INVALID_REQUEST",
+                "the Codex account kind is not a subscription ChatGPT plan; "
+                "metered or unknown billing is refused",
+                f"codex.account_{label}",
+            )
+        )
+
+    async def _check_config(
+        self,
+        session: _Session,
+        client: AppServerClient,
+        launch: CodexLaunchSpec,
+        workspace: Path,
+    ) -> None:
+        result = await self._call(
+            session,
+            client,
+            "config/read",
+            {"includeLayers": True, "cwd": str(workspace)},
+        )
+        body = _as_dict(result)
+        try:
+            if body is None:
+                raise CodexConfigLayerError("config/read result is not an object")
+            validate_config_read_layers(body, launch.layout)
+        except CodexConfigLayerError:
+            raise _Refused(
+                _Outcome(
+                    "FAILED",
+                    "PROVIDER_FAILURE",
+                    "config/read reported a configuration layer the Harness did not generate",
+                    "codex.config_layer_refused",
+                )
+            ) from None
+
+    async def _start_thread(
+        self, session: _Session, client: AppServerClient, workspace: Path
+    ) -> None:
+        request = session.request
+        params: dict[str, Any] = {
+            "allowProviderModelFallback": False,
+            "cwd": str(workspace),
+            "sandbox": "workspace-write",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "developerInstructions": request.instructions,
+        }
+        if request.model_selection is not None:
+            params["model"] = request.model_selection
+        result = _as_dict(await self._call(session, client, "thread/start", params))
+        thread = _as_dict(result.get("thread")) if result is not None else None
+        thread_id = thread.get("id") if thread is not None else None
+        if (
+            result is None
+            or not isinstance(thread_id, str)
+            or not 1 <= len(thread_id) <= 512
+            or not thread_id.isprintable()
+        ):
+            raise _Refused(
+                _Outcome(
+                    "FAILED",
+                    "PROVIDER_FAILURE",
+                    "thread/start returned a malformed result",
+                    "codex.thread_malformed",
+                )
+            )
+        session.thread_id = thread_id
+        if not self._effective_settings_ok(result, workspace):
+            raise _Refused(
+                _Outcome(
+                    "FAILED",
+                    "PROVIDER_FAILURE",
+                    "the thread's effective sandbox, approval or workspace settings differ "
+                    "from the requested ones",
+                    "codex.effective_settings_mismatch",
+                )
+            )
+
+    @staticmethod
+    def _effective_settings_ok(result: Mapping[str, Any], workspace: Path) -> bool:
+        sandbox = _as_dict(result.get("sandbox"))
+        cwd = result.get("cwd")
+        if (
+            result.get("approvalPolicy") != "on-request"
+            or result.get("approvalsReviewer") != "user"
+            or sandbox is None
+            or sandbox.get("type") != "workspaceWrite"
+            or sandbox.get("networkAccess") is True
+            # The generated config sets both exclusions; the schema default of an absent
+            # field is false, so only an explicit true is accepted (/tmp and $TMPDIR are not
+            # silently writable).
+            or sandbox.get("excludeSlashTmp") is not True
+            or sandbox.get("excludeTmpdirEnvVar") is not True
+            or not isinstance(cwd, str)
+        ):
+            return False
+        try:
+            real_workspace = os.path.realpath(workspace)
+            roots = sandbox.get("writableRoots", [])
+            if not isinstance(roots, list) or any(
+                not isinstance(root, str) or os.path.realpath(root) != real_workspace
+                for root in roots
+            ):
+                return False
+            return os.path.realpath(cwd) == real_workspace
+        except (OSError, ValueError):
+            return False
+
+    async def _start_turn(self, session: _Session, client: AppServerClient) -> None:
+        assert session.thread_id is not None
+        params = {
+            "threadId": session.thread_id,
+            "input": [{"type": "text", "text": TURN_PROMPT}],
+        }
+        if session.stop.is_set():
+            raise _Stopped
+        session.turn_start_sent = True
+        call = asyncio.ensure_future(client.call("turn/start", params))
+        stop = asyncio.ensure_future(session.stop.wait())
+        try:
+            await asyncio.wait({call, stop}, return_when=asyncio.FIRST_COMPLETED)
+            if not call.done():
+                # Stopped while the turn start is unresolved: give the answer a bounded
+                # chance so the turn can be interrupted by id.
+                await asyncio.wait({call}, timeout=self._settings.interrupt_grace_seconds)
+            if not call.done():
+                raise _Stopped
+            result = _as_dict(call.result())
+        finally:
+            for pending in (call, stop):
+                if not pending.done():
+                    pending.cancel()
+            await asyncio.gather(call, stop, return_exceptions=True)
+        turn = _as_dict(result.get("turn")) if result is not None else None
+        turn_id = turn.get("id") if turn is not None else None
+        if not isinstance(turn_id, str) or not turn_id:
+            raise _Refused(
+                _Outcome(
+                    "UNKNOWN",
+                    "UNKNOWN_OUTCOME",
+                    "turn/start returned a malformed result",
+                    "codex.turn_malformed",
+                    "UNKNOWN",
+                )
+            )
+        session.turn_id = turn_id
+        session.started_at = session.now()
+        self._add_message(session, "codex turn started")
+
+    # ---- the turn -----------------------------------------------------------------------
+
+    async def _turn_loop(self, session: _Session, client: AppServerClient) -> None:
+        while session.turn is None:
+            if session.stop.is_set():
+                await self._interrupt(session, client)
+                return
+            try:
+                note = await self._race(session, client.notifications.__anext__())
+            except _Stopped:
+                continue
+            except StopAsyncIteration:
+                raise _Refused(
+                    _Outcome(
+                        "UNKNOWN",
+                        "UNKNOWN_OUTCOME",
+                        "the notification stream ended before the turn completed",
+                        "codex.stream_ended",
+                    )
+                ) from None
+            self._on_notification(session, note)
+
+    async def _interrupt(self, session: _Session, client: AppServerClient) -> None:
+        """Send turn/interrupt once and wait a bounded grace for turn/completed."""
+        grace = self._settings.interrupt_grace_seconds
+        session.interrupt_sent = True
+        try:
+            async with asyncio.timeout(grace):
+                if session.thread_id is not None and session.turn_id is not None:
+                    with contextlib.suppress(JsonRpcError, CallTimeoutError):
+                        await client.call(
+                            "turn/interrupt",
+                            {"threadId": session.thread_id, "turnId": session.turn_id},
+                            timeout=grace,
+                        )
+                while session.turn is None:
+                    self._on_notification(session, await client.notifications.__anext__())
+        except (TimeoutError, StopAsyncIteration, AppServerError):
+            if session.turn is None:
+                raise _Refused(self._forced_outcome(session)) from None
+
+    def _forced_outcome(self, session: _Session) -> _Outcome:
+        timeout = session.stop_reason != "CANCELLATION"
+        kind: ProviderErrorKind = "TIMEOUT" if timeout else "CANCELLATION"
+        text = "request timeout elapsed" if timeout else "cancellation was requested"
+        outcome: Literal["FAILED", "CANCELLED"] = "FAILED" if timeout else "CANCELLED"
+        return _Outcome(
+            outcome,
+            kind,
+            f"{text}; the turn did not confirm completion and the process was torn down",
+            None,
+            "UNKNOWN",
+            forced=True,
+        )
+
+    # ---- notifications ------------------------------------------------------------------
+
+    def _on_notification(self, session: _Session, note: JsonRpcNotification) -> None:
+        params = _as_dict(note.params)
+        if params is None:
+            return
+        method = note.method
+        if method == "account/rateLimits/updated":
+            limits = _as_dict(params.get("rateLimits"))
+            if limits is not None and limits.get("rateLimitReachedType") is not None:
+                session.rate_limit_reached = True
+            return
+        if params.get("threadId") != session.thread_id:
+            return
+        turn_ref = params.get("turnId")
+        if method == "turn/completed":
+            turn = _as_dict(params.get("turn"))
+            if turn is not None and turn.get("id") == session.turn_id:
+                session.turn = turn
+                self._reconcile_turn_items(session, turn)
+        elif method == "error" and turn_ref == session.turn_id:
+            if params.get("willRetry") is False:
+                error = _as_dict(params.get("error"))
+                if error is not None:
+                    session.error_info = error.get("codexErrorInfo")
+        elif method in ("item/started", "item/completed") and turn_ref == session.turn_id:
+            item = _as_dict(params.get("item"))
+            if item is not None:
+                self._on_item(session, item, completed=method == "item/completed")
+
+    def _on_item(self, session: _Session, item: dict[str, Any], *, completed: bool) -> None:
+        item_type = item.get("type")
+        item_id = item.get("id")
+        if not isinstance(item_type, str) or not isinstance(item_id, str):
+            return
+        if item_type not in _BENIGN_ITEM_TYPES:
+            status = item.get("status")
+            if isinstance(status, str):
+                state = status
+            else:
+                state = "completed" if completed else "inProgress"
+            session.items[item_id] = state
+            if state in _TERMINAL_ITEM_STATUSES:
+                session.item_times[item_id] = session.now()
+        if item_type == "fileChange":
+            self._remember_changes(session, item_id, item.get("changes"))
+        if not completed:
+            return
+        if item_type == "agentMessage":
+            text = item.get("text")
+            if isinstance(text, str) and text.strip():
+                self._add_message(session, text)
+        elif item_type == "commandExecution":
+            exit_code = item.get("exitCode")
+            suffix = f" (exit {exit_code})" if isinstance(exit_code, int) else ""
+            self._add_message(session, f"command {item.get('status')}{suffix}")
+        elif item_type == "fileChange":
+            changes = item.get("changes")
+            paths: list[str] = []
+            if isinstance(changes, list):
+                for change in changes[:8]:
+                    change_dict = _as_dict(change)
+                    if change_dict is not None and isinstance(change_dict.get("path"), str):
+                        paths.append(change_dict["path"])
+            listing = ", ".join(paths) if paths else "no paths reported"
+            self._add_message(session, f"file change {item.get('status')}: {listing}")
+
+    @staticmethod
+    def _remember_changes(session: _Session, item_id: str, changes: object) -> None:
+        if not isinstance(changes, list):
+            return
+        summary: list[dict[str, str]] = []
+        for change in changes[:_MAX_CHANGE_SUMMARY]:
+            change_dict = _as_dict(change)
+            if change_dict is None or not isinstance(change_dict.get("path"), str):
+                continue
+            kind = _as_dict(change_dict.get("kind"))
+            kind_name = kind.get("type") if kind is not None else None
+            summary.append(
+                {
+                    "path": change_dict["path"][:512],
+                    "kind": kind_name if isinstance(kind_name, str) else "unknown",
+                }
+            )
+        session.file_changes[item_id] = (len(changes), summary)
+        session.changes_seen.set()
+
+    def _reconcile_turn_items(self, session: _Session, turn: Mapping[str, Any]) -> None:
+        items = turn.get("items")
+        if not isinstance(items, list):
+            return
+        for raw in items:
+            item = _as_dict(raw)
+            if item is None:
+                continue
+            item_id = item.get("id")
+            item_type = item.get("type")
+            status = item.get("status")
+            if (
+                isinstance(item_id, str)
+                and isinstance(item_type, str)
+                and item_type not in _BENIGN_ITEM_TYPES
+            ):
+                if isinstance(status, str):
+                    session.items[item_id] = status
+                elif item_id not in session.items:
+                    session.items[item_id] = "completed"
+                if session.items[item_id] in _TERMINAL_ITEM_STATUSES:
+                    session.item_times.setdefault(item_id, session.now())
+
+    def _add_message(self, session: _Session, text: str) -> None:
+        settings = self._settings
+        if len(session.messages) >= settings.max_progress_events:
+            session.dropped_messages += 1
+            return
+        if len(session.messages) == settings.max_progress_events - 1:
+            session.dropped_messages += 1
+            session.messages.append((session.now(), "further progress events omitted"))
+            return
+        bounded = _truncate(text, settings.max_progress_text_bytes)
+        if bounded.strip():
+            session.messages.append((session.now(), bounded))
+
+    # ---- turn outcome -------------------------------------------------------------------
+
+    def _effect_state(self, session: _Session) -> tuple[bool, bool]:
+        """Return (any_effect_item, all_effect_items_terminal); declined items had no effect."""
+        relevant = [status for status in session.items.values() if status != "declined"]
+        for entry in session.actions:
+            if entry.state == "approved" and entry.item_id is not None:
+                if entry.item_id not in session.items:
+                    relevant.append("approved")
+        any_effect = bool(relevant)
+        all_terminal = all(status in _TERMINAL_ITEM_STATUSES for status in relevant)
+        return any_effect, all_terminal
+
+    def _turn_outcome(self, session: _Session) -> _Outcome:
+        turn = session.turn
+        assert turn is not None
+        any_effect, all_terminal = self._effect_state(session)
+        status = turn.get("status")
+        if status == "completed":
+            if not all_terminal:
+                return _Outcome(
+                    "UNKNOWN",
+                    "UNKNOWN_OUTCOME",
+                    "the turn completed but a command or file change never finished",
+                    "codex.item_unresolved",
+                    "UNKNOWN",
+                )
+            return _Outcome("SUCCEEDED", effects="COMPLETE" if any_effect else "NONE")
+        effects: Literal["NONE", "UNKNOWN"] = "UNKNOWN" if any_effect else "NONE"
+        if status == "interrupted":
+            if session.interrupt_sent:
+                timeout = session.stop_reason != "CANCELLATION"
+                if timeout:
+                    return _Outcome(
+                        "FAILED",
+                        "TIMEOUT",
+                        "request timeout elapsed; turn interrupted",
+                        None,
+                        effects,
+                    )
+                return _Outcome(
+                    "CANCELLED",
+                    "CANCELLATION",
+                    "cancellation requested; turn interrupted",
+                    None,
+                    effects,
+                )
+            return _Outcome(
+                "FAILED",
+                "PROVIDER_FAILURE",
+                "the provider interrupted the turn",
+                "codex.turn_interrupted",
+                effects,
+            )
+        if status == "failed":
+            return self._failed_turn(session, turn, effects)
+        return _Outcome(
+            "UNKNOWN",
+            "UNKNOWN_OUTCOME",
+            "turn/completed carried an unexpected status",
+            "codex.turn_status_unexpected",
+            "UNKNOWN",
+        )
+
+    def _failed_turn(
+        self,
+        session: _Session,
+        turn: Mapping[str, Any],
+        effects: Literal["NONE", "UNKNOWN"],
+    ) -> _Outcome:
+        error = _as_dict(turn.get("error"))
+        info = error.get("codexErrorInfo") if error is not None else None
+        if info is None:
+            info = session.error_info
+        code = _safe_code(info)
+        if code == "unauthorized":
+            return _Outcome(
+                "FAILED",
+                "AUTHENTICATION",
+                "the provider reported the account is not authorized",
+                code,
+                effects,
+            )
+        if code == "usageLimitExceeded" or (
+            code == "rateLimitExceeded" and session.rate_limit_reached
+        ):
+            return _Outcome(
+                "FAILED",
+                "VERIFIED_QUOTA",
+                "the provider reported the usage limit was reached",
+                code,
+                effects,
+                quota_signal=True,
+            )
+        return _Outcome(
+            "FAILED", "PROVIDER_FAILURE", "the turn failed", code or "codex.turn_failed", effects
+        )
+
+    # ---- approvals ----------------------------------------------------------------------
+
+    def _make_handler(
+        self, session: _Session, authorizer: ActionAuthorizer | None
+    ) -> Callable[[JsonRpcRequest], Awaitable[Any]]:
+        async def handler(request: JsonRpcRequest) -> Any:
+            return await self._handle_server_request(session, authorizer, request)
+
+        return handler
+
+    @staticmethod
+    def _decline(method: str) -> dict[str, Any]:
+        return dict(DECLINE_RESULTS[method])
+
+    async def _handle_server_request(
+        self, session: _Session, authorizer: ActionAuthorizer | None, request: JsonRpcRequest
+    ) -> Any:
+        method = request.method
+        operation = _APPROVAL_OPERATIONS.get(method)
+        if operation is None:
+            return None  # the client's own decline / error answer
+        params = _as_dict(request.params)
+        item_id = params.get("itemId") if params is not None else None
+        if (
+            params is None
+            or not isinstance(item_id, str)
+            or not item_id
+            or params.get("threadId") != session.thread_id
+            or session.thread_id is None
+            or (session.turn_id is not None and params.get("turnId") != session.turn_id)
+        ):
+            return self._decline(method)
+        server_key = json.dumps(request.id)
+        if server_key in session.seen_server_ids:
+            return self._decline(method)
+        session.seen_server_ids.add(server_key)
+        if method == "item/fileChange/requestApproval":
+            await self._await_change_set(session, item_id)
+        arguments = self._intent_arguments(session, method, params, item_id)
+        oversized = (
+            len(json.dumps(arguments, sort_keys=True, ensure_ascii=True))
+            > self._settings.max_action_argument_bytes
+        )
+        if oversized:
+            arguments = {"itemId": item_id, "argumentsOmitted": True}
+        try:
+            intent = ActionIntent(
+                action_id=self._action_id(session.request.request_id, server_key),
+                scope=session.request.scope,
+                step_id=session.request.step_id,
+                attempt_id=session.request.attempt_id,
+                agent_id=session.request.agent_id,
+                snapshot_id=session.request.snapshot_id,
+                operation=operation,
+                target=self._intent_target(method, params, item_id),
+                arguments_json=json.dumps(arguments, ensure_ascii=True, sort_keys=True),
+            )
+        except (ValidationError, ValueError, TypeError):
+            return self._decline(method)
+        if not await self._journal_intent(session, intent):
+            return self._decline(method)
+        entry = _ActionEntry(
+            intent=intent,
+            method=method,
+            created_at=session.now(),
+            # Until a decision exists, a torn-down handler leaves the action cancelled.
+            state="cancelled",
+            denial="POLICY_CANCELLED",
+            item_id=item_id if method != "item/permissions/requestApproval" else None,
+        )
+        session.actions.append(entry)
+        if oversized:
+            entry.state, entry.denial = "denied", "POLICY_MALFORMED"
+            return await self._decided(
+                session, entry, "ADAPTER_DECLINED", "action arguments exceed the size bound"
+            )
+        if self._never_approvable(method, params):
+            entry.state, entry.denial = "denied", "POLICY_DENIED"
+            return await self._decided(
+                session, entry, "ADAPTER_DECLINED", "request kind is never approved by the adapter"
+            )
+        if session.stop.is_set():
+            return await self._decided(
+                session, entry, "ADAPTER_DECLINED", "stop requested before the decision"
+            )
+        decision, denial = await self._authorize(session, intent, authorizer)
+        if decision is None or decision.allowed is not True:
+            entry.state = "cancelled" if denial == "POLICY_CANCELLED" else "denied"
+            entry.denial = denial or "POLICY_DENIED"
+            if decision is None:
+                return await self._decided(
+                    session, entry, "ADAPTER_DECLINED", f"authorizer unavailable: {denial}"
+                )
+            return await self._decided(session, entry, "AUTHORIZER", decision.reason)
+        answer = self._accept_answer(method, params)
+        if answer is None:
+            entry.state, entry.denial = "denied", "POLICY_MALFORMED"
+            return await self._decided(
+                session,
+                entry,
+                "ADAPTER_DECLINED",
+                "authorizer allowed but no accept answer could be built",
+            )
+        sent = await self._decided(session, entry, "AUTHORIZER", decision.reason, answer)
+        if sent is not answer:
+            return sent  # the decision could not be journaled; _decided declined it
+        entry.state, entry.denial = "approved", None
+        entry.approved_at = session.now()
+        return answer
+
+    @staticmethod
+    async def _journal_intent(session: _Session, intent: ActionIntent) -> bool:
+        """Journal a freshly minted intent; False means it is not recorded and must be declined."""
+        if session.journal is None:
+            return True
+        try:
+            await session.journal.record_intent(intent)
+        except Exception:
+            return False
+        return True
+
+    async def _decided(
+        self,
+        session: _Session,
+        entry: _ActionEntry,
+        source: LiveDecisionSource,
+        reason: str,
+        accept: dict[str, Any] | None = None,
+    ) -> Any:
+        """Journal the decision and return the answer to send: the accept answer only when it
+        was journaled, otherwise the decline (also when the journal write fails)."""
+        answer = accept if accept is not None else self._decline(entry.method)
+        if session.journal is None:
+            return answer
+        try:
+            decision = LiveActionDecision(
+                source=source,
+                allowed=accept is not None,
+                reason=_truncate(reason, 1024) or "no reason given",
+                answer_json=json.dumps(answer, ensure_ascii=True, sort_keys=True),
+            )
+            await session.journal.record_decision(entry.intent, decision)
+        except Exception:
+            if accept is not None:
+                entry.state, entry.denial = "denied", "POLICY_ERROR"
+            return self._decline(entry.method)
+        return answer
+
+    @staticmethod
+    def _action_id(request_id: str, server_key: str) -> str:
+        digest = hashlib.sha256(f"{request_id}\x00{server_key}".encode()).hexdigest()
+        return f"action.codex-{digest[:32]}"
+
+    @staticmethod
+    def _intent_target(method: str, params: Mapping[str, Any], item_id: str) -> str:
+        if method == "item/commandExecution/requestApproval":
+            command = params.get("command")
+            if isinstance(command, str) and command.strip():
+                return command[:1024]
+        elif method == "item/fileChange/requestApproval":
+            root = params.get("grantRoot")
+            if isinstance(root, str) and root.strip():
+                return root[:1024]
+        elif method == "item/permissions/requestApproval":
+            cwd = params.get("cwd")
+            if isinstance(cwd, str) and cwd.strip():
+                return f"cwd:{cwd}"[:1024]
+        return f"item:{item_id}"
+
+    @staticmethod
+    async def _await_change_set(session: _Session, item_id: str) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _CHANGE_SET_WAIT_SECONDS
+        while item_id not in session.file_changes and not session.stop.is_set():
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return
+            session.changes_seen.clear()
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(remaining):
+                    await session.changes_seen.wait()
+
+    @staticmethod
+    def _never_approvable(method: str, params: Mapping[str, Any]) -> bool:
+        """Requests the adapter declines without asking, because accepting them would grant
+        more than the single reviewed item: input to an existing terminal, or a file-change
+        grant root (a session-wide write grant that later items would not re-authorize)."""
+        if method == "item/commandExecution/requestApproval":
+            kind = params.get("kind")
+            return kind is not None and kind != "command"
+        if method == "item/fileChange/requestApproval":
+            return params.get("grantRoot") is not None
+        return False
+
+    @staticmethod
+    def _intent_arguments(
+        session: _Session, method: str, params: Mapping[str, Any], item_id: str
+    ) -> dict[str, Any]:
+        keys: tuple[str, ...]
+        if method == "item/commandExecution/requestApproval":
+            keys = (
+                "itemId",
+                "approvalId",
+                "kind",
+                "environmentId",
+                "command",
+                "cwd",
+                "commandActions",
+                "reason",
+                "additionalPermissions",
+                "networkApprovalContext",
+            )
+        elif method == "item/fileChange/requestApproval":
+            keys = ("itemId", "grantRoot", "reason")
+        else:
+            keys = ("itemId", "environmentId", "cwd", "permissions", "reason")
+        arguments = {key: params[key] for key in keys if params.get(key) is not None}
+        if method == "item/commandExecution/requestApproval":
+            arguments.setdefault("kind", "command")
+        elif method == "item/fileChange/requestApproval":
+            known = session.file_changes.get(item_id)
+            if known is None:
+                arguments["changesObserved"] = False
+            else:
+                total, summary = known
+                arguments["changesObserved"] = True
+                arguments["changeCount"] = total
+                arguments["changes"] = summary
+        return arguments
+
+    @staticmethod
+    def _accept_answer(method: str, params: Mapping[str, Any]) -> dict[str, Any] | None:
+        if method == "item/permissions/requestApproval":
+            requested = _as_dict(params.get("permissions"))
+            if requested is None:
+                return None
+            granted = {
+                key: requested[key]
+                for key in ("fileSystem", "network")
+                if isinstance(requested.get(key), dict)
+            }
+            return {"permissions": granted}
+        available = params.get("availableDecisions")
+        if isinstance(available, list) and "accept" not in available:
+            return None
+        return {"decision": "accept"}
+
+    async def _authorize(
+        self, session: _Session, intent: ActionIntent, authorizer: ActionAuthorizer | None
+    ) -> tuple[ActionPolicyDecision | None, PolicyDenialKind | None]:
+        if authorizer is None:
+            return None, "POLICY_ABSENT"
+        try:
+            pending = asyncio.ensure_future(authorizer(intent))
+        except Exception:
+            return None, "POLICY_ERROR"
+        stop = asyncio.ensure_future(session.stop.wait())
+        try:
+            await asyncio.wait(
+                {pending, stop},
+                timeout=self._settings.approval_timeout_seconds,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if pending.done():
+                try:
+                    decision = pending.result()
+                except Exception:
+                    return None, "POLICY_ERROR"
+                if not isinstance(decision, ActionPolicyDecision):
+                    return None, "POLICY_MALFORMED"
+                return decision, (None if decision.allowed else "POLICY_DENIED")
+            if stop.done():
+                return None, "POLICY_CANCELLED"
+            return None, "POLICY_ERROR"
+        finally:
+            for task in (pending, stop):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(pending, stop, return_exceptions=True)
+
+    # ---- result assembly ----------------------------------------------------------------
+
+    def _refusal(
+        self,
+        request: ProviderExecutionRequest,
+        kind: ProviderErrorKind,
+        message: str,
+        observed: datetime,
+        *,
+        cancelled: bool = False,
+    ) -> ProviderAdapterResult:
+        outcome = _Outcome("CANCELLED" if cancelled else "FAILED", kind, message, None, "NONE")
+        return self._finish(_Session(request), outcome, _NOTHING_STARTED)
+
+    @staticmethod
+    def _scope_empty(session: _Session, termination: TerminationReport | None) -> bool:
+        """True only for the recorded fact "scope cgroup empty" (or no process ever started).
+
+        A client's report counts only when it names this execution's own scope unit, so a
+        process-group observation of an unscoped launch is never taken as containment.
+        """
+        if termination is None:
+            return False
+        if termination is _NOTHING_STARTED:
+            return True
+        return termination.group_gone and (
+            session.unit_full is not None and termination.scope_unit == session.unit_full
+        )
+
+    def _finish(
+        self,
+        session: _Session,
+        draft: _Outcome,
+        termination: TerminationReport | None,
+    ) -> ProviderAdapterResult:
+        request = session.request
+        group_gone = self._scope_empty(session, termination)
+        outcome = draft
+        if draft.forced and not group_gone and draft.outcome != "UNKNOWN":
+            # The turn was never confirmed finished and teardown was not observed to
+            # complete: neither the outcome nor the effects can be claimed.
+            outcome = _Outcome(
+                "UNKNOWN",
+                draft.kind,
+                draft.message,
+                draft.native_code,
+                "UNKNOWN",
+                forced=True,
+            )
+        observed = session.now()
+        known = outcome.outcome != "UNKNOWN"
+        error = (
+            ProviderError(
+                kind=outcome.kind,
+                message=outcome.message,
+                observed_at=observed,
+                native_code=outcome.native_code,
+            )
+            if outcome.kind is not None and outcome.message is not None
+            else None
+        )
+        quota = self._quota(observed, outcome) if outcome.quota_signal else None
+        started_at = session.started_at
+        result = ProviderExecutionResult(
+            request_id=request.request_id,
+            scope=request.scope,
+            attempt_id=request.attempt_id,
+            outcome=outcome.outcome,
+            started_at=started_at,
+            finished_at=observed if known else None,
+            observed_at=observed,
+            process_terminated=True if group_gone else None,
+            effects=outcome.effects,
+            error=error,
+            quota=quota,
+            provider_session_ref=session.thread_id,
+        )
+        events: list[ProviderEvent] = []
+        for occurred_at, message in session.messages:
+            events.append(
+                ProviderEvent(
+                    request_id=request.request_id,
+                    scope=request.scope,
+                    attempt_id=request.attempt_id,
+                    sequence=len(events),
+                    occurred_at=occurred_at,
+                    payload=ProviderProgressPayload(message=message),
+                )
+            )
+        events.append(
+            ProviderEvent(
+                request_id=request.request_id,
+                scope=request.scope,
+                attempt_id=request.attempt_id,
+                sequence=len(events),
+                occurred_at=observed,
+                payload=ProviderTerminalPayload(outcome=outcome.outcome),
+            )
+        )
+        records, denials = self._action_records(session, observed)
+        return ProviderAdapterResult(
+            exchange=ProviderEventBatch(request=request, events=tuple(events), result=result),
+            actions=records,
+            policy_denials=denials,
+        )
+
+    @staticmethod
+    def _quota(observed: datetime, outcome: _Outcome) -> QuotaObservation:
+        return QuotaObservation(
+            availability="EXHAUSTED",
+            observed_at=observed,
+            quota_evidence=ProviderObservationEvidence(
+                source="DECLARATION",
+                reference=f"codex app-server turn error {outcome.native_code or 'rate limit'}",
+                observed_at=observed,
+            ),
+        )
+
+    @staticmethod
+    def _action_records(
+        session: _Session, observed: datetime
+    ) -> tuple[tuple[ActionRecord, ...], tuple[PolicyDenialKind, ...]]:
+        records: list[ActionRecord] = []
+        denials: list[PolicyDenialKind] = []
+        for entry in session.actions:
+            created = entry.created_at
+            if entry.state != "approved":
+                outcome: Literal["FAILED", "CANCELLED"] = (
+                    "CANCELLED" if entry.state == "cancelled" else "FAILED"
+                )
+                records.append(
+                    ActionRecord(
+                        intent=entry.intent,
+                        outcome=outcome,
+                        created_at=created,
+                        updated_at=created,
+                        finished_at=created,
+                    )
+                )
+                denials.append(entry.denial or "POLICY_DENIED")
+                continue
+            approved = entry.approved_at or created
+            if entry.item_id is None:
+                # A permission grant: the grant itself was delivered; its later use is
+                # tracked through the command/file-change items, not here.
+                records.append(
+                    ActionRecord(
+                        intent=entry.intent,
+                        outcome="SUCCEEDED",
+                        created_at=created,
+                        updated_at=approved,
+                        dispatched_at=approved,
+                        finished_at=approved,
+                    )
+                )
+                continue
+            status = session.items.get(entry.item_id)
+            finished = max(session.item_times.get(entry.item_id, observed), approved)
+            if status == "completed":
+                records.append(
+                    ActionRecord(
+                        intent=entry.intent,
+                        outcome="SUCCEEDED",
+                        created_at=created,
+                        updated_at=finished,
+                        dispatched_at=approved,
+                        finished_at=finished,
+                    )
+                )
+            elif status in ("failed", "declined"):
+                records.append(
+                    ActionRecord(
+                        intent=entry.intent,
+                        outcome="FAILED",
+                        created_at=created,
+                        updated_at=finished,
+                        dispatched_at=approved,
+                        finished_at=finished,
+                    )
+                )
+            else:
+                records.append(
+                    ActionRecord(
+                        intent=entry.intent,
+                        outcome="UNKNOWN",
+                        created_at=created,
+                        updated_at=observed,
+                        dispatched_at=approved,
+                    )
+                )
+        return tuple(records), tuple(denials)

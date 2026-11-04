@@ -26,9 +26,44 @@ class ActionPolicyDecision(ContractModel):
 
 
 ActionAuthorizer = Callable[[ActionIntent], Awaitable[ActionPolicyDecision]]
+LiveDecisionSource = Literal["AUTHORIZER", "ADAPTER_DECLINED"]
 PolicyDenialKind = Literal[
     "POLICY_ABSENT", "POLICY_DENIED", "POLICY_MALFORMED", "POLICY_ERROR", "POLICY_CANCELLED"
 ]
+
+
+class LiveActionDecision(ContractModel):
+    """The decision actually made for one journaled live intent, with the answer to be sent.
+
+    `allowed` is True only when the answer accepts. An adapter-made decline (including an
+    authorizer ALLOW whose accept answer could not be built) is ADAPTER_DECLINED with a reason.
+    """
+
+    source: LiveDecisionSource
+    allowed: Annotated[bool, Field(strict=True)]
+    reason: Annotated[str, Field(strict=True, min_length=1, max_length=1024)]
+    answer_json: Annotated[str, Field(strict=True, min_length=2, max_length=65536)]
+
+    @model_validator(mode="after")
+    def validate_decision(self) -> LiveActionDecision:
+        if self.source == "ADAPTER_DECLINED" and self.allowed:
+            raise ValueError("an adapter-declined action cannot be allowed")
+        return self
+
+
+class ActionJournal(Protocol):
+    """Durable hook for live intents minted during a turn (optional for adapters).
+
+    Each call returns only after its row is durable. An exception means the row is not
+    recorded and the adapter must decline the request. `record_intent` runs for every intent
+    when the adapter creates it, before any decision; `record_decision` runs once with the
+    answer the adapter is about to send. A crash between the commit and the answer leaves a
+    decided intent whose effect is unknown.
+    """
+
+    async def record_intent(self, intent: ActionIntent) -> None: ...
+
+    async def record_decision(self, intent: ActionIntent, decision: LiveActionDecision) -> None: ...
 
 
 class ProviderAdapterResult(ContractModel):
@@ -75,4 +110,20 @@ class ProviderAdapter(Protocol):
         cancellation: asyncio.Event | None = None,
         authorizer: ActionAuthorizer | None = None,
         actions: tuple[ActionIntent, ...] = (),
+    ) -> ProviderAdapterResult: ...
+
+
+class JournalingProviderAdapter(ProviderAdapter, Protocol):
+    """Adapter that mints approval intents in-turn and reports them to an ActionJournal."""
+
+    async def execute(
+        self,
+        request: ProviderExecutionRequest,
+        snapshot: ConfigurationSnapshot,
+        attempt: AttemptRecord,
+        *,
+        cancellation: asyncio.Event | None = None,
+        authorizer: ActionAuthorizer | None = None,
+        actions: tuple[ActionIntent, ...] = (),
+        action_journal: ActionJournal | None = None,
     ) -> ProviderAdapterResult: ...

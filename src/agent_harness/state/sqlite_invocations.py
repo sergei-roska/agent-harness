@@ -11,9 +11,10 @@ from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
-from agent_harness.contracts import RunScope, validate_request_lineage
+from agent_harness.contracts import ActionIntent, RunScope, validate_request_lineage
 from agent_harness.contracts.common import OpaqueId
 from agent_harness.providers import ProviderAdapterResult
+from agent_harness.providers.base import LiveActionDecision
 from agent_harness.state.execution import ExecutionStore
 from agent_harness.state.interfaces import (
     StorageCorruptionError,
@@ -23,18 +24,35 @@ from agent_harness.state.interfaces import (
 )
 from agent_harness.state.invocations import (
     InvocationStoreConflict,
+    LiveActionEntry,
+    LiveActionHistory,
+    LiveActionJournalStore,
     ProviderInvocationHistory,
     ProviderInvocationKey,
     ProviderInvocationPlan,
     ProviderInvocationReceipt,
     ProviderInvocationRecord,
+    validate_response_actions,
 )
 
 _FORMAT_ID = "agent-harness-provider-invocation-store"
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 1  # the fixture-run format; other modules preflight against it
+_FORMAT_VERSIONS = (1, 2)
 _APPLICATION_ID = 1096111174
 _OPAQUE_ID = TypeAdapter(OpaqueId)
+_LIVE_TABLE = "invocation_live_actions"
 _TABLES = {"metadata", "invocations"}
+_LIVE_TABLES = {*_TABLES, _LIVE_TABLE}
+_TRIGGERS = {
+    "invocation_live_actions_no_update": (
+        "CREATE TRIGGER invocation_live_actions_no_update BEFORE UPDATE ON invocation_live_actions "
+        "BEGIN SELECT RAISE(ABORT, 'invocation_live_actions is append-only'); END"
+    ),
+    "invocation_live_actions_no_delete": (
+        "CREATE TRIGGER invocation_live_actions_no_delete BEFORE DELETE ON invocation_live_actions "
+        "BEGIN SELECT RAISE(ABORT, 'invocation_live_actions is append-only'); END"
+    ),
+}
 _DDL = {
     "metadata": "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "invocations": (
@@ -44,16 +62,51 @@ _DDL = {
         "PRIMARY KEY(project_id, task_id, run_id, attempt_id))"
     ),
 }
+_LIVE_DDL = (
+    "CREATE TABLE invocation_live_actions (project_id TEXT NOT NULL, task_id TEXT NOT NULL, "
+    "run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, "
+    "sequence INTEGER NOT NULL CHECK (sequence > 0), "
+    "kind TEXT NOT NULL CHECK (kind IN ('INTENT', 'DECISION')), "
+    "action_id TEXT NOT NULL, intent_json TEXT NOT NULL, decision_source TEXT, "
+    "decision TEXT, reason TEXT, answer_sent_json TEXT, recorded_at TEXT NOT NULL, "
+    "PRIMARY KEY(project_id, task_id, run_id, attempt_id, sequence), "
+    "UNIQUE(project_id, task_id, run_id, attempt_id, action_id, kind), "
+    "FOREIGN KEY(project_id, task_id, run_id, attempt_id) "
+    "REFERENCES invocations(project_id, task_id, run_id, attempt_id), "
+    "CHECK ((kind = 'INTENT' AND decision_source IS NULL AND decision IS NULL "
+    "AND reason IS NULL AND answer_sent_json IS NULL) OR (kind = 'DECISION' "
+    "AND decision_source IN ('AUTHORIZER', 'ADAPTER_DECLINED') "
+    "AND decision IN ('ALLOW', 'DENY') AND reason IS NOT NULL "
+    "AND answer_sent_json IS NOT NULL)))"
+)
 
 
-class SQLiteProviderInvocationStore(ProviderInvocationHistory):
-    """Persist invocation history in an explicit database separate from Run storage."""
+class SQLiteProviderInvocationStore(
+    ProviderInvocationHistory, LiveActionHistory, LiveActionJournalStore
+):
+    """Persist invocation history in an explicit database separate from Run storage.
 
-    def __init__(self, path: Path, execution_store: ExecutionStore, timeout: float = 1.0) -> None:
+    Format version 1 is the plain invocation journal (fixture runs). Version 2 adds the
+    append-only `invocation_live_actions` table for provider-requested live actions (product
+    runs, which always start fresh stores). The versions are mutually exclusive: an opener of
+    one version refuses the other, and nothing is migrated.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        execution_store: ExecutionStore,
+        timeout: float = 1.0,
+        *,
+        format_version: int = 1,
+    ) -> None:
         if not isinstance(path, Path):
             raise TypeError("path must be a pathlib.Path")
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:
             raise ValueError("timeout must be finite and between 0 and 30 seconds")
+        if type(format_version) is not int or format_version not in _FORMAT_VERSIONS:
+            raise ValueError("format_version must be 1 or 2")
+        self._format_version = format_version
         self._path = path.resolve()
         self._timeout = float(timeout)
         self._execution_store = execution_store
@@ -62,6 +115,8 @@ class SQLiteProviderInvocationStore(ProviderInvocationHistory):
     def register_invocation(self, plan: ProviderInvocationPlan) -> ProviderInvocationRecord:
         if not isinstance(plan, ProviderInvocationPlan):
             raise TypeError("plan must be a ProviderInvocationPlan")
+        if plan.live_actions != "NONE" and self._format_version < 2:
+            raise InvocationStoreConflict("this store format cannot journal live actions")
         with self._transaction() as connection:
             key = plan.key
             row = connection.execute(
@@ -72,6 +127,7 @@ class SQLiteProviderInvocationStore(ProviderInvocationHistory):
             if row is not None:
                 stored_key = self._stored_key(row[0], key)
                 record = self._decode_row(row, stored_key)
+                self._verify_journal(connection, record)
                 if record.plan != plan:
                     raise InvocationStoreConflict(
                         "Attempt already has a different provider invocation plan"
@@ -142,6 +198,10 @@ class SQLiteProviderInvocationStore(ProviderInvocationHistory):
                 receipt = ProviderInvocationReceipt(
                     plan=record.plan, response=response, received_at=datetime.now(UTC)
                 )
+                # The journal rows are read in this transaction and passed explicitly.
+                validate_response_actions(
+                    record.plan, response.actions, self._load_entries(connection, key)
+                )
             except (ValidationError, ValueError, TypeError) as error:
                 raise InvocationStoreConflict(
                     "provider response conflicts with invocation plan"
@@ -207,9 +267,224 @@ class SQLiteProviderInvocationStore(ProviderInvocationHistory):
                     "stored provider invocation request ID is invalid"
                 ) from error
             record = self._decode_row(row, stored_key)
+            self._verify_journal(connection, record)
             connection.commit()
         self._validate_references(record.plan, stored=True)
         return record
+
+    def record_live_intent(
+        self, key: ProviderInvocationKey, intent: ActionIntent
+    ) -> LiveActionEntry:
+        """Append the INTENT row of a provider-requested action; committed on return."""
+        self._require_key(key)
+        if not isinstance(intent, ActionIntent):
+            raise TypeError("intent must be an ActionIntent")
+        with self._transaction() as connection:
+            record, entries = self._journal_target(connection, key)
+            for existing in entries:
+                if existing.kind == "INTENT" and existing.intent.action_id == intent.action_id:
+                    if existing.intent != intent:
+                        raise InvocationStoreConflict("journal already has a different intent")
+                    return existing
+            self._require_open_journal(record)
+            entry = self._new_entry(entries, "INTENT", intent, None)
+            self._append_entry(connection, key, record, entries, entry)
+            return entry
+
+    def record_live_decision(
+        self, key: ProviderInvocationKey, intent: ActionIntent, decision: LiveActionDecision
+    ) -> LiveActionEntry:
+        """Append the DECISION row for a journaled intent; committed on return."""
+        self._require_key(key)
+        if not isinstance(intent, ActionIntent):
+            raise TypeError("intent must be an ActionIntent")
+        if not isinstance(decision, LiveActionDecision):
+            raise TypeError("decision must be a LiveActionDecision")
+        with self._transaction() as connection:
+            record, entries = self._journal_target(connection, key)
+            for existing in entries:
+                if existing.kind == "DECISION" and existing.intent.action_id == intent.action_id:
+                    if existing.intent != intent or existing.decision != decision:
+                        raise InvocationStoreConflict("journal already has a different decision")
+                    return existing
+            self._require_open_journal(record)
+            entry = self._new_entry(entries, "DECISION", intent, decision)
+            self._append_entry(connection, key, record, entries, entry)
+            return entry
+
+    def get_live_actions(self, key: ProviderInvocationKey) -> tuple[LiveActionEntry, ...]:
+        self._require_key(key)
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            record = self._load_key(connection, key, conflict_on_request_mismatch=False)
+            entries = () if record is None else self._load_entries(connection, key)
+            connection.commit()
+        return entries
+
+    def get_live_actions_for_attempt(
+        self, scope: RunScope, attempt_id: str
+    ) -> tuple[LiveActionEntry, ...]:
+        if not isinstance(scope, RunScope):
+            raise TypeError("scope must be a RunScope")
+        _validate_scope(scope)
+        try:
+            validated_attempt_id = _OPAQUE_ID.validate_python(attempt_id)
+        except (ValidationError, ValueError, TypeError) as error:
+            raise ValueError("attempt_id is invalid") from error
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            row = connection.execute(
+                "SELECT request_id FROM invocations "
+                "WHERE project_id=? AND task_id=? AND run_id=? AND attempt_id=?",
+                (*self._scope_key_for(scope), validated_attempt_id),
+            ).fetchone()
+            if row is None:
+                connection.commit()
+                return ()
+            try:
+                key = ProviderInvocationKey(
+                    scope=scope,
+                    attempt_id=validated_attempt_id,
+                    request_id=_OPAQUE_ID.validate_python(row[0]),
+                )
+            except (ValidationError, ValueError, TypeError) as error:
+                raise StorageCorruptionError(
+                    "stored provider invocation request ID is invalid"
+                ) from error
+            entries = self._load_entries(connection, key)
+            connection.commit()
+        return entries
+
+    def _journal_target(
+        self, connection: sqlite3.Connection, key: ProviderInvocationKey
+    ) -> tuple[ProviderInvocationRecord, tuple[LiveActionEntry, ...]]:
+        if self._format_version < 2:
+            raise InvocationStoreConflict("this store format cannot journal live actions")
+        record = self._load_key(connection, key)
+        if record is None:
+            raise InvocationStoreConflict("provider invocation plan is missing")
+        self._validate_references(record.plan, stored=True)
+        if record.plan.live_actions != "PROVIDER_REQUESTED":
+            raise InvocationStoreConflict("invocation plan does not allow live actions")
+        return record, self._load_entries(connection, key)
+
+    @staticmethod
+    def _require_open_journal(record: ProviderInvocationRecord) -> None:
+        if record.phase == "PLANNED":
+            raise InvocationStoreConflict("live action cannot precede the dispatch marker")
+        if record.phase == "RECEIVED":
+            raise InvocationStoreConflict("the response is retained; the journal is closed")
+
+    @staticmethod
+    def _new_entry(
+        entries: tuple[LiveActionEntry, ...],
+        kind: str,
+        intent: ActionIntent,
+        decision: LiveActionDecision | None,
+    ) -> LiveActionEntry:
+        try:
+            return LiveActionEntry.model_validate(
+                {
+                    "sequence": len(entries) + 1,
+                    "kind": kind,
+                    "intent": intent,
+                    "decision": decision,
+                    "recorded_at": datetime.now(UTC),
+                }
+            )
+        except (ValidationError, ValueError, TypeError) as error:
+            raise InvocationStoreConflict("live action journal row is invalid") from error
+
+    def _append_entry(
+        self,
+        connection: sqlite3.Connection,
+        key: ProviderInvocationKey,
+        record: ProviderInvocationRecord,
+        entries: tuple[LiveActionEntry, ...],
+        entry: LiveActionEntry,
+    ) -> None:
+        try:
+            validate_response_actions(record.plan, (), (*entries, entry))
+        except ValueError as error:
+            raise InvocationStoreConflict("live action conflicts with the journal") from error
+        decision = entry.decision
+        try:
+            connection.execute(
+                "INSERT INTO invocation_live_actions(project_id, task_id, run_id, attempt_id, "
+                "sequence, kind, action_id, intent_json, decision_source, decision, reason, "
+                "answer_sent_json, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    *self._scope_key(key),
+                    key.attempt_id,
+                    entry.sequence,
+                    entry.kind,
+                    entry.intent.action_id,
+                    entry.intent.model_dump_json(),
+                    None if decision is None else decision.source,
+                    None if decision is None else ("ALLOW" if decision.allowed else "DENY"),
+                    None if decision is None else decision.reason,
+                    None if decision is None else decision.answer_json,
+                    entry.recorded_at.isoformat(),
+                ),
+            )
+        except sqlite3.IntegrityError as error:
+            raise InvocationStoreConflict("live action conflicts with the journal") from error
+
+    def _load_entries(
+        self, connection: sqlite3.Connection, key: ProviderInvocationKey
+    ) -> tuple[LiveActionEntry, ...]:
+        if self._format_version < 2:
+            return ()
+        rows = connection.execute(
+            "SELECT sequence, kind, action_id, intent_json, decision_source, decision, reason, "
+            "answer_sent_json, recorded_at FROM invocation_live_actions "
+            "WHERE project_id=? AND task_id=? AND run_id=? AND attempt_id=? ORDER BY sequence",
+            (*self._scope_key(key), key.attempt_id),
+        ).fetchall()
+        entries: list[LiveActionEntry] = []
+        for row in rows:
+            try:
+                intent = ActionIntent.model_validate_json(row[3])
+                decision = None
+                if row[1] == "DECISION":
+                    decision = LiveActionDecision(
+                        source=row[4],
+                        allowed=row[5] == "ALLOW",
+                        reason=row[6],
+                        answer_json=row[7],
+                    )
+                entry = LiveActionEntry.model_validate(
+                    {
+                        "sequence": row[0],
+                        "kind": row[1],
+                        "intent": intent,
+                        "decision": decision,
+                        "recorded_at": datetime.fromisoformat(row[8]),
+                    }
+                )
+            except (ValidationError, ValueError, TypeError) as error:
+                raise StorageCorruptionError("stored live action journal row is invalid") from error
+            if row[2] != intent.action_id:
+                raise StorageCorruptionError("stored live action ID does not match its intent")
+            entries.append(entry)
+        return tuple(entries)
+
+    def _verify_journal(
+        self, connection: sqlite3.Connection, record: ProviderInvocationRecord
+    ) -> None:
+        """Fail closed when stored journal rows or a stored receipt contradict each other."""
+        if self._format_version < 2:
+            if record.plan.live_actions != "NONE":
+                raise StorageCorruptionError("stored invocation needs a live action journal")
+            return
+        entries = self._load_entries(connection, record.key)
+        actions = () if record.receipt is None else record.receipt.response.actions
+        try:
+            validate_response_actions(record.plan, actions, entries)
+        except ValueError as error:
+            raise StorageCorruptionError(
+                "stored live action journal contradicts the invocation"
+            ) from error
 
     def _validate_references(self, plan: ProviderInvocationPlan, *, stored: bool) -> None:
         key = plan.key
@@ -269,6 +544,7 @@ class SQLiteProviderInvocationStore(ProviderInvocationHistory):
             if not conflict_on_request_mismatch:
                 return None
             raise InvocationStoreConflict("Attempt is registered under another request ID")
+        self._verify_journal(connection, record)
         return record
 
     @staticmethod
@@ -331,8 +607,8 @@ class SQLiteProviderInvocationStore(ProviderInvocationHistory):
                     )
                 }
                 tables = {name for kind, name in objects if kind == "table"}
-                if app_id == _APPLICATION_ID and version == _FORMAT_VERSION:
-                    self._validate_schema(connection, tables, objects)
+                if app_id == _APPLICATION_ID and version == self._format_version:
+                    self._validate_format(connection, tables, objects, self._format_version)
                     connection.rollback()
                     return
                 if app_id != 0 or version != 0 or objects:
@@ -341,12 +617,16 @@ class SQLiteProviderInvocationStore(ProviderInvocationHistory):
                     )
                 for table in ("metadata", "invocations"):
                     connection.execute(_DDL[table])
+                if self._format_version >= 2:
+                    connection.execute(_LIVE_DDL)
+                    for trigger in _TRIGGERS.values():
+                        connection.execute(trigger)
                 connection.executemany(
                     "INSERT INTO metadata(key,value) VALUES (?,?)",
-                    (("format_id", _FORMAT_ID), ("format_version", str(_FORMAT_VERSION))),
+                    (("format_id", _FORMAT_ID), ("format_version", str(self._format_version))),
                 )
                 connection.execute(f"PRAGMA application_id={_APPLICATION_ID}")
-                connection.execute(f"PRAGMA user_version={_FORMAT_VERSION}")
+                connection.execute(f"PRAGMA user_version={self._format_version}")
                 connection.commit()
             except Exception:
                 if connection.in_transaction:
@@ -357,16 +637,34 @@ class SQLiteProviderInvocationStore(ProviderInvocationHistory):
     def _validate_schema(
         connection: sqlite3.Connection, tables: set[str], objects: set[tuple[str, str]]
     ) -> None:
-        if tables != _TABLES or objects != {("table", name) for name in _TABLES}:
+        """Validate a version-1 database (also used by fixture restart and preflight)."""
+        SQLiteProviderInvocationStore._validate_format(connection, tables, objects, 1)
+
+    @staticmethod
+    def _validate_format(
+        connection: sqlite3.Connection,
+        tables: set[str],
+        objects: set[tuple[str, str]],
+        version: int,
+    ) -> None:
+        live = version >= 2
+        expected_tables = _LIVE_TABLES if live else _TABLES
+        expected_sql: dict[tuple[str, str], str] = {
+            ("table", name): ddl for name, ddl in _DDL.items()
+        }
+        if live:
+            expected_sql[("table", _LIVE_TABLE)] = _LIVE_DDL
+            expected_sql.update({("trigger", name): sql for name, sql in _TRIGGERS.items()})
+        if tables != expected_tables or objects != set(expected_sql):
             raise UnsupportedStorageFormat("database schema has unexpected objects")
-        for table, ddl in _DDL.items():
+        for (kind, name), ddl in expected_sql.items():
             row = connection.execute(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                "SELECT sql FROM sqlite_master WHERE type=? AND name=?", (kind, name)
             ).fetchone()
-            if row is None or " ".join(row[0].split()).upper() != ddl.upper():
+            if row is None or " ".join(row[0].split()).upper() != " ".join(ddl.split()).upper():
                 raise UnsupportedStorageFormat("database table constraints are unsupported")
         metadata = dict(connection.execute("SELECT key,value FROM metadata").fetchall())
-        if metadata != {"format_id": _FORMAT_ID, "format_version": str(_FORMAT_VERSION)}:
+        if metadata != {"format_id": _FORMAT_ID, "format_version": str(version)}:
             raise UnsupportedStorageFormat("database format metadata is unsupported")
 
     @contextmanager
@@ -379,7 +677,7 @@ class SQLiteProviderInvocationStore(ProviderInvocationHistory):
             connection.execute(f"PRAGMA busy_timeout={int(self._timeout * 1000)}")
             if validate and (
                 connection.execute("PRAGMA application_id").fetchone()[0] != _APPLICATION_ID
-                or connection.execute("PRAGMA user_version").fetchone()[0] != _FORMAT_VERSION
+                or connection.execute("PRAGMA user_version").fetchone()[0] != self._format_version
             ):
                 raise UnsupportedStorageFormat("database format identity or version changed")
             yield connection

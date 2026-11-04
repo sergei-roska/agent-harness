@@ -32,7 +32,14 @@ from agent_harness.state import (
     TaskStore,
     validate_execution_write_receipt,
 )
-from agent_harness.state.invocations import ProviderInvocationHistory, ProviderInvocationRecord
+from agent_harness.state.invocations import (
+    LiveActionEntry,
+    LiveActionHistory,
+    ProviderInvocationHistory,
+    ProviderInvocationPlan,
+    ProviderInvocationRecord,
+    validate_response_actions,
+)
 
 ProjectionStatus = Literal["PROJECTED", "ALREADY_PROJECTED", "NEEDS_RECONCILIATION"]
 
@@ -90,6 +97,7 @@ class _Ports:
     execution_store: ExecutionStore
     invocation_history: ProviderInvocationHistory
     task_store: TaskStore
+    live_actions: LiveActionHistory | None = None
 
 
 @dataclass(frozen=True)
@@ -109,10 +117,15 @@ def project_terminal_run(
     execution_store: ExecutionStore,
     invocation_history: ProviderInvocationHistory,
     task_store: TaskStore,
+    live_actions: LiveActionHistory | None = None,
 ) -> RunTerminalProjection:
-    """Project the retained invocation receipt of a settled one-Attempt Run, once."""
+    """Project the retained invocation receipt of a settled one-Attempt Run, once.
+
+    `live_actions` supplies the journal of a provider-requested-actions invocation; without it
+    such an invocation is not eligible.
+    """
     valid_scope = _validate_scope(scope)
-    ports = _Ports(execution_store, invocation_history, task_store)
+    ports = _Ports(execution_store, invocation_history, task_store, live_actions)
 
     # Advisory pass; nothing below this check has written yet.
     first = _assess(ports, valid_scope)
@@ -138,14 +151,17 @@ def project_terminal_run(
 
 
 def is_terminal_projection_fixed_point(
-    bundle: ExecutionBundle, invocation: ProviderInvocationRecord
+    bundle: ExecutionBundle,
+    invocation: ProviderInvocationRecord,
+    live_entries: tuple[LiveActionEntry, ...] = (),
 ) -> bool:
     """Report, without any store access, whether a bundle equals its receipt's projection target.
 
     True only for a terminal one-Step, one-Attempt bundle of the invocation's own Attempt, with a
     projected checkpoint reference and a RECEIVED invocation, whose settled retained receipt
     derives exactly the stored bundle. Unsettled, contradictory or unpublished evidence is not a
-    fixed point and never raises a projection error here.
+    fixed point and never raises a projection error here. The journal rows of a live-action
+    invocation are given explicitly; without them its journaled actions are not accepted.
     """
     if not isinstance(bundle, ExecutionBundle) or not isinstance(
         invocation, ProviderInvocationRecord
@@ -163,7 +179,7 @@ def is_terminal_projection_fixed_point(
     ):
         return False
     try:
-        return _derive(bundle, invocation) == bundle
+        return _derive(bundle, invocation, live_entries) == bundle
     except (_NeedsReconciliation, RunProjectionError):
         return False
 
@@ -208,6 +224,7 @@ def _assess(ports: _Ports, scope: RunScope) -> _Plan | RunTerminalProjection:
     bundle = stored.bundle
     attempt = _require_shape(bundle)
     invocation = _load_invocation(ports, scope, attempt)
+    live_entries = _load_live_entries(ports, scope, attempt, invocation)
 
     # Fixed point first, before any Task-head check.
     if (
@@ -216,7 +233,7 @@ def _assess(ports: _Ports, scope: RunScope) -> _Plan | RunTerminalProjection:
         and bundle.run.state in _TERMINAL_STATES
     ):
         try:
-            existing_target = _derive(bundle, invocation)
+            existing_target = _derive(bundle, invocation, live_entries)
         except _NeedsReconciliation:
             existing_target = None
         if existing_target is not None and existing_target == bundle:
@@ -241,7 +258,7 @@ def _assess(ports: _Ports, scope: RunScope) -> _Plan | RunTerminalProjection:
         )
     _check_publication_complete(ports, scope, bundle)
     try:
-        target = _derive(bundle, invocation)
+        target = _derive(bundle, invocation, live_entries)
     except _NeedsReconciliation:
         return _observation(scope, "NEEDS_RECONCILIATION", stored, invocation, None)
     _verify_projection_diff(bundle, target)
@@ -303,6 +320,19 @@ def _load_invocation(
     return invocation
 
 
+def _load_live_entries(
+    ports: _Ports, scope: RunScope, attempt: AttemptRecord, invocation: ProviderInvocationRecord
+) -> tuple[LiveActionEntry, ...]:
+    if invocation.plan.live_actions == "NONE":
+        return ()
+    if ports.live_actions is None:
+        raise RunProjectionIneligible("the live-action journal is not available")
+    entries = ports.live_actions.get_live_actions_for_attempt(scope, attempt.attempt_id)
+    if not isinstance(entries, tuple) or not all(isinstance(e, LiveActionEntry) for e in entries):
+        raise StorageCorruptionError("live action history returned invalid rows")
+    return entries
+
+
 def _check_publication_complete(ports: _Ports, scope: RunScope, bundle: ExecutionBundle) -> None:
     key = TaskKey(project_id=scope.project_id, task_id=scope.task_id)
     head = ports.task_store.get_task(key)
@@ -323,7 +353,11 @@ def _check_publication_complete(ports: _Ports, scope: RunScope, bundle: Executio
             )
 
 
-def _derive(bundle: ExecutionBundle, invocation: ProviderInvocationRecord) -> ExecutionBundle:
+def _derive(
+    bundle: ExecutionBundle,
+    invocation: ProviderInvocationRecord,
+    live_entries: tuple[LiveActionEntry, ...] = (),
+) -> ExecutionBundle:
     """Return the projection target for a bundle, or raise for unsettled or bad evidence."""
     receipt = invocation.receipt
     if receipt is None:
@@ -335,7 +369,7 @@ def _derive(bundle: ExecutionBundle, invocation: ProviderInvocationRecord) -> Ex
     _require_consistent_effects(result, response.actions, invocation)
     attempt = bundle.attempts[0]
     bundle_actions = {item.intent.action_id: item for item in bundle.actions}
-    _check_response_actions(result, response.actions, bundle_actions)
+    _check_response_actions(result, response.actions, bundle_actions, invocation.plan, live_entries)
     _check_published_evidence(bundle, result, response.actions)
     _check_chronology(attempt, result)
     try:
@@ -379,7 +413,16 @@ def _check_response_actions(
     result: ProviderExecutionResult,
     actions: tuple[ActionRecord, ...],
     bundle_actions: dict[str, ActionRecord],
+    plan: ProviderInvocationPlan,
+    live_entries: tuple[LiveActionEntry, ...],
 ) -> None:
+    try:
+        # Planned or journaled live intents of this invocation only, in journal order.
+        validate_response_actions(plan, actions, live_entries)
+    except ValueError as error:
+        raise RunProjectionInconsistentEvidence(
+            "a response action is neither planned nor journaled for this invocation"
+        ) from error
     for record in actions:
         current = bundle_actions.get(record.intent.action_id)
         if current is None or current.intent != record.intent:

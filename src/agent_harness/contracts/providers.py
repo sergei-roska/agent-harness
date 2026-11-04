@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+    model_validator,
+)
 
 from agent_harness.contracts.common import (
     AwareUtcTimestamp,
@@ -196,6 +202,7 @@ ProviderErrorKind = Literal[
     "INVALID_REQUEST",
     "PROVIDER_FAILURE",
     "UNKNOWN_OUTCOME",
+    "NOT_STARTED",
 ]
 
 
@@ -262,6 +269,17 @@ class ProviderExecutionResult(ContractModel):
     artifacts: tuple[ArtifactReference, ...] = ()
     error: ProviderError | None = None
     quota: QuotaObservation | None = None
+    provider_session_ref: ProviderText | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_without_absent_session_ref(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        """Omit an absent provider_session_ref so earlier canonical dumps stay byte-identical."""
+        data: dict[str, Any] = handler(self)
+        if data.get("provider_session_ref") is None:
+            data.pop("provider_session_ref", None)
+        return data
 
     @model_validator(mode="after")
     def validate_result(self) -> ProviderExecutionResult:

@@ -6,9 +6,16 @@ import hashlib
 import json
 import math
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BeforeValidator, Field, StringConstraints, model_validator
+from pydantic import (
+    BeforeValidator,
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+    model_validator,
+)
 
 from agent_harness.contracts.common import (
     AwareUtcTimestamp,
@@ -33,7 +40,13 @@ TaskState = Literal[
 AttemptOutcome = Literal["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "UNKNOWN"]
 ActionOutcome = Literal["PLANNED", "DISPATCHED", "SUCCEEDED", "FAILED", "CANCELLED", "UNKNOWN"]
 ApprovalDecision = Literal["PENDING", "APPROVED", "DENIED", "REVOKED"]
+RunnerKind = Literal["FIXTURE", "PRODUCT"]
+StepEndReason = Literal["QUOTA", "LIMIT_REACHED"]
+ReconcilerKind = Literal["RUNNER", "USER"]
 Sha256Digest = Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
+GitCommitId = Annotated[
+    str, StringConstraints(strict=True, pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+]
 PositiveInteger = Annotated[int, Field(strict=True, gt=0)]
 NonNegativeInteger = Annotated[int, Field(strict=True, ge=0)]
 MAX_JSON_NESTING = 256
@@ -158,6 +171,15 @@ class TaskRecord(ContractModel):
     finished_at: AwareUtcTimestamp | None = None
     result_artifact_refs: tuple[ArtifactReference, ...] = ()
     validation_artifact_refs: tuple[ArtifactReference, ...] = ()
+    runner_kind: RunnerKind = "FIXTURE"
+
+    @model_serializer(mode="wrap")
+    def _omit_fixture_runner_kind(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Omit the default runner kind so FIXTURE Task JSON and digests stay byte-identical."""
+        data: dict[str, Any] = handler(self)
+        if data.get("runner_kind") == "FIXTURE":
+            data.pop("runner_kind", None)
+        return data
 
     @model_validator(mode="after")
     def validate_task_timestamps_and_completion(self) -> TaskRecord:
@@ -188,9 +210,20 @@ class RunRecord(ContractModel):
     updated_at: AwareUtcTimestamp
     finished_at: AwareUtcTimestamp | None = None
     checkpoint_ref: OpaqueId | None = None
+    end_reason: StepEndReason | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_end_reason(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Omit an absent end_reason so earlier Run JSON and digests stay byte-identical."""
+        data: dict[str, Any] = handler(self)
+        if data.get("end_reason") is None:
+            data.pop("end_reason", None)
+        return data
 
     @model_validator(mode="after")
     def validate_run_timestamps(self) -> RunRecord:
+        if self.end_reason is not None and self.state != "FAILED":
+            raise ValueError("a Run end_reason requires the FAILED state")
         if self.updated_at < self.created_at:
             raise ValueError("Run updated_at cannot precede created_at")
         if self.state in _TERMINAL_TASK_STATES:
@@ -214,9 +247,20 @@ class StepRecord(ContractModel):
     created_at: AwareUtcTimestamp
     updated_at: AwareUtcTimestamp
     finished_at: AwareUtcTimestamp | None = None
+    end_reason: StepEndReason | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_end_reason(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Omit an absent end_reason so earlier Step JSON and digests stay byte-identical."""
+        data: dict[str, Any] = handler(self)
+        if data.get("end_reason") is None:
+            data.pop("end_reason", None)
+        return data
 
     @model_validator(mode="after")
     def validate_step_timestamps(self) -> StepRecord:
+        if self.end_reason is not None and self.state != "FAILED":
+            raise ValueError("a Step end_reason requires the FAILED state")
         if self.updated_at < self.created_at:
             raise ValueError("Step updated_at cannot precede created_at")
         if self.state in _TERMINAL_TASK_STATES:
@@ -228,6 +272,35 @@ class StepRecord(ContractModel):
                 raise ValueError("Step finished_at cannot follow updated_at")
         elif self.finished_at is not None:
             raise ValueError("nonterminal Steps cannot claim finished_at")
+        return self
+
+
+ReconciliationReason = Annotated[NonBlankText, Field(max_length=1024)]
+
+
+class ConfiningRule(ContractModel):
+    """The M2-02 rule, named by the caller, that confines one ALLOWed action to the workspace."""
+
+    action_id: OpaqueId
+    rule_id: OpaqueId
+
+
+class AttemptReconciliation(ContractModel):
+    """Recorded decision that resolves an UNKNOWN Attempt as FAILED with effects UNKNOWN."""
+
+    actor_kind: ReconcilerKind
+    actor_id: OpaqueId
+    decided_at: AwareUtcTimestamp
+    reason: ReconciliationReason
+    workspace_commit_id: GitCommitId
+    effects: Literal["UNKNOWN"] = "UNKNOWN"
+    confining_rules: tuple[ConfiningRule, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_confining_rules(self) -> AttemptReconciliation:
+        if self.actor_kind == "USER" and self.confining_rules:
+            raise ValueError("a user reconciliation names no confining rules")
+        require_unique(tuple(rule.action_id for rule in self.confining_rules), "confining_rules")
         return self
 
 
@@ -244,9 +317,23 @@ class AttemptRecord(ContractModel):
     updated_at: AwareUtcTimestamp
     started_at: AwareUtcTimestamp | None = None
     finished_at: AwareUtcTimestamp | None = None
+    reconciliation: AttemptReconciliation | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_reconciliation(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Omit an absent reconciliation so earlier Attempt JSON and digests stay byte-identical."""
+        data: dict[str, Any] = handler(self)
+        if data.get("reconciliation") is None:
+            data.pop("reconciliation", None)
+        return data
 
     @model_validator(mode="after")
     def validate_attempt_timestamps(self) -> AttemptRecord:
+        if self.reconciliation is not None:
+            if self.outcome != "FAILED" or self.finished_at != self.reconciliation.decided_at:
+                raise ValueError(
+                    "a reconciled Attempt is FAILED and finishes at the reconciliation time"
+                )
         if self.updated_at < self.created_at:
             raise ValueError("Attempt updated_at cannot precede created_at")
         if self.started_at is not None and self.started_at < self.created_at:

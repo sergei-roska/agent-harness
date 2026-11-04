@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
-from typing import Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import model_validator
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
-from agent_harness.contracts import ActionIntent, ProviderExecutionRequest, RunScope
+from agent_harness.contracts import (
+    ActionIntent,
+    ActionRecord,
+    ProviderExecutionRequest,
+    RunScope,
+)
 from agent_harness.contracts.common import AwareUtcTimestamp, ContractModel, OpaqueId
 from agent_harness.providers import ProviderAdapterResult
+from agent_harness.providers.base import LiveActionDecision
 from agent_harness.state.interfaces import StorageError
 
 
@@ -22,11 +29,31 @@ class ProviderInvocationKey(ContractModel):
     request_id: OpaqueId
 
 
+LiveActionMode = Literal["NONE", "PROVIDER_REQUESTED"]
+
+
 class ProviderInvocationPlan(ContractModel):
-    """Immutable provider request and the exact action intents it may execute."""
+    """Immutable provider request and the exact action intents it may execute.
+
+    `live_actions` PROVIDER_REQUESTED says the provider may request approvals in-turn; their
+    intents are then journaled (see LiveActionEntry) and a response may also carry those.
+    The field is omitted from serialization when NONE, so earlier plan JSON and every digest
+    computed from it stay byte-identical.
+    """
 
     request: ProviderExecutionRequest
     actions: tuple[ActionIntent, ...] = ()
+    live_actions: LiveActionMode = "NONE"
+
+    @model_serializer(mode="wrap")
+    def serialize_without_default_live_actions(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        """Omit live_actions when NONE so earlier canonical dumps stay byte-identical."""
+        data: dict[str, Any] = handler(self)
+        if data.get("live_actions") == "NONE":
+            data.pop("live_actions", None)
+        return data
 
     @property
     def key(self) -> ProviderInvocationKey:
@@ -68,6 +95,9 @@ class ProviderInvocationReceipt(ContractModel):
         planned = {item.action_id: item for item in self.plan.actions}
         for record in self.response.actions:
             intent = planned.get(record.intent.action_id)
+            if intent is None and self.plan.live_actions == "PROVIDER_REQUESTED":
+                # Journaled live intents need the journal; validate_response_actions checks them.
+                continue
             if intent is None or record.intent != intent:
                 raise ValueError("response action is not an exact planned ActionIntent")
         return self
@@ -84,6 +114,96 @@ class ProviderInvocationReceipt(ContractModel):
             payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True, allow_nan=False
         ).encode("ascii")
         return hashlib.sha256(encoded).hexdigest()
+
+
+class LiveActionEntry(ContractModel):
+    """One append-only journal row of a live action: an INTENT row, then a DECISION row.
+
+    The INTENT row exists before any decision. The DECISION row carries the answer committed
+    just before it was sent to the provider; an INTENT without a DECISION, or a DECISION whose
+    answer never reached the provider, leaves the effect UNKNOWN.
+    """
+
+    sequence: Annotated[int, Field(strict=True, gt=0)]
+    kind: Literal["INTENT", "DECISION"]
+    intent: ActionIntent
+    decision: LiveActionDecision | None = None
+    recorded_at: AwareUtcTimestamp
+
+    @model_validator(mode="after")
+    def validate_kind(self) -> LiveActionEntry:
+        if (self.kind == "INTENT") != (self.decision is None):
+            raise ValueError("only a DECISION row carries a decision")
+        return self
+
+
+def validate_response_actions(
+    plan: ProviderInvocationPlan,
+    actions: tuple[ActionRecord, ...],
+    live_entries: tuple[LiveActionEntry, ...],
+) -> None:
+    """Pure check of response actions against the plan and the journal rows given explicitly.
+
+    A response action is accepted only when its intent equals a planned intent or a journaled
+    live intent of this invocation, exactly. Live actions must also appear in journal sequence
+    order. Raises ValueError otherwise. Journal rows for a plan without live actions are
+    themselves a violation.
+    """
+    live = _live_intents(plan, live_entries)
+    planned = {item.action_id: item for item in plan.actions}
+    last_sequence = 0
+    for record in actions:
+        action_id = record.intent.action_id
+        if action_id in planned:
+            if record.intent != planned[action_id]:
+                raise ValueError("response action is not an exact planned ActionIntent")
+            continue
+        journaled = live.get(action_id)
+        if journaled is None or record.intent != journaled[1]:
+            raise ValueError("response action is neither planned nor journaled")
+        if journaled[0] < last_sequence:
+            raise ValueError("response live actions are out of journal sequence order")
+        last_sequence = journaled[0]
+
+
+def _live_intents(
+    plan: ProviderInvocationPlan, entries: tuple[LiveActionEntry, ...]
+) -> dict[str, tuple[int, ActionIntent]]:
+    """Validate journal rows and return INTENT rows by action ID as (sequence, intent)."""
+    if plan.live_actions != "PROVIDER_REQUESTED":
+        if entries:
+            raise ValueError("journal rows exist for a plan without live actions")
+        return {}
+    request = plan.request
+    planned_ids = {item.action_id for item in plan.actions}
+    intents: dict[str, tuple[int, ActionIntent]] = {}
+    decided: set[str] = set()
+    previous = 0
+    for entry in entries:
+        if entry.sequence != previous + 1:
+            raise ValueError("journal sequence must be contiguous from 1")
+        previous = entry.sequence
+        intent = entry.intent
+        if (
+            intent.scope != request.scope
+            or intent.step_id != request.step_id
+            or intent.attempt_id != request.attempt_id
+            or intent.agent_id != request.agent_id
+            or intent.snapshot_id != request.snapshot_id
+        ):
+            raise ValueError("journaled ActionIntent does not match request binding")
+        if entry.kind == "INTENT":
+            if intent.action_id in intents or intent.action_id in planned_ids:
+                raise ValueError("journaled ActionIntent ID duplicates another action")
+            intents[intent.action_id] = (entry.sequence, intent)
+        else:
+            known = intents.get(intent.action_id)
+            if known is None or known[1] != intent:
+                raise ValueError("journal decision has no matching intent row")
+            if intent.action_id in decided:
+                raise ValueError("journal has two decisions for one intent")
+            decided.add(intent.action_id)
+    return intents
 
 
 InvocationPhase = Literal["PLANNED", "DISPATCHED", "RECEIVED"]
@@ -140,6 +260,42 @@ class ProviderInvocationStore(Protocol):
     def get_invocation(self, key: ProviderInvocationKey) -> ProviderInvocationRecord | None: ...
 
 
+class LiveActionJournalStore(Protocol):
+    """Append-only journal of live intents and decisions of one invocation."""
+
+    def record_live_intent(
+        self, key: ProviderInvocationKey, intent: ActionIntent
+    ) -> LiveActionEntry: ...
+
+    def record_live_decision(
+        self, key: ProviderInvocationKey, intent: ActionIntent, decision: LiveActionDecision
+    ) -> LiveActionEntry: ...
+
+    def get_live_actions(self, key: ProviderInvocationKey) -> tuple[LiveActionEntry, ...]: ...
+
+
+class LiveActionHistory(Protocol):
+    """Read-only lookup of the journal rows of the invocation of one scoped Attempt."""
+
+    def get_live_actions_for_attempt(
+        self, scope: RunScope, attempt_id: str
+    ) -> tuple[LiveActionEntry, ...]: ...
+
+
+class InvocationActionJournal:
+    """ActionJournal bound to one invocation: each hook call commits one journal row."""
+
+    def __init__(self, store: LiveActionJournalStore, key: ProviderInvocationKey) -> None:
+        self._store = store
+        self._key = key
+
+    async def record_intent(self, intent: ActionIntent) -> None:
+        await asyncio.to_thread(self._store.record_live_intent, self._key, intent)
+
+    async def record_decision(self, intent: ActionIntent, decision: LiveActionDecision) -> None:
+        await asyncio.to_thread(self._store.record_live_decision, self._key, intent, decision)
+
+
 class ProviderInvocationHistory(Protocol):
     """Read-only lookup port for the retained invocation of one scoped Attempt."""
 
@@ -150,11 +306,17 @@ class ProviderInvocationHistory(Protocol):
 
 __all__ = [
     "InvocationPhase",
+    "InvocationActionJournal",
     "InvocationStoreConflict",
+    "LiveActionEntry",
+    "LiveActionHistory",
+    "LiveActionJournalStore",
+    "LiveActionMode",
     "ProviderInvocationKey",
     "ProviderInvocationHistory",
     "ProviderInvocationPlan",
     "ProviderInvocationReceipt",
     "ProviderInvocationRecord",
     "ProviderInvocationStore",
+    "validate_response_actions",
 ]
