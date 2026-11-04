@@ -49,6 +49,9 @@ key and an unknown feature name are both rejected there).
 | `approval_policy` | `"on-request"` | Escalations surface as approval requests the Harness answers |
 | `sandbox_mode` | `"workspace-write"` | Writes limited to the workspace; never danger-full-access |
 | `sandbox_workspace_write.network_access` | `false` | No network from sandboxed commands |
+| `sandbox_workspace_write.exclude_slash_tmp` | `true` | Without it the sandbox writes `/tmp` with no approval (live finding F1) |
+| `sandbox_workspace_write.exclude_tmpdir_env_var` | `true` | Same for the directory named by `$TMPDIR` (the Harness profile `tmp/`) |
+| `skills.bundled.enabled` | `false` | Keeps the Codex-bundled `skills/.system` skills (imagegen, openai-docs, skill-creator, skill-installer, review-agent) out of `skills/list` and the model prompt (live finding F2) |
 | `web_search` | `"disabled"` | No live web search |
 | `analytics.enabled` | `false` | No telemetry |
 | `cli_auth_credentials_store` | `"file"` | Credentials stay in this Harness-owned CODEX_HOME, not a shared keyring |
@@ -108,8 +111,10 @@ not write:
   injection), `AGENTS.md`, `AGENTS.override.md`, any `*.md`,
   `hooks.json`, `rules` or any `*.rules`, `prompts`, `plugins` (case-insensitive).
 - `CODEX_HOME/skills`: any entry other than the bundled `.system` directory;
-  `skills` and `skills/.system` must not be symlinks. `skills/.system` is treated as
-  bundled by Codex, pending live verification.
+  `skills` and `skills/.system` must not be symlinks. `skills/.system` is bundled by
+  Codex. With the generated `skills.bundled.enabled = false` Codex does not list or
+  prompt its skills; an existing directory from an earlier launch is tolerated
+  and inert (see "Bundled skills" below).
 - In the child HOME: `.agents` and `.codex`.
 
 Codex runtime state is allowed: sqlite files, `installation_id`, `tmp/`,
@@ -153,7 +158,9 @@ Evaluation order: explicit denylist, denied prefixes (exact exemption: only
     string), `model`, `sandbox` in `workspace-write` or `read-only`, `approvalPolicy`
     in `on-request` or `untrusted`, `approvalsReviewer=user`, `developerInstructions`,
     `baseInstructions`, `ephemeral`.
-  - `thread/resume`: `threadId` (required), `cwd`, `model`, and the same `sandbox`,
+  - `thread/resume`: `threadId` (required), `cwd`, `model`, `excludeTurns` (boolean
+    only; true returns metadata without hydrating `thread.turns`, the form Codex
+    recommends because full-history hydration is deprecated), and the same `sandbox`,
     `approvalPolicy`, `approvalsReviewer` restrictions. The schema has no
     `allowProviderModelFallback` there, so sending it is refused as an unknown key.
   - `turn/start`: only `threadId` and `input` (both required). `input` must be a
@@ -199,17 +206,37 @@ Verified on 0.166.0 (read-only, no model turn, no login):
   feature false, and exactly one user layer (the generated file) plus an empty system layer, accepted by the layer validator. It sends only
   `initialize`, `initialized` and `config/read`, then closes stdin; exit status 0.
 
+Bundled skills (live finding F2, verified offline on 0.166.0 against empty,
+unauthenticated disposable homes; no account, no thread, no model turn):
+
+- Default config: `skills/list` returned imagegen, openai-docs, review-agent,
+  skill-creator and skill-installer (scope `system`), and `codex debug prompt-input`
+  (renders the model-visible input, offline) contained a `<skills_instructions>`
+  block listing four of them.
+- With `[skills.bundled] enabled = false` appended to the generated config:
+  `skills/list` returned no skills, the prompt had no `<skills_instructions>` block and
+  no skill name, and a fresh home got no `skills/.system` directory. Applied to a home
+  that already had `skills/.system`, the listing and prompt were equally empty (the
+  old directory stayed on disk). `config/read` echoes `skills.bundled.enabled = false`
+  in the user layer, so `validate_config_read_layers` still compares equal.
+- `--strict-config` rejects an unknown key in that table, so the key is not silently
+  ignored. Static boilerplate text about skills, apps and plugins in the Codex base
+  instructions remains; it does not list any skill.
+- Not used: `[[skills.config]]` per-skill disable (needs fragile per-name entries) and
+  the under-development features `skip_host_skill_discovery` and
+  `omit_skill_descriptions`.
+
 Pending or known limits:
 
 - `project_root_markers = []` and `project_doc_max_bytes = 0` are reported by
   `config/read`, but that AGENTS.md discovery is actually disabled is intended and
   not live-verified (needs a prompt-input inspection or a turn).
 - Codex creates files in CODEX_HOME at startup: SQLite state, `installation_id`, `tmp/`
-  and bundled system skills under `skills/.system/`. These are Codex-shipped, not
-  user content; whether bundled system skills can be disabled by config is not verified.
+  and, only when bundled skills are enabled, `skills/.system/`. These are
+  Codex-shipped, not user content; the generated config disables the bundled skills.
 - Foreign instruction sources in the home are refused before launch by the integrity
-  check (top-level and `skills/` scan only); `skills/.system` is trusted as bundled
-  until live verification.
+  check (top-level and `skills/` scan only); `skills/.system` is tolerated as a
+  Codex-shipped directory that the generated config makes inert.
 - A host-level system config layer (`/etc/codex/config.toml`) is outside the
   Harness's control; it was absent on the dev host. The layer validator refuses a
   non-empty one; the adapter must call it after `initialize` (not wired in this slice).

@@ -103,6 +103,9 @@ def test_generated_home_is_accepted_and_reported_by_config_read(tmp_path: Path) 
     assert config["approval_policy"] == "on-request"
     assert config["sandbox_mode"] == "workspace-write"
     assert config["sandbox_workspace_write"]["network_access"] is False
+    assert config["sandbox_workspace_write"]["exclude_slash_tmp"] is True
+    assert config["sandbox_workspace_write"]["exclude_tmpdir_env_var"] is True
+    assert config["skills"] == {"bundled": {"enabled": False}}
     assert config["web_search"] == "disabled"
     assert config["analytics"] == {"enabled": False}
     assert config["cli_auth_credentials_store"] == "file"

@@ -145,7 +145,12 @@ def test_config_content_parses_to_exact_hardened_values() -> None:
         "project_root_markers": [],
         "project_doc_max_bytes": 0,
         "cli_auth_credentials_store": "file",
-        "sandbox_workspace_write": {"network_access": False},
+        "sandbox_workspace_write": {
+            "network_access": False,
+            "exclude_slash_tmp": True,
+            "exclude_tmpdir_env_var": True,
+        },
+        "skills": {"bundled": {"enabled": False}},
         "analytics": {"enabled": False},
         "features": {name: False for name in DISABLED_FEATURES},
     }

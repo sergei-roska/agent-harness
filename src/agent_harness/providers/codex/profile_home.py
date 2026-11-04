@@ -62,6 +62,10 @@ CODEX_CONFIG_TOML = "".join(
         'cli_auth_credentials_store = "file"\n',
         "\n[sandbox_workspace_write]\n",
         "network_access = false\n",
+        "exclude_slash_tmp = true\n",
+        "exclude_tmpdir_env_var = true\n",
+        "\n[skills.bundled]\n",
+        "enabled = false\n",
         "\n[analytics]\n",
         "enabled = false\n",
         "\n[features]\n",
@@ -307,7 +311,8 @@ def build_app_server_argv(codex_binary: Path) -> tuple[str, ...]:
 # (Codex loads $CODEX_HOME/.env into its process environment at startup). Codex runtime
 # state (sqlite files, installation_id, tmp/, sessions/, archived_sessions/, log
 # directories, auth.json) is deliberately not listed. skills/.system is bundled by
-# Codex and treated as pending live verification.
+# Codex; the generated config sets skills.bundled.enabled = false, which keeps those
+# skills out of skills/list and the model prompt (a stale directory is tolerated).
 _FORBIDDEN_CODEX_HOME_NAMES = frozenset(
     {"agents.md", "agents.override.md", "hooks.json", "rules", "prompts", "plugins"}
 )
