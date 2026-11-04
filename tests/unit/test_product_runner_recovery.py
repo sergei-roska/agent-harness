@@ -7,6 +7,8 @@ runner object over the same stores. No live provider, process or network.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,7 @@ from agent_harness.contracts.execution import AttemptReconciliation
 from agent_harness.core.product_projection import ProductProjectionIneligible
 from agent_harness.core.product_runner_types import (
     ProductRunnerSettings,
+    RunnerBlocked,
     RunnerConflict,
 )
 from agent_harness.core.workspaces import workspace_ref
@@ -278,6 +281,69 @@ async def test_a_crash_between_the_user_reconciliation_and_the_resume_converges(
     assert outcome.status == "WAITING_FOR_APPROVAL" and log == ["attempt.1.2"]
 
 
+async def test_cancellation_drains_a_checkpoint_thread_before_releasing_runner_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await submit(env)
+    env.factory_queue.append(env.fake("SUCCESS"))
+    started = threading.Event()
+    release = threading.Event()
+    checkpoint = env.workspaces.checkpoint
+
+    def blocked_checkpoint(*args: Any, **kwargs: Any) -> Any:
+        started.set()
+        assert release.wait(5)
+        return checkpoint(*args, **kwargs)
+
+    monkeypatch.setattr(env.workspaces, "checkpoint", blocked_checkpoint)
+    active = asyncio.create_task(env.runner.run(env.key()))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        active.cancel()
+        await asyncio.sleep(0.05)
+        active.cancel()
+        await asyncio.sleep(0.05)
+        from agent_harness.core.product_runner_types import RunnerBusy
+
+        with pytest.raises(RunnerBusy):
+            with env.runner._lock(env.key().task_id):
+                pass
+        assert not active.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await active
+    assert active.cancelled()
+    assert env.bundle().attempts[0].outcome == "PENDING"
+
+
+async def test_manual_reconciliation_requires_a_configured_empty_boundary(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env, approvals=("make test",))
+    boundary = ScriptedBoundary([False, RuntimeError("profile lock is busy"), True])
+    runner = env.new_runner(process_boundary=boundary)
+    before = (run_revision(env), env.head().storage_revision)
+    for _ in range(2):
+        with pytest.raises(RunnerBlocked, match="not proven empty"):
+            await runner.reconcile_attempt(
+                env.key(),
+                "attempt.1.1",
+                actor_kind="USER",
+                actor_id="user.owner",
+                reason="checked",
+            )
+        assert (run_revision(env), env.head().storage_revision) == before
+        assert env.bundle().attempts[0].reconciliation is None
+    projection = await runner.reconcile_attempt(
+        env.key(), "attempt.1.1", actor_kind="USER", actor_id="user.owner", reason="checked"
+    )
+    assert projection.status == "RECONCILED"
+    assert boundary.calls == ["profile.alpha"] * 3
+
+
 async def test_without_a_proven_boundary_nothing_is_written_and_nothing_is_dispatched(
     tmp_path: Path,
 ) -> None:
@@ -322,6 +388,65 @@ async def test_an_unsettled_receipt_is_reconciled_once_the_boundary_is_proven(
     first = env.bundle().attempts[0]
     assert first.reconciliation is not None and first.reconciliation.actor_kind == "RUNNER"
     assert result_of(env, "attempt.1.1").error.kind == "NOT_STARTED"
+
+
+async def test_an_unsettled_receipt_waits_for_boundary_before_any_projection_or_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await submit(env)
+    env.factory_queue.append(
+        env.scripted(
+            process_terminated=False,
+            write={"unfinished.txt": "provider work"},
+            approvals=("make test",),
+        )
+    )
+    crash_on(monkeypatch, env.invocation_store, "record_response", after=True)
+    with pytest.raises(Crash):
+        await env.runner.run(env.key())
+    assert invocation_of(env, "attempt.1.1").receipt is not None
+    before_run_revision = run_revision(env)
+    before_task_revision = env.head().storage_revision
+    workspace = env.workspaces.resolve(workspace_ref("task.one"))
+    before_files = {path.name: path.read_bytes() for path in workspace.iterdir() if path.is_file()}
+    checkpoints: list[tuple[Any, ...]] = []
+    checkpoint = env.workspaces.checkpoint
+
+    def recording_checkpoint(*args: Any, **kwargs: Any) -> Any:
+        checkpoints.append(args)
+        return checkpoint(*args, **kwargs)
+
+    monkeypatch.setattr(env.workspaces, "checkpoint", recording_checkpoint)
+    boundary = ScriptedBoundary([False, RuntimeError("profile lock is busy"), True])
+    runner = env.new_runner(process_boundary=boundary)
+    for _ in range(2):
+        blocked = await runner.run(env.key())
+        assert blocked.status == "RECOVERING"
+        assert run_revision(env) == before_run_revision
+        assert env.head().storage_revision == before_task_revision
+        assert attempts(env) == [("attempt.1.1", "PENDING")]
+        assert checkpoints == []
+        assert {
+            path.name: path.read_bytes() for path in workspace.iterdir() if path.is_file()
+        } == before_files
+
+    writes: list[Any] = []
+    write_run_bundle = env.execution_store.write_run_bundle
+
+    def recording_write(request: Any) -> Any:
+        writes.append(request.bundle)
+        return write_run_bundle(request)
+
+    monkeypatch.setattr(env.execution_store, "write_run_bundle", recording_write)
+    env.factory_queue.append(env.fake("SUCCESS"))
+    converged = await runner.run(env.key())
+    assert converged.status == "WAITING_FOR_APPROVAL"
+    recovered = next(bundle for bundle in writes if bundle.attempts[0].outcome == "UNKNOWN")
+    action = next(item for item in recovered.actions if item.intent.attempt_id == "attempt.1.1")
+    assert action.outcome == "UNKNOWN"
+    assert checkpoints[0] == ("task.one", "Checkpoint after crash attempt.1.1")
+    assert boundary.calls == ["profile.alpha"] * 3
 
 
 # ---- 3. a Run action without a journal row ------------------------------------------------
@@ -797,6 +922,28 @@ async def test_a_switch_target_that_became_ineligible_waits_when_nobody_is_eligi
     resumed = await env.new_runner().run(env.key())
     assert resumed.status == "WAITING_FOR_APPROVAL"
     assert [a.attempt_id for a in env.bundle().attempts] == ["attempt.1.1", "attempt.2.1"]
+
+
+async def test_empty_switch_selection_reuses_observed_account_exclusions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = "b" * 64
+    env = make_env(tmp_path, shared_account={"alpha": shared})
+    await interrupted_switch(env, monkeypatch)
+    env.observer.calls.clear()
+    env.observer.answers = {
+        "profile.beta": reading(
+            "EXHAUSTED", reset_at=datetime.now(UTC) + timedelta(hours=1), account=shared
+        ),
+        "profile.alpha": reading("AVAILABLE", account=shared),
+    }
+    outcome = await env.new_runner().run(env.key())
+    assert outcome.status == "WAITING_FOR_QUOTA"
+    assert env.observer.calls == ["profile.beta"]
+    assert [(step.step_id, step.state) for step in env.bundle().steps] == [
+        ("step.1", "FAILED"),
+        ("step.2", "PENDING"),
+    ]
 
 
 async def test_a_replaced_switch_target_respects_the_step_limit(

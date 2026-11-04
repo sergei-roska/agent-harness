@@ -340,8 +340,25 @@ class ProductRunner:
         rule ids must be declared (as permission ids) by the Attempt's Agent or Role in the
         Run's pinned snapshot; until Developer rules exist (M2-02) callers pass none, so every
         unknown-outcome ALLOW needs a user decision. Resuming the Task is not done here.
+        When a process-boundary port is configured, it must prove the Attempt's profile empty
+        before this public decision path checkpoints or mutates the Run. Without a port the
+        caller is responsible for ensuring the provider process has already stopped.
         """
         with self._lock(key.task_id):
+            if self._boundary is not None:
+                head = await self._head(key)
+                if head.current_run is None:
+                    raise RunnerRefused("the Task has no Run")
+                stored = await self._bundle(head.current_run)
+                attempt = next(
+                    (item for item in stored.bundle.attempts if item.attempt_id == attempt_id),
+                    None,
+                )
+                if attempt is None:
+                    raise RunnerRefused("the Run has no such Attempt")
+                proof = await self._prove_boundary(attempt.profile_id)
+                if proof is None or not proof.empty:
+                    raise RunnerBlocked("the profile process boundary is not proven empty")
             return await self._reconcile_locked(
                 key,
                 attempt_id,
@@ -555,7 +572,14 @@ class ProductRunner:
         that opens the replacement, because an Attempt must belong to its Step's Agent.
         """
         assert step.agent_id is not None
-        preferred = await self._select(bundle, only_agent_id=step.agent_id)
+        attempted_profiles: set[str] = set()
+        seen_accounts: set[str] = set()
+        preferred = await self._select(
+            bundle,
+            only_agent_id=step.agent_id,
+            attempted_profiles=attempted_profiles,
+            seen_accounts=seen_accounts,
+        )
         if isinstance(preferred, Selection):
             adapter = self._build_adapter(key, bundle, preferred.agent)
             return await self._start_attempt(
@@ -564,7 +588,11 @@ class ProductRunner:
         current = next(a for a in bundle.snapshot.agents if a.agent_id == step.agent_id)
         hints = [] if preferred.reset_hint is None else [preferred.reset_hint]
         other = await self._select(
-            bundle, exclude_profile_ids=(current.profile_id,), hints=tuple(hints)
+            bundle,
+            exclude_profile_ids=(current.profile_id,),
+            hints=tuple(hints),
+            attempted_profiles=attempted_profiles,
+            seen_accounts=seen_accounts,
         )
         if isinstance(other, NoEligibleAgent):
             return _Next(outcome=await self._wait_for_quota(head, other.reset_hint))
@@ -705,6 +733,8 @@ class ProductRunner:
         exclude_profile_ids: Collection[str] = (),
         only_agent_id: str | None = None,
         hints: Sequence[datetime] = (),
+        attempted_profiles: set[str] | None = None,
+        seen_accounts: set[str] | None = None,
     ) -> Selection | NoEligibleAgent:
         role_revision = self._role_revision(bundle.snapshot)
         return await select_agent(
@@ -716,6 +746,8 @@ class ProductRunner:
             exclude_profile_ids=tuple(exclude_profile_ids),
             only_agent_id=only_agent_id,
             hints=tuple(hints),
+            attempted_profiles=attempted_profiles,
+            seen_accounts=seen_accounts,
         )
 
     async def _observe(self, profile_id: str) -> QuotaReading | None:
@@ -890,13 +922,12 @@ class ProductRunner:
         invocation = await self._invocation(scope, attempt_id)
         if invocation is None or invocation.receipt is None:
             raise RunnerConflict("the Attempt has no retained receipt to finish")
+        if not receipt_is_settled(invocation):
+            return await self._recover_attempt(
+                key, head, scope, attempt_id, invocation, head.task.state
+            )
         await self._sync_live_actions(scope, attempt_id, invocation)
         await self._checkpoint(key.task_id, f"Checkpoint after {attempt_id}")
-        if not receipt_is_settled(invocation):
-            projection = await self._project(scope, attempt_id, StepDecision(kind="CONTINUE"))
-            return await self._recover_attempt(
-                key, head, scope, attempt_id, invocation, projection.task_state
-            )
         result = invocation.receipt.response.exchange.result
         assert result is not None
         if result.outcome == "FAILED":
@@ -1494,7 +1525,14 @@ class ProductRunner:
     # ---- plumbing -----------------------------------------------------------------------
 
     async def _call(self, function: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
-        return await asyncio.to_thread(functools.partial(function, *args, **kwargs))
+        worker = asyncio.create_task(
+            asyncio.to_thread(functools.partial(function, *args, **kwargs))
+        )
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            await _drain_offload(worker)
+            raise
 
     def _now(self) -> datetime:
         value = self._clock() if self._clock is not None else datetime.now(UTC)
@@ -1536,6 +1574,22 @@ class ProductRunner:
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
             finally:
                 os.close(descriptor)
+
+
+async def _drain_offload(worker: asyncio.Task[Any]) -> None:
+    """Keep the caller's Task lock until a started store/workspace thread has settled."""
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            continue
+        except BaseException:
+            break
+    if worker.done() and not worker.cancelled():
+        try:
+            worker.exception()
+        except asyncio.CancelledError:
+            pass
 
 
 __all__ = ["ProductRunner"]
