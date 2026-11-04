@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import secrets
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -29,6 +30,16 @@ from agent_harness.providers.codex.client import (
     ProtocolViolationError,
 )
 from agent_harness.providers.codex.jsonrpc import JsonRpcError
+from agent_harness.providers.codex.launch import (
+    LaunchBoundaryUnavailableError,
+    LeftoverUnitError,
+    ProfileBusy,
+    ProfileHolder,
+    ProfileLock,
+    ScopeLaunch,
+    ScopeSettings,
+    acquire_profile,
+)
 from agent_harness.providers.codex.method_policy import check_outgoing
 from agent_harness.providers.codex.profile_home import (
     CodexProfileLayout,
@@ -70,6 +81,21 @@ class CodexQuotaProcessError(CodexQuotaError):
     """The app-server could not be started, died, timed out or could not be contained."""
 
 
+class CodexQuotaBoundaryError(CodexQuotaProcessError):
+    """The owned process boundary (systemd user scope) could not be created or cleaned up."""
+
+    code = "LAUNCH_BOUNDARY_UNAVAILABLE"
+
+
+class CodexQuotaProfileBusyError(CodexQuotaError):
+    """Another execution holds the profile lock; the profile is not eligible now."""
+
+    def __init__(self, profile_id: str, holder: ProfileHolder) -> None:
+        super().__init__("profile is busy")
+        self.profile_id = profile_id
+        self.holder = holder
+
+
 class CodexQuotaProtocolError(CodexQuotaError):
     """The app-server answered with an error or a shape the observer cannot accept."""
 
@@ -82,6 +108,10 @@ class CodexQuotaSettings:
     profiles_root: Path
     path: str
     limits: ClientLimits = field(default_factory=ClientLimits)
+    # Opt-in boundary: when set, the observation takes the profile lock (after clearing
+    # leftover units) and runs the app-server in a systemd user scope. None keeps the direct,
+    # unlocked launch.
+    scope: ScopeSettings | None = None
 
 
 @dataclass(frozen=True)
@@ -396,6 +426,8 @@ def _now(clock: Callable[[], datetime] | None) -> datetime:
 
 
 def _translate(exc: AppServerError) -> CodexQuotaError:
+    if isinstance(exc, LaunchBoundaryUnavailableError):
+        return CodexQuotaBoundaryError("process boundary unavailable")
     if isinstance(exc, ProtocolViolationError | PolicyDeniedError):
         return CodexQuotaProtocolError(f"app-server exchange refused: {type(exc).__name__}")
     return CodexQuotaProcessError(f"app-server failed: {type(exc).__name__}")
@@ -418,10 +450,35 @@ async def observe_codex_quota(
     CodexConfigLayerError for a foreign config layer) propagate unchanged. Authentication
     required is a result (availability UNKNOWN, reason AUTH_REQUIRED), not an exception.
     """
+    lock = None
+    if settings.scope is not None:
+        try:
+            acquired = await acquire_profile(settings.scope, settings.profiles_root, profile_id)
+        except (LaunchBoundaryUnavailableError, LeftoverUnitError):
+            raise CodexQuotaBoundaryError("process boundary unavailable") from None
+        if isinstance(acquired, ProfileBusy):
+            raise CodexQuotaProfileBusyError(acquired.profile_id, acquired.holder)
+        lock = acquired
+    try:
+        return await _observe_locked(settings, profile_id, clock, lock)
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+async def _observe_locked(
+    settings: CodexQuotaSettings,
+    profile_id: str,
+    clock: Callable[[], datetime] | None,
+    lock: ProfileLock | None,
+) -> CodexQuotaResult:
     launch = prepare_launch(
         settings.profiles_root, profile_id, settings.codex_binary, path=settings.path
     )
-    spec = LaunchSpec(argv=launch.argv, env=launch.env, cwd=str(launch.layout.home))
+    scope = None
+    if lock is not None and settings.scope is not None:
+        scope = ScopeLaunch(settings.scope, lock, f"quota{secrets.token_hex(8)}")
+    spec = LaunchSpec(argv=launch.argv, env=launch.env, cwd=str(launch.layout.home), scope=scope)
     client = AppServerClient(spec, check_outgoing=check_outgoing, limits=settings.limits)
     result: CodexQuotaResult | None = None
     failure: BaseException | None = None

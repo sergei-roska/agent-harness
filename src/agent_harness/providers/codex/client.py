@@ -43,6 +43,12 @@ from agent_harness.providers.codex.jsonrpc import (
     encode_request_text,
     encode_result,
 )
+from agent_harness.providers.codex.launch import (
+    LaunchBoundaryUnavailableError,
+    ScopeLaunch,
+    spawn_scoped,
+    stop_unit_and_prove_empty,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +96,17 @@ class AppServerError(Exception):
 
 class LaunchError(AppServerError):
     """The process could not be started."""
+
+
+class LaunchBoundaryError(AppServerError, LaunchBoundaryUnavailableError):
+    """The owned process boundary (systemd user scope) could not be created.
+
+    Not a provider failure: no provider code ran under the boundary and live execution must be
+    refused (code LAUNCH_BOUNDARY_UNAVAILABLE).
+    """
+
+    def __init__(self, cause: LaunchBoundaryUnavailableError) -> None:
+        LaunchBoundaryUnavailableError.__init__(self, str(cause), contained=cause.contained)
 
 
 class HandshakeError(AppServerError):
@@ -192,6 +209,9 @@ class LaunchSpec:
     argv: tuple[str, ...]
     env: Mapping[str, str] = field(repr=False)
     cwd: str
+    # Opt-in owned boundary: a systemd user scope holding the profile lock descriptor. Never
+    # derived from the environment; None launches the child directly (no boundary).
+    scope: ScopeLaunch | None = None
 
     def __post_init__(self) -> None:
         argv = tuple(self.argv)
@@ -252,12 +272,18 @@ class ClientState(Enum):
 
 @dataclass(frozen=True)
 class TerminationReport:
-    """What teardown observed. group_gone False means containment is UNKNOWN."""
+    """What teardown observed. group_gone False means containment is UNKNOWN.
+
+    For a scoped launch group_gone means exactly "the scope cgroup is empty" (the unit was
+    stopped and its cgroup observed empty or removed); scope_unit names the unit. Without a
+    scope it means the process group has no live member.
+    """
 
     exit_code: int | None
     escalated_term: bool
     escalated_kill: bool
     group_gone: bool
+    scope_unit: str | None = None
 
 
 class NotificationStream:
@@ -412,16 +438,34 @@ class AppServerClient:
         self._state = ClientState.STARTING
         spec = self._spec
         try:
-            process = await asyncio.create_subprocess_exec(
-                *spec.argv,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=dict(spec.env),
-                cwd=spec.cwd,
-                start_new_session=True,
-                limit=self._limits.max_line_bytes,
+            if spec.scope is not None:
+                process = await spawn_scoped(
+                    spec.scope,
+                    spec.argv,
+                    spec.env,
+                    spec.cwd,
+                    limit=self._limits.max_line_bytes,
+                )
+            else:
+                process = await asyncio.create_subprocess_exec(
+                    *spec.argv,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=dict(spec.env),
+                    cwd=spec.cwd,
+                    start_new_session=True,
+                    limit=self._limits.max_line_bytes,
+                )
+        except LaunchBoundaryUnavailableError as exc:
+            boundary = LaunchBoundaryError(exc)
+            self._finish(boundary)
+            # spawn_scoped killed the launcher and stopped its unit; `contained` says whether
+            # the unit's cgroup was proven empty.
+            self._termination = TerminationReport(
+                None, False, False, exc.contained, spec.scope.unit_full if spec.scope else None
             )
+            raise boundary from exc
         except (OSError, ValueError) as exc:
             error = LaunchError(f"could not start app-server: {type(exc).__name__}")
             self._finish(error)
@@ -751,8 +795,17 @@ class AppServerClient:
             if pending_tasks:
                 await asyncio.wait(pending_tasks, timeout=limits.kill_wait)
         finally:
+            scope = self._spec.scope
+            scope_unit = None
+            if scope is not None:
+                # The scope cgroup, not the process group, is the owned boundary: stop the
+                # unit and report only what its cgroup shows. A failed observation is False.
+                scope_unit = scope.unit_full
+                group_gone = False
+                with contextlib.suppress(Exception):
+                    group_gone = await stop_unit_and_prove_empty(scope.settings, scope_unit)
             self._termination = TerminationReport(
-                process.returncode, escalated_term, escalated_kill, group_gone
+                process.returncode, escalated_term, escalated_kill, group_gone, scope_unit
             )
         return self._termination
 

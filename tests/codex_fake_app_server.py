@@ -71,6 +71,8 @@ def respond_error(request_id: Any, code: int, message: str) -> None:
 def spawn_grandchild(params: dict[str, Any]) -> dict[str, Any]:
     ready = params["readyFile"]
     kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL}
+    if params.get("newSession"):
+        kwargs["start_new_session"] = True  # escapes the process group, not a cgroup
     if not params.get("inheritPipes"):
         kwargs["stdout"] = subprocess.DEVNULL
         kwargs["stderr"] = subprocess.DEVNULL

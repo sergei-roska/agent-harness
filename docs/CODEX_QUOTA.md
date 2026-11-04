@@ -20,6 +20,16 @@ result = await observe_codex_quota(settings, "profile-id")  # CodexQuotaResult
 environment. One short-lived app-server per call, always closed (also on cancellation); no
 retry, cache or timer.
 
+`CodexQuotaSettings.scope` (a `ScopeSettings`, default None) opts in to the profile lock and a
+systemd user scope ([Codex scope launch](CODEX_SCOPE_LAUNCH.md)): the observer takes
+`<profiles_root>/<profile_id>/profile.lock` (stopping leftover units of the profile first),
+regenerates the config and runs the app-server in the scope `agent-harness-<profile_id>-quota<hex>`,
+and releases the lock afterwards, also on cancellation. A busy profile raises
+`CodexQuotaProfileBusyError` (not eligible now; `holder` names units and pids) before any file is
+written or process started; an unusable boundary raises `CodexQuotaBoundaryError` (code
+`LAUNCH_BOUNDARY_UNAVAILABLE`, a `CodexQuotaProcessError`). Without `scope` the launch is direct
+and unlocked, as before.
+
 ## Exchange
 
 Launch through `prepare_launch` (generated config, scratch environment), then exactly:
