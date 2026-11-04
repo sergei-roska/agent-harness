@@ -1,9 +1,9 @@
 # M2 integration design: live Codex Tasks, resume and profile switching
 
-Status: lead design, revision 3 (2026-11-04), after independent decision reviews rejected
+Status: accepted lead design, revision 3 (2026-11-04; independent Opus decision review APPROVED revision 3 after rejecting
 revision 1 (profile switch broke the Attempt/Agent contract, incomplete live journal, lock lost on
 owner crash, systemd scope env and containment over-claimed, pre-launch credit check) and revision 2 (leftover units stopped before the lock, untrusted
-workspace `.git` file, adapter.py owned by two slices). Covers M2-03
+workspace `.git` file, adapter.py owned by two slices)). Covers M2-03
 (adapter in the Task path), the M2-07 resume and M2-08 switching mechanisms, and the slices that
 implement them. Nothing here is implemented. Evidence: the context map of develop `fcbefb8` (file
 references below), [Codex adapter](CODEX_ADAPTER.md), [Codex quota](CODEX_QUOTA.md),
