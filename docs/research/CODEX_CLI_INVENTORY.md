@@ -4,7 +4,7 @@ Date: 2026-11-03. Version: codex-cli 0.166.0 (`/home/sr/.local/bin/codex`). Read
 
 Evidence labels: LOCAL = observed on the installed 0.166.0 binary (help, generated protocol schema, empty-home probe, binary strings).
 DOC = Context7 excerpts of github.com/openai/codex source/docs (version not pinned by the excerpt; treat as secondary).
-The probe used a disposable empty CODEX_HOME. The protocol schema bundle was generated offline with `codex app-server generate-json-schema --out DIR --experimental`; it is not stored in the repository.
+The probe used a disposable empty CODEX_HOME. The protocol schema bundle was generated offline with `codex app-server generate-json-schema --out DIR --experimental`; the subset the tests use is vendored in `tests/fixtures/codex_schema_0_166_0/`.
 
 ## Q1. Invocation surfaces
 
