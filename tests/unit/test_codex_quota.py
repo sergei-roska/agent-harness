@@ -7,20 +7,25 @@ import hashlib
 import json
 import sys
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from scope_support import profile_units_cleanup, requires_user_manager
 
 from agent_harness.providers.codex.client import AppServerClient, ClientLimits, TerminationReport
+from agent_harness.providers.codex.launch import ScopeSettings, list_profile_units, try_lock_profile
 from agent_harness.providers.codex.profile_home import (
     CodexConfigLayerError,
     CodexProfileHomeInvalidInput,
 )
 from agent_harness.providers.codex.quota import (
+    CodexQuotaBoundaryError,
     CodexQuotaError,
     CodexQuotaProcessError,
+    CodexQuotaProfileBusyError,
     CodexQuotaProtocolError,
     CodexQuotaResult,
     CodexQuotaSettings,
@@ -598,3 +603,118 @@ async def test_unverified_containment_is_reported_even_after_a_failure(
     assert isinstance(info.value.__cause__, CodexQuotaProtocolError)
     with pytest.raises(CodexQuotaProcessError, match="containment"):
         await rig.observe({"account": CHATGPT, "rateLimits": body()})
+
+
+# ---- profile lock and scope (opt-in through CodexQuotaSettings.scope) ----------------------
+
+
+@pytest.fixture
+def profile() -> Iterator[str]:
+    yield from profile_units_cleanup()
+
+
+def scoped_settings(rig: Rig, scenario: dict[str, Any], **over: Any) -> CodexQuotaSettings:
+    base = rig.settings(scenario)
+    return CodexQuotaSettings(
+        base.codex_binary,
+        base.profiles_root,
+        base.path,
+        over.pop("limits", base.limits),
+        scope=over.pop("scope", ScopeSettings()),
+    )
+
+
+@requires_user_manager
+async def test_scoped_observation_runs_under_the_lock_in_a_scope(
+    tmp_path: Path, profile: str
+) -> None:
+    rig = Rig(tmp_path)
+    settings = scoped_settings(rig, {"account": CHATGPT, "rateLimits": body()})
+    result = await observe_codex_quota(settings, profile, clock=lambda: NOW)
+    assert result.observation.availability == "AVAILABLE"
+    assert rig.received()[:3] == ["initialize", "initialized", "config/read"]
+    assert not alive(int(rig.pid_file.read_text()))
+    lock = try_lock_profile(rig.root, profile)  # released after the observation
+    assert lock is not None
+    lock.release()
+
+
+@requires_user_manager
+async def test_busy_profile_is_not_observed_and_its_config_is_not_regenerated(
+    tmp_path: Path, profile: str
+) -> None:
+    rig = Rig(tmp_path)
+    holder = try_lock_profile(rig.root, profile)
+    assert holder is not None
+    settings = scoped_settings(rig, {"account": CHATGPT, "rateLimits": body()})
+    with pytest.raises(CodexQuotaProfileBusyError) as info:
+        await observe_codex_quota(settings, profile, clock=lambda: NOW)
+    assert info.value.profile_id == profile
+    assert not rig.log.exists()  # no app-server was started
+    assert not (rig.root / profile / "codex" / "config.toml").exists()
+    holder.release()
+    await observe_codex_quota(settings, profile, clock=lambda: NOW)  # free again
+
+
+async def test_unavailable_boundary_is_distinct_and_releases_the_lock(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    scope = ScopeSettings(runtime_dir=tmp_path / "no-runtime-dir")
+    settings = scoped_settings(rig, {"account": CHATGPT, "rateLimits": body()}, scope=scope)
+    with pytest.raises(CodexQuotaBoundaryError) as info:
+        await observe_codex_quota(settings, "p1", clock=lambda: NOW)
+    assert info.value.code == "LAUNCH_BOUNDARY_UNAVAILABLE"
+    assert isinstance(info.value, CodexQuotaProcessError)
+    assert not rig.log.exists()
+    lock = try_lock_profile(rig.root, "p1")
+    assert lock is not None
+    lock.release()
+
+
+@requires_user_manager
+async def test_scoped_cancellation_empties_the_scope_and_releases_the_lock(
+    tmp_path: Path, profile: str
+) -> None:
+    rig = Rig(tmp_path)
+    limits = ClientLimits(default_call_timeout=30.0, close_grace=0.3, term_wait=0.5, kill_wait=3.0)
+    settings = scoped_settings(
+        rig,
+        {"account": CHATGPT, "rateLimits": body(), "hang": "account/rateLimits/read"},
+        limits=limits,
+    )
+    task = asyncio.create_task(observe_codex_quota(settings, profile, clock=lambda: NOW))
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and "account/rateLimits/read" not in (
+        rig.received() if rig.log.exists() else []
+    ):
+        await asyncio.sleep(0.02)
+    pid = int(rig.pid_file.read_text())
+    assert alive(pid)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not alive(pid)
+    lock = try_lock_profile(rig.root, profile)
+    assert lock is not None
+    lock.release()
+    assert await list_profile_units(ScopeSettings(), profile) == ()
+
+
+@requires_user_manager
+async def test_scoped_unverified_containment_keeps_the_boundary_code(
+    tmp_path: Path, profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = AppServerClient.close
+
+    async def close_unverified(self: AppServerClient) -> TerminationReport:
+        report = await original(self)
+        return TerminationReport(report.exit_code, False, False, False, report.scope_unit)
+
+    monkeypatch.setattr(AppServerClient, "close", close_unverified)
+    rig = Rig(tmp_path)
+    settings = scoped_settings(rig, {"account": CHATGPT, "rateLimits": body()})
+    with pytest.raises(CodexQuotaBoundaryError, match="containment") as info:
+        await observe_codex_quota(settings, profile, clock=lambda: NOW)
+    assert info.value.code == "LAUNCH_BOUNDARY_UNAVAILABLE"
+    lock = try_lock_profile(rig.root, profile)
+    assert lock is not None
+    lock.release()

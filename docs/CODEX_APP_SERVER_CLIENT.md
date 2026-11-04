@@ -39,10 +39,14 @@ async with client:  # or: await client.start() ... await client.close()
         ...
 ```
 
-- `LaunchSpec(argv, env, cwd)`: frozen. `argv[0]` and `cwd` must be absolute; `env` is the
-  exact child environment (copied read-only, hidden from `repr`). Nothing is read from
+- `LaunchSpec(argv, env, cwd, scope=None)`: frozen. `argv[0]` and `cwd` must be absolute; `env` is
+  the exact child environment (copied read-only, hidden from `repr`). Nothing is read from
   `os.environ` and no PATH lookup happens. The child starts with stdin/stdout/stderr pipes in
-  a new session (`start_new_session=True`), so it leads its own process group.
+  a new session (`start_new_session=True`), so it leads its own process group. `scope` is an
+  explicit opt-in (never environment-derived) to run the child in a systemd user scope that holds
+  the profile lock descriptor; see [Codex scope launch](CODEX_SCOPE_LAUNCH.md). A scope that
+  cannot be created raises `LaunchBoundaryError` (code `LAUNCH_BOUNDARY_UNAVAILABLE`, not a
+  `LaunchError`) from `start()`.
 - `await client.start() -> Mapping[str, Any]`: spawn, send `initialize` (clientInfo name
   `agent-harness`, capabilities `{experimentalApi: false}`), validate the result is an
   object, send `initialized`, become READY, return the initialize result (also
@@ -133,9 +137,12 @@ responses are ignored; more is fatal); `max_concurrent_server_requests` 32;
   non-zombie member of the process group remains, SIGTERM the group, wait `term_wait`, then
   SIGKILL the group, wait `kill_wait`. Group liveness is observed through `killpg(0)` plus a
   `/proc` scan that ignores zombies. The leader is always reaped. `TerminationReport`
-  records `exit_code`, `escalated_term`, `escalated_kill` and `group_gone`;
+  records `exit_code`, `escalated_term`, `escalated_kill`, `group_gone` and `scope_unit`;
   `group_gone=False` means termination could not be observed and the caller must treat
   containment as UNKNOWN (RECOVERY_REQUIRED territory in `docs/LOCAL_RUNTIME_LIFECYCLE.md`).
+  For a scoped launch, after the ladder the unit is stopped and `group_gone` means exactly "the
+  scope cgroup is empty" (a `setsid` escapee inside the scope is stopped and counted);
+  `scope_unit` names the unit (None without a scope).
 - `start()` cancelled while the process is being spawned leaves `state` CLOSED with
   `failure` set; `termination` reports `group_gone=False` (asyncio kills the leader it was
   spawning but no handle reaches the client, so containment is unverified). A failed launch
@@ -146,9 +153,10 @@ responses are ignored; more is fatal); `max_concurrent_server_requests` 32;
 
 ## Limits and open items
 
-- A process group is best-effort containment: a descendant that calls `setsid`/`setpgid`
-  escapes it. LOCAL_RUNTIME_LIFECYCLE.md still requires a demonstrated owned boundary (for
-  example a cgroup v2 subtree) before live child execution; that is not built here. Signals
+- Without a scope, a process group is best-effort containment: a descendant that calls
+  `setsid`/`setpgid` escapes it. The opt-in systemd user scope (M2-03b) is the owned cgroup
+  boundary LOCAL_RUNTIME_LIFECYCLE.md requires before live child execution; the adapter does not
+  use it yet. Signals
   go to the group id taken from the leader pid with no persisted identity check, which is
   acceptable inside one client lifetime but is not restart-safe reconciliation.
 - Linux only in practice (`/proc` scan, `killpg`); on a host without `/proc` zombies count
