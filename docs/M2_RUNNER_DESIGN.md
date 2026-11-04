@@ -1,6 +1,6 @@
 # M2-03d product runner design
 
-Status: lead design draft (2026-11-04), pending independent decision review. Refines decision D1 of
+Status: lead design draft revision 2 (2026-11-04), after a decision review rejected revision 1 (no runner-kind marker, UNKNOWN Attempts at closure, WAITING_FOR_APPROVAL transitions, no retry limits). Refines decision D1 of
 the accepted [M2 integration design](M2_INTEGRATION_DESIGN.md) after mapping develop `a134c5a`.
 Nothing here is implemented.
 
@@ -31,12 +31,28 @@ produces a `ConfigurationSnapshot` from it plus a new Project revision when the 
 saved through the accepted configuration store. The accepted configuration store format is not
 changed.
 
+- Role approval is a catalog fact: Role id, revision, approving actor, time. Only an approved
+  revision can be enabled for a real Task.
+- Role and Agent definitions carry a status `TEST_ONLY` or `PRODUCT`. The product catalog refuses a
+  `TEST_ONLY` definition unless the catalog was opened with an explicit test opt-in, and a catalog
+  opened that way can never create a Task of runner kind PRODUCT against a real repository profile.
+- Live restrictions (credit switch, profile disabled, Role approval revoked) are re-read from the
+  catalog before every Attempt; a profile added during a Task cannot join that Run's pinned snapshot.
+
 ### R2. Workspace reference
 
 The Project's `workspace_ref` is the fixed value `task-workspace` meaning "the current Task's
 workspace"; every request carries it, so `validate_request_lineage` holds unchanged. The runner gives
-the adapter a resolver bound to the current Task (`WorkspaceManager.resolve` for that Task id). No
-contract change.
+the adapter a resolver bound to the current Task: one adapter instance per Attempt, whose
+`workspace_resolver` maps `task-workspace` to `WorkspaceManager.resolve(workspace_ref(task_id))`.
+No contract change.
+
+### R2a. Runner kind
+
+Each Task records its runner kind, `FIXTURE` or `PRODUCT`, when it is created (additive field,
+omitted from serialization when FIXTURE, pinned digest test). Projection and closure select their
+rules from it, never from ids. The field and its store support are part of d2; d1 only writes
+PRODUCT Tasks through d3.
 
 ### R3. Product projection (multi-Step, multi-Attempt)
 
@@ -51,9 +67,15 @@ applies these rules in single CAS bundle writes:
 - A switch to another profile ends the current Step (FAILED with a quota reason) and opens a new Step
   for the other Agent of the same Role (design D2).
 - The Run becomes terminal when its last Step is terminal and the runner records the Run decision.
-- Closure binding 2 is generalized for product Runs: every Step and Attempt terminal, the Run state
-  equal to the last Step's state; the fixture binding stays for fixture Runs (distinguished by the
-  snapshot's test-only marker).
+- UNKNOWN is not terminal for closure. An Attempt left UNKNOWN by a crash is resolved only by a
+  recorded reconciliation decision (actor runner, time, reason, the workspace checkpoint commit taken
+  after the crash) that sets it FAILED with effects UNKNOWN; without that record the Task stays
+  RECOVERING and cannot close.
+- Closure for PRODUCT Runs: bindings 3 and 4 (settled receipt with process terminated, every Run
+  artifact declared) apply to the final Attempt; every earlier Attempt is either settled by its own
+  receipt or carries the reconciliation record above; every Step and Attempt is terminal; the Run
+  state equals the last Step's state. FIXTURE Runs keep binding 2 unchanged. The rule set is chosen by
+  the Task's runner kind (R2a).
 
 ### R4. Result and evaluation
 
@@ -61,9 +83,14 @@ applies these rules in single CAS bundle writes:
   final agent message) published through the generic `publish_result_artifact` after the last
   checkpoint commit.
 - A successful Developer Step does not complete the Task by itself: the Task enters
-  WAITING_FOR_APPROVAL. Until M2-09, the evaluation is the user's review: approve records a PASSED
-  product evaluation report and closes COMPLETED; reject records FAILED and closes FAILED. With M2-09
-  the Reviewer/Tester Step produces that report and the user's review becomes optional.
+  WAITING_FOR_APPROVAL (accepted transition RUNNING -> WAITING_FOR_APPROVAL). The user's review
+  decision moves it back to RUNNING (an accepted transition) with dispatch forbidden for that Task,
+  records the evaluation report, and closes it: approve -> PASSED report -> COMPLETED; reject ->
+  FAILED report -> FAILED. The transition table is not changed.
+- The USER_REVIEW report pins the actor, decision time, the result artifact sha256 and the head
+  commit id it approves; a later commit on the branch invalidates a pending review.
+- Whether the user's review stays mandatory after M2-09 adds the Reviewer/Tester Step is the user's
+  decision (open).
 - The evaluation contract gets an additive product variant (evaluator kind `USER_REVIEW`, later
   `REVIEWER_ROLE`), omitted-when-default serialization and a pinned digest test; the fixture
   evaluator and its plan are unchanged. A product closure coordinator applies these rules; the
@@ -79,11 +106,22 @@ applies these rules in single CAS bundle writes:
 - Run Attempt: register plan with `live_actions = PROVIDER_REQUESTED`, mark dispatched, call the
   adapter with the invocation's `InvocationActionJournal` and the Task-bound resolver, record the
   response, checkpoint-commit the workspace, project.
-- Restart: stop leftover units of the profile (via the adapter/launcher), copy journal rows missing
+- Limits (configured per Project, conservative defaults): at most 3 Attempts per Step, 4 Steps per
+  Run and 8 model turns per Task; reaching a limit ends the Step FAILED and the Task waits for the
+  user. Each Attempt is one model turn and counts against them.
+- Quota-aware failure handling: a provider failure is treated as a quota wait, never as a retry, when
+  the adapter reported quota, or when an observation taken right after the failure (read-only,
+  under the profile lock) shows the profile not AVAILABLE or a window at or above the margin.
+  Usage-limit and auth error signals are not live-verified yet (live check 8), so until they are, a
+  provider failure on Codex is retried at most once and only after such an observation shows the
+  profile AVAILABLE below the margin.
+- Restart: acquire the profile lock first, then stop leftover units of the profile (M2-03b order), copy journal rows missing
   from the bundle with outcome UNKNOWN in the same write that closes the interrupted Attempt, then
   decide as above; never re-dispatch an invocation that reached DISPATCHED.
 - Eligibility (D7): a code-level table of live-verified CLI versions with the evidence document
-  (`codex 0.166.0 -> docs/research/CODEX_LIVE_VERIFICATION.md`); any other version is refused.
+  (`codex 0.166.0 -> docs/research/CODEX_LIVE_VERIFICATION.md`) and its open items (usage-limit and
+  auth signals untested); any other version is refused, and the open items activate the
+  conservative retry rule above.
 - Unscoped launch or unscoped quota observation is refused (tested), per M2-03b review.
 - Effects are tracked from streamed item notifications, not from `turn/completed.items` (live
   finding F3).
@@ -92,8 +130,8 @@ applies these rules in single CAS bundle writes:
 
 | Slice | Outcome | Depends on | Review |
 |---|---|---|---|
-| M2-03d1 | Product catalog store and snapshot builder (R1, R2) | - | Opus (persistent format) |
-| M2-03d2 | Product projection, product evaluation variant and closure coordinator (R3, R4) | - | Opus (contracts, closure) |
+| M2-03d1 | Product catalog store and snapshot builder (R1, R2): new `state/product_catalog.py`, `state/sqlite_product_catalog.py`, `core/product_snapshot.py` and tests | - | Opus (persistent format) |
+| M2-03d2 | Runner kind (R2a), product projection, product evaluation variant and closure coordinator (R3, R4): `contracts/execution.py` and `contracts/evaluation.py` (additive only), `state/tasks.py`, `state/sqlite_tasks.py`, new `core/product_projection.py`, new `core/product_closure.py` and tests | - | Opus (contracts, closure) |
 | M2-03d3 | Product runner with the fake adapter: graph, quota gate, retries, switch Step, restart (R5) | d1, d2, M2-03a2 | Opus |
 | M2-03d4 | Codex behind the eligibility gate; first real Task in a disposable repository | d3, approved Developer Role, user authorization of live turns | lead + critic |
 
