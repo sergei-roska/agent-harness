@@ -41,6 +41,8 @@ from agent_harness.contracts.providers import (
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import (
     AdapterContext,
+    BoundaryProof,
+    ProcessBoundary,
     ProductRunnerSettings,
     QuotaReading,
 )
@@ -152,6 +154,21 @@ class ScriptedObserver:
         return answer
 
 
+@dataclass
+class ScriptedBoundary:
+    """A process-boundary port: `proven` answers per call (the last one repeats), or raises."""
+
+    proven: list[bool | Exception] = field(default_factory=lambda: [True])
+    calls: list[str] = field(default_factory=list)
+
+    async def __call__(self, profile_id: str) -> BoundaryProof:
+        self.calls.append(profile_id)
+        answer = self.proven.pop(0) if len(self.proven) > 1 else self.proven[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return BoundaryProof(empty=answer, detail="" if answer else "scripted: not empty")
+
+
 # ---- adapters ---------------------------------------------------------------------------
 
 
@@ -182,8 +199,9 @@ class ScriptedAdapter:
         message: str = "Done.",
         error_kind: str = "PROVIDER_FAILURE",
         process_terminated: bool = True,
-        raise_error: Exception | None = None,
+        raise_error: BaseException | None = None,
         crash_after_approvals: bool = False,
+        crash_with: BaseException | None = None,
         gate: asyncio.Event | None = None,
     ) -> None:
         self._resolver = resolver
@@ -195,6 +213,7 @@ class ScriptedAdapter:
         self._process_terminated = process_terminated
         self._raise = raise_error
         self._crash_after_approvals = crash_after_approvals
+        self._crash_with = crash_with
         self._gate = gate
         self.executed = False
         identity = FakeProviderAdapter.identity
@@ -260,7 +279,7 @@ class ScriptedAdapter:
                 )
             )
         if self._crash_after_approvals:
-            raise RuntimeError("adapter crashed after its approvals were journaled")
+            raise self._crash_with or RuntimeError("adapter crashed after its approvals journaled")
         workspace = self._resolver(request.workspace_ref)
         for relative, text in self._write.items():
             (workspace / relative).write_text(text)
@@ -344,6 +363,7 @@ class RunnerEnv:
     contexts: list[AdapterContext]
     factory_queue: list[Callable[[AdapterContext], Any]]
     state_root: Path
+    new_runner: Callable[..., ProductRunner]
 
     def key(self, task_id: str = "task.one") -> TaskKey:
         return TaskKey(project_id=PROJECT, task_id=task_id)
@@ -383,6 +403,7 @@ def make_env(
     status: str = "PRODUCT",
     opt_in: bool = True,
     shared_account: dict[str, str] | None = None,
+    process_boundary: ProcessBoundary | None = None,
 ) -> RunnerEnv:
     base = tmp_path / "scratch"
     base.mkdir(parents=True)
@@ -488,26 +509,33 @@ def make_env(
             raise AssertionError("no adapter was queued for this Attempt")
         return queue.pop(0)(context)
 
-    runner = ProductRunner(
-        state_root=state_root,
-        project_id=PROJECT,
-        role_id=ROLE,
-        configuration_store=configuration_store,
-        execution_store=execution_store,
-        invocation_store=invocation_store,
-        content_store=content_store,
-        task_store=task_store,
-        catalog=catalog,
-        workspaces=workspaces,
-        adapter_factory=factory,
-        quota_observer=observer,
-        settings=settings
-        or ProductRunnerSettings(
-            required_capability_ids=(FAKE_CAPABILITY,),
-            non_provider_errors=(NotStartedError,),
-        ),
-        authorizer=authorizer,
-    )
+    def build_runner(**overrides: Any) -> ProductRunner:
+        """A fresh runner over the same stores (a restart); keyword overrides replace ports."""
+        arguments: dict[str, Any] = {
+            "state_root": state_root,
+            "project_id": PROJECT,
+            "role_id": ROLE,
+            "configuration_store": configuration_store,
+            "execution_store": execution_store,
+            "invocation_store": invocation_store,
+            "content_store": content_store,
+            "task_store": task_store,
+            "catalog": catalog,
+            "workspaces": workspaces,
+            "adapter_factory": factory,
+            "quota_observer": observer,
+            "settings": settings
+            or ProductRunnerSettings(
+                required_capability_ids=(FAKE_CAPABILITY,),
+                non_provider_errors=(NotStartedError,),
+            ),
+            "authorizer": authorizer,
+            "process_boundary": process_boundary,
+        }
+        arguments.update(overrides)
+        return ProductRunner(**arguments)
+
+    runner = build_runner()
     return RunnerEnv(
         root=base,
         repository=repository,
@@ -524,6 +552,7 @@ def make_env(
         contexts=contexts,
         factory_queue=queue,
         state_root=state_root,
+        new_runner=build_runner,
     )
 
 
