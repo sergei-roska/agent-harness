@@ -77,7 +77,7 @@ knowledge (Drupal, Godot, other web stacks) comes from Project instructions and 
   tool or ambient credential is enabled by this Role.
 - Skills: none enabled by default. Future Project-selected skills must come from the
   Harness-owned catalog and be explicitly pinned and authorized; native skills stay disabled.
-- Permissions are requirements for the implementation. This draft does not claim the authorizer,
+- Permissions are requirements for the implementation. This definition does not claim the authorizer,
   network-approval flow or skills runtime already exists. Unsupported operations fail closed.
 
 ## Execution bindings (from the M2 provider work)

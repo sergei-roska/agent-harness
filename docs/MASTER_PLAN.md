@@ -1150,6 +1150,27 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   exhausted. The user approved [Developer definition v1](roles/developer.md), source `1aee842`,
   during this continuation; approval is recorded as `93c7cbd` on `docs/role-developer`. It pins
   runner-owned commits, exact Role instructions, explicit tools/skills and no calibration Tasks.
-  Its passive source definition is now being implemented as a separate Role change; authorizer
-  enforcement, catalog registration and activation remain separate gates. Runtime owner/UI
-  integration and full M2 acceptance remain open.
+  Its passive source definition `ee2f249` passed separate independent review and a catalog
+  compatibility check (1 passed), preserving the nine approved instructions and leaving it
+  unapproved in disposable catalog tests. Authorizer enforcement, real catalog registration and
+  activation remain separate gates. Runtime owner/UI integration and full M2 acceptance remain open.
+
+
+## 104. Next M2 gates after reviewed recovery and composition
+
+- Implement the approved Developer Role enforcement as its own M2-02 change before activation:
+  bind the reviewed source definition to actual tools/permissions, default-deny unsupported
+  operations, preserve workspace-only edits and runner-owned git, and enforce approval/denial
+  for network, dependency and configuration changes. Text and declaration fields do not enforce
+  these boundaries. No other Role is authorized by the Developer v1 decision.
+- Before a real Task, verify the current scoped/hardened Codex adapter under separately scoped
+  user authorization. The previous 10-thread budget is exhausted; definition approval grants no
+  new model turns or credit use. Keep METERED profiles ineligible until the accepted in-turn
+  guard and its evidence exist.
+- The library recovery/quota ports do not implement a Runtime owner, timer or UI: wire scheduling,
+  command/cancellation handling and operator visibility as separate reviewed slices. Lost or
+  legacy quota-wait index files are not discoverable without a Task enumeration mechanism.
+- Same-profile thread/resume (M2-07), complete automatic live account switching/wait scheduling
+  (M2-08), the individually agreed Reviewer/Tester Role and workflow (M2-09), and the profile UI
+  (M2-10) still require their accepted implementation and evidence. M1 remains fixture-only;
+  full M2 and release-candidate acceptance remain open. No main promotion or remote write.

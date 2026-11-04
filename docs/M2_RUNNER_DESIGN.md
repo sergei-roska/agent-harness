@@ -161,6 +161,7 @@ d1 and d2 have disjoint files and run in parallel. The stored review decision ("
 
 ## Gate
 
-Real Tasks need the user-approved Developer Role (draft `docs/roles/developer.md` on branch
-`docs/role-developer`), per AGENTS.md "Product Roles". Implementation of d1-d3 uses test-only Role
-fixtures.
+Real Tasks need the approved Developer Role implementation, M2-02 authorization enforcement
+and separately scoped live-turn authorization. The [Developer definition v1](roles/developer.md)
+is user-approved and has a reviewed passive source factory; it is not registered or activated.
+Implementation tests for d1-d3 use disposable Role fixtures, never real user Tasks.
