@@ -27,6 +27,7 @@ from agent_harness.core.workspaces import (
     workspace_ref,
 )
 from agent_harness.providers.codex.adapter import CodexAdapterSettings
+from agent_harness.providers.codex.launch import ScopeSettings
 
 PATH = os.environ["PATH"]
 
@@ -187,6 +188,7 @@ def test_resolve_returns_absolute_path_and_fits_the_adapter_resolver(
         profiles_root=state_root / "profiles",
         path=PATH,
         workspace_resolver=manager.resolve,
+        scope=ScopeSettings(),
     )
     resolved = adapter.workspace_resolver(reference)
     assert resolved.is_absolute() and resolved.is_dir() and ".." not in resolved.parts

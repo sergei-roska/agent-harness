@@ -28,11 +28,27 @@ and releases the lock afterwards, also on cancellation. A busy profile raises
 `CodexQuotaProfileBusyError` (not eligible now; `holder` names units and pids) before any file is
 written or process started; an unusable boundary raises `CodexQuotaBoundaryError` (code
 `LAUNCH_BOUNDARY_UNAVAILABLE`, a `CodexQuotaProcessError`). Without `scope` the launch is direct
-and unlocked, as before. The scope is opt-in only so the offline observer tests stay valid: any
-live use (an observation against a real account, or a quota gate before a live Attempt) must set
-`scope`; the Task runner slice must refuse a live observation or Attempt whose settings or
-`LaunchSpec.scope` is None (fail closed) and test that refusal. Unverified containment in a scoped
-observation is raised as `CodexQuotaBoundaryError`, keeping the boundary code.
+and unlocked, as before; that is kept only so the offline observer tests stay valid.
+Unverified containment in a scoped observation is raised as `CodexQuotaBoundaryError`, keeping the
+boundary code.
+
+### Live entry point (scope is not optional)
+
+Any live use (an observation against a real account, or the quota gate before a live Attempt) goes
+through the scoped pair, never through an unscoped `CodexQuotaSettings`:
+
+```python
+settings = scoped_quota_settings(abs_binary, abs_root, "/usr/bin:/bin")  # scope always set
+result = await observe_codex_quota_scoped(settings, "profile-id")
+```
+
+`scoped_quota_settings` builds the settings with `ScopeSettings()` unless an explicit one is given.
+`observe_codex_quota_scoped` raises `CodexQuotaUnscopedError` (a `CodexQuotaError`, not a process
+error) before creating a profile directory, lock file or process when `settings.scope` is None,
+then delegates to `observe_codex_quota`. The Task runner calls only this entry point, so an
+unscoped observation cannot be reached from it; `tests/unit/test_codex_quota.py` pins the factory,
+the refusal (nothing created, nothing started) and a scoped run. `observe_codex_quota` itself stays
+unscoped-capable for the offline tests and the opt-in live probes under `tests/`.
 
 ## Exchange
 
