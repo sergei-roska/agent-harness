@@ -510,6 +510,28 @@ class SQLiteTaskStore(TaskStore):
             if stored:
                 raise StorageCorruptionError("stored review result does not match its decision")
             raise TaskReferenceError("review decision does not match the result artifact")
+        if introduced:
+            self._validate_review_head(review, stored=stored)
+
+    def _validate_review_head(self, review: TaskReviewDecision, *, stored: bool) -> None:
+        """A review is stored only if its result decodes as a change report with the same head."""
+        if self._content_store is None:
+            raise TaskClosurePortsMissing("a review decision needs the artifact content port")
+        try:
+            content = read_verified_artifact(
+                review.result_artifact, self._execution_store, self._content_store
+            )
+            change = decode_change_report(content)
+        except (TypeError, ValueError, ArtifactHistoryError, StorageCorruptionError) as error:
+            message = "the reviewed result is not a readable change report"
+            if stored:
+                raise StorageCorruptionError(f"stored review: {message}") from error
+            raise TaskReferenceError(message) from error
+        if change.head_commit_id != review.head_commit_id:
+            message = "the review head commit differs from the head commit of the result"
+            if stored:
+                raise StorageCorruptionError(f"stored review: {message}")
+            raise TaskReferenceError(message)
 
     def _validate_review_run(self, current_run: RunScope, *, stored: bool) -> None:
         """A review is recorded only on completed work: every Step and Attempt terminal, the
