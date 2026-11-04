@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Protocol
 
@@ -13,12 +13,23 @@ from pydantic import (
     StringConstraints,
     ValidationError,
     model_serializer,
+    model_validator,
 )
 
-from agent_harness.contracts import ArtifactReference, RunScope, TaskRecord
+from agent_harness.contracts import ArtifactReference, ExecutionBundle, RunScope, TaskRecord
 from agent_harness.contracts.common import AwareUtcTimestamp, ContractModel, OpaqueId
-from agent_harness.contracts.execution import TaskState
+from agent_harness.contracts.execution import (
+    AttemptReconciliation,
+    AttemptRecord,
+    GitCommitId,
+    TaskState,
+)
 from agent_harness.state.interfaces import StorageError
+from agent_harness.state.invocations import (
+    LiveActionEntry,
+    ProviderInvocationRecord,
+    validate_response_actions,
+)
 
 _DIGEST = Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
 
@@ -52,14 +63,78 @@ class TaskClosureEvaluation(ContractModel):
     outcome: Literal["PASSED", "FAILED"]
 
 
+class ProductAttemptEvidence(ContractModel):
+    """How one terminal Attempt of a PRODUCT Run is justified at closure.
+
+    RECEIPT: its own settled retained receipt (fingerprint required). RECONCILED: a recorded
+    reconciliation decision; the fingerprint pins a retained receipt when the invocation has one.
+    """
+
+    attempt_id: OpaqueId
+    basis: Literal["RECEIPT", "RECONCILED"]
+    invocation_fingerprint: _DIGEST | None = None
+
+    @model_validator(mode="after")
+    def validate_basis(self) -> ProductAttemptEvidence:
+        if self.basis == "RECEIPT" and self.invocation_fingerprint is None:
+            raise ValueError("receipt-settled Attempt evidence requires a receipt fingerprint")
+        return self
+
+
+class ProductClosureEvidence(ContractModel):
+    """Per-Attempt closure facts of a multi-Step, multi-Attempt PRODUCT Run, in bundle order."""
+
+    attempts: tuple[ProductAttemptEvidence, ...] = ()
+
+
 class TaskClosureEvidence(ContractModel):
-    """Pinned immutable facts that justify a terminal Task after Run attachment."""
+    """Pinned immutable facts that justify a terminal Task after Run attachment.
+
+    Fixture form: `attempt_id` and `invocation_fingerprint` name the one Attempt. PRODUCT form:
+    `product` lists every Attempt and the two fixture fields are absent. Absent fields are
+    omitted from serialization, so fixture evidence JSON and digests are unchanged.
+    """
 
     run_storage_revision: int = Field(strict=True, gt=0)
     run_state: Literal["COMPLETED", "FAILED", "CANCELLED"]
-    attempt_id: OpaqueId
-    invocation_fingerprint: _DIGEST
+    attempt_id: OpaqueId | None = None
+    invocation_fingerprint: _DIGEST | None = None
     evaluation: TaskClosureEvaluation | None = None
+    product: ProductClosureEvidence | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        for name in ("attempt_id", "invocation_fingerprint", "product"):
+            if data.get(name) is None:
+                data.pop(name, None)
+        return data
+
+    @model_validator(mode="after")
+    def validate_form(self) -> TaskClosureEvidence:
+        fixture_form = self.attempt_id is not None and self.invocation_fingerprint is not None
+        absent = self.attempt_id is None and self.invocation_fingerprint is None
+        if self.product is None and not fixture_form:
+            raise ValueError("fixture closure evidence requires an Attempt and a fingerprint")
+        if self.product is not None and not absent:
+            raise ValueError("PRODUCT closure evidence carries no single Attempt fields")
+        return self
+
+
+class TaskReviewDecision(ContractModel):
+    """The user's stored review decision on a PRODUCT Task: written before RUNNING resumes.
+
+    While present, no dispatch is permitted: a restart that finds it closes the Task from the
+    decision and never calls a provider.
+    """
+
+    decision: Literal["APPROVED", "REJECTED"]
+    actor_id: OpaqueId
+    decided_at: AwareUtcTimestamp
+    result_artifact: ArtifactReference
+    result_artifact_sha256: _DIGEST
+    head_commit_id: GitCommitId
+    dispatch_forbidden: Literal[True] = True
 
 
 class StoredTaskRecord(ContractModel):
@@ -70,12 +145,15 @@ class StoredTaskRecord(ContractModel):
     current_run: RunScope | None = None
     evaluation_plan_sha256: _DIGEST | None = None
     closure: TaskClosureEvidence | None = None
+    review: TaskReviewDecision | None = None
 
     @model_serializer(mode="wrap")
     def _omit_empty_closure(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
         if self.closure is None:
             data.pop("closure", None)
+        if self.review is None:
+            data.pop("review", None)
         return data
 
     @property
@@ -93,12 +171,15 @@ class TaskWriteRequest(ContractModel):
     closure: TaskClosureEvidence | None = None
     reason: ReasonText
     expected_revision: int | None = Field(default=None, strict=True, gt=0)
+    review: TaskReviewDecision | None = None
 
     @model_serializer(mode="wrap")
     def _omit_empty_closure(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
         if self.closure is None:
             data.pop("closure", None)
+        if self.review is None:
+            data.pop("review", None)
         return data
 
 
@@ -149,6 +230,7 @@ def validate_task_write_receipt(request: TaskWriteRequest, receipt: TaskWriteRec
         current_run=request.current_run,
         evaluation_plan_sha256=request.evaluation_plan_sha256,
         closure=request.closure,
+        review=request.review,
     )
     if receipt.write_id != request.write_id:
         raise ValueError("receipt write_id does not match the request")
@@ -168,6 +250,7 @@ def immutable_task_inputs(task: TaskRecord) -> tuple[object, ...]:
         task.goal,
         task.constraints,
         task.acceptance_criteria,
+        task.runner_kind,
     )
 
 
@@ -224,12 +307,27 @@ def validate_task_shape(
     initial: bool,
     closure: TaskClosureEvidence | None = None,
     evaluation_plan_sha256: str | None = None,
+    review: TaskReviewDecision | None = None,
 ) -> None:
     """Validate lifecycle shape independent of supplied history ports."""
     if current_run is not None and (
         current_run.project_id != task.project_id or current_run.task_id != task.task_id
     ):
         raise TaskStoreConflict("selected Run must belong to this Project and Task")
+    if review is not None:
+        if task.runner_kind != "PRODUCT":
+            raise TaskStoreConflict("only a PRODUCT Task carries a review decision")
+        if current_run is None:
+            raise TaskStoreConflict("a review decision requires a selected Run")
+        if review.result_artifact not in task.result_artifact_refs:
+            raise TaskStoreConflict("the reviewed result is not a declared Task result")
+    if closure is not None:
+        if (closure.product is not None) != (task.runner_kind == "PRODUCT"):
+            raise TaskStoreConflict("closure evidence form does not match the Task runner kind")
+        if task.runner_kind == "PRODUCT" and (closure.evaluation is not None) != (
+            review is not None
+        ):
+            raise TaskStoreConflict("PRODUCT closure evaluation and review decision go together")
     if task.state in _TERMINAL_STATES:
         if current_run is None:
             if task.state == "COMPLETED":
@@ -326,6 +424,14 @@ def validate_task_transition(previous: StoredTaskRecord, request: TaskWriteReque
         raise TaskStoreConflict("Task immutable inputs cannot change")
     if previous.evaluation_plan_sha256 != request.evaluation_plan_sha256:
         raise TaskStoreConflict("Task evaluation policy pin cannot change")
+    review_added = previous.review is None and request.review is not None
+    if previous.review is not None:
+        if request.review != previous.review:
+            raise TaskStoreConflict("a recorded review decision cannot change or be removed")
+    elif review_added and not (
+        old_task.state == "WAITING_FOR_APPROVAL" and request.task.state == "WAITING_FOR_APPROVAL"
+    ):
+        raise TaskStoreConflict("a review decision is recorded by a WAITING_FOR_APPROVAL write")
     if previous.current_run is not None:
         if request.current_run != previous.current_run:
             raise TaskStoreConflict("selected Task Run cannot change")
@@ -355,7 +461,7 @@ def validate_task_transition(previous: StoredTaskRecord, request: TaskWriteReque
         task.result_artifact_refs != old_task.result_artifact_refs
         or task.validation_artifact_refs != old_task.validation_artifact_refs
     )
-    if same_state_append and not references_added:
+    if same_state_append and not references_added and not review_added:
         raise TaskStoreConflict("same-state Task writes must append artifact references")
     if task.state in _TERMINAL_STATES and old_task.state != "PENDING" and references_added:
         raise TaskStoreConflict("a closing Task write cannot change artifact references")
@@ -371,8 +477,201 @@ def validate_task_transition(previous: StoredTaskRecord, request: TaskWriteReque
         raise TaskStoreConflict("pre-start terminal Task writes cannot hold a Run or references")
 
 
+class ProductRunViolation(ValueError):
+    """A PRODUCT Run does not satisfy the closure rules; the message names the rule."""
+
+
+_KNOWN_ATTEMPT_OUTCOMES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
+_SETTLED_ACTION_OUTCOMES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
+InvocationLookup = Callable[[RunScope, str], ProviderInvocationRecord | None]
+LiveEntriesLookup = Callable[[RunScope, str], tuple[LiveActionEntry, ...]]
+
+
+def unknown_outcome_action_ids(
+    invocation: ProviderInvocationRecord, entries: tuple[LiveActionEntry, ...]
+) -> frozenset[str]:
+    """Authorized actions of an invocation whose outcome the retained receipt does not settle.
+
+    Counts every journaled live ALLOW decision and every planned action (a planned action was
+    authorized before dispatch), minus the actions the receipt records as SUCCEEDED, FAILED or
+    CANCELLED. Raises ValueError when the journal rows are invalid for the plan.
+    """
+    plan = invocation.plan
+    validate_response_actions(plan, (), entries)
+    authorized = {item.action_id for item in plan.actions}
+    authorized |= {
+        item.intent.action_id
+        for item in entries
+        if item.kind == "DECISION" and item.decision is not None and item.decision.allowed
+    }
+    receipt = invocation.receipt
+    settled = (
+        set()
+        if receipt is None
+        else {
+            item.intent.action_id
+            for item in receipt.response.actions
+            if item.outcome in _SETTLED_ACTION_OUTCOMES
+        }
+    )
+    return frozenset(authorized - settled)
+
+
+def receipt_is_settled(invocation: ProviderInvocationRecord) -> bool:
+    """Report whether a retained receipt is a settled known outcome (pure, no store access).
+
+    True only when the invocation retains a receipt whose result outcome is SUCCEEDED, FAILED or
+    CANCELLED, whose process terminated, whose effects are known, whose response actions are all
+    settled and whose PARTIAL effects are backed by a SUCCEEDED action: the M1-04i settlement
+    rules, restated here so the journal and the product projection share one definition.
+    """
+    receipt = invocation.receipt
+    if receipt is None:
+        return False
+    result = receipt.response.exchange.result
+    actions = receipt.response.actions
+    if result is None or result.outcome not in _KNOWN_ATTEMPT_OUTCOMES:
+        return False
+    if result.process_terminated is not True or result.effects == "UNKNOWN":
+        return False
+    if any(item.outcome not in _SETTLED_ACTION_OUTCOMES for item in actions):
+        return False
+    return not (
+        result.effects == "PARTIAL" and not any(item.outcome == "SUCCEEDED" for item in actions)
+    )
+
+
+def derive_product_attempt_evidence(
+    bundle: ExecutionBundle,
+    invocation_for: InvocationLookup,
+    live_entries_for: LiveEntriesLookup | None = None,
+) -> tuple[ProductAttemptEvidence, ...]:
+    """Check the PRODUCT closure rules on a terminal Run bundle and return the Attempt evidence.
+
+    Raises ProductRunViolation unless: the Run is terminal; every Step and Attempt is terminal;
+    the Run state equals the last Step's state (a Run without Steps is FAILED or CANCELLED);
+    Steps and Attempts are in creation order; every Attempt is settled by its own retained
+    receipt (outcome, times and effects) or carries a reconciliation record over an invocation
+    that was dispatched and has no settled receipt (a RUNNER record also needs every authorized
+    action with an unknown outcome confined by a named rule, checked against the journal rows
+    given by `live_entries_for`); and a COMPLETED Run's final Attempt (the
+    highest number of the last Step) is SUCCEEDED and settled by its receipt, never reconciled.
+    Run-level fields such as checkpoint_ref are not used. Artifact declaration is a separate rule.
+    """
+    if bundle.task.runner_kind != "PRODUCT":
+        raise ProductRunViolation("the Run does not belong to a PRODUCT Task")
+    run = bundle.run
+    if run.state not in _TERMINAL_STATES or run.finished_at is None:
+        raise ProductRunViolation("the Run is not terminal")
+    steps = bundle.steps
+    if not steps:
+        if run.state == "COMPLETED":
+            raise ProductRunViolation("a COMPLETED Run needs a Step")
+    else:
+        if any(step.state not in _TERMINAL_STATES for step in steps):
+            raise ProductRunViolation("a Step is not terminal")
+        if any(later.created_at < earlier.created_at for earlier, later in zip(steps, steps[1:])):
+            raise ProductRunViolation("Steps are not in creation order")
+        if steps[-1].state != run.state:
+            raise ProductRunViolation("the Run state differs from the last Step state")
+    attempts = bundle.attempts
+    if any(later.created_at < earlier.created_at for earlier, later in zip(attempts, attempts[1:])):
+        raise ProductRunViolation("Attempts are not in creation order")
+    evidence: list[ProductAttemptEvidence] = []
+    for attempt in attempts:
+        if attempt.outcome not in _KNOWN_ATTEMPT_OUTCOMES:
+            raise ProductRunViolation("an Attempt is not terminal")
+        evidence.append(_attempt_evidence(run.scope, attempt, invocation_for, live_entries_for))
+    if run.state == "COMPLETED":
+        last_step = steps[-1]
+        own = [item for item in attempts if item.step_id == last_step.step_id]
+        if not own:
+            raise ProductRunViolation("a COMPLETED Run needs a final Attempt")
+        final = max(own, key=lambda item: item.attempt_number)
+        if final.outcome != "SUCCEEDED" or final.reconciliation is not None:
+            raise ProductRunViolation("a COMPLETED Run needs a settled SUCCEEDED final Attempt")
+    return tuple(evidence)
+
+
+def _check_confinement(
+    attempt: AttemptRecord,
+    record: AttemptReconciliation,
+    invocation: ProviderInvocationRecord,
+    live_entries_for: LiveEntriesLookup | None,
+) -> None:
+    """A RUNNER record confines every unknown-outcome authorized action; a rule names only one."""
+    entries: tuple[LiveActionEntry, ...] = ()
+    if invocation.plan.live_actions != "NONE":
+        if live_entries_for is None:
+            raise ProductRunViolation("the live-action journal is not available")
+        entries = live_entries_for(invocation.plan.request.scope, attempt.attempt_id)
+    try:
+        unknown = unknown_outcome_action_ids(invocation, entries)
+    except ValueError as error:
+        raise ProductRunViolation("the live-action journal is invalid") from error
+    confined = {rule.action_id for rule in record.confining_rules}
+    if not confined <= unknown:
+        raise ProductRunViolation("a confining rule names an action without an unknown outcome")
+    if record.actor_kind == "RUNNER" and not unknown <= confined:
+        raise ProductRunViolation("a RUNNER reconciliation leaves an unknown outcome unconfined")
+
+
+def _attempt_evidence(
+    scope: RunScope,
+    attempt: AttemptRecord,
+    invocation_for: InvocationLookup,
+    live_entries_for: LiveEntriesLookup | None,
+) -> ProductAttemptEvidence:
+    invocation = invocation_for(scope, attempt.attempt_id)
+    if invocation is None:
+        raise ProductRunViolation("an Attempt has no retained invocation")
+    if (
+        not isinstance(invocation, ProviderInvocationRecord)
+        or invocation.plan.request.scope != scope
+        or invocation.plan.request.attempt_id != attempt.attempt_id
+    ):
+        raise ProductRunViolation("a retained invocation does not match its Attempt")
+    if attempt.reconciliation is not None:
+        if invocation.phase == "PLANNED":
+            raise ProductRunViolation("a reconciled Attempt was never dispatched")
+        if receipt_is_settled(invocation):
+            raise ProductRunViolation("a reconciliation cannot override a settled receipt")
+        _check_confinement(attempt, attempt.reconciliation, invocation, live_entries_for)
+        receipt = invocation.receipt
+        return ProductAttemptEvidence(
+            attempt_id=attempt.attempt_id,
+            basis="RECONCILED",
+            invocation_fingerprint=None if receipt is None else receipt.fingerprint,
+        )
+    receipt = invocation.receipt
+    if invocation.phase != "RECEIVED" or receipt is None or not receipt_is_settled(invocation):
+        raise ProductRunViolation("an Attempt is not settled by its own receipt")
+    result = receipt.response.exchange.result
+    assert result is not None
+    if (
+        result.outcome != attempt.outcome
+        or result.started_at != attempt.started_at
+        or result.finished_at != attempt.finished_at
+    ):
+        raise ProductRunViolation("an Attempt does not match its settled receipt")
+    return ProductAttemptEvidence(
+        attempt_id=attempt.attempt_id,
+        basis="RECEIPT",
+        invocation_fingerprint=receipt.fingerprint,
+    )
+
+
 __all__ = [
+    "InvocationLookup",
+    "LiveEntriesLookup",
+    "ProductAttemptEvidence",
+    "ProductClosureEvidence",
+    "ProductRunViolation",
     "RUN_STATE_ATTEMPT_OUTCOME",
+    "TaskReviewDecision",
+    "derive_product_attempt_evidence",
+    "receipt_is_settled",
+    "unknown_outcome_action_ids",
     "StoredTaskRecord",
     "TaskClosureEvaluation",
     "TaskClosureEvidence",
