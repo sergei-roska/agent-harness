@@ -2,7 +2,12 @@
 
 Status: accepted lead design, revision 3 (2026-11-04; independent Opus decision review APPROVED revision 3 after rejecting revision 1 (no runner-kind marker, UNKNOWN Attempts at closure, WAITING_FOR_APPROVAL transitions, no retry limits) and revision 2 (crash-reconciled final Attempt, unsandboxed approved commands at reconciliation)). Refines decision D1 of
 the accepted [M2 integration design](M2_INTEGRATION_DESIGN.md) after mapping develop `a134c5a`.
-Nothing here is implemented.
+Implementation status: the product catalog (d1), product projection/closure (d2) and the
+fake-backed runner core (d3a) are independently accepted. Restart recovery/quota waits (d3b) and Codex composition (d3c)
+are independently accepted after combined offline verification. Real Tasks remain separately
+gated. See [product runner](PRODUCT_RUNNER.md)
+and [MASTER_PLAN](MASTER_PLAN.md) sections 101-103 for current evidence. The findings below
+describe the design baseline, before these slices.
 
 ## Findings that force decisions
 
@@ -157,6 +162,7 @@ d1 and d2 have disjoint files and run in parallel. The stored review decision ("
 
 ## Gate
 
-Real Tasks need the user-approved Developer Role (draft `docs/roles/developer.md` on branch
-`docs/role-developer`), per AGENTS.md "Product Roles". Implementation of d1-d3 uses test-only Role
-fixtures.
+Real Tasks need the approved Developer Role implementation, M2-02 authorization enforcement
+and separately scoped live-turn authorization. The [Developer definition v1](roles/developer.md)
+is user-approved and has a reviewed passive source factory; it is not registered or activated.
+Implementation tests for d1-d3 use disposable Role fixtures, never real user Tasks.

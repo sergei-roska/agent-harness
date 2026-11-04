@@ -1,0 +1,255 @@
+"""Disposable product stores and fake app-server setup for Codex runner integration."""
+
+from __future__ import annotations
+
+import stat
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from product_runner_support import NOW, PATH, make_repository
+
+from agent_harness.contracts import (
+    AccountProfile,
+    AgentDefinition,
+    GlobalInstructionBundle,
+    RoleDefinition,
+)
+from agent_harness.core.product_runner import ProductRunner
+from agent_harness.core.product_snapshot import build_product_snapshot
+from agent_harness.core.workspaces import (
+    ProjectRepositorySettings,
+    WorkspaceManager,
+    WorkspaceSettings,
+)
+from agent_harness.providers.base import ActionPolicyDecision
+from agent_harness.providers.codex.client import ClientLimits
+from agent_harness.providers.codex.identity import PROVIDER_ID
+from agent_harness.providers.codex.launch import ScopeSettings
+from agent_harness.providers.codex.runner import CodexRunnerSettings, compose_codex_runner
+from agent_harness.state import (
+    SQLiteArtifactContentStore,
+    SQLiteConfigurationStore,
+    SQLiteExecutionStore,
+    SQLiteProviderInvocationStore,
+    SQLiteTaskStore,
+)
+from agent_harness.state.product_catalog import CatalogAgent, CatalogProfile, CatalogRole
+from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
+
+PROJECT = "project.codex-runner"
+ROLE = "role.codex-runner"
+AGENT = "agent.codex-runner"
+FAKE_SERVER = Path(__file__).resolve().parents[1] / "codex_fake_app_server.py"
+
+
+@dataclass
+class CodexRunnerEnv:
+    base: Path
+    repository: Path
+    state_root: Path
+    profiles_root: Path
+    profile_id: str
+    catalog: SQLiteProductCatalog
+    configuration_store: SQLiteConfigurationStore
+    execution_store: SQLiteExecutionStore
+    invocation_store: SQLiteProviderInvocationStore
+    content_store: SQLiteArtifactContentStore
+    task_store: SQLiteTaskStore
+    workspaces: WorkspaceManager
+    runner: ProductRunner
+    snapshot: Any
+    scenario_path: Path
+    received_log: Path
+
+
+def build_codex_env(tmp_path: Path, *, status: str = "PRODUCT") -> CodexRunnerEnv:
+    base = tmp_path / "codex-product"
+    base.mkdir()
+    repository = make_repository(base)
+    state_root = base / "state"
+    state_root.mkdir(mode=0o700)
+    profiles_root = base / "profiles"
+    profiles_root.mkdir(mode=0o700)
+    from scope_support import new_profile_id
+
+    profile_id = new_profile_id()
+    catalog = SQLiteProductCatalog(base / "catalog.sqlite", test_only_opt_in=True)
+    role = RoleDefinition(role_id=ROLE, revision=1, name="Codex developer")
+    catalog.put_role(CatalogRole(role=role, status=status), None)  # type: ignore[arg-type]
+    if status == "PRODUCT":
+        catalog.approve_role(ROLE, 1, actor="user.owner", at=NOW, expected_events=0)
+    profile = AccountProfile(
+        profile_id=profile_id,
+        revision=1,
+        name="Disposable Codex profile",
+        provider_id=PROVIDER_ID,
+    )
+    catalog.put_profile(
+        CatalogProfile(
+            settings_revision=1,
+            profile=profile,
+            profiles_root_ref=str(profiles_root),
+            enabled=True,
+        ),
+        None,
+    )
+    agent = AgentDefinition(
+        agent_id=AGENT,
+        revision=1,
+        name="Codex developer",
+        role_id=ROLE,
+        role_revision=1,
+        provider_id=PROVIDER_ID,
+        profile_id=profile_id,
+    )
+    catalog.put_agent(CatalogAgent(agent=agent, status=status), None)  # type: ignore[arg-type]
+    configuration_store = SQLiteConfigurationStore(base / "configuration.sqlite")
+    snapshot_build = build_product_snapshot(
+        catalog,
+        configuration_store,
+        project_id=PROJECT,
+        agent_ids=(AGENT,),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.codex-runner", revision=1, text="Keep changes focused."
+        ),
+        snapshot_id="snapshot.codex-runner",
+        created_at=NOW,
+        project_name="Codex runner test",
+        project_type="software",
+    )
+    execution_store = SQLiteExecutionStore(base / "execution.sqlite", configuration_store)
+    invocation_store = SQLiteProviderInvocationStore(
+        base / "invocations.sqlite", execution_store, format_version=2
+    )
+    content_store = SQLiteArtifactContentStore(base / "artifacts.sqlite")
+    task_store = SQLiteTaskStore(
+        base / "tasks.sqlite",
+        configuration_store,
+        execution_store,
+        invocation_history=invocation_store,
+        content_store=content_store,
+    )
+    workspaces = WorkspaceManager(
+        state_root,
+        ProjectRepositorySettings(PROJECT, repository, "main"),
+        WorkspaceSettings(path=PATH),
+    )
+    scenario_path = base / "scenario.json"
+    scenario_path.write_text("{}", encoding="utf-8")
+    received_log = base / "received.jsonl"
+    binary = base / "codex"
+    binary.write_text(
+        "#!/bin/sh\n"
+        f'exec "{sys.executable}" -I "{FAKE_SERVER}" --scenario "{scenario_path}" '
+        f'--log "{received_log}" "$@"\n',
+        encoding="utf-8",
+    )
+    binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+    settings = CodexRunnerSettings(
+        codex_binary=binary,
+        profiles_root=profiles_root,
+        path=PATH,
+        cli_version="0.166.0",
+        scope=ScopeSettings(),
+        client_limits=ClientLimits(
+            default_call_timeout=5,
+            handshake_timeout=5,
+            server_request_timeout=5,
+            close_grace=0.5,
+            term_wait=0.5,
+            kill_wait=3,
+            exit_drain=0.1,
+        ),
+    )
+    composition = compose_codex_runner(settings)
+
+    async def allow_action(intent: Any) -> ActionPolicyDecision:
+        return ActionPolicyDecision(allowed=True, reason="disposable fake-server acceptance")
+
+    runner = ProductRunner(
+        state_root=state_root,
+        project_id=PROJECT,
+        role_id=ROLE,
+        configuration_store=configuration_store,
+        execution_store=execution_store,
+        invocation_store=invocation_store,
+        content_store=content_store,
+        task_store=task_store,
+        catalog=catalog,
+        workspaces=workspaces,
+        adapter_factory=composition.adapter_factory,
+        quota_observer=composition.observe_quota,
+        process_boundary=composition.process_boundary,
+        settings=composition.runner_settings,
+        authorizer=allow_action,
+    )
+    return CodexRunnerEnv(
+        base=base,
+        repository=repository,
+        state_root=state_root,
+        profiles_root=profiles_root,
+        profile_id=profile_id,
+        catalog=catalog,
+        configuration_store=configuration_store,
+        execution_store=execution_store,
+        invocation_store=invocation_store,
+        content_store=content_store,
+        task_store=task_store,
+        workspaces=workspaces,
+        runner=runner,
+        snapshot=snapshot_build.snapshot,
+        scenario_path=scenario_path,
+        received_log=received_log,
+    )
+
+
+def successful_approval_scenario() -> dict[str, Any]:
+    return {
+        "effective": {
+            "sandbox": {
+                "type": "workspaceWrite",
+                "networkAccess": False,
+                "excludeSlashTmp": True,
+                "excludeTmpdirEnvVar": True,
+            }
+        },
+        "turn": [
+            {
+                "op": "server_request",
+                "id": "codex-approval",
+                "method": "item/commandExecution/requestApproval",
+                "params": {
+                    "itemId": "cmd-codex",
+                    "command": "write proof.txt",
+                    "cwd": "{cwd}",
+                    "kind": "command",
+                    "reason": "Create the requested result file.",
+                },
+            },
+            {
+                "op": "await_reply",
+                "id": "codex-approval",
+                "write_on_accept": {"path": "proof.txt", "text": "accepted\n"},
+            },
+            {
+                "op": "item",
+                "phase": "completed",
+                "item": {
+                    "type": "commandExecution",
+                    "id": "cmd-codex",
+                    "command": "write proof.txt",
+                    "cwd": "{cwd}",
+                    "status": "completed",
+                    "exitCode": 0,
+                },
+            },
+            {
+                "op": "item",
+                "phase": "completed",
+                "item": {"type": "agentMessage", "id": "msg-codex", "text": "Created proof.txt."},
+            },
+            {"op": "complete", "status": "completed"},
+        ],
+    }

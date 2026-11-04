@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Literal
 
 from agent_harness.contracts import (
+    ActionIntent,
     AttemptRecord,
     ConfigurationSnapshot,
     ExecutionBundle,
@@ -17,7 +18,7 @@ from agent_harness.contracts import (
 )
 from agent_harness.contracts.providers import ProviderError
 from agent_harness.providers.base import ProviderAdapterResult
-from agent_harness.state.invocations import ProviderInvocationRecord
+from agent_harness.state.invocations import LiveActionEntry, ProviderInvocationRecord
 from agent_harness.state.product_catalog import ProjectRunnerLimits
 
 FailureClass = Literal["QUOTA", "NOT_STARTED", "PROVIDER"]
@@ -207,6 +208,26 @@ class LimitCheck:
         return self.steps >= self.limits.max_steps_per_run
 
 
+def unjournaled_action_ids(
+    bundle: ExecutionBundle,
+    attempt_id: str,
+    planned: tuple[ActionIntent, ...],
+    entries: tuple[LiveActionEntry, ...],
+) -> tuple[str, ...]:
+    """Run Actions of one Attempt that are neither planned nor journaled (a D3 conflict).
+
+    Write order is journal, then receipt, then bundle, so a bundle Action without a journal row
+    (or a planned intent) can only come from a damaged or foreign write; it blocks the Task.
+    """
+    known = {item.action_id for item in planned}
+    known |= {item.intent.action_id for item in entries if item.kind == "INTENT"}
+    return tuple(
+        item.intent.action_id
+        for item in bundle.actions
+        if item.intent.attempt_id == attempt_id and item.intent.action_id not in known
+    )
+
+
 def attempts_of(bundle: ExecutionBundle, step_id: str) -> tuple[AttemptRecord, ...]:
     return tuple(item for item in bundle.attempts if item.step_id == step_id)
 
@@ -230,4 +251,5 @@ __all__ = [
     "normalize_adapter_result",
     "not_started_response",
     "reset_hint",
+    "unjournaled_action_ids",
 ]

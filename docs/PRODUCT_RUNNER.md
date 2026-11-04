@@ -1,15 +1,22 @@
-# PRODUCT runner core with the fake adapter (M2-03d3a)
+# PRODUCT runner core with the fake adapter and restart recovery (M2-03d3b)
 
 Status: implemented and tested against disposable SQLite stores, a real local git repository and
-fakes; awaiting independent review. It implements the library-level part of decision R5 of the
+fakes. M2-03d3a is accepted, and M2-03d3b (restart recovery and quota waits, below) passed
+independent review including containment, deduplication and caller-cancellation repairs.
+The combined offline verification passed (3140 tests, 12 skipped); see [MASTER_PLAN](MASTER_PLAN.md)
+section 103 for the shared evidence and separate live/owner gates. It implements the library-level part of decision R5 of the
 accepted [M2 runner design](M2_RUNNER_DESIGN.md) (revision 3) and decision D1, D2, D4 and D8 of the
 [M2 integration design](M2_INTEGRATION_DESIGN.md), composing the accepted
 [product catalog](PRODUCT_CATALOG.md) (d1), [PRODUCT projection and closure](PRODUCT_CLOSURE.md) (d2),
 [task workspaces](TASK_WORKSPACES.md) (M2-03c) and the [live action journal](PROVIDER_INVOCATIONS.md).
 
 It is a set of explicit calls for one PRODUCT Task: submit, run until the review, record the
-review, close. There is no daemon, UI, timer, restart recovery or Codex wiring here; those are
-M2-03d3b and later. Nothing in this slice starts a real provider, a model turn or a network call.
+review, close. There is no daemon, UI or timer here; the Runtime owner will call `run` and
+`due_quota_waits`. The provider-neutral core uses injected ports; the separate [Codex composition](CODEX_RUNNER.md)
+(d3c) binds its scoped adapter, quota observer and process-boundary implementation. Whole-path
+integration uses a fake app-server and disposable scopes. This is not live Task acceptance or
+authorization for a model turn. Restart recovery and the quota-wait record are part of M2-03d3b,
+see below.
 
 ## Files
 
@@ -19,7 +26,9 @@ M2-03d3b and later. Nothing in this slice starts a real provider, a model turn o
 - `src/agent_harness/core/product_runner_select.py`: Agent selection and the quota gate.
 - `src/agent_harness/core/product_runner_rules.py`: instructions, the "not started" result,
   failure classes, limit counts.
-- `src/agent_harness/core/product_runner_bundle.py`: the Run bundle edits the runner itself makes.
+- `src/agent_harness/core/product_runner_bundle.py`: the Run bundle edits the runner itself makes
+  (including the UNKNOWN close with the copied journal rows and the retirement of an empty Step).
+- `src/agent_harness/core/product_runner_waits.py`: the queryable quota-wait records.
 - Touched: `core/publication.py` (review report publisher, review carry-through, PRODUCT Attempt
   rule), `state/sqlite_tasks.py` (review head check at write), `contracts/providers.py` (one
   additive error kind).
@@ -29,9 +38,11 @@ M2-03d3b and later. Nothing in this slice starts a real provider, a model turn o
 | Call | Does |
 | --- | --- |
 | `submit(task_id, goal, acceptance_criteria, snapshot_id, constraints)` | Creates the PRODUCT Task (at least one acceptance criterion; the user review plan is pinned in the same write), its workspace (`WorkspaceManager.create`) and its Run (RUNNING, no Step yet), then moves the Task to RUNNING. The snapshot comes from the d1 builder and its `workspace_ref` must be `task-workspace`. A repeat finishes whatever is missing; different inputs for an existing id are refused. |
-| `run(key)` | Advances the Task until WAITING_FOR_APPROVAL, a terminal state, WAITING_FOR_QUOTA, RECOVERING or RECOVERY_REQUIRED. Also the resume call after a quota wait. |
+| `run(key)` | Advances the Task until WAITING_FOR_APPROVAL, a terminal state, WAITING_FOR_QUOTA or RECOVERING. Also the resume call after a quota wait and the restart-recovery call (see Restart recovery). |
+| `due_quota_waits(now)` | Waiting Tasks whose recorded next check time has come (see Quota wait record). No timer: the Runtime owner calls it and then `run` for each key. |
+| `quota_wait(key)` | The recorded wait of a Task (earliest reset hint, next check time, back-off count) or None. |
 | `record_review(key, decision, actor_id)` | Stores the user's decision (dispatch forbidden from then on), publishes the USER_REVIEW report, ends the Run and closes the Task. A repeat finishes the rest; a different decision is refused. |
-| `reconcile_attempt(key, attempt_id, ...)` | Records the decision that resolves an UNKNOWN Attempt (see Carry-over). The Task stays RECOVERING. |
+| `reconcile_attempt(key, attempt_id, ...)` | Records the decision that resolves an UNKNOWN Attempt (see Carry-over). When a process-boundary port is configured, it must prove the profile empty first. Without a port, the caller must ensure the provider process has already stopped. The Task stays RECOVERING until the next `run`, which moves it back to RUNNING. |
 
 Each call takes a non-blocking kernel `flock` on `<state_root>/runner-locks/<task_id>.lock`; a
 second concurrent call raises `RunnerBusy`. The stores are authoritative: every `run` iteration
@@ -56,9 +67,12 @@ after a failure.
    `project_product_attempt`. The fixture `project_terminal_run` and fixture `close_task` are
    never called; the runner refuses a FIXTURE Task, and a test asserts the sources never name them.
 5. An unsettled receipt (including a typed non-provider failure whose containment is not proven)
-   makes the Attempt UNKNOWN and the Task RECOVERING; the call returns RECOVERING. An exception
-   from the adapter other than a configured non-provider error leaves the invocation DISPATCHED
-   without a receipt and takes the same path; it is never retried.
+   enters recovery before live Actions are synchronized, the workspace is checkpointed, or the
+   Run is projected. With no boundary port it is parked UNKNOWN without a checkpoint. With a
+   configured port, no Run, Task, or workspace mutation occurs unless the profile boundary is
+   proven empty; after proof, the missing journal rows and UNKNOWN Attempt are written together.
+   An exception from the adapter other than a configured non-provider error leaves the invocation
+   DISPATCHED without a receipt and takes the same path; it is never retried.
 
 Ids are deterministic (`step.N`, `attempt.N.M`, `request.N.M`, `run.1`), so a repeated call lands
 on the same records. The instructions are the layers (global, Project, Role, overrides, Agent)
@@ -80,13 +94,79 @@ so later profiles are not observed. Eligible means AVAILABLE with SUBSCRIPTION_I
 METERED and UNKNOWN billing are ineligible whatever `allow_credit_use` says (M2-08b does not
 exist). An observer that raises makes the profile ineligible (fail closed). No eligible Agent puts
 the Task in WAITING_FOR_QUOTA with the earliest reset hint in the outcome and in the write reason
-(a hint is never proof of availability).
+(a hint is never proof of availability). The wait is recorded as described under Quota wait record.
 
 `QuotaObserver` takes a profile id and returns a `QuotaReading` (the contract `QuotaObservation`,
 the highest used window percent and the account hash when known). For Codex the wiring will call
 the scoped entry point `observe_codex_quota_scoped` (never the unscoped one) and map its snapshot;
 that and the `CodexNonProviderError` registration (`ProductRunnerSettings.non_provider_errors`)
-are d3b.
+are d3c.
+
+## Restart recovery (M2-03d3b)
+
+`run` classifies an unfinished Attempt (outcome PENDING, RUNNING or UNKNOWN) from the invocation
+phase and the journal. A call is repeatable at every point; the stores stay authoritative. The
+`process_boundary` constructor port (`ProcessBoundary`, returns `BoundaryProof(empty, detail)`)
+is what lets the runner act on an interrupted Attempt: for Codex the d3c wiring acquires the
+profile lock first, then stops and proves empty every leftover unit of that profile (M2-03b
+order, decision D5). A raised exception, a busy lock or `empty=False` all mean "not proven".
+
+| Window (what survived) | What `run` does |
+| --- | --- |
+| Attempt in the Run, no invocation registered | Registers the deterministic plan, then as below. |
+| Invocation PLANNED (never marked DISPATCHED) | `adapter.execute` is called only after the dispatch marker, so it provably never ran and no journal row can exist. The accepted stores have no "retire a planned invocation" path, so the runner uses the accepted ones in order: mark dispatched, record a runner "not started" response (FAILED, effects NONE, no start time, not a model turn, kind `NOT_STARTED`, code `NEVER_DISPATCHED`), then the normal projection. This synthetic receipt is an authorization marker for retiring an Attempt, not evidence that a provider ran. The profile is not blamed: the next decision does not exclude it. |
+| Marker written, response not (only reachable inside the retirement above) | The crash gap is indistinguishable from a real dispatch. The runner takes the UNKNOWN path below, fails closed and never retries; it pessimistically counts the Attempt as a model turn even if retirement had not reached a provider. |
+| Invocation DISPATCHED without a receipt (also an unsettled receipt) | Needs the port. With no port: the Attempt is parked UNKNOWN (Task RECOVERING) without a workspace checkpoint. With the port: (1) prove the boundary empty, writing nothing when it is not proven (the call returns RECOVERING with the Task state unchanged); (2) in ONE bundle write close the Attempt UNKNOWN and copy all present but unbundled journal rows as Actions with outcome UNKNOWN (update stamp the restart time, no finish stamp); (3) Task RECOVERING; (4) checkpoint-commit the workspace; (5) record the RUNNER reconciliation, pinning the checkpoint head, only when no authorized action (journaled ALLOW or planned) has an unknown outcome, otherwise stop in RECOVERING for `reconcile_attempt` with actor USER; the runner passes no confining rules until M2-02 defines them. An invocation that reached DISPATCHED is never dispatched again. |
+| Attempt reconciled (by the runner or the user), Task RECOVERING | `run` moves the Task to RUNNING (table: RECOVERING to RUNNING) and the normal rules decide: the reconciled Attempt is a FAILED Attempt of its Step (class from its receipt, or a provider failure when it has none), so a retry follows the one-retry rule and the quota gate, a SWITCH or the Step end. Step decisions for a reconciled Attempt go through its stored reconciliation record, because the projection refuses a receipt projection of a reconciled Attempt. A public manual reconciliation also proves the boundary first when a port is configured; without a port, its caller has the explicit precondition that the provider process has already stopped. |
+| Any Run Action of an Attempt that is neither planned nor journaled | A conflict that blocks the Task (D3): every call raises `RunnerConflict` and nothing advances, whatever the Attempt phase (checked before the retirement, in the recovery and before each live-action sync). |
+
+Other fail-closed behaviour: a checkpoint failure raises `RunnerBlocked` (a repeat retries it).
+Re-publication after a crash rebuilds the identical artifact record (the stored `created_at` is
+kept), so a crash between the Run write and the Task declaration of a result or review report
+converges on repeat (a defect of d3a found by the crash matrix).
+
+Crash tests (`tests/unit/test_product_runner_recovery.py`): the helper wraps every durable write
+(Run bundle, Task, invocation register, dispatch marker, response, checkpoint) and raises right
+after call n returned, so a committed write is seen as failed; n runs over every write of the
+first run before the adapter dies (4), of the recovery that follows (15), of a plain run (10), of
+submit (3) and of the review (6). Each restart is a fresh runner over the same stores and must end
+with the Task completable (closure rules hold), no invocation executed twice and the interrupted
+Attempt either retired as "not started" or reconciled by the RUNNER. One window ends elsewhere on
+purpose: when the recovery's own Attempt is dispatched and lost too, a second provider-class
+failure in one Step ends the Step, Run and Task FAILED (the bounded-retry rule), never a third
+turn.
+
+## Quota wait record
+
+The Task store has neither a field for a reset hint nor a listing, so the runner keeps one small
+file per waiting Task in `<state_root>/runner-quota-waits/<task_id>.json` (mode 0600, atomic
+replace, fsync). It is an index: the Task head (WAITING_FOR_QUOTA) stays authoritative, `run`
+always takes a fresh observation, and a lost, stale or unreadable file never changes a decision.
+It holds the earliest reset hint, the observation time, the next check time and a count of
+consecutive unknown observations. It is written before the Task moves to WAITING_FOR_QUOTA (a
+crash between the two leaves a stale file that `due_quota_waits` ignores) and removed when the
+Task leaves the wait. A Task that waits but has no file (written before this slice) is not listed.
+
+- Next check time: a usable hint in the future gives hint plus `quota_check_delay_seconds` (60);
+  no hint, or a hint that already passed while nobody was eligible, is an unknown observation and
+  backs off from `quota_backoff_seconds` (300), doubling per consecutive unknown up to
+  `quota_backoff_max_seconds` (3600). A usable hint resets the count.
+- `due_quota_waits(now)` lists Tasks of this Project whose head is WAITING_FOR_QUOTA and whose next
+  check time has come; an unreadable file counts as due (one extra observation is the safe side).
+- `run` for a waiting Task takes one fresh observation round: at most one observation per profile
+  (account) in priority order, none repeated. `run` does not refuse a Task that is not due: due-ness
+  is the Runtime owner's scheduling filter, not a gate on an explicit resume. There is no timer.
+
+## Empty SWITCH Step
+
+A Step opened by a SWITCH (or interrupted right after its first Step write) has no Attempt until
+its Agent starts one. `run` prefers the Step's own Agent; when that Agent is no longer eligible it
+re-chooses among the other eligible Agents (one observation per profile), or waits when there are
+none (the Step stays open for its Agent). Replacing an empty Step ends it FAILED with reason QUOTA
+(LIMIT_REACHED at the Steps-per-Run limit, which then ends the Run FAILED) and opens the new Step in
+the same bundle write. This is a runner write (`with_retired_empty_step`) because the projection
+decides a Step only from an Attempt; an Attempt must belong to its Step's Agent, so no other
+mechanism can run another Agent.
 
 ## Decisions after an Attempt (R3, R5)
 
@@ -181,30 +261,32 @@ authoritative and every call re-derives the next transition from them; a checkpo
 extra projection written and never read (restart reconciliation is d3b), it would need its own
 format, validation and a crash matrix like the offline bridge, and it adds no ordering that the
 single-writer lock and the journal order do not already give. The single writer is the per-Task
-`flock`; there is no graph tracing to suppress. A graph can wrap `_advance` later if d3b wants a
-resumable node model; the transition function is already a pure function of the stores plus one
-in-memory hint (the Attempt that failed in this very call). The lead decides.
+`flock`; there is no graph tracing to suppress. LangGraph is not planned before M2-09. The
+transition function is already a pure function of the stores plus one in-memory hint (the Attempt
+that failed in this very call).
 
-## Not covered (d3b and later)
+## Not covered (d3c and later)
 
-- Restart recovery: a PENDING Attempt without a dispatched invocation returns RECOVERY_REQUIRED; a
-  DISPATCHED one is only marked UNKNOWN (Task RECOVERING); no automatic reconciliation, no
-  resuming a RECOVERING Task, no profile lock or leftover-unit handling at the runner level.
-- The quota-wait timer: WAITING_FOR_QUOTA is resumed only by calling `run` again; the hint lives in
-  the Task write reason and the returned outcome.
-- Codex eligibility (the live-verified version table), the Codex observer and non-provider error
-  wiring, systemd scope settings.
+- Codex composition is implemented separately in [d3c](CODEX_RUNNER.md); the Runtime owner and
+  UI do not consume it yet. Live Task acceptance and current scoped/hardened model-turn
+  verification remain open.
+- The quota-wait timer itself and any Runtime owner integration (the owner calls `run` and
+  `due_quota_waits`).
 - User cancellation of a Task, the Reviewer/Tester Step, the follow-up Task on an existing branch.
-- Open risks for d3b: an Attempt created but never dispatched has no accepted way to retire it;
-  a Step opened by SWITCH whose Agent became ineligible before its first Attempt waits for that
-  Agent instead of choosing another; `checkpoint` failures raise `RunnerBlocked` and need a
-  decision (a repeat retries the checkpoint); `Task RECOVERING -> RUNNING` after a reconciliation
-  is not written by this slice.
+- Open limits: the synthetic `NEVER_DISPATCHED` receipt records runner authorization to retire a
+  never-marked Attempt; the crash after writing the marker but before that receipt remains
+  pessimistic because it cannot prove whether retirement or provider work followed. The RUNNER
+  reconciliation applies to an unsettled receipt too, so a result that
+  reported SUCCEEDED without proven containment becomes a FAILED Attempt with effects UNKNOWN (its
+  workspace changes are checkpointed and the next Attempt inspects them); `RunnerOutcome` for an
+  unproven boundary reports RECOVERING with the Task state still RUNNING (nothing was written);
+  Tasks that wait without a wait file are not listed by `due_quota_waits`. There is no Task listing
+  port here to discover legacy or missing wait-index files automatically.
 
 ## Checks
 
 ```sh
-uv run --locked pytest -q tests/unit/test_product_runner.py
+uv run --locked pytest -q tests/unit/test_product_runner.py tests/unit/test_product_runner_recovery.py
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy src tests
@@ -222,3 +304,12 @@ accepted at closure, a moved branch head, a stored review that never dispatches,
 checkpoint and its repeat, reconciliation (RUNNER, USER, undeclared rules), publication after a
 reconciled Attempt, review carry-through, the review report publisher, the change report content
 and cancellation, plus the cross-version digest pin and the `NOT_STARTED` kind.
+
+`tests/unit/test_product_runner_recovery.py` with `tests/unit/recovery_support.py` covers the
+recovery windows above (no invocation, PLANNED, a crash inside the retirement, DISPATCHED with a
+declined and with an allowed approval, the single-write UNKNOWN close, an unproven boundary
+(busy, raising, then proven), an unsettled receipt, the user path and the crash between the user
+reconciliation and the resume, the three orphan-action conflicts), the crash-after-every-write
+matrices, the quota-wait record (earliest hint, due listing, one observation per profile, back-off
+and its cap, unreadable and stale files, the crash between the record and the Task write) and the
+empty SWITCH Step (replaced, waits, Step limit).

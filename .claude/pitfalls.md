@@ -22,3 +22,5 @@
 - A cgroup v2 emptiness check must read `cgroup.events` populated (covers child cgroups), never only `cgroup.procs`: a process in a user-owned scope can move itself into a child cgroup.
 - An immutable journal fact combined with closure rules can leave no legal terminal write; test every irreversible fact against every terminal outcome.
 - Every path that starts a model turn, retries included, must re-check live restrictions (profile, Role approval, credit switch), not only the quota reading.
+- A stored provider response does not prove process termination. Before restart checkpointing or reconciliation, classify receipt settlement and prove the process boundary empty for unsettled as well as missing receipts.
+- Cancelling an asyncio.to_thread await does not stop its thread. Drain started writes and workspace operations across repeated cancellation before releasing the runner lock.
