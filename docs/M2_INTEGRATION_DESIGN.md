@@ -5,7 +5,11 @@ revision 1 (profile switch broke the Attempt/Agent contract, incomplete live jou
 owner crash, systemd scope env and containment over-claimed, pre-launch credit check) and revision 2 (leftover units stopped before the lock, untrusted
 workspace `.git` file, adapter.py owned by two slices)). Covers M2-03
 (adapter in the Task path), the M2-07 resume and M2-08 switching mechanisms, and the slices that
-implement them. Nothing here is implemented. Evidence: the context map of develop `fcbefb8` (file
+implement them. Implementation status: scoped profile/process ownership, live action persistence,
+Task workspaces, the product catalog/projection/closure and the fake-backed runner core are
+independently accepted. Recovery and Codex composition are in progress; automatic live Task
+resume, owner integration and milestone acceptance remain open. See [MASTER_PLAN](MASTER_PLAN.md)
+sections 98-103. Design-baseline evidence: the context map of develop `fcbefb8` (file
 references below), [Codex adapter](CODEX_ADAPTER.md), [Codex quota](CODEX_QUOTA.md),
 [Codex profile home](CODEX_PROFILE_HOME.md) and the live login and quota reads in
 [MASTER_PLAN](MASTER_PLAN.md) section 96.
@@ -18,7 +22,7 @@ provider's own sandbox, approvals and thread resume; git worktrees for Task work
 locks; a systemd user scope (cgroup) for process ownership; LangGraph for the workflow. Do not build
 Harness replacements for what these already do.
 
-## Current state (gaps that matter)
+## Design baseline (gaps before implementation)
 
 - The only Task path is the fixture owner -> lane -> visit -> `run_fixture_task` ->
   `OfflineRunDriver` (`runtime/fixture_visit.py:503-507` hard-wires the fake adapter). It is

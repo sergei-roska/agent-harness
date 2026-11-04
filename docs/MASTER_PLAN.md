@@ -1119,3 +1119,37 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - M2-03d3a product runner core merged `124daf1` (Opus REJECT once: the provider-failure retry skipped the live-restriction re-read; fixed and the retry path tested with a disabled profile and a revoked Role). Adapter-reported NOT_STARTED is normalized to PROVIDER_FAILURE before recording, so only the runner writes NOT_STARTED. No LangGraph in the single-Step runner (design R5 amended `fd128a7`; LangGraph arrives with M2-09 with its own reconciliation contract).
 - In flight: M2-03d3b restart recovery and quota wait (`feat/product-runner-recovery`, brief `/tmp/agent-harness-ecd7ac2e/brief-m2-03d3b.md`, temporary). Next: d3c Codex wiring (adapter factory with scope settings and Task resolver, scoped quota port, `CodexNonProviderError` as non-provider, eligibility table for codex 0.166.0 with its open live items, end-to-end test with the fake app-server); then M2-03d4 first real Task after the user approves the Developer Role.
 - Handoff (quota pause at 97 percent five-hour use): M2-03d3b is implemented as `aebac27` on `feat/product-runner-recovery` (worker: full suite 3119 passed, 12 skipped; 43 recovery tests with crash matrices) and NOT reviewed. First step after the reset: Opus review of `fd128a7...aebac27`. Points for the reviewer and lead decision: (1) a PLANNED, never-dispatched invocation is retired by marking it dispatched and recording a runner not-started response `NEVER_DISPATCHED`, because the stores have no other path - check that this does not misstate the journal or count as a turn; (2) an empty SWITCH Step is retired by a runner bundle edit in the same write that opens the replacement; (3) two d3a defects fixed (decisions after a reconciled Attempt, re-publication stamps); (4) automatic RUNNER reconciliation also covers unsettled receipts, so a SUCCEEDED result with unproven containment becomes FAILED with effects UNKNOWN; (5) quota-wait records are files under `<state_root>/runner-quota-waits/`. Then d3c Codex wiring.
+
+
+## 103. M2 recovery review and Codex composition resumed (2026-11-04)
+
+- Supported read-only developer-profile quota observation at `2026-11-04T14:13:21Z`,
+  `/home/sr/codex-home`, `account/rateLimits/read`: 97 percent five-hour and 99 percent weekly
+  remaining (300/10080-minute windows), no thread or model turn.
+- Independent d3b review of `fd128a7...aebac27` rejected two evidenced issues: an unsettled
+  RECEIVED invocation checkpoints/projects before boundary proof, and failed observations can
+  repeat for Agents sharing one profile. The recovery suite independently passed 63 cases;
+  scratch probes reproduced both defects. A lead cancellation probe also reproduced runner-lock
+  release while a checkpoint thread was still writing; started offloads must drain across repeated
+  caller cancellation. A junior repair owns the runner/selector/tests and implementation note in
+  `feat/product-runner-recovery`. Repair `8264553` passed independent delta review: 4 original
+  probes and 6 repair regressions; the worker's combined runner/recovery suite passed 123 tests.
+  Frozen combined final verification remains open.
+- Lead decision: synthetic DISPATCHED retirement is accepted only as an ordering marker,
+  never proof a provider ran. The runner-sealed NEVER_DISPATCHED receipt records no start,
+  effects NONE and no model turn; the marker/receipt crash gap remains conservatively unknown.
+  A configured boundary must also gate public manual reconciliation before checkpointing.
+- In parallel, the disjoint d3c topic `feat/codex-runner-wiring` composes the existing scoped
+  Codex adapter, scoped quota observer, lock-first leftover cleanup and exact-version eligibility
+  evidence behind the runner ports. Its tests use fake app-servers and disposable local scopes.
+  Source `0dcd9ff`, including repaired d3b, passed independent composition review: 14 new tests
+  (real adapter with fake app-server and actual scopes) and 13 selected existing failure cases.
+  The worker also passed affected client/adapter/quota/scope suites and locked tools. No real
+  provider or model execution is implied. Combined final verification remains open.
+- No new live model turn is authorized here: the previous 10-thread verification budget is
+  exhausted. The user approved [Developer definition v1](roles/developer.md), source `1aee842`,
+  during this continuation; approval is recorded as `93c7cbd` on `docs/role-developer`. It pins
+  runner-owned commits, exact Role instructions, explicit tools/skills and no calibration Tasks.
+  Its passive source definition is now being implemented as a separate Role change; authorizer
+  enforcement, catalog registration and activation remain separate gates. Runtime owner/UI
+  integration and full M2 acceptance remain open.

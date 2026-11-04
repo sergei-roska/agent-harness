@@ -1,12 +1,14 @@
 # Codex read-only quota observation (M2-01d)
 
-Status: implemented and tested against a scriptable fake app-server; run once against the real
-`codex` 0.166.0 only for an empty, unauthenticated profile (result: AUTH_REQUIRED). The
-authenticated path (real windows, credits, plan types) has never been observed. Not wired into
-Runtime, scheduling or the UI. Code: `src/agent_harness/providers/codex/quota.py`. Tests:
-`tests/unit/test_codex_quota.py`, fake `tests/codex_quota_fake_server.py`, opt-in live
-`tests/unit/test_codex_quota_live.py` (needs `AGENT_HARNESS_CODEX_BIN` and
-`AGENT_HARNESS_LIVE_CODEX=1`).
+Status: implemented and tested against a scriptable fake app-server, including scoped execution.
+Authenticated read-only observations of both Harness-owned profiles were recorded on 2026-11-04
+([MASTER_PLAN](MASTER_PLAN.md) section 96); bounded live verification also used this observer
+([report](research/CODEX_LIVE_VERIFICATION.md)). Reads sent no model turn. The observer is not
+wired into the Runtime owner, scheduling or the UI. Code:
+`src/agent_harness/providers/codex/quota.py`. Tests: `tests/unit/test_codex_quota.py`, fake
+`tests/codex_quota_fake_server.py`, opt-in empty-profile check
+`tests/unit/test_codex_quota_live.py` (requires `AGENT_HARNESS_CODEX_BIN` and
+`AGENT_HARNESS_LIVE_CODEX=1`). Product runner composition is a separate d3c slice.
 
 ## API
 
@@ -118,9 +120,11 @@ naive clock value raises `CodexQuotaError`. Profile-home errors propagate unchan
 
 ## Open items
 
-- Real authenticated responses are unverified (field presence, whether `ordinaryUsageAllowed` is
-  populated, plan/credit values); `account/rateLimits/read` may make a backend network call and
-  needs the user's authorization before use on a real account.
+- Authenticated `plus` and `team` responses have been observed; section 96 records the shapes
+  and the exhausted `team` result with null `rateLimitReachedType`. Other plans and exhaustion
+  shapes remain unverified. `account/rateLimits/read` may contact the backend; it is read-only
+  and must stay separate from model turns. Live notifications omit `ordinaryUsageAllowed`, so
+  they cannot be decoded as a complete read snapshot (live finding F5).
 - A reached signal in a non-primary bucket only demotes AVAILABLE to UNKNOWN; whether that bucket
   gates ordinary Codex usage is unverified, so it is never reported as EXHAUSTED.
 - `spendControlReached=false` alone does not block SUBSCRIPTION_INCLUDED.

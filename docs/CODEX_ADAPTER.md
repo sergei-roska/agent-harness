@@ -1,9 +1,12 @@
 # Codex app-server provider adapter (M2-01c)
 
-Status: implemented and covered only by tests against the scriptable fake app-server
-(`tests/codex_fake_app_server.py`), run in real systemd user scopes. It has never been run
-against the real `codex` binary by the default tests, performs no login, no model turn and no
-quota probe, and is not wired into Runtime, the fixture Task path or any UI. Since M2-03a part 2
+Status: implemented and tested against the scriptable fake app-server
+(`tests/codex_fake_app_server.py`), run in real systemd user scopes. Separately authorized live
+verification exercised the earlier adapter on codex-cli 0.166.0; see the [live report](research/CODEX_LIVE_VERIFICATION.md)
+for its evidence and gaps. The later scoped adapter and stricter hardened-sandbox echo checks
+have not been reverified with model turns. Default tests perform no login, real model turn or
+real-account quota probe. The adapter is not wired into the Runtime owner, fixture Task path or
+any UI; product runner composition is the separate d3c slice. Since M2-03a part 2
 every execution runs inside the M2-03b profile lock and systemd scope
 ([Codex scope launch](CODEX_SCOPE_LAUNCH.md)); the adapter has no unscoped mode. It is the first real `ProviderAdapter`
 (`agent_harness.providers.base`), built on the M2-01a profile home and method policy
