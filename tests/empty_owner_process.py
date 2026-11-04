@@ -56,7 +56,10 @@ def main(argv: list[str]) -> int:
     mode = argv[0]
     if mode == "zombie-identity":
         identity = read_current_process_identity()
-        Path(argv[1]).write_text(identity.model_dump_json(), encoding="ascii")
+        identity_file = Path(argv[1])
+        temporary = identity_file.with_name(f".{identity_file.name}.{os.getpid()}.tmp")
+        temporary.write_text(identity.model_dump_json(), encoding="ascii")
+        temporary.replace(identity_file)
         os._exit(0)
     if mode == "start-then-exit":
         _, root, runtime_id, command_id, ready, release = argv

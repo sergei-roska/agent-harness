@@ -381,10 +381,18 @@ def test_stop_registered_before_owner_claim_is_seen_before_ready(tmp_path: Path)
     start = controller.start(_command("command.early.start", "START", 0))
 
     assert start.command.outcome == "FAILED"
-    stop_record = controller._read_command("command.early.stop")
-    assert stop_record is not None and stop_record.outcome == "SUCCEEDED"
-    assert start.inspection.head.owner is not None
-    assert start.inspection.head.owner.state == "STOPPED"
+    # BEGIN_STOP records the START outcome while the owner is still STOPPING; the STOP
+    # outcome and owner STOPPED commit together at CONFIRM_STOP. Wait for that durable
+    # outcome, then sample a fresh inspection instead of the non-atomic result sample.
+    stopped = controller._read_command("command.early.stop")
+    wait_end = time.monotonic() + 5
+    while stopped is not None and stopped.outcome == "PENDING" and time.monotonic() < wait_end:
+        time.sleep(0.01)
+        stopped = controller._read_command("command.early.stop")
+    assert stopped is not None and stopped.outcome == "SUCCEEDED"
+    final_inspection = controller.inspect()
+    assert final_inspection.head.owner is not None
+    assert final_inspection.head.owner.state == "STOPPED"
 
 
 def test_stop_beyond_first_discovery_page_is_eventually_seen(tmp_path: Path) -> None:
@@ -1015,8 +1023,11 @@ def test_zombie_owner_observation_refuses_takeover(tmp_path: Path) -> None:
         identity = LocalProcessIdentity.model_validate_json(
             identity_path.read_text(encoding="ascii")
         )
-        time.sleep(0.05)
+        zombie_deadline = time.monotonic() + 3
         observation = observe_process(identity)
+        while observation.process_state != "Z" and time.monotonic() < zombie_deadline:
+            time.sleep(0.01)
+            observation = observe_process(identity)
         assert observation.status == "MATCH"
         assert observation.process_state == "Z"
         root = tmp_path / "harness"
