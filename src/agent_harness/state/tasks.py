@@ -18,9 +18,18 @@ from pydantic import (
 
 from agent_harness.contracts import ArtifactReference, ExecutionBundle, RunScope, TaskRecord
 from agent_harness.contracts.common import AwareUtcTimestamp, ContractModel, OpaqueId
-from agent_harness.contracts.execution import AttemptRecord, GitCommitId, TaskState
+from agent_harness.contracts.execution import (
+    AttemptReconciliation,
+    AttemptRecord,
+    GitCommitId,
+    TaskState,
+)
 from agent_harness.state.interfaces import StorageError
-from agent_harness.state.invocations import ProviderInvocationRecord
+from agent_harness.state.invocations import (
+    LiveActionEntry,
+    ProviderInvocationRecord,
+    validate_response_actions,
+)
 
 _DIGEST = Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
 
@@ -475,6 +484,37 @@ class ProductRunViolation(ValueError):
 _KNOWN_ATTEMPT_OUTCOMES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
 _SETTLED_ACTION_OUTCOMES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
 InvocationLookup = Callable[[RunScope, str], ProviderInvocationRecord | None]
+LiveEntriesLookup = Callable[[RunScope, str], tuple[LiveActionEntry, ...]]
+
+
+def unknown_outcome_action_ids(
+    invocation: ProviderInvocationRecord, entries: tuple[LiveActionEntry, ...]
+) -> frozenset[str]:
+    """Authorized actions of an invocation whose outcome the retained receipt does not settle.
+
+    Counts every journaled live ALLOW decision and every planned action (a planned action was
+    authorized before dispatch), minus the actions the receipt records as SUCCEEDED, FAILED or
+    CANCELLED. Raises ValueError when the journal rows are invalid for the plan.
+    """
+    plan = invocation.plan
+    validate_response_actions(plan, (), entries)
+    authorized = {item.action_id for item in plan.actions}
+    authorized |= {
+        item.intent.action_id
+        for item in entries
+        if item.kind == "DECISION" and item.decision is not None and item.decision.allowed
+    }
+    receipt = invocation.receipt
+    settled = (
+        set()
+        if receipt is None
+        else {
+            item.intent.action_id
+            for item in receipt.response.actions
+            if item.outcome in _SETTLED_ACTION_OUTCOMES
+        }
+    )
+    return frozenset(authorized - settled)
 
 
 def receipt_is_settled(invocation: ProviderInvocationRecord) -> bool:
@@ -502,7 +542,9 @@ def receipt_is_settled(invocation: ProviderInvocationRecord) -> bool:
 
 
 def derive_product_attempt_evidence(
-    bundle: ExecutionBundle, invocation_for: InvocationLookup
+    bundle: ExecutionBundle,
+    invocation_for: InvocationLookup,
+    live_entries_for: LiveEntriesLookup | None = None,
 ) -> tuple[ProductAttemptEvidence, ...]:
     """Check the PRODUCT closure rules on a terminal Run bundle and return the Attempt evidence.
 
@@ -510,7 +552,9 @@ def derive_product_attempt_evidence(
     the Run state equals the last Step's state (a Run without Steps is FAILED or CANCELLED);
     Steps and Attempts are in creation order; every Attempt is settled by its own retained
     receipt (outcome, times and effects) or carries a reconciliation record over an invocation
-    that was dispatched and has no settled receipt; and a COMPLETED Run's final Attempt (the
+    that was dispatched and has no settled receipt (a RUNNER record also needs every authorized
+    action with an unknown outcome confined by a named rule, checked against the journal rows
+    given by `live_entries_for`); and a COMPLETED Run's final Attempt (the
     highest number of the last Step) is SUCCEEDED and settled by its receipt, never reconciled.
     Run-level fields such as checkpoint_ref are not used. Artifact declaration is a separate rule.
     """
@@ -537,7 +581,7 @@ def derive_product_attempt_evidence(
     for attempt in attempts:
         if attempt.outcome not in _KNOWN_ATTEMPT_OUTCOMES:
             raise ProductRunViolation("an Attempt is not terminal")
-        evidence.append(_attempt_evidence(run.scope, attempt, invocation_for))
+        evidence.append(_attempt_evidence(run.scope, attempt, invocation_for, live_entries_for))
     if run.state == "COMPLETED":
         last_step = steps[-1]
         own = [item for item in attempts if item.step_id == last_step.step_id]
@@ -549,8 +593,34 @@ def derive_product_attempt_evidence(
     return tuple(evidence)
 
 
+def _check_confinement(
+    attempt: AttemptRecord,
+    record: AttemptReconciliation,
+    invocation: ProviderInvocationRecord,
+    live_entries_for: LiveEntriesLookup | None,
+) -> None:
+    """A RUNNER record confines every unknown-outcome authorized action; a rule names only one."""
+    entries: tuple[LiveActionEntry, ...] = ()
+    if invocation.plan.live_actions != "NONE":
+        if live_entries_for is None:
+            raise ProductRunViolation("the live-action journal is not available")
+        entries = live_entries_for(invocation.plan.request.scope, attempt.attempt_id)
+    try:
+        unknown = unknown_outcome_action_ids(invocation, entries)
+    except ValueError as error:
+        raise ProductRunViolation("the live-action journal is invalid") from error
+    confined = {rule.action_id for rule in record.confining_rules}
+    if not confined <= unknown:
+        raise ProductRunViolation("a confining rule names an action without an unknown outcome")
+    if record.actor_kind == "RUNNER" and not unknown <= confined:
+        raise ProductRunViolation("a RUNNER reconciliation leaves an unknown outcome unconfined")
+
+
 def _attempt_evidence(
-    scope: RunScope, attempt: AttemptRecord, invocation_for: InvocationLookup
+    scope: RunScope,
+    attempt: AttemptRecord,
+    invocation_for: InvocationLookup,
+    live_entries_for: LiveEntriesLookup | None,
 ) -> ProductAttemptEvidence:
     invocation = invocation_for(scope, attempt.attempt_id)
     if invocation is None:
@@ -566,6 +636,7 @@ def _attempt_evidence(
             raise ProductRunViolation("a reconciled Attempt was never dispatched")
         if receipt_is_settled(invocation):
             raise ProductRunViolation("a reconciliation cannot override a settled receipt")
+        _check_confinement(attempt, attempt.reconciliation, invocation, live_entries_for)
         receipt = invocation.receipt
         return ProductAttemptEvidence(
             attempt_id=attempt.attempt_id,
@@ -592,6 +663,7 @@ def _attempt_evidence(
 
 __all__ = [
     "InvocationLookup",
+    "LiveEntriesLookup",
     "ProductAttemptEvidence",
     "ProductClosureEvidence",
     "ProductRunViolation",
@@ -599,6 +671,7 @@ __all__ = [
     "TaskReviewDecision",
     "derive_product_attempt_evidence",
     "receipt_is_settled",
+    "unknown_outcome_action_ids",
     "StoredTaskRecord",
     "TaskClosureEvaluation",
     "TaskClosureEvidence",

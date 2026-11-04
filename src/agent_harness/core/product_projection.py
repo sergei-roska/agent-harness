@@ -57,7 +57,7 @@ from agent_harness.state.invocations import (
     ProviderInvocationRecord,
     validate_response_actions,
 )
-from agent_harness.state.tasks import receipt_is_settled
+from agent_harness.state.tasks import receipt_is_settled, unknown_outcome_action_ids
 
 ProductProjectionStatus = Literal[
     "PROJECTED",
@@ -401,9 +401,17 @@ def _load_task(ports: _Ports, scope: RunScope) -> StoredTaskRecord:
 
 
 def _require_open_task(
-    ports: _Ports, scope: RunScope, *, declared_artifacts: ExecutionBundle | None = None
+    ports: _Ports,
+    scope: RunScope,
+    *,
+    declared_artifacts: ExecutionBundle | None = None,
+    forbid_review: bool = True,
 ) -> StoredTaskRecord:
     head = _load_task(ports, scope)
+    if forbid_review and head.review is not None:
+        raise ProductProjectionIneligible(
+            "a stored review decision forbids further Step, Attempt and Run decisions"
+        )
     if head.current_run != scope:
         raise ProductProjectionIneligible("the Run is not the Task's selected Run")
     if head.task.runner_kind != "PRODUCT":
@@ -446,6 +454,11 @@ def _digest32(payload: object) -> str:
 def _assess_project(
     ports: _Ports, scope: RunScope, attempt_id: str, decision: StepDecision
 ) -> _Plan | ProductProjection:
+    if decision.kind != "CONTINUE" and _load_task(ports, scope).review is not None:
+        # The review judges completed work; CANCEL, SWITCH and END are refused even as replays.
+        raise ProductProjectionIneligible(
+            "a stored review decision forbids a Step END, CANCEL or SWITCH"
+        )
     loaded = _load_attempt(ports, scope, attempt_id)
     bundle = loaded.stored.bundle
     attempt = loaded.attempt
@@ -844,42 +857,25 @@ def _assess_reconcile(
     )
 
 
-def _unknown_allow_ids(loaded: _Loaded) -> frozenset[str]:
-    """Journaled live ALLOW decisions of the Attempt whose outcome the receipt does not settle."""
-    plan = loaded.invocation.plan
+def _require_automatic_precondition(loaded: _Loaded, record: AttemptReconciliation) -> None:
+    """A RUNNER record needs every unknown-outcome authorized action confined by a named rule.
+
+    Authorized actions are the journaled live ALLOWs and the planned actions; the journal's own
+    closure check repeats this rule.
+    """
     try:
-        validate_response_actions(plan, (), loaded.live_entries)
+        unknown = unknown_outcome_action_ids(loaded.invocation, loaded.live_entries)
     except ValueError as error:
         raise ProductProjectionInconsistentEvidence("the live-action journal is invalid") from error
-    allowed = {
-        item.intent.action_id
-        for item in loaded.live_entries
-        if item.kind == "DECISION" and item.decision is not None and item.decision.allowed
-    }
-    receipt = loaded.invocation.receipt
-    settled = (
-        set()
-        if receipt is None
-        else {
-            item.intent.action_id
-            for item in receipt.response.actions
-            if item.outcome in _SETTLED_ACTION_OUTCOMES
-        }
-    )
-    return frozenset(allowed - settled)
-
-
-def _require_automatic_precondition(loaded: _Loaded, record: AttemptReconciliation) -> None:
-    """A RUNNER record needs every unknown-outcome ALLOW confined by a caller-named rule."""
-    unknown = _unknown_allow_ids(loaded)
     confined = {rule.action_id for rule in record.confining_rules}
     if not confined <= unknown:
         raise ProductProjectionInconsistentEvidence(
-            "a confining rule names an action that is not an ALLOW with an unknown outcome"
+            "a confining rule names an action that is not authorized with an unknown outcome"
         )
     if record.actor_kind == "RUNNER" and not unknown <= confined:
         raise ProductProjectionIneligible(
-            "an ALLOW with an unknown outcome is not confined by a rule; the user must reconcile"
+            "an authorized action with an unknown outcome is not confined by a rule; "
+            "the user must reconcile"
         )
 
 
@@ -934,7 +930,9 @@ def _assess_end(ports: _Ports, scope: RunScope, decision: RunDecision) -> _Plan 
         return _observation(bundle, scope, "ALREADY_ENDED", None, stored.storage_revision, None)
     if bundle.run.state in _TERMINAL_STATES:
         raise ProductProjectionInconsistentEvidence("the Run already ended differently")
-    _require_open_task(ports, scope, declared_artifacts=bundle)
+    head = _require_open_task(ports, scope, declared_artifacts=bundle, forbid_review=False)
+    if head.review is not None and decision.state != "COMPLETED":
+        raise ProductProjectionIneligible("a stored review decision allows only a COMPLETED Run")
     before = bundle.model_dump(mode="python")
     after = target.model_dump(mode="python")
     for data in (before, after):

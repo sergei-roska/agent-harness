@@ -405,17 +405,6 @@ def test_a_commit_after_the_review_invalidates_it(tmp_path: Path) -> None:
     assert close(env, head=COMMIT_A).task_state == "COMPLETED"
 
 
-def test_a_run_that_did_not_complete_closes_without_a_review_only(tmp_path: Path) -> None:
-    env = make_env(tmp_path)
-    run_attempt(env, "attempt.one", "SUCCEEDED")
-    project(env, "attempt.one")
-    result_ref = publish_raw(env, "artifact.result", RESULT_BYTES, 30)
-    record_review_decision(env, make_review(env, result_ref))
-    project(env, "attempt.one", StepDecision(kind="CANCEL"))
-    end_run(env, "CANCELLED")
-    refused(env, "closes without a review")
-
-
 def test_undeclared_run_artifact_blocks_closure(tmp_path: Path) -> None:
     from product_support import make_record
 
@@ -634,7 +623,7 @@ def test_journal_rejects_a_report_that_differs_from_the_stored_decision(tmp_path
 def waiting_env(tmp_path: Path) -> tuple[ProductEnv, Any]:
     env = make_env(tmp_path)
     run_attempt(env, "attempt.one")
-    project(env, "attempt.one")
+    project(env, "attempt.one", END)  # a review judges completed work: the Step is COMPLETED
     result_ref = publish_raw(env, "artifact.result", RESULT_BYTES, 30)
     write_task(env, state="WAITING_FOR_APPROVAL", updated_at=at(40), reason="Await review.")
     return env, make_review(env, result_ref)
@@ -826,3 +815,270 @@ def test_generic_publication_refuses_a_run_with_a_dispatched_attempt_without_a_r
             invocation_history=env.invocation_store,
             clock=lambda: datetime(2030, 1, 1, tzinfo=UTC),
         )
+
+
+# ---------------------------------------------------------------------------
+# The stored review never wedges the Task (review round 1, B1)
+# ---------------------------------------------------------------------------
+
+
+def stored_review_env(tmp_path: Path) -> ProductEnv:
+    env, review = waiting_env(tmp_path)
+    write_task(env, updated_at=at(41), review=review, reason="Record the decision.")
+    write_task(env, state="RUNNING", updated_at=at(42), reason="Resume to close.")
+    return env
+
+
+def test_stored_review_forbids_cancel_switch_and_end_and_a_non_completed_run(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.core.product_projection import ProductProjectionIneligible
+
+    env = stored_review_env(tmp_path)
+    bundle_revision = head_bundle(env).storage_revision
+    for decision in (StepDecision(kind="CANCEL"), switch_to("beta"), END):
+        with pytest.raises(ProductProjectionIneligible, match="forbids a Step"):
+            project(env, "attempt.one", decision)
+    for state in ("FAILED", "CANCELLED"):
+        with pytest.raises(ProductProjectionIneligible):
+            end_run(env, state)
+    assert head_bundle(env).storage_revision == bundle_revision
+
+    end_run(env, "COMPLETED")  # the only Run end a stored review allows
+    publish_report(env, make_report(env, head_task(env).review))  # type: ignore[arg-type]
+    assert close(env).task_state == "COMPLETED"
+
+
+def test_review_is_refused_unless_the_work_is_completed(tmp_path: Path) -> None:
+    # Order (b): the Step is cancelled and the Run ended before the decision is stored.
+    env = make_env(tmp_path / "cancelled")
+    run_attempt(env, "attempt.one", "SUCCEEDED")
+    result_ref = publish_raw(env, "artifact.result", RESULT_BYTES, 30)
+    project(env, "attempt.one", StepDecision(kind="CANCEL"))
+    end_run(env, "CANCELLED")
+    write_task(env, state="WAITING_FOR_APPROVAL", updated_at=at(96), reason="Await review.")
+    revision = task_revision(env)
+    with pytest.raises(TaskStoreConflict, match="last Step COMPLETED"):
+        write_task(env, updated_at=at(97), review=make_review(env, result_ref), reason="Late.")
+    assert task_revision(env) == revision
+
+    # A Step that is still open, a FAILED Step and an UNKNOWN Attempt are all refused.
+    open_step = make_env(tmp_path / "open")
+    run_attempt(open_step, "attempt.one", "SUCCEEDED")
+    project(open_step, "attempt.one")  # CONTINUE: the Step is still RUNNING
+    ref = publish_raw(open_step, "artifact.result", RESULT_BYTES, 30)
+    write_task(open_step, state="WAITING_FOR_APPROVAL", updated_at=at(40), reason="Await.")
+    with pytest.raises(TaskStoreConflict, match="last Step COMPLETED"):
+        write_task(open_step, updated_at=at(41), review=make_review(open_step, ref), reason="x")
+
+    failed = make_env(tmp_path / "failed")
+    run_attempt(failed, "attempt.one", "FAILED")
+    project(failed, "attempt.one", END)
+    ref = publish_raw(failed, "artifact.result", RESULT_BYTES, 30)
+    write_task(failed, state="WAITING_FOR_APPROVAL", updated_at=at(40), reason="Await.")
+    with pytest.raises(TaskStoreConflict, match="last Step COMPLETED"):
+        write_task(failed, updated_at=at(41), review=make_review(failed, ref), reason="x")
+
+    ended = make_env(tmp_path / "ended")
+    run_attempt(ended, "attempt.one", "SUCCEEDED")
+    project(ended, "attempt.one", END)
+    ref = publish_raw(ended, "artifact.result", RESULT_BYTES, 30)
+    end_run(ended, "COMPLETED")
+    write_task(ended, state="WAITING_FOR_APPROVAL", updated_at=at(96), reason="Await.")
+    with pytest.raises(TaskStoreConflict, match="open Run"):
+        write_task(ended, updated_at=at(97), review=make_review(ended, ref), reason="x")
+
+
+def test_reconcile_is_refused_while_a_review_is_stored(tmp_path: Path) -> None:
+    from agent_harness.core.product_projection import ProductProjectionIneligible
+
+    env = stored_review_env(tmp_path)
+    record = AttemptReconciliation(
+        actor_kind="USER",
+        actor_id="user.operator",
+        decided_at=at(90),
+        reason="Inspected.",
+        workspace_commit_id=COMMIT_A,
+    )
+    with pytest.raises(ProductProjectionIneligible):
+        reconcile_product_attempt(env.scope, "attempt.one", record, END, **env.ports())
+
+
+def _outcome_scenario(tmp_path: Path, start: str, outcome: str, review: str | None) -> str:
+    """Drive a fresh Task from `start` to `outcome`; return the closed Task state."""
+    from product_support import set_task_state
+
+    env = make_env(tmp_path)
+    if start != "RUNNING":
+        set_task_state(env, start)  # one legal hop out of RUNNING
+
+    def resume(target: str = "RUNNING") -> None:
+        if head_task(env).task.state != target:
+            set_task_state(env, target)
+
+    if review is not None:
+        run_attempt(env, "attempt.one", "SUCCEEDED")
+        project(env, "attempt.one", END)
+        result_ref = publish_raw(env, "artifact.result", RESULT_BYTES, 30)
+        if start in {"WAITING_FOR_QUOTA"}:
+            resume()
+        if head_task(env).task.state != "WAITING_FOR_APPROVAL":
+            set_task_state(env, "WAITING_FOR_APPROVAL")
+        decision = make_review(env, result_ref, decision=review)
+        write_task(env, updated_at=at(41), review=decision, reason="Record the decision.")
+        write_task(env, state="RUNNING", updated_at=at(42), reason="Resume to close.")
+        publish_report(env, make_report(env, decision))
+        end_run(env, "COMPLETED", seconds=70)
+        return close(env, head=COMMIT_A).task_state
+    if outcome == "FAILED":
+        run_attempt(env, "attempt.one", "FAILED")
+        project(env, "attempt.one", StepDecision(kind="END", end_reason="LIMIT_REACHED"))
+        end_run(env, "FAILED", end_reason="LIMIT_REACHED")
+    else:
+        run_attempt(env, "attempt.one", "CANCELLED")
+        project(env, "attempt.one", END)
+        end_run(env, "CANCELLED")
+    if start == "RECOVERING":
+        pass  # closing from RECOVERING is itself a legal transition
+    else:
+        resume()
+    return close(env, head=None).task_state
+
+
+@pytest.mark.parametrize(
+    "start", ["RUNNING", "WAITING_FOR_QUOTA", "WAITING_FOR_APPROVAL", "RECOVERING"]
+)
+def test_every_terminal_outcome_is_reachable_from_every_open_state(
+    tmp_path: Path, start: str
+) -> None:
+    # Without a review: FAILED and CANCELLED close from the Run outcome.
+    assert _outcome_scenario(tmp_path / "failed", start, "FAILED", None) == "FAILED"
+    assert _outcome_scenario(tmp_path / "cancelled", start, "CANCELLED", None) == "CANCELLED"
+    # With a stored review: approval completes, rejection fails; neither can wedge.
+    assert _outcome_scenario(tmp_path / "approved", start, "COMPLETED", "APPROVED") == "COMPLETED"
+    assert _outcome_scenario(tmp_path / "rejected", start, "FAILED", "REJECTED") == "FAILED"
+
+
+def test_completed_is_unreachable_without_a_review_and_cancel_with_one(tmp_path: Path) -> None:
+    env = make_env(tmp_path / "no-review")
+    run_attempt(env, "attempt.one", "SUCCEEDED")
+    project(env, "attempt.one", END)
+    end_run(env, "COMPLETED")
+    refused(env, "review decision is not recorded")
+
+    with_review = stored_review_env(tmp_path / "review")
+    from agent_harness.core.product_projection import ProductProjectionIneligible
+
+    with pytest.raises(ProductProjectionIneligible):
+        end_run(with_review, "CANCELLED")
+    assert head_task(with_review).task.state == "RUNNING"
+
+
+def test_the_journal_rechecks_the_runner_confinement_precondition(tmp_path: Path) -> None:
+    from product_support import (
+        add_action,
+        add_attempt,
+        dispatch,
+        journal_allow,
+        live_intent,
+        make_plan,
+    )
+
+    env = make_env(tmp_path)
+    add_attempt(env, "attempt.one", outcome="RUNNING", started=-60)
+    plan = make_plan(env, "attempt.one")
+    intent = live_intent(plan, "cmd")
+    add_action(env, intent)
+    dispatch(env, plan)
+    journal_allow(env, plan, intent)
+    project(env, "attempt.one")  # UNKNOWN
+
+    # A RUNNER record written straight into the bundle, bypassing the projection precondition.
+    record = AttemptReconciliation(
+        actor_kind="RUNNER",
+        actor_id="runner.product",
+        decided_at=at(90),
+        reason="Forged automatic record.",
+        workspace_commit_id=COMMIT_A,
+    )
+
+    def forge(data: dict[str, Any]) -> None:
+        restamp(data, at(90))
+        data["attempts"][0].update(
+            outcome="FAILED",
+            finished_at=at(90),
+            updated_at=at(90),
+            reconciliation=record.model_dump(mode="python"),
+        )
+        data["steps"][0].update(state="FAILED", finished_at=at(90))
+        data["run"].update(state="FAILED", finished_at=at(90))
+
+    rewrite_run(env, forge)
+    refused(env, "unconfined")
+    forged = _any_product_evidence().model_copy(
+        update={
+            "run_storage_revision": head_bundle(env).storage_revision,
+            "product": ProductClosureEvidence(
+                attempts=(ProductAttemptEvidence(attempt_id="attempt.one", basis="RECONCILED"),)
+            ),
+        }
+    )
+    with pytest.raises(TaskReferenceError, match="unconfined"):
+        write_task(
+            env,
+            state="FAILED",
+            updated_at=at(90),
+            finished_at=at(90),
+            closure=forged,
+            reason="Forged closure.",
+        )
+
+
+def test_planned_actions_with_an_unknown_outcome_count_in_the_precondition(
+    tmp_path: Path,
+) -> None:
+    from product_support import add_action, add_attempt, dispatch, make_plan
+
+    from agent_harness.contracts import ActionIntent
+    from agent_harness.contracts.execution import ConfiningRule
+    from agent_harness.core.product_projection import ProductProjectionIneligible
+    from agent_harness.state import ProviderInvocationPlan
+
+    env = make_env(tmp_path)
+    add_attempt(env, "attempt.one", outcome="RUNNING", started=-60)
+    base = make_plan(env, "attempt.one")
+    intent = ActionIntent(
+        action_id="action.planned",
+        scope=env.scope,
+        step_id="step.one",
+        attempt_id="attempt.one",
+        agent_id="agent.alpha",
+        snapshot_id=env.config.snapshot_id,
+        operation="fake.write",
+        target="fixture-counter",
+        arguments_json='{"amount":1}',
+    )
+    plan = ProviderInvocationPlan(
+        request=base.request, actions=(intent,), live_actions="PROVIDER_REQUESTED"
+    )
+    add_action(env, intent)
+    dispatch(env, plan)
+    project(env, "attempt.one")
+
+    def runner(rules: tuple[ConfiningRule, ...]) -> AttemptReconciliation:
+        return AttemptReconciliation(
+            actor_kind="RUNNER",
+            actor_id="runner.product",
+            decided_at=at(90),
+            reason="Automatic.",
+            workspace_commit_id=COMMIT_A,
+            confining_rules=rules,
+        )
+
+    with pytest.raises(ProductProjectionIneligible, match="not confined"):
+        reconcile_product_attempt(env.scope, "attempt.one", runner(()), END, **env.ports())
+    rules = (ConfiningRule(action_id="action.planned", rule_id="rule.workspace-only"),)
+    result = reconcile_product_attempt(env.scope, "attempt.one", runner(rules), END, **env.ports())
+    assert result.status == "RECONCILED"
+    end_run(env, "FAILED")
+    assert close(env, head=None).task_state == "FAILED"

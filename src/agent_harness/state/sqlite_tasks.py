@@ -73,6 +73,7 @@ _MAX_METADATA_KEY_BYTES = 64
 _MAX_METADATA_VALUE_BYTES = 128
 _MAX_JSON_BYTES = 1_048_576
 _MAX_REPORT_BYTES = 1_048_576
+_TERMINAL_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
 _TABLES = {"metadata", "write_receipts", "task_heads"}
 _DDL = {
     "metadata": (
@@ -183,7 +184,14 @@ class SQLiteTaskStore(TaskStore):
                     stored=False,
                 )
                 self._validate_references(valid_request.task, stored=False)
-                self._validate_review(valid_request.task, valid_request.review, stored=False)
+                self._validate_review(
+                    valid_request.task,
+                    valid_request.current_run,
+                    valid_request.review,
+                    introduced=valid_request.review is not None
+                    and (current is None or current.stored.review is None),
+                    stored=False,
+                )
                 if valid_request.closure is not None:
                     self._validate_closure(
                         valid_request.task,
@@ -305,7 +313,14 @@ class SQLiteTaskStore(TaskStore):
                     stored=True,
                 )
                 self._validate_references(receipt.stored.task, stored=True)
-                self._validate_review(receipt.stored.task, receipt.stored.review, stored=True)
+                self._validate_review(
+                    receipt.stored.task,
+                    receipt.stored.current_run,
+                    receipt.stored.review,
+                    introduced=receipt.stored.review is not None
+                    and (previous is None or previous.stored.review is None),
+                    stored=True,
+                )
                 if receipt.stored.closure is not None:
                     self._validate_closure(
                         receipt.stored.task,
@@ -462,11 +477,19 @@ class SQLiteTaskStore(TaskStore):
             distinct[key] = valid_artifact
 
     def _validate_review(
-        self, task: TaskRecord, review: TaskReviewDecision | None, *, stored: bool
+        self,
+        task: TaskRecord,
+        current_run: RunScope | None,
+        review: TaskReviewDecision | None,
+        *,
+        introduced: bool,
+        stored: bool,
     ) -> None:
-        """The reviewed result artifact exists in history with the digest the decision pins."""
+        """The review judges completed work; its result artifact is pinned by digest."""
         if review is None:
             return
+        if introduced and current_run is not None:
+            self._validate_review_run(current_run, stored=stored)
         artifact = self._execution_store.get_artifact(review.result_artifact)
         if artifact is None:
             if stored:
@@ -486,6 +509,37 @@ class SQLiteTaskStore(TaskStore):
             if stored:
                 raise StorageCorruptionError("stored review result does not match its decision")
             raise TaskReferenceError("review decision does not match the result artifact")
+
+    def _validate_review_run(self, current_run: RunScope, *, stored: bool) -> None:
+        """A review is recorded only on completed work: every Step and Attempt terminal, the
+        last Step COMPLETED and the Run open (on a read, the Run may since have COMPLETED)."""
+        head = self._execution_store.get_run_bundle(current_run)
+        if head is None:
+            message = "the reviewed Run is missing from execution history"
+            if stored:
+                raise StorageCorruptionError(message)
+            raise TaskReferenceError(message)
+        bundle = head.bundle
+        reason: str | None = None
+        if not bundle.steps or bundle.steps[-1].state != "COMPLETED":
+            reason = "a review needs the last Step COMPLETED"
+        elif any(step.state not in _TERMINAL_STATES for step in bundle.steps):
+            reason = "a review needs every Step terminal"
+        elif any(
+            attempt.outcome not in {"SUCCEEDED", "FAILED", "CANCELLED"}
+            for attempt in bundle.attempts
+        ):
+            reason = "a review needs every Attempt terminal"
+        elif bundle.run.state in {"FAILED", "CANCELLED"} or (
+            not stored and bundle.run.state in _TERMINAL_STATES
+        ):
+            reason = "a review needs an open Run"
+        if reason is not None:
+            if stored:
+                raise StorageCorruptionError(
+                    f"stored review does not follow completed work: {reason}"
+                )
+            raise TaskStoreConflict(reason)
 
     def _closure_ports(
         self,
@@ -686,7 +740,11 @@ class SQLiteTaskStore(TaskStore):
                 _closure_failure(stored, "retained invocation is invalid", cause=error)
 
         try:
-            derived = derive_product_attempt_evidence(bundle, lookup)
+            derived = derive_product_attempt_evidence(
+                bundle,
+                lookup,
+                getattr(invocation_history, "get_live_actions_for_attempt", None),
+            )
         except ProductRunViolation as error:
             _closure_failure(stored, str(error), cause=error)
         if closure.product is None or closure.product.attempts != derived:

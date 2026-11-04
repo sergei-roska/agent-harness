@@ -52,8 +52,9 @@ the Run or itself) and `ProductProjectionConflict` (lost CAS, cause chained).
   receipt cannot be reconciled. A RUNNER record is accepted only when every journaled ALLOW of the
   Attempt that the retained receipt does not settle is named by a confining rule the caller
   supplies (rule identity is caller data; the journal carries none); a rule for any other action
-  is inconsistent; otherwise the user must record the decision. Only journaled live ALLOWs are
-  considered. The Task stays RECOVERING; resuming it is the runner's separate step.
+  is inconsistent; otherwise the user must record the decision. Authorized actions are the
+  journaled live ALLOWs and the planned actions of the invocation. The Task journal repeats this
+  check at closure (`unknown_outcome_action_ids`, journal rows read from the invocation store). The Task stays RECOVERING; resuming it is the runner's separate step.
 - `end_product_run(scope, decision, ...)` ends the Run in the state of its last Step (a Run without
   Steps may end only FAILED or CANCELLED) once every Step and Attempt is terminal (UNKNOWN is not
   terminal), the Task is open and selects the Run, and every Run artifact is declared by the Task
@@ -76,6 +77,14 @@ The Task journal gains `review: TaskReviewDecision | None` on `StoredTaskRecord`
 
 - Only a PRODUCT Task with a selected Run carries it; the reviewed result is a declared Task result
   and its digest equals the Run artifact record's.
+- It judges completed work (independent review round 1, B1): it is accepted only while the Run is
+  open, every Step and Attempt is terminal and the last Step is COMPLETED (on a read, the Run may
+  since have COMPLETED). While it is stored the projection refuses Step END, CANCEL and SWITCH (even
+  as replays) and any reconciliation, and `end_product_run` allows only COMPLETED, so the stored
+  decision can always close the Task: APPROVED gives a PASSED report and COMPLETED, REJECTED gives
+  a FAILED report and FAILED (Run COMPLETED). Cancelling a Task that waits for review is done
+  without a review fact. A branch head that moves after an APPROVED review leaves the Task waiting
+  for a new decision path (open item).
 - It can be introduced only by a WAITING_FOR_APPROVAL to WAITING_FOR_APPROVAL write (the
   existing same-state append rule now also accepts a write that adds the decision), so it is stored
   before the transition to RUNNING; the RUNNING write cannot introduce it. Afterwards it cannot
@@ -124,6 +133,9 @@ a PRODUCT Task: the journal refuses the evidence form.
   from the first receipt; the runner must never call it for PRODUCT Tasks.
 - Exports from `agent_harness.core` and `agent_harness.state` were not extended; import from the
   submodules.
+- After an APPROVED review the branch head must still equal the reviewed commit at closure; a
+  manual commit in the workspace would leave the Task unable to complete or fail. d3 must decide
+  how a moved head is handled (for example by recording a new decision).
 - No Task-level transition writer exists for the review flow (WAITING_FOR_APPROVAL, the decision
   write, RUNNING); tests drive the journal directly.
 

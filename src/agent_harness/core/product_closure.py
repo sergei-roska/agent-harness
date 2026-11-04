@@ -273,7 +273,10 @@ def _derive_attempts(ports: _Ports, bundle: ExecutionBundle) -> ProductClosureEv
         return invocation
 
     try:
-        return ProductClosureEvidence(attempts=derive_product_attempt_evidence(bundle, lookup))
+        live = getattr(ports.invocation_history, "get_live_actions_for_attempt", None)
+        return ProductClosureEvidence(
+            attempts=derive_product_attempt_evidence(bundle, lookup, live)
+        )
     except ProductRunViolation as error:
         raise TaskClosureIneligible(str(error)) from error
 
