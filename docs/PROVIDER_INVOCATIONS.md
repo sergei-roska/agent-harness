@@ -66,3 +66,59 @@ Storage failures remain distinct from data corruption. SQLite FULL uses the
 base error code or the exact full-disk message fallback and raises a sanitized
 `StorageUnavailable`. A backward clock observation also rejects a transition
 without changing the previous record; it does not fabricate a later timestamp.
+
+## Live action journal (store format 2, M2-03a)
+
+Status: implemented and tested against the offline stores and the fake Codex app-server only; the
+product runner that uses it (M2-03d) and the restart copy into the Run bundle do not exist yet.
+Design: decision D3 of [M2 integration design](M2_INTEGRATION_DESIGN.md).
+
+- **Plan field.** `ProviderInvocationPlan.live_actions` is `"NONE"` (default) or
+  `"PROVIDER_REQUESTED"` (the provider may request approvals in-turn). It is omitted from every
+  serialization while `NONE`, so plan JSON, receipt fingerprints and stored rows of earlier plans
+  stay byte-identical; `tests/unit/test_live_action_journal.py` pins plan JSON, its SHA-256 and a
+  receipt fingerprint produced by develop 3e4b049, before the field existed.
+- **Store format.** `SQLiteProviderInvocationStore(path, execution_store, format_version=1|2)`.
+  Version 1 (default) is the unchanged fixture-run format. Version 2 adds the table
+  `invocation_live_actions` and two triggers that abort every UPDATE and DELETE on it, so the
+  journal is append-only. The versions are mutually exclusive: an opener of one refuses a database
+  of the other (`UnsupportedStorageFormat`, application id, `user_version`, metadata and the exact
+  schema are all checked) and nothing is migrated; product runs always start fresh version-2
+  stores. A version-1 store refuses to register a `PROVIDER_REQUESTED` plan.
+- **Rows.** Per invocation, contiguous `sequence` from 1; `kind` is `INTENT` (the intent JSON,
+  written when the adapter creates the intent, before any decision) or `DECISION` (decision
+  source `AUTHORIZER` or `ADAPTER_DECLINED`, decision `ALLOW`/`DENY`, reason, and the answer
+  committed just before it was sent, plus the recorded time of the row). `record_live_intent` and
+  `record_live_decision` append inside one `BEGIN IMMEDIATE` transaction and return only after the
+  commit. Exact replays return the existing row; a different intent or decision for the same
+  action ID conflicts. Rows are accepted only for a `PROVIDER_REQUESTED` plan, after the dispatch
+  marker and before the receipt; the journal is closed once the response is retained. Journaled
+  intents must carry the request binding and not reuse a planned action ID.
+- **Crash windows.** An `INTENT` row without a `DECISION`, or a `DECISION` whose answer never
+  reached the provider (crash between commit and answer), leaves the effect UNKNOWN; with no
+  receipt the invocation stays `DISPATCHED`. An intent whose journal write failed is declined by
+  the adapter and is not part of the response. A failed `DECISION` write also makes the adapter
+  send the decline, leaving only the `INTENT` row.
+- **Receipt validation stays pure.** `validate_response_actions(plan, actions, live_entries)` takes
+  the journal rows explicitly. A response action is accepted only when it equals a planned intent
+  or a journaled live intent of the same invocation exactly, and live actions must appear in journal
+  sequence order; journal rows for a `NONE` plan, sequence gaps, duplicate intents, decisions
+  without an intent and a second decision are rejected. The `ProviderInvocationReceipt` model
+  itself is unchanged for `NONE` plans and, for `PROVIDER_REQUESTED` plans, only tolerates
+  non-planned actions structurally; the journal check is the authority. `record_response` reads
+  the invocation's rows in the same transaction and calls the function (a violation is
+  `InvocationStoreConflict`). Every load also re-verifies the stored receipt against the journal
+  and reports a contradiction as `StorageCorruptionError`.
+- **Reads.** `get_live_actions(key)` and `get_live_actions_for_attempt(scope, attempt_id)` (the
+  `LiveActionHistory` port) return the rows in sequence order.
+- **Adapter hook.** `InvocationActionJournal(store, key)` implements the provider-side
+  `ActionJournal` protocol (see [Codex adapter](CODEX_ADAPTER.md)) by running each store call in
+  a worker thread.
+- **Run-bundle check.** `project_terminal_run(..., live_actions=<LiveActionHistory>)` and
+  `is_terminal_projection_fixed_point(bundle, invocation, live_entries)` accept journaled live
+  actions on the same terms: a response action must be planned or journaled (exact, in order) and
+  also present in the Run bundle. A `PROVIDER_REQUESTED` invocation without the journal port is
+  ineligible. Plans without live actions never read the journal. Writing journal rows into the
+  Run bundle (write order journal, receipt, bundle) and the restart reconciliation of missing rows
+  belong to the product runner (M2-03d); other consumers of retained receipts (closure,
+  publication, observation audit) are not yet taught about live actions and fail closed on them.

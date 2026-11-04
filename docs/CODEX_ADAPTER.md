@@ -96,6 +96,20 @@ The client's server-request handler maps the three item approval requests
   (`POLICY_CANCELLED`). A request for another thread or turn, with a bad item id, or a repeated
   server request id is declined without a record. Other server requests (legacy approvals,
   elicitations, tool calls) are left to the client default and never reach the authorizer.
+- Action journal (M2-03a): `execute(..., action_journal=...)` takes an optional
+  `ActionJournal` (`agent_harness.providers.base`; adapters that never request approvals need not
+  accept it, see `JournalingProviderAdapter`). The adapter calls `record_intent` for every intent
+  it creates, before any decision, including the oversized, never-approvable and post-stop
+  declines that skip the authorizer, and `record_decision` once with the decision source
+  (`AUTHORIZER`, or `ADAPTER_DECLINED` with a reason such as the missing or failed authorizer, the
+  stop, or an allow whose accept answer could not be built) and the answer it is about to send; the
+  row is durable before the answer goes out. A failed `record_intent` declines the request without
+  asking the authorizer and leaves the action out of the result (it was never journaled, so the
+  receipt stays recordable); a failed `record_decision` sends the decline (an allow becomes
+  `FAILED`, `POLICY_ERROR`). With no journal the behavior is unchanged. Durable storage is
+  `InvocationActionJournal` over the version-2 invocation store
+  ([provider invocation journal](PROVIDER_INVOCATIONS.md)). The profile lock and launcher wiring
+  stay with M2-03b.
 - ActionRecords: denied `FAILED`; cancelled `CANCELLED`; approved command or file change
   follows the observed item (`completed` -> `SUCCEEDED`, `failed`/`declined` -> `FAILED`, no
   terminal status -> `UNKNOWN` with a dispatch time); an approved permission grant is
@@ -168,8 +182,9 @@ Codex thread id once `thread/start` succeeded. See [CONTRACTS.md](CONTRACTS.md).
 - The kick-off turn text is fixed; a separate prompt field would need a request-contract change.
 - Two concurrent executes for one profile would share one `CODEX_HOME`; callers must serialize
   per profile. Process-group containment is best effort (see the client document).
-- The adapter records no durable intent before dispatch; persistence of the exchange stays with
-  the provider invocation journal.
+- Without an `action_journal` the adapter records no durable intent before dispatch; with one,
+  every minted intent and decision is journaled before the answer is sent. Persistence of the
+  exchange stays with the provider invocation journal.
 
 ## Checks
 

@@ -25,7 +25,15 @@ from agent_harness.contracts.configuration import (
     ProjectDefinition,
     RoleDefinition,
 )
-from agent_harness.contracts.execution import ActionIntent, AttemptRecord, RunScope
+from agent_harness.contracts.execution import (
+    ActionIntent,
+    AttemptRecord,
+    ExecutionBundle,
+    RunRecord,
+    RunScope,
+    StepRecord,
+    TaskRecord,
+)
 from agent_harness.contracts.providers import (
     ProviderExecutionRequest,
     ProviderExecutionResult,
@@ -33,6 +41,7 @@ from agent_harness.contracts.providers import (
     ProviderTerminalPayload,
 )
 from agent_harness.providers import ActionPolicyDecision, ProviderAdapterResult
+from agent_harness.providers.base import JournalingProviderAdapter, LiveActionDecision
 from agent_harness.providers.codex import method_policy
 from agent_harness.providers.codex.adapter import (
     CodexAdapterSettings,
@@ -41,6 +50,14 @@ from agent_harness.providers.codex.adapter import (
 )
 from agent_harness.providers.codex.client import DECLINE_RESULTS, ClientLimits, TerminationReport
 from agent_harness.providers.codex.identity import IDENTITY
+from agent_harness.state import (
+    ExecutionWriteRequest,
+    ProviderInvocationPlan,
+    SQLiteConfigurationStore,
+    SQLiteExecutionStore,
+    SQLiteProviderInvocationStore,
+)
+from agent_harness.state.invocations import InvocationActionJournal
 
 FAKE_SERVER = Path(__file__).resolve().parents[1] / "codex_fake_app_server.py"
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
@@ -1201,6 +1218,308 @@ async def test_wire_answers_validate_against_the_generated_response_schemas(
         )
         await rig.run(authorizer=authorizer)
         assert schema_valid(rig.answers()["srv-1"], schema, schema)
+
+
+# ---- live action journal hook --------------------------------------------------------------
+
+
+class RecordingJournal:
+    """ActionJournal double that records every call in order and can fail on demand."""
+
+    def __init__(self, *, fail_intent: bool = False, fail_decision: bool = False) -> None:
+        self.fail_intent = fail_intent
+        self.fail_decision = fail_decision
+        self.events: list[tuple[str, ActionIntent, LiveActionDecision | None]] = []
+
+    async def record_intent(self, intent: ActionIntent) -> None:
+        if self.fail_intent:
+            raise OSError("journal unavailable")
+        self.events.append(("intent", intent, None))
+
+    async def record_decision(self, intent: ActionIntent, decision: LiveActionDecision) -> None:
+        if self.fail_decision:
+            raise OSError("journal unavailable")
+        self.events.append(("decision", intent, decision))
+
+    def decisions(self) -> list[LiveActionDecision]:
+        return [d for kind, _, d in self.events if kind == "decision" and d is not None]
+
+
+def wire_answer_json(rig: Rig, key: str = "srv-1") -> str:
+    return json.dumps(rig.answers()[key], ensure_ascii=True, sort_keys=True)
+
+
+async def test_journal_sees_the_intent_before_the_authorizer_and_the_decision_after(
+    rig: Rig,
+) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "completed", {"command": "make test"}))
+    journal = RecordingJournal()
+    seen_before_decision: list[int] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        seen_before_decision.append(len(journal.events))
+        return ActionPolicyDecision(allowed=True, reason="fine")
+
+    outcome = await rig.run(authorizer=authorizer, action_journal=journal)
+    assert seen_before_decision == [1]  # the intent row existed before the authorizer ran
+    assert [kind for kind, _, _ in journal.events] == ["intent", "decision"]
+    (record,) = outcome.actions
+    assert journal.events[0][1] == record.intent == journal.events[1][1]
+    (decision,) = journal.decisions()
+    assert decision.source == "AUTHORIZER" and decision.allowed is True
+    assert decision.reason == "fine"
+    assert decision.answer_json == wire_answer_json(rig) == '{"decision": "accept"}'
+    assert record.outcome == "SUCCEEDED"
+
+
+async def test_authorizer_denial_is_journaled_with_the_decline_sent(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "declined", {"command": "rm -rf x"}))
+    journal = RecordingJournal()
+    await rig.run(authorizer=deny, action_journal=journal)
+    (decision,) = journal.decisions()
+    assert decision.source == "AUTHORIZER" and decision.allowed is False
+    assert decision.reason == "test deny"
+    assert decision.answer_json == wire_answer_json(rig)
+    assert json.loads(decision.answer_json) == DECLINE_RESULTS[COMMAND_APPROVAL]
+
+
+async def test_oversized_intent_is_journaled_and_adapter_declined(rig: Rig) -> None:
+    rig.scenario(
+        turn=approval_turn(COMMAND_APPROVAL, "declined", {"command": "echo " + "x" * 3000})
+    )
+    journal = RecordingJournal()
+    calls: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        calls.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    outcome = await rig.run(
+        adapter=rig.adapter(max_action_argument_bytes=512),
+        authorizer=authorizer,
+        action_journal=journal,
+    )
+    assert calls == []
+    assert [kind for kind, _, _ in journal.events] == ["intent", "decision"]
+    assert journal.events[0][1] == outcome.actions[0].intent
+    (decision,) = journal.decisions()
+    assert decision.source == "ADAPTER_DECLINED" and decision.allowed is False
+    assert decision.answer_json == wire_answer_json(rig)
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "item_type"),
+    [
+        (COMMAND_APPROVAL, {"command": "x", "kind": "writeStdin"}, "command"),
+        (FILE_APPROVAL, {"grantRoot": "/etc"}, "file"),
+    ],
+)
+async def test_never_approvable_intent_is_journaled_and_adapter_declined(
+    rig: Rig, method: str, params: dict[str, Any], item_type: str
+) -> None:
+    rig.scenario(turn=approval_turn(method, "declined", params, item_type))
+    journal = RecordingJournal()
+    calls: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        calls.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    await rig.run(authorizer=authorizer, action_journal=journal)
+    assert calls == []
+    assert [kind for kind, _, _ in journal.events] == ["intent", "decision"]
+    (decision,) = journal.decisions()
+    assert decision.source == "ADAPTER_DECLINED" and decision.allowed is False
+    assert decision.answer_json == wire_answer_json(rig)
+
+
+async def test_missing_authorizer_is_journaled_as_an_adapter_decline(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "declined"))
+    journal = RecordingJournal()
+    await rig.run(action_journal=journal)
+    (decision,) = journal.decisions()
+    assert decision.source == "ADAPTER_DECLINED" and "POLICY_ABSENT" in decision.reason
+    assert decision.answer_json == wire_answer_json(rig)
+
+
+async def test_post_stop_intent_is_journaled_and_adapter_declined(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {"op": "wait_interrupt"},
+            {
+                "op": "server_request",
+                "id": "srv-1",
+                "method": COMMAND_APPROVAL,
+                "params": {"itemId": "cmd-1", "command": "ls"},
+            },
+            {"op": "await_reply", "id": "srv-1", "timeout": 3},
+            {"op": "complete", "status": "interrupted"},
+        ],
+        on_interrupt="ignore",
+    )
+    journal = RecordingJournal()
+    calls: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        calls.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    outcome = await rig.run(
+        adapter=rig.adapter(interrupt_grace_seconds=3.0),
+        request=make_request(timeout_seconds=1),
+        authorizer=authorizer,
+        action_journal=journal,
+    )
+    assert calls == []
+    assert [kind for kind, _, _ in journal.events] == ["intent", "decision"]
+    (decision,) = journal.decisions()
+    assert decision.source == "ADAPTER_DECLINED" and "stop" in decision.reason
+    assert decision.answer_json == wire_answer_json(rig)
+    assert outcome.actions[0].outcome == "CANCELLED"
+
+
+async def test_allow_without_a_buildable_accept_answer_is_journaled_as_the_decline_sent(
+    rig: Rig,
+) -> None:
+    rig.scenario(
+        turn=approval_turn(
+            COMMAND_APPROVAL, "declined", {"command": "ls", "availableDecisions": ["decline"]}
+        )
+    )
+    journal = RecordingJournal()
+    outcome = await rig.run(authorizer=allow, action_journal=journal)
+    (decision,) = journal.decisions()
+    assert decision.allowed is False and decision.source == "ADAPTER_DECLINED"
+    assert json.loads(decision.answer_json) == DECLINE_RESULTS[COMMAND_APPROVAL]
+    assert decision.answer_json == wire_answer_json(rig)
+    assert outcome.policy_denials == ("POLICY_MALFORMED",)
+
+
+async def test_intent_journal_failure_declines_the_request_without_asking(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "declined"))
+    journal = RecordingJournal(fail_intent=True)
+    calls: list[ActionIntent] = []
+
+    async def authorizer(intent: ActionIntent) -> ActionPolicyDecision:
+        calls.append(intent)
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    outcome = await rig.run(authorizer=authorizer, action_journal=journal)
+    assert calls == [] and journal.events == []
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+    # An unjournaled intent is not part of the response, so the receipt stays recordable.
+    assert outcome.actions == ()
+    assert result_of(outcome).effects == "NONE"
+
+
+async def test_decision_journal_failure_turns_an_allow_into_the_decline_sent(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "declined"))
+    journal = RecordingJournal(fail_decision=True)
+    outcome = await rig.run(authorizer=allow, action_journal=journal)
+    assert [kind for kind, _, _ in journal.events] == ["intent"]
+    assert rig.answers() == {"srv-1": DECLINE_RESULTS[COMMAND_APPROVAL]}
+    (record,) = outcome.actions
+    assert record.outcome == "FAILED" and record.dispatched_at is None
+    assert outcome.policy_denials == ("POLICY_ERROR",)
+
+
+async def test_calls_without_a_journal_behave_as_before(rig: Rig) -> None:
+    rig.scenario(turn=approval_turn(COMMAND_APPROVAL, "completed", {"command": "ls"}))
+    outcome = await rig.run(authorizer=allow, action_journal=None)
+    assert rig.answers() == {"srv-1": {"decision": "accept"}}
+    assert outcome.actions[0].outcome == "SUCCEEDED"
+
+
+def live_invocation_store(tmp_path: Path) -> tuple[ProviderInvocationPlan, Any]:
+    snapshot = make_snapshot()
+    step = StepRecord(
+        step_id="step.fixture",
+        scope=SCOPE,
+        description="Live step",
+        agent_id="agent.fixture",
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    bundle = ExecutionBundle(
+        snapshot=snapshot,
+        task=TaskRecord(
+            task_id=SCOPE.task_id,
+            project_id=SCOPE.project_id,
+            snapshot_id=snapshot.snapshot_id,
+            goal="Live journal",
+            created_at=NOW,
+            updated_at=NOW,
+        ),
+        run=RunRecord(
+            scope=SCOPE,
+            snapshot_id=snapshot.snapshot_id,
+            state="PENDING",
+            created_at=NOW,
+            updated_at=NOW,
+        ),
+        steps=(step,),
+        attempts=(make_attempt(),),
+    )
+    config = SQLiteConfigurationStore(tmp_path / "config.sqlite")
+    config.save_project_revision(snapshot.project, None)
+    config.save_snapshot(snapshot)
+    execution = SQLiteExecutionStore(tmp_path / "execution.sqlite", config)
+    execution.write_run_bundle(ExecutionWriteRequest(write_id="write.live", bundle=bundle))
+    store = SQLiteProviderInvocationStore(tmp_path / "live.sqlite", execution, format_version=2)
+    plan = ProviderInvocationPlan(request=make_request(), live_actions="PROVIDER_REQUESTED")
+    store.register_invocation(plan)
+    store.mark_dispatched(plan.key)
+    return plan, store
+
+
+async def test_adapter_journals_into_the_store_and_its_receipt_is_recordable(
+    rig: Rig, tmp_path: Path
+) -> None:
+    plan, store = live_invocation_store(tmp_path)
+    rig.scenario(
+        turn=[
+            {
+                "op": "server_request",
+                "id": "srv-1",
+                "method": COMMAND_APPROVAL,
+                "params": {"itemId": "cmd-1", "command": "make test"},
+            },
+            {"op": "await_reply", "id": "srv-1"},
+            {
+                "op": "server_request",
+                "id": "srv-2",
+                "method": COMMAND_APPROVAL,
+                "params": {"itemId": "cmd-2", "command": "x", "kind": "writeStdin"},
+            },
+            {"op": "await_reply", "id": "srv-2"},
+            {"op": "item", "phase": "completed", "item": command_item("completed", exitCode=0)},
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    journal = InvocationActionJournal(store, plan.key)
+    adapter = rig.adapter()
+    typed: JournalingProviderAdapter = adapter  # the Codex adapter satisfies the protocol
+    assert typed is adapter
+    outcome = await rig.run(adapter=adapter, authorizer=allow, action_journal=journal)
+    rows = store.get_live_actions(plan.key)
+    assert [(r.sequence, r.kind, r.intent.action_id) for r in rows] == [
+        (1, "INTENT", expected_action_id("srv-1")),
+        (2, "DECISION", expected_action_id("srv-1")),
+        (3, "INTENT", expected_action_id("srv-2")),
+        (4, "DECISION", expected_action_id("srv-2")),
+    ]
+    sent = [r.decision for r in rows if r.decision is not None]
+    assert [d.answer_json for d in sent] == [
+        wire_answer_json(rig, "srv-1"),
+        wire_answer_json(rig, "srv-2"),
+    ]
+    assert [d.source for d in sent] == ["AUTHORIZER", "ADAPTER_DECLINED"]
+    assert [a.intent.action_id for a in outcome.actions] == [
+        expected_action_id("srv-1"),
+        expected_action_id("srv-2"),
+    ]
+    receipt = store.record_response(plan.key, outcome)
+    assert receipt.response == outcome
 
 
 # ---- timeout and cancellation --------------------------------------------------------------
