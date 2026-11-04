@@ -38,6 +38,7 @@ _MAX_ID_LENGTH = 64
 _MAX_MESSAGE_BYTES = 4096
 _MAX_GITFILE_BYTES = 4096
 _MAX_RECORD_BYTES = 65536
+_MAX_SCAN_ENTRIES = 1_000_000
 _DEFAULT_CAPTURE_BYTES = 1_048_576
 _ERROR_TEXT_BYTES = 300
 _RECORD_KEYS = frozenset(
@@ -329,29 +330,69 @@ class WorkspaceManager:
             if resolved.returncode != 0 or _COMMIT_ID.fullmatch(base_commit) is None:
                 raise WorkspaceInvalidInput("base branch does not name a commit")
             os.mkdir(workspace, 0o700)
-            os.chmod(workspace, 0o700)
-            self._git_text(
-                ["--git-dir", str(repository_git_dir)],
-                ["worktree", "add", "--no-track", "-b", branch, str(workspace), base_ref],
-                cwd=self._home,
-            )
-            git_dir = self._read_gitfile(workspace)
-            worktrees = repository_git_dir / "worktrees"
-            if git_dir.parent != worktrees or not git_dir.is_dir():
-                raise WorkspaceIntegrityError("git created an unexpected worktree git directory")
-            record = WorkspaceRecord(
-                task_id=task_id,
-                project_id=self._project.project_id,
-                repository_path=self._project.repository_path,
-                repository_git_dir=repository_git_dir,
-                git_dir=git_dir,
-                workspace_path=workspace,
-                branch=branch,
-                base_branch=self._project.base_branch,
-                base_commit=base_commit,
-            )
-            self._write_record(record)
+            try:
+                os.chmod(workspace, 0o700)
+                self._git_text(
+                    ["--git-dir", str(repository_git_dir)],
+                    ["worktree", "add", "--no-track", "-b", branch, str(workspace), base_ref],
+                    cwd=self._home,
+                )
+                git_dir = self._read_gitfile(workspace)
+                worktrees = repository_git_dir / "worktrees"
+                if git_dir.parent != worktrees or not git_dir.is_dir():
+                    raise WorkspaceIntegrityError(
+                        "git created an unexpected worktree git directory"
+                    )
+                record = WorkspaceRecord(
+                    task_id=task_id,
+                    project_id=self._project.project_id,
+                    repository_path=self._project.repository_path,
+                    repository_git_dir=repository_git_dir,
+                    git_dir=git_dir,
+                    workspace_path=workspace,
+                    branch=branch,
+                    base_branch=self._project.base_branch,
+                    base_commit=base_commit,
+                )
+                self._write_record(record)
+            except BaseException:
+                self._roll_back_create(repository_git_dir, workspace, branch, base_commit)
+                raise
             return record
+
+    def _roll_back_create(
+        self, repository_git_dir: Path, workspace: Path, branch: str, base_commit: str
+    ) -> None:
+        """Undo a failed create. Runs only for state this create made: it first verified that
+        neither the directory nor the branch existed, and holds the manager lock. Best effort;
+        the original error is what the caller sees."""
+        try:
+            worktrees = repository_git_dir / "worktrees"
+            backlink = f"{workspace}/.git"
+            if worktrees.is_dir() and not worktrees.is_symlink():
+                for entry in worktrees.iterdir():
+                    try:
+                        if (
+                            entry.is_dir()
+                            and not entry.is_symlink()
+                            and (entry / "gitdir").read_text().strip() == backlink
+                        ):
+                            shutil.rmtree(entry)
+                    except OSError:
+                        continue
+            if os.path.lexists(workspace) and not workspace.is_symlink():
+                shutil.rmtree(workspace)
+            tip = self._git(
+                ["--git-dir", str(repository_git_dir)],
+                ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+            )
+            if tip.returncode == 0 and tip.stdout.decode("ascii", "replace").strip() == base_commit:
+                self._git(
+                    ["--git-dir", str(repository_git_dir)],
+                    ["update-ref", "-d", f"refs/heads/{branch}"],
+                )
+        except (OSError, WorkspaceError):
+            pass
 
     def resolve(self, workspace_ref_value: str) -> Path:
         """Resolve a workspace reference to the absolute workspace path.
@@ -460,6 +501,9 @@ class WorkspaceManager:
                 raise GitCommandError(f"git ls-files failed: {_printable(staged.stderr)}")
             if any(entry.startswith(b"160000 ") for entry in staged.stdout.split(b"\x00")):
                 raise WorkspaceDirtyError("the workspace holds an embedded repository")
+            nested = _find_nested_git(record.workspace_path)
+            if nested is not None:
+                raise WorkspaceDirtyError(f"the workspace holds a nested repository: {nested}")
             # The cleanliness check above is the Harness's own: `worktree remove` would run
             # `git status` against the untrusted workspace `.git` file, so it is forced.
             self._git_text(
@@ -593,6 +637,8 @@ class WorkspaceManager:
             "protocol.allow=never",
             "-c",
             "submodule.recurse=false",
+            "-c",
+            "worktree.useRelativePaths=false",
             "-c",
             f"user.name={settings.identity_name}",
             "-c",
@@ -762,6 +808,32 @@ class WorkspaceManager:
         except (ValueError, WorkspaceInvalidInput) as error:
             raise WorkspaceIntegrityError(f"workspace record is invalid: {error}") from error
         return record
+
+
+def _find_nested_git(workspace: Path) -> str | None:
+    """Return the relative path of the first `.git` entry (file or directory, ignored or not)
+    below the workspace root, or None. Symlinks are never followed. A tree too large to scan
+    counts as a hit, so removal stays fail-closed."""
+    pending = [workspace]
+    seen = 0
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > _MAX_SCAN_ENTRIES:
+                        return "<tree too large to scan>"
+                    if directory == workspace and entry.name == ".git":
+                        continue
+                    relative = os.path.relpath(entry.path, workspace)
+                    if entry.name == ".git":
+                        return relative.encode("ascii", "backslashreplace").decode("ascii")
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+        except OSError:
+            return "<unreadable directory>"
+    return None
 
 
 def _ensure_private_dir(path: Path) -> None:

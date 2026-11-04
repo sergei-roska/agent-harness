@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 import subprocess
 import time
@@ -741,3 +742,185 @@ def test_settings_validation(state_root: Path, repository: Path, tmp_path: Path)
         WorkspaceManager(state_root / "missing", project, WorkspaceSettings(path=PATH))
     with pytest.raises(WorkspaceInvalidInput):
         WorkspaceManager(state_root, project, WorkspaceSettings(path="/nonexistent-bin"))
+
+
+# ---- create rollback, relative paths ----------------------------------------------------
+
+
+def test_relative_worktree_paths_setting_of_the_repository_is_overridden(
+    state_root: Path, repository: Path
+) -> None:
+    raw_git(repository, "config", "worktree.useRelativePaths", "true")
+    record = make_manager(state_root, repository).create("task-1")
+    assert (record.workspace_path / ".git").read_text() == f"gitdir: {record.git_dir}\n"
+
+
+def _worktree_debris(repository: Path, state_root: Path, task_id: str) -> list[str]:
+    found = []
+    if (state_root / "workspaces" / task_id).exists():
+        found.append("directory")
+    if raw_git(repository, "branch", "--list", f"harness/{task_id}").stdout.strip():
+        found.append("branch")
+    admin = repository / ".git" / "worktrees"
+    if admin.exists() and any(admin.iterdir()):
+        found.append("metadata")
+    if (state_root / "workspace-records" / f"{task_id}.json").exists():
+        found.append("record")
+    return found
+
+
+@pytest.mark.parametrize("stage", ["worktree-add", "after-add-gitfile", "record-write"])
+def test_failed_create_rolls_back_what_it_made_and_can_be_retried(
+    manager: WorkspaceManager,
+    state_root: Path,
+    repository: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+) -> None:
+    if stage == "worktree-add":
+        real_text = manager._git_text
+
+        def failing_text(*args: Any, **kwargs: Any) -> str:
+            if args[1][0] == "worktree":
+                real_text(*args, **kwargs)
+                raise GitCommandError("injected failure after worktree add")
+            return real_text(*args, **kwargs)
+
+        monkeypatch.setattr(manager, "_git_text", failing_text)
+    elif stage == "after-add-gitfile":
+
+        def failing_gitfile(workspace: Path) -> Path:
+            raise WorkspaceIntegrityError("injected gitfile failure")
+
+        monkeypatch.setattr(manager, "_read_gitfile", failing_gitfile)
+    else:
+
+        def failing_write(*args: Any, **kwargs: Any) -> None:
+            raise OSError("injected record write failure")
+
+        monkeypatch.setattr(manager, "_write_record", failing_write)
+    with pytest.raises((GitCommandError, WorkspaceIntegrityError, OSError)):
+        manager.create("task-1")
+    assert _worktree_debris(repository, state_root, "task-1") == []
+    monkeypatch.undo()
+    record = manager.create("task-1")
+    assert record.branch == "harness/task-1"
+
+
+def test_rollback_leaves_unrelated_worktrees_branches_and_stale_entries_alone(
+    manager: WorkspaceManager,
+    state_root: Path,
+    repository: Path,
+    base: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = base / "user-worktree"
+    raw_git(repository, "worktree", "add", "-q", "-b", "user-branch", str(other))
+    stale = base / "stale-worktree"
+    raw_git(repository, "worktree", "add", "-q", "-b", "stale-branch", str(stale))
+    shutil.rmtree(stale)
+    monkeypatch.setattr(
+        manager, "_write_record", lambda *a, **k: (_ for _ in ()).throw(OSError("injected"))
+    )
+    with pytest.raises(OSError):
+        manager.create("task-1")
+    monkeypatch.undo()
+    assert other.is_dir()
+    listing = raw_git(repository, "worktree", "list", "--porcelain").stdout
+    assert str(other) in listing and str(stale) in listing
+    assert "harness/task-1" not in raw_git(repository, "branch", "--list").stdout
+    assert "user-branch" in raw_git(repository, "branch", "--list").stdout
+    assert "stale-branch" in raw_git(repository, "branch", "--list").stdout
+
+
+def test_conflicting_create_does_not_touch_the_existing_directory_or_branch(
+    manager: WorkspaceManager, state_root: Path, repository: Path
+) -> None:
+    existing = state_root / "workspaces" / "task-dir"
+    existing.mkdir()
+    (existing / "keep.txt").write_text("keep\n")
+    with pytest.raises(WorkspaceConflict):
+        manager.create("task-dir")
+    assert (existing / "keep.txt").read_text() == "keep\n"
+    raw_git(repository, "branch", "harness/task-br")
+    with pytest.raises(WorkspaceConflict):
+        manager.create("task-br")
+    assert raw_git(repository, "branch", "--list", "harness/task-br").stdout.strip()
+
+
+# ---- remove: what is deleted ------------------------------------------------------------
+
+
+def test_remove_deletes_ignored_files_and_leaves_symlink_targets_alone(
+    manager: WorkspaceManager, base: Path, repository: Path
+) -> None:
+    record = manager.create("task-1")
+    workspace = record.workspace_path
+    outside = base / "outside"
+    outside.mkdir()
+    (outside / "precious.txt").write_text("precious\n")
+    (workspace / ".gitignore").write_text("build/\nsecret.env\nlink\n")
+    (workspace / "build").mkdir()
+    (workspace / "build" / "out.bin").write_text("x\n")
+    (workspace / "secret.env").write_text("token\n")
+    (workspace / "link").symlink_to(outside)
+    manager.checkpoint("task-1", "work")
+    manager.remove("task-1")
+    assert not workspace.exists()
+    assert (outside / "precious.txt").read_text() == "precious\n"
+    assert raw_git(repository, "branch", "--list", "harness/task-1").stdout.strip()
+
+
+@pytest.mark.parametrize("kind", ["ignored-directory", "ignored-gitfile", "hidden-under-tracked"])
+def test_remove_refuses_nested_repositories_even_when_ignored(
+    manager: WorkspaceManager, base: Path, kind: str
+) -> None:
+    record = manager.create("task-1")
+    workspace = record.workspace_path
+    if kind == "ignored-directory":
+        (workspace / ".gitignore").write_text("nested/\n")
+        manager.checkpoint("task-1", "ignore")
+        (workspace / "nested").mkdir()
+        raw_git(workspace / "nested", "init", "-q", "-b", "main")
+        (workspace / "nested" / "work.txt").write_text("unpushed work\n")
+        raw_git(workspace / "nested", "add", "work.txt")
+        raw_git(workspace / "nested", "commit", "-q", "-m", "inner")
+        survivor = workspace / "nested" / "work.txt"
+    elif kind == "ignored-gitfile":
+        (workspace / ".gitignore").write_text("cache/\n")
+        manager.checkpoint("task-1", "ignore")
+        (workspace / "cache" / "deep").mkdir(parents=True)
+        (workspace / "cache" / "deep" / ".git").write_text(f"gitdir: {base}/elsewhere\n")
+        survivor = workspace / "cache" / "deep" / ".git"
+    else:
+        (workspace / "src").mkdir()
+        (workspace / "src" / "a.txt").write_text("a\n")
+        manager.checkpoint("task-1", "tracked")
+        raw_git(workspace / "src", "init", "-q", "-b", "main")
+        survivor = workspace / "src" / ".git"
+    assert manager.inspect("task-1").status.strip() == ""
+    with pytest.raises(WorkspaceDirtyError, match="nested repository"):
+        manager.remove("task-1")
+    assert survivor.exists()
+
+
+# ---- agent-written .gitmodules ----------------------------------------------------------
+
+
+def test_gitmodules_update_command_fails_the_checkpoint_without_running_anything(
+    manager: WorkspaceManager, base: Path
+) -> None:
+    marker = base / "submodule-marker"
+    record = manager.create("task-1")
+    workspace = record.workspace_path
+    (workspace / ".gitmodules").write_text(
+        f'[submodule "n1"]\n\tpath = n1\n\turl = ./n1\n\tupdate = !echo ran >> {marker}\n'
+    )
+    (workspace / "n1").mkdir()
+    raw_git(workspace / "n1", "init", "-q", "-b", "main")
+    (workspace / "n1" / "x.txt").write_text("x\n")
+    raw_git(workspace / "n1", "add", "x.txt")
+    raw_git(workspace / "n1", "commit", "-q", "-m", "inner")
+    with pytest.raises(GitCommandError):
+        manager.checkpoint("task-1", "submodule update command")
+    assert not marker.exists()
