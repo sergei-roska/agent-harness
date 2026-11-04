@@ -28,7 +28,11 @@ and releases the lock afterwards, also on cancellation. A busy profile raises
 `CodexQuotaProfileBusyError` (not eligible now; `holder` names units and pids) before any file is
 written or process started; an unusable boundary raises `CodexQuotaBoundaryError` (code
 `LAUNCH_BOUNDARY_UNAVAILABLE`, a `CodexQuotaProcessError`). Without `scope` the launch is direct
-and unlocked, as before.
+and unlocked, as before. The scope is opt-in only so the offline observer tests stay valid: any
+live use (an observation against a real account, or a quota gate before a live Attempt) must set
+`scope`; the Task runner slice must refuse a live observation or Attempt whose settings or
+`LaunchSpec.scope` is None (fail closed) and test that refusal. Unverified containment in a scoped
+observation is raised as `CodexQuotaBoundaryError`, keeping the boundary code.
 
 ## Exchange
 

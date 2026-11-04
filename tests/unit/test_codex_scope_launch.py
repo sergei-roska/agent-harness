@@ -141,7 +141,8 @@ if args[0] == "list-units":
 elif args[0] == "show":
     unit = args[1]
     cgroup = state["cgroups"].get(unit)
-    if cgroup is None:
+    shows = sum(1 for _ in open(os.path.join(here, "calls.log")) if '"show"' in _)
+    if cgroup is None or (state.get("first_show_not_found") and shows <= 1):
         print("LoadState=not-found\\nActiveState=inactive\\nControlGroup=")
     else:
         print("LoadState=loaded\\nActiveState=active\\nControlGroup=" + cgroup)
@@ -149,7 +150,7 @@ elif args[0] in ("stop", "kill"):
     unit = args[-1]
     if state["effective"] and unit in state["cgroups"]:
         rel = state["cgroups"][unit].lstrip("/")
-        open(os.path.join(state["cgroup_root"], rel, "cgroup.procs"), "w").write("")
+        open(os.path.join(state["cgroup_root"], rel, "cgroup.events"), "w").write("populated 0\\n")
 """
 
 
@@ -173,9 +174,9 @@ class FakeSystemctl:
 
     def add_unit(self, unit: str, *, populated: bool, listed: bool = True) -> None:
         path = f"/fake/{unit}"
-        procs = self.cgroup_root / path.lstrip("/") / "cgroup.procs"
-        procs.parent.mkdir(parents=True)
-        procs.write_text("123\n" if populated else "")
+        events = self.cgroup_root / path.lstrip("/") / "cgroup.events"
+        events.parent.mkdir(parents=True)
+        events.write_text(f"populated {int(populated)}\nfrozen 0\n")
         self.state["cgroups"][unit] = path
         if listed:
             self.state["units"].append(unit)
@@ -455,6 +456,15 @@ async def test_invalid_runtime_dir_refuses_before_spawning(root: Path, tmp_path:
     again.release()
 
 
+async def test_missing_env_binary_is_a_boundary_error(root: Path, tmp_path: Path) -> None:
+    lock = try_lock_profile(root, "p1")
+    assert lock is not None
+    with lock:
+        settings = ScopeSettings(env_binary=tmp_path / "no-env", runtime_dir=RUNTIME_DIR)
+        with pytest.raises(LaunchBoundaryUnavailableError, match="no-env"):
+            await spawn_scoped(ScopeLaunch(settings, lock, "a1"), ("/bin/true",), {}, str(tmp_path))
+
+
 async def test_missing_systemd_run_binary_is_a_boundary_error(root: Path, tmp_path: Path) -> None:
     lock = try_lock_profile(root, "p1")
     assert lock is not None
@@ -510,9 +520,14 @@ async def test_unreadable_cgroup_is_not_proof_of_empty(root: Path, tmp_path: Pat
     systemctl.add_unit("agent-harness-p1-u1.scope", populated=False)
     settings = systemctl.settings()
     assert await scope_cgroup_empty(settings, "agent-harness-p1-u1.scope") is True
-    procs = systemctl.cgroup_root / "fake" / "agent-harness-p1-u1.scope" / "cgroup.procs"
-    procs.unlink()
-    procs.mkdir()  # reading a directory fails with an OSError other than ENOENT
+    events_path = systemctl.cgroup_root / "fake" / "agent-harness-p1-u1.scope" / "cgroup.events"
+    events_path.write_text("populated 1\n")
+    assert await scope_cgroup_empty(settings, "agent-harness-p1-u1.scope") is False
+    events = systemctl.cgroup_root / "fake" / "agent-harness-p1-u1.scope" / "cgroup.events"
+    events.write_text("frozen 0\n")  # the populated key is missing: no proof
+    assert await scope_cgroup_empty(settings, "agent-harness-p1-u1.scope") is False
+    events.unlink()
+    events.mkdir()  # reading a directory fails with an OSError other than ENOENT
     assert await scope_cgroup_empty(settings, "agent-harness-p1-u1.scope") is False
     assert await stop_unit_and_prove_empty(settings, "agent-harness-p1-u1.scope") is False
 
@@ -678,6 +693,7 @@ async def test_unproven_cgroup_empty_is_reported_as_not_terminated(
     scope_unit = f"agent-harness-{profile}-prf1.scope"
     fake = FakeSystemctl(tmp_path / "fs", result.path)
     fake.state["effective"] = False
+    fake.state["first_show_not_found"] = True  # the pre-launch name check sees no unit
     fake.save()
     fake.add_unit(scope_unit, populated=True, listed=False)
     settings = fake.settings()  # real systemd-run, fake systemctl that never shows empty
@@ -794,3 +810,68 @@ def test_unique_profile_ids_are_valid() -> None:
     first, second = new_profile_id(), new_profile_id()
     assert first != second and uuid.UUID(int=0) != uuid.UUID(int=1)
     assert unit_name(first, "a")
+
+
+@requires_user_manager
+async def test_child_hiding_in_a_sub_cgroup_is_not_reported_empty_and_is_killed(
+    profile: str, root: Path, tmp_path: Path
+) -> None:
+    result = await acquire_profile(ScopeSettings(), root, profile)
+    assert isinstance(result, ProfileLock)
+    pid_file = tmp_path / "hidden.pid"
+    helper = (
+        "import os, signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "cg = open('/proc/self/cgroup').read().split(':')[2].strip()\n"
+        "base = '/sys/fs/cgroup' + cg\n"
+        "os.mkdir(base + '/sub')\n"
+        "open(base + '/sub/cgroup.procs', 'w').write(str(os.getpid()))\n"
+        "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+        "time.sleep(120)\n"
+    )
+    settings = ScopeSettings(stop_timeout=1.0, kill_wait=5.0)
+    scope = ScopeLaunch(settings, result, "hid1")
+    process = await spawn_scoped(
+        scope, (sys.executable, "-I", "-c", helper, str(pid_file)), {}, str(tmp_path)
+    )
+    try:
+        assert wait_for(pid_file)
+        hidden = int(pid_file.read_text())
+        assert alive(hidden)
+        cgroup = Path(f"/proc/{hidden}/cgroup").read_text()
+        assert cgroup.strip().endswith("/sub")  # moved out of the scope's own cgroup
+        scope_dir = Path("/sys/fs/cgroup") / cgroup.split(":")[2].strip().removesuffix(
+            "/sub"
+        ).lstrip("/")
+        assert (scope_dir / "cgroup.procs").read_text().strip() == ""  # why procs proves nothing
+        # The scope is still populated: not empty while the descendant lives.
+        assert await scope_cgroup_empty(settings, scope.unit_full) is False
+        # Stop times out on the SIGTERM-ignoring child; the SIGKILL escalation empties the tree.
+        assert await stop_unit_and_prove_empty(settings, scope.unit_full) is True
+        assert await wait_gone(hidden)
+    finally:
+        stop_units(profile)
+        result.release()
+    await process.wait()
+
+
+@requires_user_manager
+async def test_existing_unit_of_the_same_name_is_refused_and_not_stopped(
+    profile: str, root: Path, tmp_path: Path
+) -> None:
+    result = await acquire_profile(ScopeSettings(), root, profile)
+    assert isinstance(result, ProfileLock)
+    first = ScopeLaunch(ScopeSettings(), result, "dup1")
+    process = await spawn_scoped(
+        first, (sys.executable, "-I", "-c", "import time; time.sleep(60)"), {}, str(tmp_path)
+    )
+    try:
+        with pytest.raises(LaunchBoundaryUnavailableError, match="already exists"):
+            await spawn_scoped(
+                ScopeLaunch(ScopeSettings(), result, "dup1"), ("/bin/true",), {}, str(tmp_path)
+            )
+        assert unit_loaded(first.unit_full) and alive(process.pid)  # not adopted or stopped
+    finally:
+        stop_units(profile)
+        result.release()
+    await process.wait()

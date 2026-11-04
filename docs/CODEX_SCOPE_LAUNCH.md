@@ -103,9 +103,20 @@ scoped (a failed observation is False); `TerminationReport.scope_unit` names the
 scope, behavior and meaning are unchanged (process group has no live member).
 
 Empty means: the unit is not loaded, or `ControlGroup` is empty on an inactive unit, or the
-cgroup's `cgroup.procs` is absent or empty (read under `ScopeSettings.cgroup_root`, default
-`/sys/fs/cgroup`). A cgroup that cannot be read is not proof and reports False. A start cancelled
-during the spawn still reports `group_gone` False (unverified) as before.
+cgroup's `cgroup.events` reads `populated 0` (read under `ScopeSettings.cgroup_root`, default
+`/sys/fs/cgroup`), or the cgroup directory is gone. `populated` covers descendant cgroups, which
+matters: the delegated user subtree lets a process in the scope create a child cgroup and move
+into it, so the scope's own `cgroup.procs` can be empty while the tree is populated and must
+never be used as proof. An unreadable `cgroup.events`, a missing `populated` key or any other
+read error is not proof and reports False. `stop_unit_and_prove_empty` stops the unit
+(`systemctl --user stop`, bounded by `stop_timeout`), and if the tree is still populated sends
+SIGKILL to the whole unit (`systemctl --user kill --kill-whom=all --signal=SIGKILL`, which also
+reaches child cgroups) before giving up. A start cancelled during the spawn still reports
+`group_gone` False (unverified) as before.
+
+Before spawning, `spawn_scoped` refuses (boundary error) when a unit of the same name is already
+loaded, so a failed launch never stops a unit it did not create; `systemd-run` and `env` must both
+be executable files or the launch is a boundary error rather than an early provider exit.
 
 ## Quota observer
 
@@ -124,5 +135,7 @@ launch (existing tests).
   the unit is stopped and its cgroup proven empty.
 - Real-scope tests skip only when no scope can be created in the user manager
   (`tests/unit/scope_support.py`); each uses a unique profile id and stops its units on teardown.
-- The `kill` escalation, unprovable leftover and unreadable cgroup paths use a fake `systemctl`
-  with an explicit `cgroup_root`.
+- A TERM-ignoring child that moves into a sub-cgroup of its scope is reported not empty until the
+  SIGKILL escalation empties the tree (real scope).
+- The `kill` escalation, unprovable leftover and unreadable or incomplete `cgroup.events` paths use
+  a fake `systemctl` with an explicit `cgroup_root`.

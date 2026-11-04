@@ -332,27 +332,36 @@ async def _unit_state(settings: ScopeSettings, unit: str) -> _UnitState:
     )
 
 
-def _cgroup_procs_empty(settings: ScopeSettings, state: _UnitState) -> bool:
-    """True only when the unit is gone or its cgroup is observed empty (fail closed)."""
+def _cgroup_empty(settings: ScopeSettings, state: _UnitState) -> bool:
+    """True only when the unit is gone or its cgroup tree is observed empty (fail closed).
+
+    Emptiness comes from `cgroup.events` (`populated 0`), which covers descendant cgroups. A
+    scope's `cgroup.procs` lists only processes directly in it, and the delegated subtree lets a
+    process create a child cgroup and move into it, so `cgroup.procs` proves nothing.
+    """
     if state.load == "not-found":
         return True  # an unloaded scope has no cgroup
     if not state.cgroup:
         return state.active in ("inactive", "failed")
     if not state.cgroup.startswith("/") or ".." in state.cgroup.split("/"):
         return False
-    path = settings.cgroup_root / state.cgroup.lstrip("/") / "cgroup.procs"
+    path = settings.cgroup_root / state.cgroup.lstrip("/") / "cgroup.events"
     try:
-        content = path.read_bytes()
+        content = path.read_text(encoding="ascii", errors="replace")
     except FileNotFoundError:
         return True  # the cgroup directory was removed
     except OSError:
         return False
-    return not content.strip()
+    for line in content.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "populated":
+            return value.strip() == "0"
+    return False  # key missing: no proof
 
 
 async def scope_cgroup_empty(settings: ScopeSettings, unit: str) -> bool:
-    """Observe whether the named scope is gone or its cgroup has no processes."""
-    return _cgroup_procs_empty(settings, await _unit_state(settings, unit))
+    """Observe whether the named scope is gone or its whole cgroup tree has no processes."""
+    return _cgroup_empty(settings, await _unit_state(settings, unit))
 
 
 async def _wait_empty(settings: ScopeSettings, unit: str, timeout: float) -> bool:
@@ -567,8 +576,12 @@ async def spawn_scoped(
     """
     settings = scope.settings
     launcher_env = settings.launcher_environment()  # validates the runtime directory
-    if not (settings.systemd_run.is_file() and os.access(settings.systemd_run, os.X_OK)):
-        raise LaunchBoundaryUnavailableError("systemd-run is not an executable file")
+    for binary in (settings.systemd_run, settings.env_binary):
+        if not (binary.is_file() and os.access(binary, os.X_OK)):
+            raise LaunchBoundaryUnavailableError(f"{binary.name} is not an executable file")
+    if (await _unit_state(settings, scope.unit_full)).load != "not-found":
+        # Never adopt (and later stop) a unit this launch did not create.
+        raise LaunchBoundaryUnavailableError("a scope unit with this name already exists")
     command = build_scope_argv(scope, argv, env)
     try:
         process = await asyncio.create_subprocess_exec(

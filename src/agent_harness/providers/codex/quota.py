@@ -494,6 +494,8 @@ async def _observe_locked(
             message = "app-server process containment could not be verified"
             if failure is None or isinstance(failure, Exception):
                 # Never drop it: the original failure (if any) stays as the cause.
+                if settings.scope is not None:
+                    raise CodexQuotaBoundaryError(message) from failure
                 raise CodexQuotaProcessError(message) from failure
             logger.error(message)  # cancellation must keep propagating
     assert result is not None

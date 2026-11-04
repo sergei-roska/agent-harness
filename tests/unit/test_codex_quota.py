@@ -697,3 +697,24 @@ async def test_scoped_cancellation_empties_the_scope_and_releases_the_lock(
     assert lock is not None
     lock.release()
     assert await list_profile_units(ScopeSettings(), profile) == ()
+
+
+@requires_user_manager
+async def test_scoped_unverified_containment_keeps_the_boundary_code(
+    tmp_path: Path, profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = AppServerClient.close
+
+    async def close_unverified(self: AppServerClient) -> TerminationReport:
+        report = await original(self)
+        return TerminationReport(report.exit_code, False, False, False, report.scope_unit)
+
+    monkeypatch.setattr(AppServerClient, "close", close_unverified)
+    rig = Rig(tmp_path)
+    settings = scoped_settings(rig, {"account": CHATGPT, "rateLimits": body()})
+    with pytest.raises(CodexQuotaBoundaryError, match="containment") as info:
+        await observe_codex_quota(settings, profile, clock=lambda: NOW)
+    assert info.value.code == "LAUNCH_BOUNDARY_UNAVAILABLE"
+    lock = try_lock_profile(rig.root, profile)
+    assert lock is not None
+    lock.release()
