@@ -198,6 +198,7 @@ _PARAM_SPECS: Mapping[str, _ParamSpec] = MappingProxyType(
                 "sandbox": _SANDBOX,
                 "approvalPolicy": _APPROVAL,
                 "approvalsReviewer": _REVIEWER,
+                "excludeTurns": _is_bool,
             },
             frozenset({"threadId"}),
         ),

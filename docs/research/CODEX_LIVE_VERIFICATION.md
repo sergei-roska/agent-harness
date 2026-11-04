@@ -232,3 +232,21 @@ Never run by default. Exact environment: `AGENT_HARNESS_LIVE_CODEX=1`,
 at a time. Each probe is a real model turn and consumes thread budget; read the budget counter
 first. `test_check5_pre_tmp_write_needs_no_approval` documents a run that is already recorded here
 and should not be repeated.
+
+## Follow-up (M2-01e, 2026-11-04, offline)
+
+Config hardening from F1, F2 and F4. No account, no thread, no model turn: handshakes and
+`codex debug prompt-input` against empty, unauthenticated disposable homes under `/tmp`.
+
+- F1: the generated config now sets `sandbox_workspace_write.exclude_slash_tmp = true` and
+  `sandbox_workspace_write.exclude_tmpdir_env_var = true` (both accepted by
+  `--strict-config`; `config/read` echoes them in the user layer). That the sandbox then
+  requires approval for `/tmp` writes is not re-run live (a model turn); the adapter's
+  effective-settings check still does not require the two flags. Open for the adapter slice.
+- F2: resolved by `[skills.bundled] enabled = false`. Evidence in
+  [CODEX_PROFILE_HOME](../CODEX_PROFILE_HOME.md) ("Bundled skills"): `skills/list` and the
+  rendered prompt are empty of skills, the key is validated by `--strict-config`. The
+  model-turn check (thread 10 style) was not repeated.
+- F4: the method policy allows `excludeTurns` (boolean only) on `thread/resume`; the key and
+  its boolean type exist in the vendored 0.166.0 schema. Bounding the response and paging with
+  `thread/turns/list` remain for M2-07.
