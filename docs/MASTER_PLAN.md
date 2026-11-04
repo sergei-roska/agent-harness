@@ -1101,3 +1101,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Next after the quota reset: review and merge M2-03a part 2; then M2-03d1 (product catalog and snapshot builder) and M2-03d2 (runner kind, product projection, user-review evaluation, product closure) in parallel, with the final runner-review notes in their briefs (provenance as a catalog record keyed by project and snapshot id, not a snapshot field; dispatch-forbidden fact in d2's digest test; start-from-branch is a later M2-03c extension); then M2-03d3 runner with the fake adapter.
 - Waiting on the user: approval of the Developer Role draft (`docs/roles/developer.md` on `docs/role-developer`), required before any real Task; the credit switch stays strict (Codex Work unused) until M2-08b and its live check.
 - A first post-merge run of the Codex scope/quota/client/adapter tests had one transient failure and one error under load that did not reproduce; watch for it.
+
+## 100. M2-03a part 2 accepted (2026-11-04)
+
+- Merged `3cf53b7` after independent Opus APPROVE (focused 358 passed with real scopes; the reviewer regenerated the full 0.166.0 schema and confirmed `ThreadStartResponse.sandbox` is required and both exclude flags default false, so the strict echo check is right).
+- For the M2-03d3 runner brief: `execute()` raises `CodexNonProviderError` (busy, boundary, leftover) after the invocation was marked DISPATCHED; the runner must record a definite not-started outcome (FAILED, effects NONE, process_terminated only if contained, the non-provider code) that does not count as a model turn, which needs an additive error kind or a store path closing the invocation as not started. A lock-path OSError during acquisition still maps to PROVIDER_FAILURE; the real thread/start echo of the exclude flags is not live-verified (a mismatch fails closed).
+- In flight: M2-03d1 (product catalog) and M2-03d2 (runner kind, product projection and closure).

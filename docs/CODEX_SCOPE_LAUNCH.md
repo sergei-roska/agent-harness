@@ -1,8 +1,9 @@
 # Codex profile lock and systemd scope launcher (M2-03b)
 
 Status: implemented and tested (fake app-server, fake `systemctl`/`systemd-run` scripts and real
-transient scopes in the host's systemd user manager). Not wired into the Codex adapter or any
-Runtime path (the adapter slice M2-03a does that); never run against the real `codex` binary.
+transient scopes in the host's systemd user manager). The Codex adapter uses it since M2-03a
+part 2 (`3cf53b7`, see [Codex adapter](CODEX_ADAPTER.md)); no Runtime path runs it yet, and it has
+not been run against the real `codex` binary.
 Implements decisions D5 and D6 of [M2 integration design](M2_INTEGRATION_DESIGN.md). Code:
 `src/agent_harness/providers/codex/launch.py`, used by `client.py` (opt-in `LaunchSpec.scope`)
 and `quota.py` (opt-in `CodexQuotaSettings.scope`). Tests: `tests/unit/test_codex_scope_launch.py`,
@@ -92,7 +93,8 @@ or exiting before the scope exists, no user manager (systemctl cannot be queried
 timeout. The client raises it as `LaunchBoundaryError`, which is both an `AppServerError` and a
 `LaunchBoundaryUnavailableError` and is not a `LaunchError`: it is never a provider failure and
 live execution must be refused. The quota observer raises `CodexQuotaBoundaryError` (a
-`CodexQuotaProcessError`). The adapter slice must map it to a distinct non-provider failure.
+`CodexQuotaProcessError`). The adapter maps boundary, busy and leftover failures to typed
+`CodexNonProviderError` exceptions, never to a provider failure.
 
 ## Teardown and `process_terminated`
 
