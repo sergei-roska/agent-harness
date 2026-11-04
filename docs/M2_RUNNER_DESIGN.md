@@ -1,6 +1,6 @@
 # M2-03d product runner design
 
-Status: lead design draft revision 3 (2026-11-04), after decision reviews rejected revision 1 (no runner-kind marker, UNKNOWN Attempts at closure, WAITING_FOR_APPROVAL transitions, no retry limits) and revision 2 (crash-reconciled final Attempt, unsandboxed approved commands at reconciliation). Refines decision D1 of
+Status: accepted lead design, revision 3 (2026-11-04; independent Opus decision review APPROVED revision 3 after rejecting revision 1 (no runner-kind marker, UNKNOWN Attempts at closure, WAITING_FOR_APPROVAL transitions, no retry limits) and revision 2 (crash-reconciled final Attempt, unsandboxed approved commands at reconciliation)). Refines decision D1 of
 the accepted [M2 integration design](M2_INTEGRATION_DESIGN.md) after mapping develop `a134c5a`.
 Nothing here is implemented.
 
@@ -34,12 +34,13 @@ changed.
 - Role approval is a catalog fact: Role id, revision, approving actor, time. Only an approved
   revision can be enabled for a real Task.
 - Product Tasks take their acceptance criteria from the user's submission (required, at least one).
-- The status lives in the product catalog records, not in the contract definitions; the snapshot
-  builder carries it into the snapshot's catalog provenance, and the runner refuses any non-fake
-  adapter when the snapshot holds a TEST_ONLY Role or Agent (the checkable guard).
-- Role and Agent definitions carry a status `TEST_ONLY` or `PRODUCT`. The product catalog refuses a
-  `TEST_ONLY` definition unless the catalog was opened with an explicit test opt-in, and a catalog
-  opened that way can never create a Task of runner kind PRODUCT against a real repository profile.
+- Role and Agent definitions carry a status `TEST_ONLY` or `PRODUCT`. The status lives in the
+  product catalog records, not in the contract definitions (`ConfigurationSnapshot` is not changed):
+  the builder writes an immutable product-catalog provenance record keyed by (project_id,
+  snapshot_id) listing each Role and Agent with its status and approval. The product catalog refuses
+  a `TEST_ONLY` definition unless opened with an explicit test opt-in, and the runner refuses any
+  non-fake adapter when the provenance record of the Run's snapshot lists a TEST_ONLY Role or Agent
+  (the checkable guard).
 - Live restrictions (credit switch, profile disabled, Role approval revoked) are re-read from the
   catalog before every Attempt; a profile added during a Task cannot join that Run's pinned snapshot.
 
@@ -119,7 +120,8 @@ applies these rules in single CAS bundle writes:
 - Limits (configured per Project, conservative defaults): at most 3 Attempts per Step, 4 Steps per
   Run and 8 model turns per Task; reaching a limit ends the Step FAILED. Each Attempt is one model turn and counts against them.
   The Run then ends FAILED with reason LIMIT_REACHED and the Task closes FAILED; the workspace branch is kept,
-  and the user continues by submitting a follow-up Task on that branch (a new Task, so limits and
+  and the user continues by submitting a follow-up Task on that branch (needs a later M2-03c
+  extension: create a workspace from an existing branch; a new Task, so limits and
   approvals start fresh).
 - Quota-aware failure handling: a provider failure is treated as a quota wait, never as a retry, when
   the adapter reported quota, or when an observation taken right after the failure (read-only,
@@ -147,7 +149,7 @@ applies these rules in single CAS bundle writes:
 | M2-03d3 | Product runner with the fake adapter: graph, quota gate, retries, switch Step, restart (R5) | d1, d2, M2-03a2 | Opus |
 | M2-03d4 | Codex behind the eligibility gate; first real Task in a disposable repository | d3, approved Developer Role, user authorization of live turns | lead + critic |
 
-d1 and d2 have disjoint files and run in parallel.
+d1 and d2 have disjoint files and run in parallel. The stored review decision ("dispatch forbidden") belongs to d2 and is covered by its digest test.
 
 ## Gate
 
