@@ -45,7 +45,10 @@ from agent_harness.contracts.providers import (
 )
 from agent_harness.providers.base import (
     ActionAuthorizer,
+    ActionJournal,
     ActionPolicyDecision,
+    LiveActionDecision,
+    LiveDecisionSource,
     PolicyDenialKind,
     ProviderAdapterResult,
 )
@@ -213,6 +216,7 @@ class _Session:
         self.seen_server_ids: set[str] = set()
         self.error_info: Any = None
         self.rate_limit_reached = False
+        self.journal: ActionJournal | None = None
         self.last_time = datetime.now(UTC)
 
     def now(self) -> datetime:
@@ -302,6 +306,7 @@ class CodexAppServerAdapter:
         cancellation: asyncio.Event | None = None,
         authorizer: ActionAuthorizer | None = None,
         actions: tuple[ActionIntent, ...] = (),
+        action_journal: ActionJournal | None = None,
     ) -> ProviderAdapterResult:
         """Run one Codex turn. Caller task cancellation is propagated after teardown."""
         now = datetime.now(UTC)
@@ -337,7 +342,7 @@ class CodexAppServerAdapter:
             workspace = self._resolve_workspace(request.workspace_ref)
         except _Refused as refused:
             return self._finish(_Session(request), refused.outcome, _NOTHING_STARTED)
-        return await self._run(request, workspace, cancellation, authorizer)
+        return await self._run(request, workspace, cancellation, authorizer, action_journal)
 
     # ---- orchestration ------------------------------------------------------------------
 
@@ -347,8 +352,10 @@ class CodexAppServerAdapter:
         workspace: Path,
         cancellation: asyncio.Event | None,
         authorizer: ActionAuthorizer | None,
+        action_journal: ActionJournal | None,
     ) -> ProviderAdapterResult:
         session = _Session(request)
+        session.journal = action_journal
         loop = asyncio.get_running_loop()
         deadline = loop.time() + request.timeout_seconds
         watcher = asyncio.ensure_future(self._watch(session, cancellation, deadline))
@@ -1091,6 +1098,8 @@ class CodexAppServerAdapter:
             )
         except (ValidationError, ValueError, TypeError):
             return self._decline(method)
+        if not await self._journal_intent(session, intent):
+            return self._decline(method)
         entry = _ActionEntry(
             intent=intent,
             method=method,
@@ -1103,23 +1112,79 @@ class CodexAppServerAdapter:
         session.actions.append(entry)
         if oversized:
             entry.state, entry.denial = "denied", "POLICY_MALFORMED"
-            return self._decline(method)
+            return await self._decided(
+                session, entry, "ADAPTER_DECLINED", "action arguments exceed the size bound"
+            )
         if self._never_approvable(method, params):
             entry.state, entry.denial = "denied", "POLICY_DENIED"
-            return self._decline(method)
+            return await self._decided(
+                session, entry, "ADAPTER_DECLINED", "request kind is never approved by the adapter"
+            )
         if session.stop.is_set():
-            return self._decline(method)
+            return await self._decided(
+                session, entry, "ADAPTER_DECLINED", "stop requested before the decision"
+            )
         decision, denial = await self._authorize(session, intent, authorizer)
         if decision is None or decision.allowed is not True:
             entry.state = "cancelled" if denial == "POLICY_CANCELLED" else "denied"
             entry.denial = denial or "POLICY_DENIED"
-            return self._decline(method)
+            if decision is None:
+                return await self._decided(
+                    session, entry, "ADAPTER_DECLINED", f"authorizer unavailable: {denial}"
+                )
+            return await self._decided(session, entry, "AUTHORIZER", decision.reason)
         answer = self._accept_answer(method, params)
         if answer is None:
             entry.state, entry.denial = "denied", "POLICY_MALFORMED"
-            return self._decline(method)
+            return await self._decided(
+                session,
+                entry,
+                "ADAPTER_DECLINED",
+                "authorizer allowed but no accept answer could be built",
+            )
+        sent = await self._decided(session, entry, "AUTHORIZER", decision.reason, answer)
+        if sent is not answer:
+            return sent  # the decision could not be journaled; _decided declined it
         entry.state, entry.denial = "approved", None
         entry.approved_at = session.now()
+        return answer
+
+    @staticmethod
+    async def _journal_intent(session: _Session, intent: ActionIntent) -> bool:
+        """Journal a freshly minted intent; False means it is not recorded and must be declined."""
+        if session.journal is None:
+            return True
+        try:
+            await session.journal.record_intent(intent)
+        except Exception:
+            return False
+        return True
+
+    async def _decided(
+        self,
+        session: _Session,
+        entry: _ActionEntry,
+        source: LiveDecisionSource,
+        reason: str,
+        accept: dict[str, Any] | None = None,
+    ) -> Any:
+        """Journal the decision and return the answer to send: the accept answer only when it
+        was journaled, otherwise the decline (also when the journal write fails)."""
+        answer = accept if accept is not None else self._decline(entry.method)
+        if session.journal is None:
+            return answer
+        try:
+            decision = LiveActionDecision(
+                source=source,
+                allowed=accept is not None,
+                reason=_truncate(reason, 1024) or "no reason given",
+                answer_json=json.dumps(answer, ensure_ascii=True, sort_keys=True),
+            )
+            await session.journal.record_decision(entry.intent, decision)
+        except Exception:
+            if accept is not None:
+                entry.state, entry.denial = "denied", "POLICY_ERROR"
+            return self._decline(entry.method)
         return answer
 
     @staticmethod
