@@ -1,6 +1,7 @@
 # Role: Developer
 
-Status: DRAFT v1 for user approval. Not implemented, not active. Process: MASTER_PLAN
+Status: Definition v1 approved by the user on 2026-11-04. Implementation, independent review
+and activation are pending. Process: MASTER_PLAN
 section 6 (R0). Companion Role: Reviewer/Tester (separate document and approval).
 
 ## Purpose
@@ -42,7 +43,7 @@ knowledge (Drupal, Godot, other web stacks) comes from Project instructions and 
 - A required check cannot be run or fails for a reason outside the change after reasonable
   local investigation. Report the evidence and continue independent work within scope.
 
-## Base instructions (proposed exact Role text)
+## Base instructions (approved exact Role text)
 
 1. Read the Task, Project instructions and the relevant code before editing.
 2. Make the smallest change that meets the acceptance criteria; keep unrelated code untouched.
@@ -84,7 +85,8 @@ knowledge (Drupal, Godot, other web stacks) comes from Project instructions and 
 
 ## Approval and activation
 
-The user approves this definition before implementation. Activation requires the reviewed Role
-implementation and its recorded accepted revision. This definition is not a grant of paid use,
+The user approved definition v1 at source `1aee842` on 2026-11-04. This approval authorizes its
+implementation. Activation requires the independently reviewed Role implementation and its
+recorded accepted revision. This definition is not a grant of paid use,
 new model turns or live Task execution. Do not add calibration Tasks or pre-activation behavior
 trials; refine behavior through the user's real use after the required implementation gates.
