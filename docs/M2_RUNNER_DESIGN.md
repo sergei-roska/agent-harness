@@ -3,8 +3,8 @@
 Status: accepted lead design, revision 3 (2026-11-04; independent Opus decision review APPROVED revision 3 after rejecting revision 1 (no runner-kind marker, UNKNOWN Attempts at closure, WAITING_FOR_APPROVAL transitions, no retry limits) and revision 2 (crash-reconciled final Attempt, unsandboxed approved commands at reconciliation)). Refines decision D1 of
 the accepted [M2 integration design](M2_INTEGRATION_DESIGN.md) after mapping develop `a134c5a`.
 Implementation status: the product catalog (d1), product projection/closure (d2) and the
-fake-backed runner core (d3a) are independently accepted. Restart recovery and quota waits (d3b)
-are under review; Codex composition (d3c) is in progress. See [product runner](PRODUCT_RUNNER.md)
+fake-backed runner core (d3a) are independently accepted. Restart recovery/quota waits (d3b) and Codex composition (d3c)
+passed independent source review; combined final verification is in progress. See [product runner](PRODUCT_RUNNER.md)
 and [MASTER_PLAN](MASTER_PLAN.md) sections 101-103 for current evidence. The findings below
 describe the design baseline, before these slices.
 

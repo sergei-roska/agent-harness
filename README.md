@@ -98,8 +98,8 @@ Humans and development agents should read this README first. Agents must then re
 | [Provider invocation journal](docs/PROVIDER_INVOCATIONS.md) | Typed request/response retention, dispatch ordering and the product live-action journal; fixture and product formats stay separate |
 | [Offline Run graph](docs/OFFLINE_RUN_GRAPH.md) | Fixture-only journal/checkpoint reconciliation, local ownership and checkpoint-reference projection; no Task acceptance |
 | [Offline fake provider](docs/FAKE_PROVIDER.md) | Explicit test-only adapter, typed outcomes, bounded cooperative cancellation and simulated policy boundary |
-| [Codex profile home](docs/CODEX_PROFILE_HOME.md) | M2-01a: Harness-owned per-profile CODEX_HOME layout, generated hardened config, child environment allowlist, app-server argv and JSON-RPC method policy; pure and offline, no process started by product code |
-| [Codex app-server client](docs/CODEX_APP_SERVER_CLIENT.md) | M2-01b: asyncio JSON-RPC stdio client for `codex app-server`: policy-checked calls, bounded buffers, decline-only server request fallbacks, process-group teardown; tested against a fake server only |
+| [Codex profile home](docs/CODEX_PROFILE_HOME.md) | M2-01a: Harness-owned per-profile CODEX_HOME layout, generated hardened config, child environment allowlist, app-server argv and JSON-RPC method policy; explicit inputs with no ambient import |
+| [Codex app-server client](docs/CODEX_APP_SERVER_CLIENT.md) | M2-01b: asyncio JSON-RPC stdio client for `codex app-server`: policy-checked calls, bounded buffers, decline-only server request fallbacks, process teardown; fake-server tests and earlier bounded live evidence |
 | [Codex quota observation](docs/CODEX_QUOTA.md) | M2-01d: read-only per-profile quota and billing observation via `account/rateLimits/read`; fail-closed classification; first authenticated reads recorded in MASTER_PLAN section 96 |
 | [M2 integration design](docs/M2_INTEGRATION_DESIGN.md) | Accepted sequence for the product runner, profile switching, live journal, Task workspaces, scoped processes and quota/resume gates; implementation status is in MASTER_PLAN sections 98-103 |
 | [M2 runner design](docs/M2_RUNNER_DESIGN.md) | Accepted M2-03d design; catalog, product projection/closure and the fake-backed runner core are implemented; Codex composition passed source review, owner/UI integration remains open |
@@ -110,7 +110,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Codex runner composition](docs/CODEX_RUNNER.md) | Provider-local adapter/quota/recovery ports and exact-version evidence; fake-server whole-path test under real local scopes |
 | [Task workspaces](docs/TASK_WORKSPACES.md) | Per-Task worktrees and runner-owned checkpoint commits with explicit git metadata and configuration |
 | [Codex scope launch](docs/CODEX_SCOPE_LAUNCH.md) | Profile locks inherited by child processes, systemd scopes and cgroup-empty teardown evidence |
-| [Codex adapter](docs/CODEX_ADAPTER.md) | M2-01c: `ProviderAdapter` for Codex app-server: version, layer, account and settings checks, approvals routed to the Harness authorizer, interrupt/cancel, honest outcomes; tested against a fake server only |
+| [Codex adapter](docs/CODEX_ADAPTER.md) | M2-01c: `ProviderAdapter` for Codex app-server: version, layer, account and settings checks, approvals routed to the Harness authorizer, interrupt/cancel, honest outcomes; offline tests and earlier bounded live evidence, current scoped/hardened live acceptance open |
 | [Codex CLI inventory](docs/research/CODEX_CLI_INVENTORY.md) | Read-only codex-cli 0.166.0 capability inventory (invocation, config isolation, sandbox, sessions, quota, auth, billing) |
 
 This README is the entry point and current overview. The linked documents carry detailed requirements and decision status; proposed mechanisms must not be described as implemented or accepted without evidence.

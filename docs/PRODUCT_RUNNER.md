@@ -1,18 +1,21 @@
 # PRODUCT runner core with the fake adapter and restart recovery (M2-03d3b)
 
 Status: implemented and tested against disposable SQLite stores, a real local git repository and
-fakes; M2-03d3a is merged on develop, M2-03d3b (restart recovery and the quota wait, below)
-awaits independent review. It implements the library-level part of decision R5 of the
+fakes. M2-03d3a is accepted, and M2-03d3b (restart recovery and quota waits, below) passed
+independent source review including containment, deduplication and caller-cancellation repairs.
+Combined final verification is in progress. It implements the library-level part of decision R5 of the
 accepted [M2 runner design](M2_RUNNER_DESIGN.md) (revision 3) and decision D1, D2, D4 and D8 of the
 [M2 integration design](M2_INTEGRATION_DESIGN.md), composing the accepted
 [product catalog](PRODUCT_CATALOG.md) (d1), [PRODUCT projection and closure](PRODUCT_CLOSURE.md) (d2),
 [task workspaces](TASK_WORKSPACES.md) (M2-03c) and the [live action journal](PROVIDER_INVOCATIONS.md).
 
 It is a set of explicit calls for one PRODUCT Task: submit, run until the review, record the
-review, close. There is no daemon, UI, timer or Codex wiring here (the Runtime owner will call
-`run` and `due_quota_waits`; the Codex adapter, observer and process-boundary wiring is d3c).
-Restart recovery and the quota-wait record are part of M2-03d3b, see below. Nothing here starts a
-real provider, a model turn or a network call.
+review, close. There is no daemon, UI or timer here; the Runtime owner will call `run` and
+`due_quota_waits`. The provider-neutral core uses injected ports; the separate [Codex composition](CODEX_RUNNER.md)
+(d3c) binds its scoped adapter, quota observer and process-boundary implementation. Whole-path
+integration uses a fake app-server and disposable scopes. This is not live Task acceptance or
+authorization for a model turn. Restart recovery and the quota-wait record are part of M2-03d3b,
+see below.
 
 ## Files
 
@@ -263,10 +266,9 @@ that failed in this very call).
 
 ## Not covered (d3c and later)
 
-- The Codex wiring: eligibility (the live-verified version table), the scoped observer and
-  non-provider error registration, and the profile-lock and unit-stop implementation of the
-  `process_boundary` port. Until it exists the runner never reconciles an interrupted Attempt by
-  itself in production.
+- Codex composition is implemented separately in [d3c](CODEX_RUNNER.md); the Runtime owner and
+  UI do not consume it yet. Live Task acceptance and current scoped/hardened model-turn
+  verification remain open.
 - The quota-wait timer itself and any Runtime owner integration (the owner calls `run` and
   `due_quota_waits`).
 - User cancellation of a Task, the Reviewer/Tester Step, the follow-up Task on an existing branch.
