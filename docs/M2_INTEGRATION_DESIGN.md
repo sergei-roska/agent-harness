@@ -1,8 +1,9 @@
 # M2 integration design: live Codex Tasks, resume and profile switching
 
-Status: lead design, revision 2 (2026-11-04), after an independent decision review rejected
+Status: lead design, revision 3 (2026-11-04), after independent decision reviews rejected
 revision 1 (profile switch broke the Attempt/Agent contract, incomplete live journal, lock lost on
-owner crash, systemd scope env and containment over-claimed, pre-launch credit check). Covers M2-03
+owner crash, systemd scope env and containment over-claimed, pre-launch credit check) and revision 2 (leftover units stopped before the lock, untrusted
+workspace `.git` file, adapter.py owned by two slices). Covers M2-03
 (adapter in the Task path), the M2-07 resume and M2-08 switching mechanisms, and the slices that
 implement them. Nothing here is implemented. Evidence: the context map of develop `fcbefb8` (file
 references below), [Codex adapter](CODEX_ADAPTER.md), [Codex quota](CODEX_QUOTA.md),
@@ -78,11 +79,14 @@ continuing from the workspace (D9). Two Agents whose profiles report the same
   decided intent whose effect is UNKNOWN.
 - Receipt validation and the Run-bundle check accept a response action that equals a planned intent
   or a journaled live intent of the same invocation (sequence order, exact match) and nothing else.
+  The receipt model stays pure: the store's `record_response` reads the invocation's journal rows
+  in the same transaction and passes them to the validator as an explicit argument.
 - Execution bundle: after `record_response`, the runner writes the live ActionRecords into the Run
   bundle with `write_run_bundle`. Write order is journal, then receipt, then bundle, so a bundle
   action never exists without its journal row. At restart, journal rows missing from the bundle are
   copied into it (the journal wins); a bundle action without a journal row is a CONFLICT that blocks
-  the Task.
+  the Task. A copied row whose invocation has no receipt gets outcome UNKNOWN with the restart's
+  reconciliation time as its update stamp and no completion stamp.
 - Format: the product runner uses invocation store version 2, which adds the table; version 1
   stores (fixture runs) are unchanged and still refused by a version-2 opener, and vice versa, with
   no migration: product runs always start fresh stores. The plan field
@@ -97,8 +101,14 @@ branch `harness/<task_id>` from the base branch, mode 0700, and resolves `worksp
 through one resolver used by the adapter's `workspace_resolver`. A linked worktree keeps its git
 metadata in the user's repository, outside the sandbox writable root, so the agent does not commit:
 the runner commits the workspace after each Attempt (a checkpoint commit) and at the end of the
-Step. Every Harness git command runs with an explicit minimal environment and user hooks and
-config neutralized (`-c core.hooksPath=/dev/null`, no global or system config). The Task result is
+Step. The workspace's `.git` file is inside the writable root, so the runner never trusts it: every
+Harness git command passes the recorded `--git-dir=<repository worktree metadata>` and
+`--work-tree=<workspace>`, runs with an explicit minimal environment and no global or system
+config, neutralizes hooks and external programs (`-c core.hooksPath=/dev/null -c
+core.fsmonitor=false`, no filter or diff.external from the repository config is honored, and
+`--no-ext-diff`, `--no-textconv` where applicable), sets an explicit commit identity, and checks the
+`.git` file still names the recorded gitdir before each run (a change blocks the Task). Checkpoint
+commits stage with plain `git add -A`, never `-f`, so ignored files stay out. The Task result is
 the branch plus the change report; the Harness never pushes, merges or deletes the branch. The
 worktree is removed only after closure and only with no uncommitted changes.
 
@@ -107,8 +117,11 @@ worktree is removed only after closure and only with no uncommitted changes.
 - Lock: a kernel `flock` on `<profiles_root>/<profile_id>/profile.lock` (next to, not inside,
   CODEX_HOME), taken non-blocking. The locked descriptor is passed into the scoped provider process,
   so the lock stays held until the last holder exits, even if the runner dies.
-- Before taking the lock, the runner stops every leftover unit of that profile (unit names carry the
-  profile id, D6) and confirms their cgroups are empty.
+- Only after the lock is acquired, the runner stops every remaining unit of that profile (unit names
+  carry the profile id, D6) and confirms their cgroups are empty: a live unit of another Task holds
+  the lock through its inherited descriptor, so it is never touched. A busy lock means "not
+  eligible now"; the profile view shows which unit holds it (unit name and Attempt or observation
+  id), so a profile kept busy by an inherited descriptor is diagnosable.
 - Everything that touches the profile home runs under the lock: `prepare_launch` (config
   regeneration), live turns and quota observations. Busy means not eligible now.
 
@@ -171,8 +184,8 @@ draws credits. A pre-launch check alone never controls in-turn spending (Agent-H
 
 | Slice | Outcome | Files (owner) | Depends on | Review |
 |---|---|---|---|---|
-| M2-03a | Live action journal (D3): adapter journal hook, invocation store v2 table, receipt and bundle rules, digest test | `providers/base.py`, `providers/codex/adapter.py`, `state/invocations.py`, `state/sqlite_invocations.py`, `core/run_projection.py` and their tests | - | Opus |
 | M2-03b | Profile lock with fd passing (D5) and systemd scope launcher with exact child env and "scope cgroup empty" teardown (D6), used by the app-server client and the quota observer | new `providers/codex/launch.py`, `providers/codex/client.py`, `providers/codex/quota.py` and their tests | - | Opus |
+| M2-03a | Live action journal (D3): adapter journal hook, invocation store v2 table, receipt and bundle rules, digest test; plus the adapter's use of the M2-03b lock and launcher | `providers/base.py`, `providers/codex/adapter.py`, `state/invocations.py`, `state/sqlite_invocations.py`, `core/run_projection.py` and their tests | M2-03b (adapter wiring only) | Opus |
 | M2-03c | Project repository config, workspace manager, resolver and runner commits with neutralized git (D4) | new `core/workspaces.py`, project config contract addition and tests | - | Sonnet |
 | M2-03d | Product runner: one Developer Step, multi-Attempt, Agent per profile, quota gate (D1, D2, D7, D8), first with the fake adapter, then Codex behind the eligibility gate | new runner modules | a, b, c | Opus |
 | M2-07 / M2-08 | Adapter `thread/resume`, resume, quota wait and switch (D9) | runner, adapter | M2-03d | Opus |
@@ -180,9 +193,11 @@ draws credits. A pre-launch check alone never controls in-turn spending (Agent-H
 | M2-02 | Developer authorizer rules, including the D6 bus-command denial | new authorizer module | user-approved Developer Role | Opus |
 | Live | Live verification record for codex-cli 0.166.0 (D7), including bus reachability from the sandbox and credit draw at exhaustion | - | user authorization of model turns | lead + critic |
 
-M2-03a, b and c have disjoint files and run in parallel. The adapter's `process_terminated` reads
-the client's teardown result, whose meaning M2-03b changes to "scope cgroup empty" without changing
-the client API. M2-03d starts after all three are accepted.
+M2-03b and M2-03c have disjoint files and run in parallel; M2-03a may start its journal and store
+work in parallel but owns `adapter.py` alone and wires in the lock and launcher after M2-03b is
+accepted. The adapter's `process_terminated` reads the client's teardown result, whose meaning
+M2-03b changes to "scope cgroup empty" without changing the client API. M2-03d starts after all
+three are accepted.
 
 ## Open points
 
