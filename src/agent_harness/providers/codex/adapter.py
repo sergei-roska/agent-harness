@@ -92,6 +92,10 @@ from agent_harness.providers.codex.profile_home import (
     prepare_launch,
     validate_config_read_layers,
 )
+from agent_harness.providers.codex.spending import (
+    assess_rate_limits_read,
+    assess_rate_limits_update,
+)
 
 # Kick-off user text. The task itself travels as thread developerInstructions; the request
 # contract has no separate prompt field, so this fixed text only starts the turn.
@@ -181,6 +185,16 @@ class CodexLeftoverUnitError(CodexNonProviderError):
         self.units = units
 
 
+class CodexSpendingGuardDenied(CodexNonProviderError):
+    """Fresh pre-thread spending evidence did not satisfy subscription-only admission."""
+
+    code = "SPENDING_GUARD_DENIED"
+
+    def __init__(self, profile_id: str) -> None:
+        super().__init__("Codex spending guard denied this execution", profile_id)
+        self.contained = False
+
+
 @dataclass(frozen=True)
 class CodexAdapterSettings:
     """Immutable adapter inputs. Nothing is read from the environment."""
@@ -264,7 +278,11 @@ class _Session:
     def __init__(self, request: ProviderExecutionRequest) -> None:
         self.request = request
         self.stop = asyncio.Event()
-        self.stop_reason: Literal["TIMEOUT", "CANCELLATION"] | None = None
+        self.stop_reason: Literal["TIMEOUT", "CANCELLATION", "SPENDING_GUARD"] | None = None
+        self.stop_deadline: float | None = None
+        self.guard_exhausted = False
+        self.guard_confirmation_attempted = False
+        self.account: Mapping[str, Any] | None = None
         self.client: AppServerClient | None = None
         self.lock: ProfileLock | None = None
         self.unit_full: str | None = None
@@ -427,11 +445,17 @@ class CodexAppServerAdapter:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + request.timeout_seconds
         watcher = asyncio.ensure_future(self._watch(session, cancellation, deadline))
+        denied: CodexSpendingGuardDenied | None = None
         try:
             outcome = await self._drive(session, workspace, authorizer)
+        except CodexSpendingGuardDenied as error:
+            denied = error
         finally:
             await self._shielded(self._cleanup(session, watcher))
         termination = session.client.termination if session.client is not None else _NOTHING_STARTED
+        if denied is not None:
+            denied.contained = self._scope_empty(session, termination)
+            raise denied
         return self._finish(session, outcome, termination)
 
     @staticmethod
@@ -471,7 +495,7 @@ class CodexAppServerAdapter:
         remaining = max(0.0, deadline - loop.time())
         if cancellation is None:
             await asyncio.sleep(remaining)
-            session.stop_reason = "TIMEOUT"
+            reason: Literal["TIMEOUT", "CANCELLATION"] = "TIMEOUT"
         else:
             waiter = asyncio.ensure_future(cancellation.wait())
             try:
@@ -479,7 +503,19 @@ class CodexAppServerAdapter:
             finally:
                 waiter.cancel()
                 await asyncio.gather(waiter, return_exceptions=True)
-            session.stop_reason = "CANCELLATION" if cancellation.is_set() else "TIMEOUT"
+            reason = "CANCELLATION" if cancellation.is_set() else "TIMEOUT"
+        self._request_stop(session, reason)
+
+    def _request_stop(
+        self, session: _Session, reason: Literal["TIMEOUT", "CANCELLATION", "SPENDING_GUARD"]
+    ) -> None:
+        """First stop cause wins and shares one absolute interrupt deadline."""
+        if session.stop_reason is not None:
+            return
+        session.stop_reason = reason
+        session.stop_deadline = (
+            asyncio.get_running_loop().time() + self._settings.interrupt_grace_seconds
+        )
         session.stop.set()
 
     async def _drive(
@@ -546,6 +582,8 @@ class CodexAppServerAdapter:
         return _Outcome("FAILED", "PROVIDER_FAILURE", message, native_code, "NONE")
 
     def _stop_outcome(self, session: _Session) -> _Outcome:
+        if session.stop_reason == "SPENDING_GUARD":
+            return self._spending_guard_outcome(session, forced=session.turn_start_sent)
         timeout = session.stop_reason != "CANCELLATION"
         kind: ProviderErrorKind = "TIMEOUT" if timeout else "CANCELLATION"
         text = "request timeout elapsed" if timeout else "cancellation was requested"
@@ -627,6 +665,7 @@ class CodexAppServerAdapter:
         self._check_cli_version(initialized)
         await self._check_account(session, client)
         await self._check_config(session, client, launch, workspace)
+        await self._check_spending(session, client)
         await self._start_thread(session, client, workspace)
         await self._start_turn(session, client)
         await self._turn_loop(session, client)
@@ -742,6 +781,7 @@ class CodexAppServerAdapter:
             )
         kind = account.get("type") if isinstance(account, dict) else None
         if kind == "chatgpt":
+            session.account = account
             return
         label = _safe_code(kind) or "unrecognized"
         raise _Refused(
@@ -753,6 +793,32 @@ class CodexAppServerAdapter:
                 f"codex.account_{label}",
             )
         )
+
+    async def _check_spending(self, session: _Session, client: AppServerClient) -> None:
+        account = session.account
+        if account is None:
+            raise _Refused(
+                _Outcome(
+                    "FAILED",
+                    "PROVIDER_FAILURE",
+                    "Codex subscription metadata is unavailable",
+                    "codex.spending_metadata_missing",
+                )
+            )
+        response = await self._call(
+            session,
+            client,
+            "account/rateLimits/read",
+            {"supportsLunaReserve": False, "excludeResetCreditDetails": True},
+        )
+        _, assessment = assess_rate_limits_read(
+            account,
+            response,
+            cli_version=PROVIDER_VERSION,
+            observed_at=session.now(),
+        )
+        if not assessment.allowed:
+            raise CodexSpendingGuardDenied(session.request.profile_id)
 
     async def _check_config(
         self,
@@ -919,25 +985,49 @@ class CodexAppServerAdapter:
             self._on_notification(session, note)
 
     async def _interrupt(self, session: _Session, client: AppServerClient) -> None:
-        """Send turn/interrupt once and wait a bounded grace for turn/completed."""
-        grace = self._settings.interrupt_grace_seconds
+        """Interrupt first, then confirm once and drain within the shared stop deadline."""
+        loop = asyncio.get_running_loop()
+        deadline = session.stop_deadline or (loop.time() + self._settings.interrupt_grace_seconds)
         session.interrupt_sent = True
+        confirmation: asyncio.Task[None] | None = None
         try:
-            async with asyncio.timeout(grace):
+            async with asyncio.timeout_at(deadline):
                 if session.thread_id is not None and session.turn_id is not None:
                     with contextlib.suppress(JsonRpcError, CallTimeoutError):
                         await client.call(
                             "turn/interrupt",
                             {"threadId": session.thread_id, "turnId": session.turn_id},
-                            timeout=grace,
+                            timeout=max(0.001, deadline - loop.time()),
                         )
+                    if session.stop_reason == "SPENDING_GUARD":
+                        remaining = deadline - loop.time()
+                        if remaining > 0 and not session.guard_confirmation_attempted:
+                            session.guard_confirmation_attempted = True
+                            confirmation = asyncio.create_task(
+                                self._confirm_spending_guard(session, client, remaining)
+                            )
                 while session.turn is None:
-                    self._on_notification(session, await client.notifications.__anext__())
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    note = await asyncio.wait_for(client.notifications.__anext__(), remaining)
+                    self._on_notification(session, note)
+                if confirmation is not None:
+                    remaining = deadline - loop.time()
+                    if remaining > 0:
+                        with contextlib.suppress(TimeoutError):
+                            await asyncio.wait_for(asyncio.shield(confirmation), remaining)
         except (TimeoutError, StopAsyncIteration, AppServerError):
             if session.turn is None:
                 raise _Refused(self._forced_outcome(session)) from None
+        finally:
+            if confirmation is not None and not confirmation.done():
+                confirmation.cancel()
+                await asyncio.gather(confirmation, return_exceptions=True)
 
     def _forced_outcome(self, session: _Session) -> _Outcome:
+        if session.stop_reason == "SPENDING_GUARD":
+            return self._spending_guard_outcome(session, forced=True)
         timeout = session.stop_reason != "CANCELLATION"
         kind: ProviderErrorKind = "TIMEOUT" if timeout else "CANCELLATION"
         text = "request timeout elapsed" if timeout else "cancellation was requested"
@@ -951,17 +1041,59 @@ class CodexAppServerAdapter:
             forced=True,
         )
 
+    def _spending_guard_outcome(self, session: _Session, *, forced: bool) -> _Outcome:
+        any_effect, all_terminal = self._effect_state(session)
+        effects: Literal["NONE", "PARTIAL", "UNKNOWN"] = (
+            "NONE" if not any_effect else "PARTIAL" if all_terminal else "UNKNOWN"
+        )
+        exhausted = session.guard_exhausted
+        return _Outcome(
+            "FAILED",
+            "VERIFIED_QUOTA" if exhausted else "PROVIDER_FAILURE",
+            "Codex spending guard stopped this turn",
+            "codex.spending_guard_quota" if exhausted else "codex.spending_guard_stop",
+            effects,
+            quota_signal=exhausted,
+            forced=forced,
+        )
+
+    async def _confirm_spending_guard(
+        self, session: _Session, client: AppServerClient, timeout: float
+    ) -> None:
+        """Take one fresh same-client read; confirmation can add evidence but never clear stop."""
+        if session.account is None or timeout <= 0:
+            return
+        try:
+            response = await client.call(
+                "account/rateLimits/read",
+                {"supportsLunaReserve": False, "excludeResetCreditDetails": True},
+                timeout=timeout,
+            )
+            _, assessment = assess_rate_limits_read(
+                session.account,
+                response,
+                cli_version=PROVIDER_VERSION,
+                observed_at=session.now(),
+            )
+            session.guard_exhausted = session.guard_exhausted or assessment.exhausted
+        except Exception:
+            return
+
     # ---- notifications ------------------------------------------------------------------
 
     def _on_notification(self, session: _Session, note: JsonRpcNotification) -> None:
         params = _as_dict(note.params)
-        if params is None:
-            return
         method = note.method
         if method == "account/rateLimits/updated":
-            limits = _as_dict(params.get("rateLimits"))
-            if limits is not None and limits.get("rateLimitReachedType") is not None:
-                session.rate_limit_reached = True
+            limits = _as_dict(params.get("rateLimits")) if params is not None else None
+            assessment = assess_rate_limits_update(limits)
+            if session.stop_reason == "SPENDING_GUARD":
+                session.guard_exhausted = session.guard_exhausted or assessment.exhausted
+            elif not assessment.allowed and session.stop_reason is None:
+                session.guard_exhausted = assessment.exhausted
+                self._request_stop(session, "SPENDING_GUARD")
+            return
+        if params is None:
             return
         if params.get("threadId") != session.thread_id:
             return
@@ -1090,6 +1222,8 @@ class CodexAppServerAdapter:
     def _turn_outcome(self, session: _Session) -> _Outcome:
         turn = session.turn
         assert turn is not None
+        if session.stop_reason == "SPENDING_GUARD":
+            return self._spending_guard_outcome(session, forced=False)
         any_effect, all_terminal = self._effect_state(session)
         status = turn.get("status")
         if status == "completed":

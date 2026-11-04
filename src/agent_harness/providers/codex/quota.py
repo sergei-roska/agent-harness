@@ -306,6 +306,16 @@ def _classify_chatgpt_billing(
     return "SUBSCRIPTION_INCLUDED"
 
 
+def classify_codex_billing_snapshot(
+    plan_types: tuple[object, ...],
+    snapshots: tuple[Mapping[str, Any], ...],
+    *,
+    malformed_buckets: bool = False,
+) -> Literal["SUBSCRIPTION_INCLUDED", "METERED", "UNKNOWN"]:
+    """Public pure billing classification for complete reads and rolling notifications."""
+    return _classify_chatgpt_billing(plan_types, snapshots, malformed_buckets)
+
+
 def _reached_text(reached: object) -> str | None:
     if reached is None:
         return None
@@ -438,6 +448,20 @@ def _map_rate_limits(
     if availability == "UNKNOWN":
         reason = "OTHER_BUCKET_REACHED" if other_reached else "INCOMPLETE_SNAPSHOT"
     return CodexQuotaResult(observation, detail, reason, cli_version, now)
+
+
+def map_codex_rate_limits(
+    account: Mapping[str, Any],
+    response: object,
+    *,
+    cli_version: str,
+    observed_at: datetime,
+) -> CodexQuotaResult:
+    """Pure public wrapper around the strict account/rateLimits/read mapper."""
+    if not isinstance(account, Mapping):
+        raise CodexQuotaProtocolError("account metadata is malformed")
+    now = _now(lambda: observed_at)
+    return _map_rate_limits(account, response, cli_version=cli_version, now=now)
 
 
 def _now(clock: Callable[[], datetime] | None) -> datetime:

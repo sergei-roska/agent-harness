@@ -1207,14 +1207,31 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   Independent decision review precedes a junior-owned adapter/quota/test slice. METERED and
   credit-holding profiles stay refused; this is not credit-use enablement or complete M2-02.
 - No product Role activation, real model turn, paid use, reset credit, account change, remote
-  write or main promotion is authorized by this continuation. The previous10-thread live
+  write or main promotion is authorized by this continuation. The previous 10-thread live
   budget is exhausted. Complete action mediation, secret isolation and durable scoped human
   approval/revocation remain separately gated; finer native permission mechanisms require
   specific source/runtime evidence rather than an inference from the legacy sandbox schema.
-- Follow-up local inspection found a concrete next boundary option: Codex0.166.0 named beta
+- Follow-up local inspection found a concrete next boundary option: Codex 0.166.0 named beta
   permission profiles can express filesystem read/write/deny paths and globs, selected separately
   from legacy sandbox fields. A disposable empty-home strict-config startup accepted a profile
   with root deny, minimal reads, one workspace write root, a .env deny glob and network disabled.
   This is configuration acceptance only, not runtime enforcement or approval-conditional writes;
   current Harness still uses the legacy workspace-write path. Evaluate this native mechanism in
   the next action-boundary slice instead of inventing a shell-string security boundary.
+
+- Guard design passed independent decision review with explicit conservative sparse-update
+  behavior, raw-window validation, first-wins stop reason, shared interruption deadline and
+  post-cleanup containment evidence. A junior implements only this active guard batch; its
+  independent source review started against frozen pure helper APIs while adapter/tests proceed.
+  Supported developer quota at `2026-11-04T15:25:26Z` reported 14 percent five-hour and 86 percent
+  weekly remaining. No further development slice is started; finish/checkpoint this active batch
+  and pause if the supported reading reaches the contributor 10-percent floor.
+
+- Quota-floor pause: supported read at `2026-11-04T15:29:56Z` reported 4 percent five-hour and
+  85 percent weekly remaining, no model turn. The active batch is preserved as unaccepted WIP
+  on `feat/codex-spending-guard`, not merged into develop. Worker reported 16 pure guard tests,
+  targeted Ruff and diff check passed; adapter/in-turn tests, method-order updates, mypy and final
+  verification remain undone. Independent source review is INCONCLUSIVE: two helper defects
+  were fixed but not re-reviewed, adapter integration remains unreviewed. See the durable
+  [guard handoff](CODEX_SPENDING_GUARD_HANDOFF.md). Resume only after a fresh supported reading
+  above 10 percent or an explicit user policy change. No new assignment after the floor.

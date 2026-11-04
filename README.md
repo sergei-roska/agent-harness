@@ -8,8 +8,11 @@ The M1 fake-provider end-to-end milestone is accepted. M2 is in progress: one re
 
 The library product Task path is composed with Codex and tested against a fake app-server; Runtime owner and UI integration remain open. Two accounts are logged into Harness-owned homes; bounded Codex Home verification used all 10 authorized short threads, separately from read-only quota observations. The [live verification report](docs/research/CODEX_LIVE_VERIFICATION.md) records observed behavior and remaining gaps. The user approved the [Developer definition v1](docs/roles/developer.md) on 2026-11-04; its passive source definition passed independent review; authorizer enforcement, catalog registration and activation remain open. Product Runtime, live Task acceptance, the account UI and the release candidate remain open. The [M2 integration design](docs/M2_INTEGRATION_DESIGN.md) and [runner design](docs/M2_RUNNER_DESIGN.md) define the accepted sequence; older status paragraphs below are historical slice records.
 
-M2-02a is in progress: a subscription-only Codex preflight and in-turn spending guard, see the
-[guard contract](docs/CODEX_SPENDING_GUARD_DESIGN.md). The current approval callback handles
+M2-02a is paused at an incomplete, unreviewed checkpoint on `feat/codex-spending-guard`:
+a subscription-only Codex preflight and in-turn spending guard. See the
+[guard contract](docs/CODEX_SPENDING_GUARD_DESIGN.md) and [resume handoff](docs/CODEX_SPENDING_GUARD_HANDOFF.md).
+Only 16 pure guard tests and targeted lint/diff checks passed; adapter integration and final
+acceptance are outstanding. This topic is not merged into develop. The current approval callback handles
 provider-requested escalation, not every native command/read/edit; complete Developer action
 mediation and activation remain separately gated. Funded/METERED profiles stay ineligible.
 
