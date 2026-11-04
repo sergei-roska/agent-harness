@@ -1,0 +1,978 @@
+"""PRODUCT runner restart recovery and quota wait (M2-03d3b) over real stores and a real git repo.
+
+Every recovery window is reached by killing or interrupting the runner at the named point (a
+`ProcessDied` inside the adapter, or a `Crash` right after a durable write), then starting a fresh
+runner object over the same stores. No live provider, process or network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from product_runner_support import (
+    ScriptedBoundary,
+    make_env,
+    raw_git,
+    reading,
+    submit,
+)
+from recovery_support import (
+    Crash,
+    ProcessDied,
+    add_orphan_action,
+    arm,
+    crash_on,
+    invocation_of,
+    recording_factory,
+    scope_of,
+)
+
+from agent_harness.contracts.execution import AttemptReconciliation
+from agent_harness.core.product_projection import ProductProjectionIneligible
+from agent_harness.core.product_runner_types import (
+    ProductRunnerSettings,
+    RunnerBlocked,
+    RunnerConflict,
+)
+from agent_harness.core.workspaces import workspace_ref
+
+pytestmark = pytest.mark.filterwarnings("ignore")
+
+
+def attempts(env: Any) -> list[tuple[str, str]]:
+    return [(a.attempt_id, a.outcome) for a in env.bundle().attempts]
+
+
+def run_revision(env: Any) -> int:
+    stored = env.execution_store.get_run_bundle(scope_of())
+    assert stored is not None
+    return int(stored.storage_revision)
+
+
+def result_of(env: Any, attempt_id: str) -> Any:
+    invocation = invocation_of(env, attempt_id)
+    assert invocation is not None and invocation.receipt is not None
+    result = invocation.receipt.response.exchange.result
+    assert result is not None
+    return result
+
+
+# ---- 1. an Attempt that never reached DISPATCHED ------------------------------------------
+
+
+async def test_an_attempt_without_an_invocation_is_retired_as_not_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # limits: one model turn, so a retired Attempt that counted as a turn would end the Step
+    env = make_env(tmp_path, limits=(3, 4, 1))
+    log: list[str] = []
+    runner = env.new_runner(adapter_factory=recording_factory(log), process_boundary=None)
+    await submit(env)
+    crash_on(monkeypatch, env.invocation_store, "register_invocation")
+    with pytest.raises(Crash):
+        await runner.run(env.key())
+    assert attempts(env) == [("attempt.1.1", "PENDING")]
+    assert invocation_of(env, "attempt.1.1") is None and log == []
+    outcome = await env.new_runner(adapter_factory=recording_factory(log)).run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    assert attempts(env) == [("attempt.1.1", "FAILED"), ("attempt.1.2", "SUCCEEDED")]
+    assert env.bundle().attempts[0].reconciliation is None
+    result = result_of(env, "attempt.1.1")
+    assert result.error.kind == "NOT_STARTED" and result.effects == "NONE"
+    assert result.started_at is None and result.process_terminated is True
+    assert log == ["attempt.1.2"]  # the retired Attempt never executed
+
+
+async def test_a_planned_invocation_is_retired_as_not_started_and_the_profile_is_not_blamed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path, limits=(3, 4, 1))
+    log: list[str] = []
+    runner = env.new_runner(adapter_factory=recording_factory(log))
+    await submit(env)
+    crash_on(monkeypatch, env.invocation_store, "mark_dispatched", after=False)
+    with pytest.raises(Crash):
+        await runner.run(env.key())
+    planned = invocation_of(env, "attempt.1.1")
+    assert planned.phase == "PLANNED" and log == []
+    observed_before = len(env.observer.calls)
+    outcome = await env.new_runner(adapter_factory=recording_factory(log)).run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    assert attempts(env) == [("attempt.1.1", "FAILED"), ("attempt.1.2", "SUCCEEDED")]
+    assert result_of(env, "attempt.1.1").error.kind == "NOT_STARTED"
+    assert log == ["attempt.1.2"]
+    # same profile again: the retired Attempt did not exclude it, one observation, no switch
+    assert [s.agent_id for s in env.bundle().steps] == ["agent.alpha"]
+    assert env.observer.calls[observed_before:] == ["profile.alpha"]
+    closed = await env.runner.record_review(env.key(), decision="APPROVED", actor_id="user.owner")
+    assert closed.task_state == "COMPLETED"
+
+
+async def test_a_crash_between_the_dispatch_marker_and_the_not_started_record_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one retirement window that ends elsewhere: it looks like a real dispatch."""
+    env = make_env(tmp_path)
+    log: list[str] = []
+    boundary = ScriptedBoundary()
+    await submit(env)
+    crash_on(monkeypatch, env.invocation_store, "mark_dispatched")
+    with pytest.raises(Crash):
+        await env.new_runner(adapter_factory=recording_factory(log)).run(env.key())
+    # the retirement starts and is interrupted right after its own dispatch marker
+    crash_on(monkeypatch, env.invocation_store, "record_response")
+    with pytest.raises(Crash):
+        await env.new_runner(adapter_factory=recording_factory(log)).run(env.key())
+    assert invocation_of(env, "attempt.1.1").phase == "DISPATCHED"
+    outcome = await env.new_runner(
+        adapter_factory=recording_factory(log), process_boundary=boundary
+    ).run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    first = env.bundle().attempts[0]
+    assert first.outcome == "FAILED" and first.reconciliation is not None
+    assert first.reconciliation.actor_kind == "RUNNER"
+    assert log == ["attempt.1.2"]  # attempt.1.1 was never executed and never re-dispatched
+    assert boundary.calls == ["profile.alpha"]
+
+
+# ---- 2. DISPATCHED without a receipt ------------------------------------------------------
+
+
+async def killed_attempt(env: Any, **options: Any) -> None:
+    """Attempt 1 is dispatched, journals its approvals, then the process dies."""
+    await submit(env)
+    env.factory_queue.append(
+        env.scripted(crash_after_approvals=True, crash_with=ProcessDied(), **options)
+    )
+    with pytest.raises(ProcessDied):
+        await env.runner.run(env.key())
+    assert invocation_of(env, "attempt.1.1").phase == "DISPATCHED"
+    assert attempts(env) == [("attempt.1.1", "PENDING")]
+
+
+async def test_a_dispatched_attempt_is_reconciled_by_the_runner_after_the_boundary_is_proven(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env, approvals=("make test",))  # declined: never authorized
+    workspace = env.workspaces.resolve(workspace_ref("task.one"))
+    (workspace / "partial.txt").write_text("left by the dead process\n")
+    boundary = ScriptedBoundary()
+    log: list[str] = []
+    runner = env.new_runner(adapter_factory=recording_factory(log), process_boundary=boundary)
+    outcome = await runner.run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    assert boundary.calls == ["profile.alpha"]
+    assert attempts(env) == [("attempt.1.1", "FAILED"), ("attempt.1.2", "SUCCEEDED")]
+    record = env.bundle().attempts[0].reconciliation
+    assert isinstance(record, AttemptReconciliation) and record.actor_kind == "RUNNER"
+    assert record.effects == "UNKNOWN" and record.confining_rules == ()
+    # the journal row missing from the Run was copied with outcome UNKNOWN
+    actions = [a for a in env.bundle().actions if a.intent.attempt_id == "attempt.1.1"]
+    assert [(a.intent.target, a.outcome, a.finished_at) for a in actions] == [
+        ("make test", "UNKNOWN", None)
+    ]
+    # the workspace was checkpoint-committed before the record pinned its head
+    assert raw_git(env.repository, "show", f"{record.workspace_commit_id}:partial.txt") != ""
+    assert log == ["attempt.1.2"]  # the dispatched invocation was never re-dispatched
+    assert invocation_of(env, "attempt.1.1").phase == "DISPATCHED"
+    closed = await env.runner.record_review(env.key(), decision="APPROVED", actor_id="user.owner")
+    assert closed.task_state == "COMPLETED"
+
+
+async def test_the_unknown_close_and_the_journal_rows_are_one_bundle_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env, approvals=("make test",))
+    crash_on(
+        monkeypatch,
+        env.execution_store,
+        "write_run_bundle",
+        after=True,
+        when=lambda request: any(a.outcome == "UNKNOWN" for a in request.bundle.attempts),
+    )
+    runner = env.new_runner(
+        adapter_factory=recording_factory([]), process_boundary=ScriptedBoundary()
+    )
+    with pytest.raises(Crash):
+        await runner.run(env.key())
+    # durable: the Attempt is UNKNOWN and its journal row is in the Run, in that one write
+    assert attempts(env) == [("attempt.1.1", "UNKNOWN")]
+    assert [
+        (a.outcome, a.updated_at <= env.bundle().attempts[0].updated_at)
+        for a in env.bundle().actions
+    ] == [("UNKNOWN", True)]
+    assert env.head().task.state == "RUNNING"  # the Task write had not happened yet
+    outcome = await env.new_runner(
+        adapter_factory=recording_factory([]), process_boundary=ScriptedBoundary()
+    ).run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+
+
+async def test_an_authorized_action_with_an_unknown_outcome_needs_the_user(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.providers import ActionPolicyDecision
+
+    async def allow(intent: Any) -> Any:
+        return ActionPolicyDecision(allowed=True, reason="ok")
+
+    env = make_env(tmp_path, authorizer=allow)
+    await killed_attempt(env, approvals=("make test",))
+    boundary = ScriptedBoundary()
+    log: list[str] = []
+    runner = env.new_runner(
+        adapter_factory=recording_factory(log), process_boundary=boundary, authorizer=allow
+    )
+    outcome = await runner.run(env.key())
+    assert outcome.status == "RECOVERING" and "user must reconcile" in outcome.detail
+    assert env.head().task.state == "RECOVERING"
+    assert attempts(env) == [("attempt.1.1", "UNKNOWN")]
+    assert env.bundle().attempts[0].reconciliation is None
+    # repeating changes nothing and dispatches nothing
+    revision = run_revision(env)
+    again = await runner.run(env.key())
+    assert again.status == "RECOVERING"
+    assert run_revision(env) == revision
+    assert log == []
+    with pytest.raises(ProductProjectionIneligible, match="user must reconcile"):
+        await runner.reconcile_attempt(
+            env.key(), "attempt.1.1", actor_kind="RUNNER", actor_id="runner", reason="crash"
+        )
+    await runner.reconcile_attempt(
+        env.key(), "attempt.1.1", actor_kind="USER", actor_id="user.owner", reason="checked"
+    )
+    assert env.head().task.state == "RECOVERING"
+    resumed = await runner.run(env.key())
+    assert resumed.status == "WAITING_FOR_APPROVAL"
+    assert env.bundle().attempts[0].reconciliation.actor_kind == "USER"
+    assert log == ["attempt.1.2"]
+
+
+async def test_a_crash_between_the_user_reconciliation_and_the_resume_converges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env)
+    log: list[str] = []
+    runner = env.new_runner(adapter_factory=recording_factory(log))  # no boundary configured
+    outcome = await runner.run(env.key())
+    assert outcome.status == "RECOVERING" and "no process boundary" in outcome.detail
+    await runner.reconcile_attempt(
+        env.key(), "attempt.1.1", actor_kind="USER", actor_id="user.owner", reason="checked"
+    )
+    crash_on(
+        monkeypatch,
+        env.task_store,
+        "write_task",
+        after=True,
+        when=lambda request: request.task.state == "RUNNING",
+    )
+    with pytest.raises(Crash):
+        await env.new_runner(adapter_factory=recording_factory(log)).run(env.key())
+    assert env.head().task.state == "RUNNING"
+    outcome = await env.new_runner(adapter_factory=recording_factory(log)).run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL" and log == ["attempt.1.2"]
+
+
+async def test_cancellation_drains_a_checkpoint_thread_before_releasing_runner_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await submit(env)
+    env.factory_queue.append(env.fake("SUCCESS"))
+    started = threading.Event()
+    release = threading.Event()
+    checkpoint = env.workspaces.checkpoint
+
+    def blocked_checkpoint(*args: Any, **kwargs: Any) -> Any:
+        started.set()
+        assert release.wait(5)
+        return checkpoint(*args, **kwargs)
+
+    monkeypatch.setattr(env.workspaces, "checkpoint", blocked_checkpoint)
+    active = asyncio.create_task(env.runner.run(env.key()))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        active.cancel()
+        await asyncio.sleep(0.05)
+        active.cancel()
+        await asyncio.sleep(0.05)
+        from agent_harness.core.product_runner_types import RunnerBusy
+
+        with pytest.raises(RunnerBusy):
+            with env.runner._lock(env.key().task_id):
+                pass
+        assert not active.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await active
+    assert active.cancelled()
+    assert env.bundle().attempts[0].outcome == "PENDING"
+
+
+async def test_manual_reconciliation_requires_a_configured_empty_boundary(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env, approvals=("make test",))
+    boundary = ScriptedBoundary([False, RuntimeError("profile lock is busy"), True])
+    runner = env.new_runner(process_boundary=boundary)
+    before = (run_revision(env), env.head().storage_revision)
+    for _ in range(2):
+        with pytest.raises(RunnerBlocked, match="not proven empty"):
+            await runner.reconcile_attempt(
+                env.key(),
+                "attempt.1.1",
+                actor_kind="USER",
+                actor_id="user.owner",
+                reason="checked",
+            )
+        assert (run_revision(env), env.head().storage_revision) == before
+        assert env.bundle().attempts[0].reconciliation is None
+    projection = await runner.reconcile_attempt(
+        env.key(), "attempt.1.1", actor_kind="USER", actor_id="user.owner", reason="checked"
+    )
+    assert projection.status == "RECONCILED"
+    assert boundary.calls == ["profile.alpha"] * 3
+
+
+async def test_without_a_proven_boundary_nothing_is_written_and_nothing_is_dispatched(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env, approvals=("make test",))
+    before = (
+        run_revision(env),
+        env.head().storage_revision,
+    )
+    boundary = ScriptedBoundary([False, RuntimeError("launcher down"), True])
+    log: list[str] = []
+    runner = env.new_runner(adapter_factory=recording_factory(log), process_boundary=boundary)
+    for _ in range(2):  # a busy lock, then a launcher failure: both mean "not proven"
+        outcome = await runner.run(env.key())
+        assert outcome.status == "RECOVERING" and "not proven empty" in outcome.detail
+        after = (
+            run_revision(env),
+            env.head().storage_revision,
+        )
+        assert after == before and env.head().task.state == "RUNNING" and log == []
+    outcome = await runner.run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL" and log == ["attempt.1.2"]
+    assert boundary.calls == ["profile.alpha"] * 3
+
+
+async def test_an_unsettled_receipt_is_reconciled_once_the_boundary_is_proven(
+    tmp_path: Path,
+) -> None:
+    from product_runner_support import NotStartedError
+
+    env = make_env(tmp_path)
+    await submit(env)
+    env.factory_queue.append(env.scripted(raise_error=NotStartedError(contained=False)))
+    parked = await env.runner.run(env.key())
+    assert parked.status == "RECOVERING" and env.head().task.state == "RECOVERING"
+    log: list[str] = []
+    runner = env.new_runner(
+        adapter_factory=recording_factory(log), process_boundary=ScriptedBoundary()
+    )
+    outcome = await runner.run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL" and log == ["attempt.1.2"]
+    first = env.bundle().attempts[0]
+    assert first.reconciliation is not None and first.reconciliation.actor_kind == "RUNNER"
+    assert result_of(env, "attempt.1.1").error.kind == "NOT_STARTED"
+
+
+async def test_an_unsettled_receipt_waits_for_boundary_before_any_projection_or_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await submit(env)
+    env.factory_queue.append(
+        env.scripted(
+            process_terminated=False,
+            write={"unfinished.txt": "provider work"},
+            approvals=("make test",),
+        )
+    )
+    crash_on(monkeypatch, env.invocation_store, "record_response", after=True)
+    with pytest.raises(Crash):
+        await env.runner.run(env.key())
+    assert invocation_of(env, "attempt.1.1").receipt is not None
+    before_run_revision = run_revision(env)
+    before_task_revision = env.head().storage_revision
+    workspace = env.workspaces.resolve(workspace_ref("task.one"))
+    before_files = {path.name: path.read_bytes() for path in workspace.iterdir() if path.is_file()}
+    checkpoints: list[tuple[Any, ...]] = []
+    checkpoint = env.workspaces.checkpoint
+
+    def recording_checkpoint(*args: Any, **kwargs: Any) -> Any:
+        checkpoints.append(args)
+        return checkpoint(*args, **kwargs)
+
+    monkeypatch.setattr(env.workspaces, "checkpoint", recording_checkpoint)
+    boundary = ScriptedBoundary([False, RuntimeError("profile lock is busy"), True])
+    runner = env.new_runner(process_boundary=boundary)
+    for _ in range(2):
+        blocked = await runner.run(env.key())
+        assert blocked.status == "RECOVERING"
+        assert run_revision(env) == before_run_revision
+        assert env.head().storage_revision == before_task_revision
+        assert attempts(env) == [("attempt.1.1", "PENDING")]
+        assert checkpoints == []
+        assert {
+            path.name: path.read_bytes() for path in workspace.iterdir() if path.is_file()
+        } == before_files
+
+    writes: list[Any] = []
+    write_run_bundle = env.execution_store.write_run_bundle
+
+    def recording_write(request: Any) -> Any:
+        writes.append(request.bundle)
+        return write_run_bundle(request)
+
+    monkeypatch.setattr(env.execution_store, "write_run_bundle", recording_write)
+    env.factory_queue.append(env.fake("SUCCESS"))
+    converged = await runner.run(env.key())
+    assert converged.status == "WAITING_FOR_APPROVAL"
+    recovered = next(bundle for bundle in writes if bundle.attempts[0].outcome == "UNKNOWN")
+    action = next(item for item in recovered.actions if item.intent.attempt_id == "attempt.1.1")
+    assert action.outcome == "UNKNOWN"
+    assert checkpoints[0] == ("task.one", "Checkpoint after crash attempt.1.1")
+    assert boundary.calls == ["profile.alpha"] * 3
+
+
+# ---- 3. a Run action without a journal row ------------------------------------------------
+
+
+async def test_a_bundle_action_without_a_journal_row_blocks_a_dispatched_attempt(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env)
+    add_orphan_action(env)
+    boundary = ScriptedBoundary()
+    runner = env.new_runner(adapter_factory=recording_factory([]), process_boundary=boundary)
+    for _ in range(2):  # the block is stable: nothing resolves it automatically
+        with pytest.raises(RunnerConflict, match="no journal row"):
+            await runner.run(env.key())
+    assert attempts(env) == [("attempt.1.1", "PENDING")]
+    assert env.bundle().attempts[0].reconciliation is None
+    assert env.head().task.state == "RUNNING"
+
+
+async def test_a_bundle_action_without_a_journal_row_blocks_a_planned_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await submit(env)
+    crash_on(monkeypatch, env.invocation_store, "mark_dispatched")
+    with pytest.raises(Crash):
+        await env.new_runner(adapter_factory=recording_factory([])).run(env.key())
+    add_orphan_action(env)
+    with pytest.raises(RunnerConflict, match="no journal row"):
+        await env.new_runner(adapter_factory=recording_factory([])).run(env.key())
+    assert invocation_of(env, "attempt.1.1").phase == "PLANNED"
+
+
+async def test_a_bundle_action_without_a_journal_row_blocks_a_received_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await submit(env)
+    env.factory_queue.append(env.fake("SUCCESS"))
+    crash_on(monkeypatch, env.workspaces, "checkpoint")
+    with pytest.raises(Crash):
+        await env.runner.run(env.key())
+    assert invocation_of(env, "attempt.1.1").phase == "RECEIVED"
+    add_orphan_action(env)
+    with pytest.raises(RunnerConflict, match="no journal row"):
+        await env.new_runner(adapter_factory=recording_factory([])).run(env.key())
+    assert attempts(env) == [("attempt.1.1", "PENDING")]
+
+
+# ---- 6. idempotency: a crash after every durable write converges --------------------------
+
+# Durable writes before the adapter dies (Step, Attempt, register, dispatch marker) and during
+# the recovery that follows; measured by `test_the_crash_matrix_covers_every_write`.
+FIRST_RUN_WRITES = 4
+RECOVERY_WRITES = 15
+# Recovery write 9 is the dispatch marker of the recovery's own Attempt (see finish_and_check).
+TWICE_INTERRUPTED = frozenset({9})
+
+
+async def finish_and_check(
+    env: Any, log: list[str], runner: Any, *, interrupted_twice: bool = False
+) -> None:
+    """Complete the Task from whatever the crash left, then check the converged state.
+
+    `interrupted_twice` names the one window that legitimately ends elsewhere: the recovery's
+    own Attempt was dispatched and then lost, so a second provider-class failure in one Step
+    ends the Step, the Run and the Task FAILED (the bounded-retry rule), never a third turn.
+    """
+    for _ in range(4):
+        try:
+            outcome = await runner.run(env.key())
+        except (Crash, ProcessDied):  # a window that was not reached before the crash
+            runner = env.new_runner(
+                adapter_factory=recording_factory(log, ("attempt.1.1",)),
+                process_boundary=ScriptedBoundary(),
+            )
+            continue
+        break
+    else:  # pragma: no cover
+        raise AssertionError("the runner did not converge")
+    bundle = env.bundle()
+    # an invocation that reached DISPATCHED is never dispatched twice
+    assert len(log) == len(set(log))
+    if interrupted_twice:
+        assert outcome.status == "CLOSED" and outcome.task_state == "FAILED"
+        assert [a.outcome for a in bundle.attempts] == ["FAILED", "FAILED"]
+        assert all(
+            a.reconciliation is not None and a.reconciliation.actor_kind == "RUNNER"
+            for a in bundle.attempts
+        )
+        assert bundle.run.state == "FAILED" and len(bundle.attempts) == 2
+        return
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    assert all(a.outcome in {"FAILED", "SUCCEEDED"} for a in bundle.attempts)
+    assert bundle.attempts[-1].outcome == "SUCCEEDED"
+    first = bundle.attempts[0]
+    retired = first.reconciliation is None and invocation_of(env, "attempt.1.1") is not None
+    if retired:
+        assert result_of(env, "attempt.1.1").error.kind == "NOT_STARTED"
+    else:
+        assert first.reconciliation is not None and first.reconciliation.actor_kind == "RUNNER"
+    # the converged stores satisfy the product closure rules
+    closed = await env.runner.record_review(env.key(), decision="APPROVED", actor_id="user.owner")
+    assert closed.task_state == "COMPLETED"
+
+
+@pytest.mark.parametrize("crash_after", range(1, FIRST_RUN_WRITES + 1))
+async def test_a_crash_after_each_write_before_the_adapter_dies_converges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crash_after: int
+) -> None:
+    env = make_env(tmp_path)
+    log: list[str] = []
+    factory = recording_factory(log, ("attempt.1.1",))
+    await submit(env)
+    counter = arm(monkeypatch, env, crash_after)
+    with pytest.raises((Crash, ProcessDied)):
+        await env.new_runner(adapter_factory=factory, process_boundary=ScriptedBoundary()).run(
+            env.key()
+        )
+    counter.crash_after = None
+    runner = env.new_runner(adapter_factory=factory, process_boundary=ScriptedBoundary())
+    await finish_and_check(env, log, runner)
+
+
+@pytest.mark.parametrize("crash_after", range(1, RECOVERY_WRITES + 1))
+async def test_a_crash_after_each_write_of_the_recovery_converges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crash_after: int
+) -> None:
+    env = make_env(tmp_path)
+    log: list[str] = []
+    factory = recording_factory(log, ("attempt.1.1",))
+    await submit(env)
+    counter = arm(monkeypatch, env, None)
+    with pytest.raises(ProcessDied):
+        await env.new_runner(adapter_factory=factory, process_boundary=ScriptedBoundary()).run(
+            env.key()
+        )
+    counter.count, counter.crash_after = 0, crash_after
+    runner = env.new_runner(adapter_factory=factory, process_boundary=ScriptedBoundary())
+    with pytest.raises(Crash):
+        await runner.run(env.key())
+    counter.crash_after = None
+    await finish_and_check(
+        env,
+        log,
+        env.new_runner(adapter_factory=factory, process_boundary=ScriptedBoundary()),
+        interrupted_twice=crash_after in TWICE_INTERRUPTED,
+    )
+
+
+async def test_the_crash_matrix_covers_every_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    log: list[str] = []
+    factory = recording_factory(log, ("attempt.1.1",))
+    await submit(env)
+    counter = arm(monkeypatch, env, None)
+    with pytest.raises(ProcessDied):
+        await env.new_runner(adapter_factory=factory, process_boundary=ScriptedBoundary()).run(
+            env.key()
+        )
+    assert counter.count == FIRST_RUN_WRITES
+    counter.count = 0
+    await env.new_runner(adapter_factory=factory, process_boundary=ScriptedBoundary()).run(
+        env.key()
+    )
+    assert counter.count == RECOVERY_WRITES
+    # the window named in TWICE_INTERRUPTED is the dispatch marker of the recovery's Attempt
+    assert [counter.names[FIRST_RUN_WRITES + n - 1] for n in TWICE_INTERRUPTED] == [
+        "mark_dispatched"
+    ]
+
+
+# Writes of a plain successful flow: submit, run to the review, record the review.
+SUBMIT_WRITES = 3
+PLAIN_RUN_WRITES = 10
+REVIEW_WRITES = 6
+
+
+def restarted(env: Any, log: list[str]) -> Any:
+    """A fresh runner over the same stores, with a boundary that proves every profile empty."""
+    return env.new_runner(
+        adapter_factory=recording_factory(log), process_boundary=ScriptedBoundary()
+    )
+
+
+async def converge_plain(env: Any, log: list[str]) -> None:
+    """Repeat the calls after a crash until the Task is COMPLETED (approved)."""
+    outcome = await restarted(env, log).run(env.key())
+    assert outcome.status in {"WAITING_FOR_APPROVAL", "CLOSED"}
+    closed = await restarted(env, log).record_review(
+        env.key(), decision="APPROVED", actor_id="user.owner"
+    )
+    assert closed.task_state == "COMPLETED"
+    assert env.head().task.state == "COMPLETED"
+
+
+@pytest.mark.parametrize("crash_after", range(1, SUBMIT_WRITES + 1))
+async def test_a_crash_after_each_write_of_submit_converges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crash_after: int
+) -> None:
+    env = make_env(tmp_path)
+    log: list[str] = []
+    counter = arm(monkeypatch, env, crash_after)
+    with pytest.raises(Crash):
+        await submit(env)
+    counter.crash_after = None
+    await submit(env)  # the repeat finishes whatever is missing
+    await converge_plain(env, log)
+    assert log == ["attempt.1.1"]
+
+
+@pytest.mark.parametrize("crash_after", range(1, PLAIN_RUN_WRITES + 1))
+async def test_a_crash_after_each_write_of_a_plain_run_converges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crash_after: int
+) -> None:
+    env = make_env(tmp_path)
+    log: list[str] = []
+    await submit(env)
+    counter = arm(monkeypatch, env, crash_after)
+    with pytest.raises(Crash):
+        await restarted(env, log).run(env.key())
+    counter.crash_after = None
+    await converge_plain(env, log)
+    # the crash may have hit before or after the dispatch marker: never two executions
+    assert len(log) == len(set(log)) and log[-1] in {"attempt.1.1", "attempt.1.2"}
+
+
+@pytest.mark.parametrize("crash_after", range(1, REVIEW_WRITES + 1))
+async def test_a_crash_after_each_write_of_the_review_converges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crash_after: int
+) -> None:
+    env = make_env(tmp_path)
+    log: list[str] = []
+    await submit(env)
+    await restarted(env, log).run(env.key())
+    counter = arm(monkeypatch, env, crash_after)
+    with pytest.raises(Crash):
+        await restarted(env, log).record_review(
+            env.key(), decision="APPROVED", actor_id="user.owner"
+        )
+    counter.crash_after = None
+    await converge_plain(env, log)
+    assert log == ["attempt.1.1"]  # a stored review never dispatches again
+
+
+async def test_the_plain_crash_matrices_cover_every_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    counter = arm(monkeypatch, env, None)
+    await submit(env)
+    assert counter.count == SUBMIT_WRITES
+    counter.count = 0
+    runner = env.new_runner(adapter_factory=recording_factory([]))
+    await runner.run(env.key())
+    assert counter.count == PLAIN_RUN_WRITES
+    counter.count = 0
+    await runner.record_review(env.key(), decision="APPROVED", actor_id="user.owner")
+    assert counter.count == REVIEW_WRITES
+
+
+# ---- 4. quota wait ------------------------------------------------------------------------
+
+
+async def test_the_earliest_reset_hint_is_queryable_and_listed_when_due(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    early = datetime.now(UTC) + timedelta(hours=1)
+    env.observer.answers = {
+        "profile.alpha": reading("EXHAUSTED", reset_at=early + timedelta(hours=1)),
+        "profile.beta": reading("EXHAUSTED", reset_at=early),
+    }
+    await submit(env)
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "WAITING_FOR_QUOTA" and outcome.reset_hint == early
+    wait = await env.runner.quota_wait(env.key())
+    assert wait is not None and wait.reset_hint == early and wait.unknown_count == 0
+    assert wait.next_check_at == early + timedelta(seconds=60) == outcome.next_check_at
+    restarted = env.new_runner()  # the record survives a restart
+    assert await restarted.due_quota_waits(early) == ()
+    assert await restarted.due_quota_waits(wait.next_check_at - timedelta(seconds=1)) == ()
+    assert await restarted.due_quota_waits(wait.next_check_at) == (env.key(),)
+
+
+async def test_run_takes_exactly_one_observation_per_profile_for_a_due_task(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path, profiles=("alpha",))
+    hint = datetime.now(UTC) + timedelta(minutes=5)
+    env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=hint)}
+    await submit(env)
+    await env.runner.run(env.key())
+    assert env.observer.calls == ["profile.alpha"]
+    due = await env.runner.due_quota_waits(hint + timedelta(minutes=2))
+    assert due == (env.key(),)
+    env.observer.calls.clear()
+    env.observer.answers = {"profile.alpha": reading("AVAILABLE")}
+    env.factory_queue.append(env.fake("SUCCESS"))
+    resumed = await env.runner.run(due[0])
+    assert resumed.status == "WAITING_FOR_APPROVAL"
+    assert env.observer.calls == ["profile.alpha"]  # exactly one fresh observation
+    # the Task no longer waits: no record, not listed
+    assert await env.runner.quota_wait(env.key()) is None
+    assert await env.runner.due_quota_waits(hint + timedelta(days=1)) == ()
+
+
+async def test_two_exhausted_profiles_are_observed_once_each_on_resume(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    hint = datetime.now(UTC) + timedelta(minutes=5)
+    env.observer.default = reading("EXHAUSTED", reset_at=hint)
+    await submit(env)
+    await env.runner.run(env.key())
+    env.observer.calls.clear()
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "WAITING_FOR_QUOTA"
+    assert env.observer.calls == ["profile.alpha", "profile.beta"]
+
+
+async def test_an_unknown_observation_backs_off_exponentially(tmp_path: Path) -> None:
+    env = make_env(tmp_path, profiles=("alpha",))
+    env.observer.answers = {"profile.alpha": RuntimeError("observer down")}
+    await submit(env)
+    first = await env.runner.run(env.key())
+    wait = await env.runner.quota_wait(env.key())
+    assert first.status == "WAITING_FOR_QUOTA" and first.reset_hint is None
+    assert wait is not None and wait.unknown_count == 1 and wait.reset_hint is None
+    assert wait.next_check_at - wait.observed_at == timedelta(seconds=300)
+    assert await env.runner.due_quota_waits(wait.observed_at + timedelta(seconds=299)) == ()
+    assert await env.runner.due_quota_waits(wait.next_check_at) == (env.key(),)
+    await env.runner.run(env.key())
+    again = await env.runner.quota_wait(env.key())
+    assert again is not None and again.unknown_count == 2
+    assert again.next_check_at - again.observed_at == timedelta(seconds=600)
+    # a usable future hint resets the back-off and is checked just after the hint
+    hint = datetime.now(UTC) + timedelta(minutes=30)
+    env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=hint)}
+    await env.runner.run(env.key())
+    third = await env.runner.quota_wait(env.key())
+    assert third is not None and third.unknown_count == 0
+    assert third.next_check_at == hint + timedelta(seconds=60)
+
+
+async def test_the_back_off_is_capped(tmp_path: Path) -> None:
+    settings = ProductRunnerSettings(
+        required_capability_ids=("execution.fake_fixture",),
+        quota_backoff_seconds=300,
+        quota_backoff_max_seconds=500,
+    )
+    env = make_env(tmp_path, profiles=("alpha",), settings=settings)
+    env.observer.answers = {"profile.alpha": RuntimeError("observer down")}
+    await submit(env)
+    for _ in range(3):
+        await env.runner.run(env.key())
+    wait = await env.runner.quota_wait(env.key())
+    assert wait is not None and wait.next_check_at - wait.observed_at == timedelta(seconds=500)
+
+
+async def test_stale_and_unreadable_wait_records_are_handled_safely(tmp_path: Path) -> None:
+    env = make_env(tmp_path, profiles=("alpha",))
+    hint = datetime.now(UTC) + timedelta(hours=1)
+    env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=hint)}
+    await submit(env)
+    await env.runner.run(env.key())
+    directory = env.state_root / "runner-quota-waits"
+    record = directory / "task.one.json"
+    assert record.is_file() and (record.stat().st_mode & 0o077) == 0
+    far = hint + timedelta(days=1)
+    # unreadable record: due now (one extra observation is the safe direction)
+    record.write_text("{not json")
+    assert await env.runner.due_quota_waits(datetime.now(UTC)) == (env.key(),)
+    # a record of a Task that is not waiting is ignored
+    stale = directory / "task.other.json"
+    stale.write_text("{}")
+    assert await env.runner.due_quota_waits(far) == (env.key(),)
+
+
+async def test_a_crash_between_the_wait_record_and_the_task_write_converges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path, profiles=("alpha",))
+    hint = datetime.now(UTC) + timedelta(hours=1)
+    env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=hint)}
+    await submit(env)
+    crash_on(
+        monkeypatch,
+        env.task_store,
+        "write_task",
+        when=lambda request: request.task.state == "WAITING_FOR_QUOTA",
+    )
+    with pytest.raises(Crash):
+        await env.runner.run(env.key())
+    # the record exists but the Task still runs: it is not listed as waiting
+    assert await env.runner.quota_wait(env.key()) is not None
+    assert env.head().task.state == "RUNNING"
+    assert await env.runner.due_quota_waits(hint + timedelta(days=1)) == ()
+    outcome = await env.new_runner().run(env.key())
+    assert outcome.status == "WAITING_FOR_QUOTA" and env.head().task.state == "WAITING_FOR_QUOTA"
+    assert await env.runner.due_quota_waits(hint + timedelta(days=1)) == (env.key(),)
+
+
+# ---- 5. a SWITCH target that became ineligible ---------------------------------------------
+
+
+async def interrupted_switch(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """alpha hits its quota, the SWITCH opens step.2 for beta, then the process dies."""
+    await submit(env)
+    env.factory_queue.extend([env.fake("VERIFIED_QUOTA"), env.fake("SUCCESS")])
+    crash_on(
+        monkeypatch,
+        env.execution_store,
+        "write_run_bundle",
+        when=lambda request: any(a.attempt_id == "attempt.2.1" for a in request.bundle.attempts),
+    )
+    with pytest.raises(Crash):
+        await env.runner.run(env.key())
+    bundle = env.bundle()
+    assert [(s.step_id, s.agent_id, s.state) for s in bundle.steps] == [
+        ("step.1", "agent.alpha", "FAILED"),
+        ("step.2", "agent.beta", "PENDING"),
+    ]
+    assert [a.attempt_id for a in bundle.attempts] == ["attempt.1.1"]
+
+
+async def test_a_switch_target_that_became_ineligible_is_replaced_by_an_eligible_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await interrupted_switch(env, monkeypatch)
+    env.observer.answers = {
+        "profile.alpha": reading("AVAILABLE"),
+        "profile.beta": reading("EXHAUSTED", reset_at=datetime.now(UTC) + timedelta(hours=1)),
+    }
+    env.factory_queue.clear()
+    env.factory_queue.append(env.fake("SUCCESS"))
+    outcome = await env.new_runner().run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    bundle = env.bundle()
+    assert [(s.step_id, s.agent_id, s.state, s.end_reason) for s in bundle.steps] == [
+        ("step.1", "agent.alpha", "FAILED", "QUOTA"),
+        ("step.2", "agent.beta", "FAILED", "QUOTA"),
+        ("step.3", "agent.alpha", "COMPLETED", None),
+    ]
+    assert [(a.attempt_id, a.agent_id) for a in bundle.attempts] == [
+        ("attempt.1.1", "agent.alpha"),
+        ("attempt.3.1", "agent.alpha"),
+    ]
+    closed = await env.runner.record_review(env.key(), decision="APPROVED", actor_id="user.owner")
+    assert closed.task_state == "COMPLETED"
+
+
+async def test_a_switch_target_that_became_ineligible_waits_when_nobody_is_eligible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await interrupted_switch(env, monkeypatch)
+    soon = datetime.now(UTC) + timedelta(hours=1)
+    env.observer.answers = {
+        "profile.alpha": reading("EXHAUSTED", reset_at=soon + timedelta(hours=1)),
+        "profile.beta": reading("EXHAUSTED", reset_at=soon),
+    }
+    outcome = await env.new_runner().run(env.key())
+    assert outcome.status == "WAITING_FOR_QUOTA" and outcome.reset_hint == soon
+    assert [(s.step_id, s.state) for s in env.bundle().steps] == [
+        ("step.1", "FAILED"),
+        ("step.2", "PENDING"),
+    ]
+    # the target is eligible again: it keeps its Step and runs there
+    env.observer.answers = {"profile.beta": reading("AVAILABLE")}
+    env.factory_queue.append(env.fake("SUCCESS"))
+    resumed = await env.new_runner().run(env.key())
+    assert resumed.status == "WAITING_FOR_APPROVAL"
+    assert [a.attempt_id for a in env.bundle().attempts] == ["attempt.1.1", "attempt.2.1"]
+
+
+async def test_empty_switch_selection_reuses_observed_account_exclusions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = "b" * 64
+    env = make_env(tmp_path, shared_account={"alpha": shared})
+    await interrupted_switch(env, monkeypatch)
+    env.observer.calls.clear()
+    env.observer.answers = {
+        "profile.beta": reading(
+            "EXHAUSTED", reset_at=datetime.now(UTC) + timedelta(hours=1), account=shared
+        ),
+        "profile.alpha": reading("AVAILABLE", account=shared),
+    }
+    outcome = await env.new_runner().run(env.key())
+    assert outcome.status == "WAITING_FOR_QUOTA"
+    assert env.observer.calls == ["profile.beta"]
+    assert [(step.step_id, step.state) for step in env.bundle().steps] == [
+        ("step.1", "FAILED"),
+        ("step.2", "PENDING"),
+    ]
+
+
+async def test_a_replaced_switch_target_respects_the_step_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path, limits=(3, 2, 8))
+    await interrupted_switch(env, monkeypatch)
+    env.observer.answers = {
+        "profile.alpha": reading("AVAILABLE"),
+        "profile.beta": reading("EXHAUSTED"),
+    }
+    outcome = await env.new_runner().run(env.key())
+    assert outcome.status == "CLOSED" and outcome.task_state == "FAILED"
+    bundle = env.bundle()
+    assert [(s.state, s.end_reason) for s in bundle.steps] == [
+        ("FAILED", "QUOTA"),
+        ("FAILED", "LIMIT_REACHED"),
+    ]
+    assert bundle.run.state == "FAILED" and bundle.run.end_reason == "LIMIT_REACHED"
+
+
+# ---- misc ---------------------------------------------------------------------------------
+
+
+def test_the_new_sources_stay_ascii() -> None:
+    root = Path(__file__).resolve().parents[2]
+    for name in (
+        "src/agent_harness/core/product_runner.py",
+        "src/agent_harness/core/product_runner_waits.py",
+        "docs/PRODUCT_RUNNER.md",
+    ):
+        (root / name).read_bytes().decode("ascii")

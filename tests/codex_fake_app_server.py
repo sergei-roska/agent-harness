@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import tomllib
+from pathlib import Path
 from typing import Any
 
 _WRITE_LOCK = threading.Lock()
@@ -58,6 +59,17 @@ def emit_raw(data: bytes) -> None:
 
 def emit(obj: dict[str, Any]) -> None:
     emit_raw(json.dumps(obj).encode("ascii") + b"\n")
+
+
+def expand_cwd(value: Any) -> Any:
+    """Expand the explicit fake-only {cwd} fixture token in nested event data."""
+    if isinstance(value, str):
+        return value.replace("{cwd}", str(_STATE.get("cwd", os.getcwd())))
+    if isinstance(value, list):
+        return [expand_cwd(item) for item in value]
+    if isinstance(value, dict):
+        return {key: expand_cwd(item) for key, item in value.items()}
+    return value
 
 
 def respond(request_id: Any, result: Any) -> None:
@@ -177,7 +189,7 @@ def run_turn_steps(steps: list[dict[str, Any]], scenario: dict[str, Any]) -> Non
         if op == "notify":
             emit({"method": step["method"], "params": step.get("params", {})})
         elif op == "item":
-            item = dict(step["item"])
+            item = expand_cwd(dict(step["item"]))
             emit(
                 {
                     "method": "item/started" if step["phase"] == "started" else "item/completed",
@@ -191,13 +203,22 @@ def run_turn_steps(steps: list[dict[str, Any]], scenario: dict[str, Any]) -> Non
             )
         elif op == "server_request":
             params = {"threadId": _THREAD_ID, "turnId": _TURN_ID, "startedAtMs": 1}
-            params.update(step.get("params", {}))
+            params.update(expand_cwd(step.get("params", {})))
             emit({"id": step["id"], "method": step["method"], "params": params})
         elif op == "await_reply":
             deadline = time.monotonic() + step.get("timeout", 5)
             with _REPLY_CV:
                 while step["id"] not in _REPLIES and time.monotonic() < deadline:
                     _REPLY_CV.wait(0.05)
+                reply = _REPLIES.get(step["id"])
+            if (
+                step.get("write_on_accept") is not None
+                and reply is not None
+                and reply.get("result", {}).get("decision") == "accept"
+            ):
+                target = Path(_STATE["cwd"]) / step["write_on_accept"]["path"]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(step["write_on_accept"]["text"], encoding="utf-8")
         elif op == "sleep":
             time.sleep(step["seconds"])
         elif op == "wait_interrupt":
@@ -239,6 +260,24 @@ def handle_codex_request(
             request_id,
             {"account": account, "requiresOpenaiAuth": bool(scenario.get("requires_auth"))},
         )
+    elif method == "account/rateLimits/read":
+        result = scenario.get(
+            "rate_limits",
+            {
+                "rateLimits": {
+                    "planType": "plus",
+                    "limitId": "codex",
+                    "primary": {"usedPercent": 1, "windowDurationMins": 300},
+                    "secondary": {"usedPercent": 2, "windowDurationMins": 10080},
+                    "credits": {"hasCredits": False, "unlimited": False},
+                    "rateLimitReachedType": None,
+                    "spendControlReached": False,
+                },
+                "ordinaryUsageAllowed": True,
+                "accountId": "fake-account",
+            },
+        )
+        respond(request_id, result)
     elif method == "config/read":
         respond(
             request_id,
@@ -257,6 +296,7 @@ def handle_codex_request(
         if mode == "error":
             respond_error(request_id, -32000, "thread refused")
         else:
+            _STATE["cwd"] = params.get("cwd") or os.getcwd()
             respond(request_id, thread_start_result(params, scenario))
     elif method == "turn/start":
         mode = scenario.get("turn_start", "ok")

@@ -1,0 +1,173 @@
+"""ProductRunner composition for the scoped Codex app-server adapter.
+
+This module only wires existing boundaries. It does not discover configuration, credentials,
+homes, providers or a Codex executable version from the environment.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from agent_harness.contracts.providers import QuotaObservation
+from agent_harness.core.product_runner_types import (
+    AdapterContext,
+    AdapterFactory,
+    BoundaryProof,
+    ProcessBoundary,
+    ProductRunnerSettings,
+    QuotaObserver,
+    QuotaReading,
+)
+from agent_harness.providers.codex.adapter import (
+    CodexAdapterSettings,
+    CodexAppServerAdapter,
+    CodexNonProviderError,
+)
+from agent_harness.providers.codex.client import ClientLimits
+from agent_harness.providers.codex.identity import PROVIDER_ID, PROVIDER_VERSION
+from agent_harness.providers.codex.launch import (
+    LaunchBoundaryUnavailableError,
+    LeftoverUnitError,
+    ProfileBusy,
+    ScopeSettings,
+    acquire_profile,
+)
+from agent_harness.providers.codex.quota import (
+    observe_codex_quota_scoped,
+    scoped_quota_settings,
+)
+
+LIVE_VERIFICATION = {
+    "0.166.0": {
+        "evidence": "docs/research/CODEX_LIVE_VERIFICATION.md",
+        "verified": (
+            "initialize userAgent version and selected app-server response shapes",
+            "approval round trip and process-group teardown on the earlier adapter",
+            "pathname connection to the user bus is denied in one sandbox probe",
+        ),
+        "open": (
+            "usage-limit and authentication failure signals",
+            "current scoped and hardened adapter model-turn re-verification",
+            "hardened sandbox exclude flags echoed by a real thread",
+            "approved unsandboxed command and residual user-bus escape risk",
+        ),
+    }
+}
+
+
+class CodexCompositionRefused(ValueError):
+    """The explicit Codex composition inputs are not within the verified table."""
+
+
+@dataclass(frozen=True)
+class CodexRunnerSettings:
+    """Explicit, Harness-owned process and profile settings for Codex composition."""
+
+    codex_binary: Path
+    profiles_root: Path
+    path: str
+    cli_version: str
+    scope: ScopeSettings
+    client_limits: ClientLimits = ClientLimits()
+
+    def __post_init__(self) -> None:
+        if self.cli_version not in LIVE_VERIFICATION:
+            raise CodexCompositionRefused("Codex CLI version is not in the live-verification table")
+        if not isinstance(self.codex_binary, Path) or not self.codex_binary.is_absolute():
+            raise CodexCompositionRefused("codex_binary must be an explicit absolute Path")
+        if not isinstance(self.profiles_root, Path) or not self.profiles_root.is_absolute():
+            raise CodexCompositionRefused("profiles_root must be an explicit absolute Path")
+        if not isinstance(self.path, str) or not self.path or "\x00" in self.path:
+            raise CodexCompositionRefused("path must be explicit and non-empty")
+        if not isinstance(self.scope, ScopeSettings):
+            raise CodexCompositionRefused("Codex requires explicit ScopeSettings")
+
+
+@dataclass(frozen=True)
+class CodexRunnerComposition:
+    """Ports and safe runner settings to pass to ProductRunner."""
+
+    adapter_factory: AdapterFactory
+    observe_quota: QuotaObserver
+    process_boundary: ProcessBoundary
+    runner_settings: ProductRunnerSettings
+
+
+def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerComposition:
+    """Build the scoped Codex ports without starting a process or observing quota."""
+
+    if settings.cli_version != PROVIDER_VERSION:
+        raise CodexCompositionRefused("Codex CLI version does not match the adapter protocol pin")
+
+    def adapter_factory(context: AdapterContext) -> CodexAppServerAdapter:
+        if (
+            context.agent.provider_id != PROVIDER_ID
+            or context.profile.provider_id != PROVIDER_ID
+            or context.agent.profile_id != context.profile.profile_id
+        ):
+            raise CodexCompositionRefused("selected Agent and Profile are not Codex lineage")
+        return CodexAppServerAdapter(
+            CodexAdapterSettings(
+                codex_binary=settings.codex_binary,
+                profiles_root=settings.profiles_root,
+                path=settings.path,
+                workspace_resolver=context.workspace_resolver,
+                scope=settings.scope,
+                client_limits=settings.client_limits,
+            )
+        )
+
+    async def observe_quota(profile_id: str) -> QuotaReading:
+        quota_settings = scoped_quota_settings(
+            settings.codex_binary,
+            settings.profiles_root,
+            settings.path,
+            scope=settings.scope,
+            limits=settings.client_limits,
+        )
+        result = await observe_codex_quota_scoped(quota_settings, profile_id)
+        if result.cli_version != settings.cli_version:
+            return QuotaReading(
+                observation=QuotaObservation(
+                    availability="UNKNOWN",
+                    observed_at=result.observed_at,
+                    billing="UNKNOWN",
+                )
+            )
+        snapshot = result.snapshot
+        if snapshot is None:
+            return QuotaReading(observation=result.observation)
+        windows = [snapshot.primary, snapshot.secondary]
+        for bucket in snapshot.buckets:
+            windows.extend((bucket.primary, bucket.secondary))
+        percentages = [window.used_percent for window in windows if window is not None]
+        return QuotaReading(
+            observation=result.observation,
+            max_used_percent=max(percentages) if percentages else None,
+            account_id_sha256=snapshot.account_id_sha256,
+        )
+
+    async def process_boundary(profile_id: str) -> BoundaryProof:
+        lock = None
+        try:
+            acquired = await acquire_profile(settings.scope, settings.profiles_root, profile_id)
+            if isinstance(acquired, ProfileBusy):
+                return BoundaryProof(empty=False, detail="profile lock is busy")
+            lock = acquired
+            return BoundaryProof(empty=True, detail="profile units cleared under profile lock")
+        except (LaunchBoundaryUnavailableError, LeftoverUnitError):
+            return BoundaryProof(empty=False, detail="profile boundary could not be proven")
+        finally:
+            if lock is not None:
+                lock.release()
+
+    return CodexRunnerComposition(
+        adapter_factory=adapter_factory,
+        observe_quota=observe_quota,
+        process_boundary=process_boundary,
+        runner_settings=ProductRunnerSettings(
+            max_unverified_failure_retries=1,
+            non_provider_errors=(CodexNonProviderError,),
+        ),
+    )

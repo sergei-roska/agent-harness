@@ -282,6 +282,40 @@ async def test_a_failing_observation_makes_the_profile_ineligible(tmp_path: Path
     assert [c.agent.agent_id for c in env.contexts] == ["agent.beta"]
 
 
+async def test_failed_observation_is_not_repeated_for_agents_sharing_a_profile(
+    tmp_path: Path,
+) -> None:
+    from product_runner_support import ROLE
+
+    from agent_harness.contracts import ConfigurationSnapshot
+    from agent_harness.core.product_runner_select import select_agent
+
+    env = make_env(tmp_path, profiles=("alpha",))
+    duplicate = env.snapshot.agents[0].model_copy(update={"agent_id": "agent.alpha.second"})
+    data = env.snapshot.model_dump(mode="python")
+    data["agents"] = [
+        env.snapshot.agents[0].model_dump(mode="python"),
+        duplicate.model_dump(mode="python"),
+    ]
+    data["project"]["enabled_agent_ids"] = ["agent.alpha", "agent.alpha.second"]
+    snapshot = ConfigurationSnapshot.model_validate(data)
+    env.observer.answers = {"profile.alpha": RuntimeError("observer unavailable")}
+
+    await select_agent(env.catalog, snapshot, env.observer, role_id=ROLE, role_revision=1)
+    assert env.observer.calls == ["profile.alpha"]
+
+
+async def test_observed_shared_account_is_not_repeated_after_a_failed_observation(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path, shared_account={"alpha": "a" * 64, "beta": "a" * 64})
+    env.observer.answers = {"profile.alpha": RuntimeError("observer unavailable")}
+    await submit(env)
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "WAITING_FOR_QUOTA"
+    assert env.observer.calls == ["profile.alpha"]
+
+
 # ---- provider failure rule --------------------------------------------------------------
 
 

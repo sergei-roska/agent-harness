@@ -1,10 +1,13 @@
 """Library-level runner of one PRODUCT Task (M2-03d3a), driven by explicit calls.
 
 `submit` creates the Task, its workspace and its Run; `run` advances it until it waits for the
-user's review, waits for quota, needs recovery or closes; `record_review` stores the user's
+user's review, waits for quota, needs a decision or closes; `record_review` stores the user's
 decision and closes the Task. The stores are authoritative: every call re-derives what to do next
-from them, so a call can be repeated after a failure. There is no daemon, timer or restart
-recovery here (d3b), and the Codex adapter wiring is not part of this module.
+from them, so a call can be repeated after a failure. Restart recovery (M2-03d3b) lives in `run`:
+an Attempt that never reached DISPATCHED is retired as "not started", and an interrupted one is
+closed as UNKNOWN and reconciled only behind an injected process-boundary port. There is no daemon
+or timer here (the Runtime owner calls `run` and `due_quota_waits`), and the Codex adapter wiring
+is not part of this module.
 
 Writes go through the accepted components only: the Task and execution journals, the invocation
 store (journal order: register, mark dispatched, execute, record response), the PRODUCT
@@ -34,12 +37,14 @@ from typing import Any, Literal, TypeVar
 from pydantic import ValidationError
 
 from agent_harness.contracts import (
+    AgentDefinition,
     ArtifactRecord,
     AttemptRecord,
     ConfigurationSnapshot,
     ExecutionBundle,
     ProviderExecutionRequest,
     RunScope,
+    StepRecord,
     TaskRecord,
 )
 from agent_harness.contracts.evaluation import (
@@ -49,7 +54,7 @@ from agent_harness.contracts.evaluation import (
     encode_change_report,
     product_task_input_sha256,
 )
-from agent_harness.contracts.execution import AttemptReconciliation, ConfiningRule
+from agent_harness.contracts.execution import AttemptReconciliation, ConfiningRule, TaskState
 from agent_harness.core.product_closure import close_task_for_runner_kind, record_user_review
 from agent_harness.core.product_projection import (
     ProductProjection,
@@ -63,7 +68,9 @@ from agent_harness.core.product_runner_bundle import (
     initial_bundle,
     with_attempt,
     with_live_actions,
+    with_retired_empty_step,
     with_step,
+    with_unknown_attempt,
     write_request,
 )
 from agent_harness.core.product_runner_rules import (
@@ -77,12 +84,15 @@ from agent_harness.core.product_runner_rules import (
     normalize_adapter_result,
     not_started_response,
     reset_hint,
+    unjournaled_action_ids,
 )
 from agent_harness.core.product_runner_select import agent_permits, select_agent
 from agent_harness.core.product_runner_types import (
     AdapterContext,
     AdapterFactory,
+    BoundaryProof,
     NoEligibleAgent,
+    ProcessBoundary,
     ProductRunnerSettings,
     QuotaObserver,
     QuotaReading,
@@ -95,6 +105,7 @@ from agent_harness.core.product_runner_types import (
     below_margin,
     is_eligible,
 )
+from agent_harness.core.product_runner_waits import QuotaWait, QuotaWaitRegistry, plan_next_check
 from agent_harness.core.product_snapshot import require_product_snapshot
 from agent_harness.core.publication import publish_result_artifact, publish_review_report
 from agent_harness.core.workspaces import (
@@ -122,9 +133,13 @@ from agent_harness.state import (
     validate_execution_write_receipt,
     validate_task_write_receipt,
 )
-from agent_harness.state.invocations import InvocationActionJournal, ProviderInvocationRecord
+from agent_harness.state.invocations import (
+    InvocationActionJournal,
+    LiveActionEntry,
+    ProviderInvocationRecord,
+)
 from agent_harness.state.product_catalog import ProductCatalog
-from agent_harness.state.tasks import receipt_is_settled
+from agent_harness.state.tasks import receipt_is_settled, unknown_outcome_action_ids
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +185,7 @@ class ProductRunner:
         settings: ProductRunnerSettings | None = None,
         authorizer: ActionAuthorizer | None = None,
         clock: Callable[[], datetime] | None = None,
+        process_boundary: ProcessBoundary | None = None,
     ) -> None:
         if not isinstance(state_root, Path) or not state_root.is_absolute():
             raise RunnerRefused("state_root must be an absolute Path")
@@ -189,8 +205,10 @@ class ProductRunner:
         self._settings = settings if settings is not None else ProductRunnerSettings()
         self._authorizer = authorizer
         self._clock = clock
+        self._boundary = process_boundary
         self._lock_dir = state_root / "runner-locks"
         self._lock_dir.mkdir(mode=0o700, exist_ok=True)
+        self._waits = QuotaWaitRegistry(state_root / "runner-quota-waits")
 
     # ---- public API ---------------------------------------------------------------------
 
@@ -322,46 +340,111 @@ class ProductRunner:
         rule ids must be declared (as permission ids) by the Attempt's Agent or Role in the
         Run's pinned snapshot; until Developer rules exist (M2-02) callers pass none, so every
         unknown-outcome ALLOW needs a user decision. Resuming the Task is not done here.
+        When a process-boundary port is configured, it must prove the Attempt's profile empty
+        before this public decision path checkpoints or mutates the Run. Without a port the
+        caller is responsible for ensuring the provider process has already stopped.
         """
         with self._lock(key.task_id):
-            head = await self._head(key)
-            if head.current_run is None:
-                raise RunnerRefused("the Task has no Run")
-            stored = await self._bundle(head.current_run)
-            bundle = stored.bundle
-            attempt = next((a for a in bundle.attempts if a.attempt_id == attempt_id), None)
-            if attempt is None:
-                raise RunnerRefused("the Run has no such Attempt")
-            self._require_declared_rules(bundle, attempt, tuple(confining_rules))
-            if attempt.outcome not in {"UNKNOWN", *_KNOWN_OUTCOMES}:
-                await self._project(head.current_run, attempt_id, StepDecision(kind="CONTINUE"))
-            commit = await self._checkpoint_head(
-                key.task_id, f"Checkpoint after crash {attempt_id}"
-            )
-            try:
-                record = AttemptReconciliation(
-                    actor_kind=actor_kind,
-                    actor_id=actor_id,
-                    decided_at=max(self._now(), attempt.updated_at),
-                    reason=reason,
-                    workspace_commit_id=commit,
-                    confining_rules=tuple(confining_rules),
+            if self._boundary is not None:
+                head = await self._head(key)
+                if head.current_run is None:
+                    raise RunnerRefused("the Task has no Run")
+                stored = await self._bundle(head.current_run)
+                attempt = next(
+                    (item for item in stored.bundle.attempts if item.attempt_id == attempt_id),
+                    None,
                 )
-            except (ValidationError, ValueError) as error:
-                raise RunnerRefused("the reconciliation record is not valid") from error
-            return await self._call(
-                functools.partial(
-                    reconcile_product_attempt,
-                    head.current_run,
-                    attempt_id,
-                    record,
-                    StepDecision(kind="CONTINUE"),
-                    execution_store=self._execution,
-                    invocation_history=self._invocations,
-                    task_store=self._tasks,
-                    live_actions=self._invocations,
-                )
+                if attempt is None:
+                    raise RunnerRefused("the Run has no such Attempt")
+                proof = await self._prove_boundary(attempt.profile_id)
+                if proof is None or not proof.empty:
+                    raise RunnerBlocked("the profile process boundary is not proven empty")
+            return await self._reconcile_locked(
+                key,
+                attempt_id,
+                actor_kind=actor_kind,
+                actor_id=actor_id,
+                reason=reason,
+                confining_rules=tuple(confining_rules),
             )
+
+    async def due_quota_waits(self, now: datetime) -> tuple[TaskKey, ...]:
+        """Waiting Tasks whose next check time has come (no timer here: the owner calls this).
+
+        A Task is listed when its head says WAITING_FOR_QUOTA and `now` has reached the recorded
+        next check time (the earliest reset hint plus a small delay, or the back-off after an
+        unknown observation). An unreadable record counts as due. Calling `run` for a listed
+        Task takes exactly one fresh observation round; a hint is never proof of availability.
+        """
+        if not isinstance(now, datetime) or now.utcoffset() is None:
+            raise RunnerRefused("now must be an aware datetime")
+        due: list[tuple[datetime, TaskKey]] = []
+        for task_id in await self._call(self._waits.task_ids):
+            key = TaskKey(project_id=self._project_id, task_id=task_id)
+            head = await self._call(self._tasks.get_task, key)
+            if (
+                head is None
+                or head.task.runner_kind != "PRODUCT"
+                or head.task.state != "WAITING_FOR_QUOTA"
+            ):
+                continue
+            wait = await self._call(self._waits.get, task_id)
+            if wait is None or wait.project_id != self._project_id:
+                due.append((now, key))
+            elif now >= wait.next_check_at:
+                due.append((wait.next_check_at, key))
+        return tuple(key for _, key in sorted(due, key=lambda item: (item[0], item[1].task_id)))
+
+    async def quota_wait(self, key: TaskKey) -> QuotaWait | None:
+        """The recorded wait of a Task (earliest hint, next check, back-off), if any."""
+        return await self._call(self._waits.get, key.task_id)
+
+    async def _reconcile_locked(
+        self,
+        key: TaskKey,
+        attempt_id: str,
+        *,
+        actor_kind: Literal["RUNNER", "USER"],
+        actor_id: str,
+        reason: str,
+        confining_rules: tuple[ConfiningRule, ...],
+    ) -> ProductProjection:
+        head = await self._head(key)
+        if head.current_run is None:
+            raise RunnerRefused("the Task has no Run")
+        stored = await self._bundle(head.current_run)
+        bundle = stored.bundle
+        attempt = next((a for a in bundle.attempts if a.attempt_id == attempt_id), None)
+        if attempt is None:
+            raise RunnerRefused("the Run has no such Attempt")
+        self._require_declared_rules(bundle, attempt, confining_rules)
+        if attempt.outcome not in {"UNKNOWN", *_KNOWN_OUTCOMES}:
+            await self._project(head.current_run, attempt_id, StepDecision(kind="CONTINUE"))
+        commit = await self._checkpoint_head(key.task_id, f"Checkpoint after crash {attempt_id}")
+        try:
+            record = AttemptReconciliation(
+                actor_kind=actor_kind,
+                actor_id=actor_id,
+                decided_at=max(self._now(), attempt.updated_at),
+                reason=reason,
+                workspace_commit_id=commit,
+                confining_rules=confining_rules,
+            )
+        except (ValidationError, ValueError) as error:
+            raise RunnerRefused("the reconciliation record is not valid") from error
+        return await self._call(
+            functools.partial(
+                reconcile_product_attempt,
+                head.current_run,
+                attempt_id,
+                record,
+                StepDecision(kind="CONTINUE"),
+                execution_store=self._execution,
+                invocation_history=self._invocations,
+                task_store=self._tasks,
+                live_actions=self._invocations,
+            )
+        )
 
     # ---- main loop ----------------------------------------------------------------------
 
@@ -377,11 +460,25 @@ class ProductRunner:
                 return await self._finish_review(key)
             if state == "WAITING_FOR_APPROVAL":
                 return RunnerOutcome(status="WAITING_FOR_APPROVAL", task_state=state)
-            if state == "RECOVERING":
-                return RunnerOutcome(status="RECOVERING", task_state=state)
             if head.current_run is None:
                 raise RunnerRefused("the Task has not been submitted")
             stored = await self._bundle(head.current_run)
+            if state == "RECOVERING":
+                open_attempts = [
+                    item for item in stored.bundle.attempts if item.outcome not in _KNOWN_OUTCOMES
+                ]
+                if not open_attempts:
+                    # Every interrupted Attempt is resolved (by the runner or by the user): the
+                    # Task continues under the normal decision rules.
+                    await self._set_task_state(
+                        head, "RUNNING", "Interrupted Attempts are resolved; continuing."
+                    )
+                    continue
+                step = await self._resolve_inflight(key, head, stored.bundle, open_attempts[0])
+                if step.outcome is not None:
+                    return step.outcome
+                fresh = step.fresh_failure
+                continue
             step = await self._advance(key, head, stored, cancellation, fresh)
             if step.outcome is not None:
                 return step.outcome
@@ -414,13 +511,7 @@ class ProductRunner:
         if open_attempts:
             return await self._resolve_inflight(key, head, bundle, open_attempts[-1])
         if not attempts:
-            selection = await self._select(bundle, only_agent_id=step.agent_id)
-            if isinstance(selection, NoEligibleAgent):
-                return _Next(outcome=await self._wait_for_quota(head, selection.reset_hint))
-            adapter = self._build_adapter(key, bundle, selection)
-            return await self._start_attempt(
-                key, head, bundle, step.step_id, selection, 1, cancellation, adapter
-            )
+            return await self._start_in_empty_step(key, head, bundle, step, cancellation)
         last = attempts[-1]
         if last.outcome in {"SUCCEEDED", "CANCELLED"}:
             await self._project(scope, last.attempt_id, StepDecision(kind="END"))
@@ -451,7 +542,7 @@ class ProductRunner:
         selection: Selection,
         cancellation: asyncio.Event | None,
     ) -> _Next:
-        adapter = self._build_adapter(key, bundle, selection)
+        adapter = self._build_adapter(key, bundle, selection.agent)
         step_id = f"step.{len(bundle.steps) + 1}"
         target = with_step(
             bundle,
@@ -463,6 +554,70 @@ class ProductRunner:
         await self._write_bundle(bundle.run.scope, await self._revision(bundle.run.scope), target)
         return await self._start_attempt(
             key, head, target, step_id, selection, 1, cancellation, adapter
+        )
+
+    async def _start_in_empty_step(
+        self,
+        key: TaskKey,
+        head: StoredTaskRecord,
+        bundle: ExecutionBundle,
+        step: StepRecord,
+        cancellation: asyncio.Event | None,
+    ) -> _Next:
+        """First Attempt of a Step that has none (a SWITCH target or an interrupted first Step).
+
+        The Step's own Agent is preferred. When it is no longer eligible the runner re-chooses
+        among the other eligible Agents (or waits when there are none): the Step with no Attempt
+        is retired FAILED (reason QUOTA, or LIMIT_REACHED at the Step limit) in the same write
+        that opens the replacement, because an Attempt must belong to its Step's Agent.
+        """
+        assert step.agent_id is not None
+        attempted_profiles: set[str] = set()
+        seen_accounts: set[str] = set()
+        preferred = await self._select(
+            bundle,
+            only_agent_id=step.agent_id,
+            attempted_profiles=attempted_profiles,
+            seen_accounts=seen_accounts,
+        )
+        if isinstance(preferred, Selection):
+            adapter = self._build_adapter(key, bundle, preferred.agent)
+            return await self._start_attempt(
+                key, head, bundle, step.step_id, preferred, 1, cancellation, adapter
+            )
+        current = next(a for a in bundle.snapshot.agents if a.agent_id == step.agent_id)
+        hints = [] if preferred.reset_hint is None else [preferred.reset_hint]
+        other = await self._select(
+            bundle,
+            exclude_profile_ids=(current.profile_id,),
+            hints=tuple(hints),
+            attempted_profiles=attempted_profiles,
+            seen_accounts=seen_accounts,
+        )
+        if isinstance(other, NoEligibleAgent):
+            return _Next(outcome=await self._wait_for_quota(head, other.reset_hint))
+        scope = bundle.run.scope
+        limits = await self._call(self._catalog.get_limits, self._project_id)
+        if len(bundle.steps) >= limits.max_steps_per_run:
+            target = with_retired_empty_step(
+                bundle, step_id=step.step_id, end_reason="LIMIT_REACHED", now=self._now()
+            )
+            await self._write_bundle(scope, await self._revision(scope), target)
+            return _Next()
+        step_id = f"step.{len(bundle.steps) + 1}"
+        adapter = self._build_adapter(key, bundle, other.agent)
+        target = with_retired_empty_step(
+            bundle,
+            step_id=step.step_id,
+            end_reason="QUOTA",
+            now=self._now(),
+            next_step_id=step_id,
+            next_agent_id=other.agent.agent_id,
+            next_description=f"Work on the Task with Agent {other.agent.agent_id}",
+        )
+        await self._write_bundle(scope, await self._revision(scope), target)
+        return await self._start_attempt(
+            key, head, target, step_id, other, 1, cancellation, adapter
         )
 
     async def _plan_after_failure(
@@ -527,7 +682,7 @@ class ProductRunner:
                     retry,
                     len(attempts) + 1,
                     cancellation,
-                    self._build_adapter(key, bundle, retry),
+                    self._build_adapter(key, bundle, retry.agent),
                 )
             # Not verifiably available below the margin: the failure is a quota wait.
             exclude = {last.profile_id}
@@ -547,11 +702,11 @@ class ProductRunner:
                 selection,
                 len(attempts) + 1,
                 cancellation,
-                self._build_adapter(key, bundle, selection),
+                self._build_adapter(key, bundle, selection.agent),
             )
         if check.steps_exhausted:
             return await self._end_step(scope, last, limit=True)
-        adapter = self._build_adapter(key, bundle, selection)
+        adapter = self._build_adapter(key, bundle, selection.agent)
         next_step_id = f"step.{len(bundle.steps) + 1}"
         decision = StepDecision(
             kind="SWITCH",
@@ -578,6 +733,8 @@ class ProductRunner:
         exclude_profile_ids: Collection[str] = (),
         only_agent_id: str | None = None,
         hints: Sequence[datetime] = (),
+        attempted_profiles: set[str] | None = None,
+        seen_accounts: set[str] | None = None,
     ) -> Selection | NoEligibleAgent:
         role_revision = self._role_revision(bundle.snapshot)
         return await select_agent(
@@ -589,6 +746,8 @@ class ProductRunner:
             exclude_profile_ids=tuple(exclude_profile_ids),
             only_agent_id=only_agent_id,
             hints=tuple(hints),
+            attempted_profiles=attempted_profiles,
+            seen_accounts=seen_accounts,
         )
 
     async def _observe(self, profile_id: str) -> QuotaReading | None:
@@ -600,6 +759,28 @@ class ProductRunner:
         return reading if isinstance(reading, QuotaReading) else None
 
     async def _wait_for_quota(self, head: StoredTaskRecord, hint: datetime | None) -> RunnerOutcome:
+        """Wait for quota: record the queryable wait first, then move the Task.
+
+        The wait record (earliest reset hint, next check time, back-off) is written before the
+        Task state so a crash between the two never hides a waiting Task; every call refreshes it
+        (an unknown observation backs off, a usable future hint is checked just after it).
+        """
+        now = self._now()
+        previous = await self._call(self._waits.get, head.key.task_id)
+        next_check, unknown = plan_next_check(
+            now, hint, 0 if previous is None else previous.unknown_count, self._settings
+        )
+        await self._call(
+            self._waits.record,
+            QuotaWait(
+                project_id=head.key.project_id,
+                task_id=head.key.task_id,
+                reset_hint=hint,
+                next_check_at=next_check,
+                observed_at=now,
+                unknown_count=unknown,
+            ),
+        )
         reason = (
             "No eligible Agent; earliest reset hint " + hint.isoformat()
             if hint is not None
@@ -612,12 +793,13 @@ class ProductRunner:
             task_state="WAITING_FOR_QUOTA",
             reset_hint=hint,
             detail=reason,
+            next_check_at=next_check,
         )
 
     # ---- one Attempt --------------------------------------------------------------------
 
     def _build_adapter(
-        self, key: TaskKey, bundle: ExecutionBundle, selection: Selection
+        self, key: TaskKey, bundle: ExecutionBundle, agent: AgentDefinition
     ) -> ProviderAdapter:
         """One adapter instance per Attempt, guarded before any record exists.
 
@@ -625,7 +807,6 @@ class ProductRunner:
         Step or Attempt behind: callers build the adapter right after the selection.
         """
         snapshot = bundle.snapshot
-        agent = selection.agent
         profile = next(item for item in snapshot.profiles if item.profile_id == agent.profile_id)
         adapter = self._adapter_factory(
             AdapterContext(
@@ -654,7 +835,6 @@ class ProductRunner:
     ) -> _Next:
         scope = bundle.run.scope
         snapshot = bundle.snapshot
-        agent = selection.agent
         provider = adapter.capabilities.provider
         if head.task.state == "WAITING_FOR_QUOTA":
             await self._set_task_state(head, "RUNNING", "An Agent is eligible again.")
@@ -667,26 +847,9 @@ class ProductRunner:
         )
         await self._write_bundle(scope, await self._revision(scope), target)
         attempt = next(item for item in target.attempts if item.attempt_id == attempt_id)
-
-        continuation = await self._continuation(key, bundle, step_ordinal, number)
-        request = ProviderExecutionRequest(
-            request_id=request_id,
-            snapshot_id=snapshot.snapshot_id,
-            scope=scope,
-            step_id=step_id,
-            attempt_id=attempt_id,
-            agent_id=agent.agent_id,
-            profile_id=agent.profile_id,
-            provider=provider,
-            instructions=build_instructions(
-                snapshot,
-                target.task,
-                agent_id=agent.agent_id,
-                continuation=continuation,
-            ),
-            workspace_ref=snapshot.project.workspace_ref,
-            timeout_seconds=self._settings.attempt_timeout_seconds,
-            required_capability_ids=self._settings.required_capability_ids,
+        previous = bundle.attempts[-1].attempt_id if bundle.attempts else None
+        request = await self._build_request(
+            key, target, attempt, request_id, provider, previous, step_ordinal
         )
         plan = ProviderInvocationPlan(request=request, live_actions="PROVIDER_REQUESTED")
         await self._call(self._invocations.register_invocation, plan)
@@ -717,6 +880,41 @@ class ProductRunner:
         await self._call(self._invocations.record_response, plan.key, response)
         return await self._finish_attempt(key, head, scope, attempt_id)
 
+    async def _build_request(
+        self,
+        key: TaskKey,
+        bundle: ExecutionBundle,
+        attempt: AttemptRecord,
+        request_id: str,
+        provider: Any,
+        previous_attempt_id: str | None,
+        step_ordinal: int,
+    ) -> ProviderExecutionRequest:
+        """The provider request of one Attempt (`bundle` already holds the Attempt)."""
+        snapshot = bundle.snapshot
+        continuation = await self._continuation(
+            key, bundle.run.scope, step_ordinal, attempt.attempt_number, previous_attempt_id
+        )
+        return ProviderExecutionRequest(
+            request_id=request_id,
+            snapshot_id=snapshot.snapshot_id,
+            scope=bundle.run.scope,
+            step_id=attempt.step_id,
+            attempt_id=attempt.attempt_id,
+            agent_id=attempt.agent_id,
+            profile_id=attempt.profile_id,
+            provider=provider,
+            instructions=build_instructions(
+                snapshot,
+                bundle.task,
+                agent_id=attempt.agent_id,
+                continuation=continuation,
+            ),
+            workspace_ref=snapshot.project.workspace_ref,
+            timeout_seconds=self._settings.attempt_timeout_seconds,
+            required_capability_ids=self._settings.required_capability_ids,
+        )
+
     async def _finish_attempt(
         self, key: TaskKey, head: StoredTaskRecord, scope: RunScope, attempt_id: str
     ) -> _Next:
@@ -724,17 +922,12 @@ class ProductRunner:
         invocation = await self._invocation(scope, attempt_id)
         if invocation is None or invocation.receipt is None:
             raise RunnerConflict("the Attempt has no retained receipt to finish")
+        if not receipt_is_settled(invocation):
+            return await self._recover_attempt(
+                key, head, scope, attempt_id, invocation, head.task.state
+            )
         await self._sync_live_actions(scope, attempt_id, invocation)
         await self._checkpoint(key.task_id, f"Checkpoint after {attempt_id}")
-        if not receipt_is_settled(invocation):
-            projection = await self._project(scope, attempt_id, StepDecision(kind="CONTINUE"))
-            return _Next(
-                outcome=RunnerOutcome(
-                    status="RECOVERING",
-                    task_state=projection.task_state or "RECOVERING",
-                    detail="the Attempt outcome is unknown",
-                )
-            )
         result = invocation.receipt.response.exchange.result
         assert result is not None
         if result.outcome == "FAILED":
@@ -746,38 +939,206 @@ class ProductRunner:
     async def _resolve_inflight(
         self, key: TaskKey, head: StoredTaskRecord, bundle: ExecutionBundle, attempt: AttemptRecord
     ) -> _Next:
+        """An unfinished Attempt after an interruption: retire it, recover it or finish it.
+
+        Never dispatches: an invocation that reached DISPATCHED is never re-dispatched. Which
+        crash window we are in is read from the invocation phase, the journal and the Run.
+        """
         scope = bundle.run.scope
         invocation = await self._invocation(scope, attempt.attempt_id)
         if invocation is None or invocation.phase == "PLANNED":
-            return _Next(
-                outcome=RunnerOutcome(
-                    status="RECOVERY_REQUIRED",
-                    task_state=head.task.state,
-                    detail="an Attempt was created but never dispatched (restart recovery, d3b)",
-                )
-            )
+            return await self._retire_undispatched(key, head, bundle, attempt, invocation)
         if invocation.phase == "DISPATCHED":
-            projection = await self._project(
-                scope, attempt.attempt_id, StepDecision(kind="CONTINUE")
+            return await self._recover_attempt(
+                key, head, scope, attempt.attempt_id, invocation, head.task.state
             )
+        return await self._finish_attempt(key, head, scope, attempt.attempt_id)
+
+    async def _retire_undispatched(
+        self,
+        key: TaskKey,
+        head: StoredTaskRecord,
+        bundle: ExecutionBundle,
+        attempt: AttemptRecord,
+        invocation: ProviderInvocationRecord | None,
+    ) -> _Next:
+        """Retire an Attempt that provably never ran as a runner-recorded "not started" result.
+
+        The dispatch marker is written before `adapter.execute` is called, so an invocation that
+        is absent or still PLANNED means the provider was never called and no journal row can
+        exist (the journal refuses rows before the marker). The accepted stores offer no
+        "retire a planned invocation" path, so the runner uses the accepted ones in order:
+        register (when the crash came before it), mark dispatched, record the not-started
+        response, then the normal receipt projection. The result is FAILED, effects NONE, no
+        start time, not a model turn. The profile is not blamed: the next decision does not
+        exclude it. A crash between the marker and the response leaves the invocation DISPATCHED
+        without a receipt; that window is not distinguishable from a real dispatch and takes the
+        UNKNOWN path (fail closed), never a retry.
+        """
+        scope = bundle.run.scope
+        step_ordinal = next(
+            i for i, s in enumerate(bundle.steps, 1) if s.step_id == attempt.step_id
+        )
+        if invocation is None:
+            agent = next(a for a in bundle.snapshot.agents if a.agent_id == attempt.agent_id)
+            adapter = self._build_adapter(key, bundle, agent)
+            index = next(
+                i for i, a in enumerate(bundle.attempts) if a.attempt_id == attempt.attempt_id
+            )
+            previous = bundle.attempts[index - 1].attempt_id if index > 0 else None
+            request = await self._build_request(
+                key,
+                bundle,
+                attempt,
+                f"request.{step_ordinal}.{attempt.attempt_number}",
+                adapter.capabilities.provider,
+                previous,
+                step_ordinal,
+            )
+            plan = ProviderInvocationPlan(request=request, live_actions="PROVIDER_REQUESTED")
+            self._require_journal_rows(bundle, attempt.attempt_id, plan, ())
+            invocation = await self._call(self._invocations.register_invocation, plan)
+        entries = await self._live_entries(scope, attempt.attempt_id, invocation)
+        if entries:
+            raise RunnerConflict("an undispatched invocation holds journal rows")
+        self._require_journal_rows(bundle, attempt.attempt_id, invocation.plan, entries)
+        await self._call(self._invocations.mark_dispatched, invocation.plan.key)
+        response = not_started_response(
+            invocation.plan.request,
+            now=max(self._now(), attempt.created_at),
+            contained=True,
+            code="NEVER_DISPATCHED",
+        )
+        await self._call(self._invocations.record_response, invocation.plan.key, response)
+        finished = await self._finish_attempt(key, head, scope, attempt.attempt_id)
+        # Retiring an undispatched Attempt says nothing about the profile: no fresh exclusion.
+        return _Next(outcome=finished.outcome)
+
+    async def _recover_attempt(
+        self,
+        key: TaskKey,
+        head: StoredTaskRecord,
+        scope: RunScope,
+        attempt_id: str,
+        invocation: ProviderInvocationRecord,
+        task_state: TaskState | None,
+    ) -> _Next:
+        """An interrupted Attempt (DISPATCHED without a receipt, or an unsettled receipt).
+
+        Without a process-boundary port the Attempt is only parked as UNKNOWN (Task RECOVERING)
+        and nothing resolves it but an explicit `reconcile_attempt`. With the port the order is:
+        prove the profile's boundary empty (no write when it is not proven), close the Attempt as
+        UNKNOWN and copy the missing journal rows in ONE bundle write, move the Task to
+        RECOVERING, checkpoint the workspace, and record the RUNNER reconciliation only when no
+        authorized action (journaled ALLOW or planned) has an unknown outcome; otherwise stop in
+        RECOVERING for the user. After a reconciliation the Task continues under the normal
+        rules (a RECOVERING Task is moved back to RUNNING by `run`). Never re-dispatches.
+        """
+        bundle = (await self._bundle(scope)).bundle
+        attempt = next(item for item in bundle.attempts if item.attempt_id == attempt_id)
+        detail = (
+            "a dispatched Attempt has no retained response"
+            if invocation.phase == "DISPATCHED"
+            else "the Attempt outcome is unknown"
+        )
+        if self._boundary is None:
+            projection = await self._project(scope, attempt_id, StepDecision(kind="CONTINUE"))
             return _Next(
                 outcome=RunnerOutcome(
                     status="RECOVERING",
                     task_state=projection.task_state or "RECOVERING",
-                    detail="a dispatched Attempt has no retained response",
+                    detail=detail + "; no process boundary is configured",
                 )
             )
-        return await self._finish_attempt(key, head, scope, attempt.attempt_id)
+        proof = await self._prove_boundary(attempt.profile_id)
+        if proof is None or not proof.empty:
+            return _Next(
+                outcome=RunnerOutcome(
+                    status="RECOVERING",
+                    task_state=task_state or head.task.state,
+                    detail=detail
+                    + "; the profile process boundary is not proven empty"
+                    + ("" if proof is None or not proof.detail else f" ({proof.detail[:200]})"),
+                )
+            )
+        # The processes are gone: the journal can no longer grow. Read it now.
+        entries = await self._live_entries(scope, attempt_id, invocation)
+        self._require_journal_rows(bundle, attempt_id, invocation.plan, entries)
+        stored = await self._bundle(scope)
+        intents = tuple(
+            (entry.intent, entry.recorded_at) for entry in entries if entry.kind == "INTENT"
+        )
+        target = with_unknown_attempt(stored.bundle, attempt_id, intents, self._now())
+        if target != stored.bundle:
+            await self._write_bundle(scope, stored.storage_revision, target)
+        await self._project(scope, attempt_id, StepDecision(kind="CONTINUE"))
+        await self._checkpoint(key.task_id, f"Checkpoint after crash {attempt_id}")
+        unknown = unknown_outcome_action_ids(invocation, entries)
+        if unknown:
+            return _Next(
+                outcome=RunnerOutcome(
+                    status="RECOVERING",
+                    task_state="RECOVERING",
+                    detail="an authorized action has an unknown outcome; the user must reconcile",
+                )
+            )
+        await self._reconcile_locked(
+            key,
+            attempt_id,
+            actor_kind="RUNNER",
+            actor_id="runner",
+            reason=(
+                "Process boundary proven empty after an interruption; workspace checkpointed; "
+                "no authorized action has an unknown outcome."
+            ),
+            confining_rules=(),
+        )
+        return _Next()
+
+    async def _prove_boundary(self, profile_id: str) -> BoundaryProof | None:
+        assert self._boundary is not None
+        try:
+            proof = await self._boundary(profile_id)
+        except Exception as error:  # fail closed
+            logger.warning("process boundary check failed (%s)", type(error).__name__)
+            return None
+        return proof if isinstance(proof, BoundaryProof) else None
+
+    async def _live_entries(
+        self, scope: RunScope, attempt_id: str, invocation: ProviderInvocationRecord
+    ) -> tuple[LiveActionEntry, ...]:
+        if invocation.plan.live_actions == "NONE":
+            return ()
+        return await self._call(self._invocations.get_live_actions_for_attempt, scope, attempt_id)
+
+    @staticmethod
+    def _require_journal_rows(
+        bundle: ExecutionBundle,
+        attempt_id: str,
+        plan: ProviderInvocationPlan,
+        entries: tuple[LiveActionEntry, ...],
+    ) -> None:
+        """A Run Action without a journal row is a CONFLICT that blocks the Task (D3)."""
+        orphans = unjournaled_action_ids(bundle, attempt_id, plan.actions, entries)
+        if orphans:
+            raise RunnerConflict(
+                "a Run action has no journal row (conflict); the Task is blocked: "
+                + ", ".join(orphans[:5])
+            )
 
     async def _sync_live_actions(
         self, scope: RunScope, attempt_id: str, invocation: ProviderInvocationRecord
     ) -> None:
-        """Copy journaled live intents missing from the Run (the journal wins)."""
+        """Copy journaled live intents missing from the Run (the journal wins).
+
+        A Run Action that is neither planned nor journaled is a conflict that blocks the Task.
+        """
+        entries = await self._live_entries(scope, attempt_id, invocation)
+        self._require_journal_rows(
+            (await self._bundle(scope)).bundle, attempt_id, invocation.plan, entries
+        )
         if invocation.plan.live_actions == "NONE":
             return
-        entries = await self._call(
-            self._invocations.get_live_actions_for_attempt, scope, attempt_id
-        )
         created: dict[str, datetime] = {}
         assert invocation.receipt is not None
         for record in invocation.receipt.response.actions:
@@ -793,7 +1154,12 @@ class ProductRunner:
             await self._write_bundle(scope, stored.storage_revision, target)
 
     async def _continuation(
-        self, key: TaskKey, bundle: ExecutionBundle, step_ordinal: int, number: int
+        self,
+        key: TaskKey,
+        scope: RunScope,
+        step_ordinal: int,
+        number: int,
+        previous: str | None,
     ) -> str:
         """Workspace state and the previous final message for a later Attempt or Step (D9)."""
         if step_ordinal == 1 and number == 1:
@@ -807,9 +1173,8 @@ class ProductRunner:
             lines.append("Commits on the Task branch:\n" + inspection.commits.strip())
         if inspection.diff_stat.strip():
             lines.append("Diff stat against the base:\n" + inspection.diff_stat.strip())
-        previous = bundle.attempts[-1].attempt_id if bundle.attempts else None
         if previous is not None:
-            message = final_message(await self._invocation(bundle.run.scope, previous)).strip()
+            message = final_message(await self._invocation(scope, previous)).strip()
             if message:
                 lines.append("Final message of the previous Attempt:\n" + message[:4096])
         return "\n\n".join(lines)
@@ -845,7 +1210,9 @@ class ProductRunner:
                 content_sha256=digest,
                 byte_count=len(content),
                 media_type=_JSON_MEDIA_TYPE,
-                created_at=max(self._now(), bundle.run.created_at),
+                # A repeat after a crash must rebuild the identical record: keep the stored stamp.
+                created_at=self._stored_created_at(bundle, _RESULT_ARTIFACT_ID)
+                or max(self._now(), bundle.run.created_at),
             )
             await self._call(
                 functools.partial(
@@ -900,7 +1267,10 @@ class ProductRunner:
                     publish_review_report,
                     report,
                     artifact_id=_REVIEW_ARTIFACT_ID,
-                    created_at=max(self._now(), review.decided_at),
+                    created_at=self._stored_created_at(
+                        (await self._bundle(scope)).bundle, _REVIEW_ARTIFACT_ID
+                    )
+                    or max(self._now(), review.decided_at),
                     task_key=key,
                     task_store=self._tasks,
                     execution_store=self._execution,
@@ -921,6 +1291,12 @@ class ProductRunner:
         return await self._close(key, await self._head(key))
 
     # ---- ending ------------------------------------------------------------------------
+
+    @staticmethod
+    def _stored_created_at(bundle: ExecutionBundle, artifact_id: str) -> datetime | None:
+        """The stamp of an artifact record the Run already holds (idempotent re-publication)."""
+        found = next((item for item in bundle.artifacts if item.artifact_id == artifact_id), None)
+        return None if found is None else found.created_at
 
     async def _end_run_and_close(
         self, key: TaskKey, head: StoredTaskRecord, bundle: ExecutionBundle
@@ -965,6 +1341,28 @@ class ProductRunner:
     async def _project(
         self, scope: RunScope, attempt_id: str, decision: StepDecision
     ) -> ProductProjection:
+        """Project an Attempt with a Step decision.
+
+        A reconciled Attempt is no longer projected from a receipt: the projection accepts later
+        Step decisions for it only through the stored reconciliation record (a replay of the
+        same record with the new decision), so that is where they are routed.
+        """
+        stored = await self._bundle(scope)
+        attempt = next(item for item in stored.bundle.attempts if item.attempt_id == attempt_id)
+        if attempt.reconciliation is not None:
+            return await self._call(
+                functools.partial(
+                    reconcile_product_attempt,
+                    scope,
+                    attempt_id,
+                    attempt.reconciliation,
+                    decision,
+                    execution_store=self._execution,
+                    invocation_history=self._invocations,
+                    task_store=self._tasks,
+                    live_actions=self._invocations,
+                )
+            )
         return await self._call(
             functools.partial(
                 project_product_attempt,
@@ -1072,7 +1470,11 @@ class ProductRunner:
             expected_revision=head.storage_revision,
             review=head.review,
         )
-        return await self._write_task(request)
+        stored = await self._write_task(request)
+        if state != "WAITING_FOR_QUOTA":
+            # The wait record is an index; a Task that is no longer waiting has no entry.
+            await self._call(self._waits.remove, head.key.task_id)
+        return stored
 
     def _require_same_submission(
         self,
@@ -1123,7 +1525,14 @@ class ProductRunner:
     # ---- plumbing -----------------------------------------------------------------------
 
     async def _call(self, function: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
-        return await asyncio.to_thread(functools.partial(function, *args, **kwargs))
+        worker = asyncio.create_task(
+            asyncio.to_thread(functools.partial(function, *args, **kwargs))
+        )
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            await _drain_offload(worker)
+            raise
 
     def _now(self) -> datetime:
         value = self._clock() if self._clock is not None else datetime.now(UTC)
@@ -1165,6 +1574,22 @@ class ProductRunner:
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
             finally:
                 os.close(descriptor)
+
+
+async def _drain_offload(worker: asyncio.Task[Any]) -> None:
+    """Keep the caller's Task lock until a started store/workspace thread has settled."""
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            continue
+        except BaseException:
+            break
+    if worker.done() and not worker.cancelled():
+        try:
+            worker.exception()
+        except asyncio.CancelledError:
+            pass
 
 
 __all__ = ["ProductRunner"]
