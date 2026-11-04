@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 from receipt_digest_fixture import build_pinned_receipt
-from test_codex_app_server_client import _load_response_schema, requires_schema, schema_valid
+from test_codex_app_server_client import _load_response_schema, schema_valid
 
 from agent_harness.contracts.configuration import (
     AccountProfile,
@@ -1174,7 +1174,6 @@ async def test_approval_arriving_during_stop_is_declined_and_cancelled(rig: Rig)
     assert outcome.policy_denials == ("POLICY_CANCELLED",)
 
 
-@requires_schema
 @pytest.mark.parametrize(
     ("method", "schema_name"),
     [

@@ -363,7 +363,10 @@ def test_explicitly_denied_keys_are_never_allowed_keys() -> None:
         assert not (keys & mp.EXPLICITLY_DENIED_PARAM_KEYS)
 
 
-_SCHEMA_DIR = os.environ.get("AGENT_HARNESS_CODEX_SCHEMA_DIR")
+# The vendored 0.166.0 bundle is the default; AGENT_HARNESS_CODEX_SCHEMA_DIR overrides it.
+_SCHEMA_DIR = os.environ.get("AGENT_HARNESS_CODEX_SCHEMA_DIR") or str(
+    Path(__file__).resolve().parents[1] / "fixtures" / "codex_schema_0_166_0"
+)
 _SCHEMA_FILES = {
     "initialize": "v1/InitializeParams.json",
     "thread/start": "v2/ThreadStartParams.json",
@@ -376,10 +379,6 @@ _SCHEMA_FILES = {
 }
 
 
-@pytest.mark.skipif(
-    not _SCHEMA_DIR or not Path(_SCHEMA_DIR or "/nonexistent").is_dir(),
-    reason="AGENT_HARNESS_CODEX_SCHEMA_DIR (generated 0.166.0 schema bundle) is not set",
-)
 def test_every_allowed_key_exists_in_the_schema_bundle() -> None:
     assert _SCHEMA_DIR is not None
     base = Path(_SCHEMA_DIR)

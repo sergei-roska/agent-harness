@@ -105,8 +105,8 @@ A handler that raises `CancelledError` on its own (for example an approval futur
 its owner) is declined the same way; only when the client's own task is being cancelled
 (teardown) is the cancellation propagated, and teardown then closes stdin and kills the
 child, so the request cannot hang. The fallback payloads are validated against the generated
-response schemas by a test that runs when `AGENT_HARNESS_CODEX_SCHEMA_DIR` points at the
-0.166.0 schema bundle.
+response schemas by a default test that uses the vendored 0.166.0 bundle in
+`tests/fixtures/codex_schema_0_166_0/` (`AGENT_HARNESS_CODEX_SCHEMA_DIR` overrides it).
 
 More than `max_concurrent_server_requests` simultaneous server requests is a fail-closed
 `ResourceLimitError`.
