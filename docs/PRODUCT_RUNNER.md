@@ -1,4 +1,4 @@
-# PRODUCT runner core with the fake adapter (M2-03d3a) and restart recovery (M2-03d3b)
+# PRODUCT runner core with the fake adapter and restart recovery (M2-03d3b)
 
 Status: implemented and tested against disposable SQLite stores, a real local git repository and
 fakes; M2-03d3a is merged on develop, M2-03d3b (restart recovery and the quota wait, below)
@@ -38,7 +38,7 @@ real provider, a model turn or a network call.
 | `due_quota_waits(now)` | Waiting Tasks whose recorded next check time has come (see Quota wait record). No timer: the Runtime owner calls it and then `run` for each key. |
 | `quota_wait(key)` | The recorded wait of a Task (earliest reset hint, next check time, back-off count) or None. |
 | `record_review(key, decision, actor_id)` | Stores the user's decision (dispatch forbidden from then on), publishes the USER_REVIEW report, ends the Run and closes the Task. A repeat finishes the rest; a different decision is refused. |
-| `reconcile_attempt(key, attempt_id, ...)` | Records the decision that resolves an UNKNOWN Attempt (see Carry-over). The Task stays RECOVERING until the next `run`, which moves it back to RUNNING. |
+| `reconcile_attempt(key, attempt_id, ...)` | Records the decision that resolves an UNKNOWN Attempt (see Carry-over). When a process-boundary port is configured, it must prove the profile empty first. Without a port, the caller must ensure the provider process has already stopped. The Task stays RECOVERING until the next `run`, which moves it back to RUNNING. |
 
 Each call takes a non-blocking kernel `flock` on `<state_root>/runner-locks/<task_id>.lock`; a
 second concurrent call raises `RunnerBusy`. The stores are authoritative: every `run` iteration
@@ -63,10 +63,12 @@ after a failure.
    `project_product_attempt`. The fixture `project_terminal_run` and fixture `close_task` are
    never called; the runner refuses a FIXTURE Task, and a test asserts the sources never name them.
 5. An unsettled receipt (including a typed non-provider failure whose containment is not proven)
-   makes the Attempt UNKNOWN and the Task RECOVERING. An exception from the adapter other than a
-   configured non-provider error leaves the invocation DISPATCHED without a receipt and takes the
-   same path; it is never retried. What happens next is the recovery below: without a
-   process-boundary port the call returns RECOVERING and only `reconcile_attempt` resolves it.
+   enters recovery before live Actions are synchronized, the workspace is checkpointed, or the
+   Run is projected. With no boundary port it is parked UNKNOWN without a checkpoint. With a
+   configured port, no Run, Task, or workspace mutation occurs unless the profile boundary is
+   proven empty; after proof, the missing journal rows and UNKNOWN Attempt are written together.
+   An exception from the adapter other than a configured non-provider error leaves the invocation
+   DISPATCHED without a receipt and takes the same path; it is never retried.
 
 Ids are deterministic (`step.N`, `attempt.N.M`, `request.N.M`, `run.1`), so a repeated call lands
 on the same records. The instructions are the layers (global, Project, Role, overrides, Agent)
@@ -94,7 +96,7 @@ the Task in WAITING_FOR_QUOTA with the earliest reset hint in the outcome and in
 the highest used window percent and the account hash when known). For Codex the wiring will call
 the scoped entry point `observe_codex_quota_scoped` (never the unscoped one) and map its snapshot;
 that and the `CodexNonProviderError` registration (`ProductRunnerSettings.non_provider_errors`)
-are d3b.
+are d3c.
 
 ## Restart recovery (M2-03d3b)
 
@@ -108,10 +110,10 @@ order, decision D5). A raised exception, a busy lock or `empty=False` all mean "
 | Window (what survived) | What `run` does |
 | --- | --- |
 | Attempt in the Run, no invocation registered | Registers the deterministic plan, then as below. |
-| Invocation PLANNED (never marked DISPATCHED) | `adapter.execute` is called only after the dispatch marker, so it provably never ran and no journal row can exist. The accepted stores have no "retire a planned invocation" path, so the runner uses the accepted ones in order: mark dispatched, record a runner "not started" response (FAILED, effects NONE, no start time, not a model turn, kind `NOT_STARTED`, code `NEVER_DISPATCHED`), then the normal projection. The profile is not blamed: the next decision does not exclude it. |
-| Marker written, response not (only reachable inside the retirement above) | Indistinguishable from a real dispatch: takes the UNKNOWN path below. Fail closed, never a retry; counts as a model turn. |
-| Invocation DISPATCHED without a receipt (also an unsettled receipt) | Needs the port. With no port: the Attempt is only parked UNKNOWN (Task RECOVERING) and the call returns RECOVERING. With the port: (1) prove the boundary empty, writing nothing when it is not proven (the call returns RECOVERING with the Task state unchanged); (2) in ONE bundle write close the Attempt UNKNOWN and copy the journal rows missing from the Run as Actions with outcome UNKNOWN (update stamp the restart time, no finish stamp); (3) Task RECOVERING; (4) checkpoint-commit the workspace; (5) record the RUNNER reconciliation, pinning the checkpoint head, only when no authorized action (journaled ALLOW or planned) has an unknown outcome, otherwise stop in RECOVERING for `reconcile_attempt` with actor USER; the runner passes no confining rules until M2-02 defines them. An invocation that reached DISPATCHED is never dispatched again. |
-| Attempt reconciled (by the runner or the user), Task RECOVERING | `run` moves the Task to RUNNING (table: RECOVERING to RUNNING) and the normal rules decide: the reconciled Attempt is a FAILED Attempt of its Step (class from its receipt, or a provider failure when it has none), so a retry follows the one-retry rule and the quota gate, a SWITCH or the Step end. Step decisions for a reconciled Attempt go through its stored reconciliation record, because the projection refuses a receipt projection of a reconciled Attempt. |
+| Invocation PLANNED (never marked DISPATCHED) | `adapter.execute` is called only after the dispatch marker, so it provably never ran and no journal row can exist. The accepted stores have no "retire a planned invocation" path, so the runner uses the accepted ones in order: mark dispatched, record a runner "not started" response (FAILED, effects NONE, no start time, not a model turn, kind `NOT_STARTED`, code `NEVER_DISPATCHED`), then the normal projection. This synthetic receipt is an authorization marker for retiring an Attempt, not evidence that a provider ran. The profile is not blamed: the next decision does not exclude it. |
+| Marker written, response not (only reachable inside the retirement above) | The crash gap is indistinguishable from a real dispatch. The runner takes the UNKNOWN path below, fails closed and never retries; it pessimistically counts the Attempt as a model turn even if retirement had not reached a provider. |
+| Invocation DISPATCHED without a receipt (also an unsettled receipt) | Needs the port. With no port: the Attempt is parked UNKNOWN (Task RECOVERING) without a workspace checkpoint. With the port: (1) prove the boundary empty, writing nothing when it is not proven (the call returns RECOVERING with the Task state unchanged); (2) in ONE bundle write close the Attempt UNKNOWN and copy all present but unbundled journal rows as Actions with outcome UNKNOWN (update stamp the restart time, no finish stamp); (3) Task RECOVERING; (4) checkpoint-commit the workspace; (5) record the RUNNER reconciliation, pinning the checkpoint head, only when no authorized action (journaled ALLOW or planned) has an unknown outcome, otherwise stop in RECOVERING for `reconcile_attempt` with actor USER; the runner passes no confining rules until M2-02 defines them. An invocation that reached DISPATCHED is never dispatched again. |
+| Attempt reconciled (by the runner or the user), Task RECOVERING | `run` moves the Task to RUNNING (table: RECOVERING to RUNNING) and the normal rules decide: the reconciled Attempt is a FAILED Attempt of its Step (class from its receipt, or a provider failure when it has none), so a retry follows the one-retry rule and the quota gate, a SWITCH or the Step end. Step decisions for a reconciled Attempt go through its stored reconciliation record, because the projection refuses a receipt projection of a reconciled Attempt. A public manual reconciliation also proves the boundary first when a port is configured; without a port, its caller has the explicit precondition that the provider process has already stopped. |
 | Any Run Action of an Attempt that is neither planned nor journaled | A conflict that blocks the Task (D3): every call raises `RunnerConflict` and nothing advances, whatever the Attempt phase (checked before the retirement, in the recovery and before each live-action sync). |
 
 Other fail-closed behaviour: a checkpoint failure raises `RunnerBlocked` (a repeat retries it).
@@ -255,9 +257,9 @@ authoritative and every call re-derives the next transition from them; a checkpo
 extra projection written and never read (restart reconciliation is d3b), it would need its own
 format, validation and a crash matrix like the offline bridge, and it adds no ordering that the
 single-writer lock and the journal order do not already give. The single writer is the per-Task
-`flock`; there is no graph tracing to suppress. A graph can wrap `_advance` later if d3b wants a
-resumable node model; the transition function is already a pure function of the stores plus one
-in-memory hint (the Attempt that failed in this very call). The lead decides.
+`flock`; there is no graph tracing to suppress. LangGraph is not planned before M2-09. The
+transition function is already a pure function of the stores plus one in-memory hint (the Attempt
+that failed in this very call).
 
 ## Not covered (d3c and later)
 
@@ -268,13 +270,15 @@ in-memory hint (the Attempt that failed in this very call). The lead decides.
 - The quota-wait timer itself and any Runtime owner integration (the owner calls `run` and
   `due_quota_waits`).
 - User cancellation of a Task, the Reviewer/Tester Step, the follow-up Task on an existing branch.
-- Open risks: a "not started" retirement and a real dispatch share the DISPATCHED marker, so a crash
-  inside the retirement is handled as a real interruption (fail closed, one extra provider-class
-  failure counted); the RUNNER reconciliation applies to an unsettled receipt too, so a result that
+- Open limits: the synthetic `NEVER_DISPATCHED` receipt records runner authorization to retire a
+  never-marked Attempt; the crash after writing the marker but before that receipt remains
+  pessimistic because it cannot prove whether retirement or provider work followed. The RUNNER
+  reconciliation applies to an unsettled receipt too, so a result that
   reported SUCCEEDED without proven containment becomes a FAILED Attempt with effects UNKNOWN (its
   workspace changes are checkpointed and the next Attempt inspects them); `RunnerOutcome` for an
   unproven boundary reports RECOVERING with the Task state still RUNNING (nothing was written);
-  Tasks that wait without a wait file are not listed by `due_quota_waits`.
+  Tasks that wait without a wait file are not listed by `due_quota_waits`. There is no Task listing
+  port here to discover legacy or missing wait-index files automatically.
 
 ## Checks
 

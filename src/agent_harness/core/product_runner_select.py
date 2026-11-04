@@ -60,6 +60,8 @@ async def select_agent(
     exclude_profile_ids: Collection[str] = (),
     only_agent_id: str | None = None,
     hints: Collection[datetime] = (),
+    attempted_profiles: set[str] | None = None,
+    seen_accounts: set[str] | None = None,
 ) -> Selection | NoEligibleAgent:
     """Pick the first eligible Agent, observing lazily in priority order.
 
@@ -70,7 +72,9 @@ async def select_agent(
     permit an Attempt for it, and the restrictions are read once more after the observation.
     """
     excluded_accounts = {account_key(catalog, snapshot, item) for item in exclude_profile_ids}
-    seen_accounts: set[str] = set(excluded_accounts)
+    attempted = set() if attempted_profiles is None else attempted_profiles
+    seen = set(excluded_accounts) if seen_accounts is None else seen_accounts
+    seen.update(excluded_accounts)
     reset_hints: list[datetime] = list(hints)
     considered: list[str] = []
     for agent in candidate_agents(snapshot, role_id, role_revision):
@@ -79,20 +83,23 @@ async def select_agent(
         if agent.profile_id in exclude_profile_ids:
             continue
         key = account_key(catalog, snapshot, agent.profile_id)
-        if key in seen_accounts:
+        if agent.profile_id in attempted or key in seen:
             continue
         if not await agent_permits(catalog, agent, role_id, role_revision):
             continue
+        # Remember known identities before observing so failures and unusable values are
+        # still one observation per profile/account in this selection round.
+        attempted.add(agent.profile_id)
+        seen.add(key)
         reading = await _observe(observer, agent.profile_id)
         considered.append(agent.agent_id)
         if reading is None:
             continue
         if reading.account_id_sha256 is not None:
             observed_key = f"account:{reading.account_id_sha256}"
-            if observed_key in excluded_accounts or observed_key in seen_accounts:
+            if observed_key in excluded_accounts or (observed_key in seen and observed_key != key):
                 continue
-            seen_accounts.add(observed_key)
-        seen_accounts.add(key)
+            seen.add(observed_key)
         if not is_eligible(reading):
             reset = reading.observation.reset_at
             if reset is not None:
