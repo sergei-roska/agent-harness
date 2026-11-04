@@ -1,6 +1,6 @@
 # M2-03d product runner design
 
-Status: lead design draft revision 2 (2026-11-04), after a decision review rejected revision 1 (no runner-kind marker, UNKNOWN Attempts at closure, WAITING_FOR_APPROVAL transitions, no retry limits). Refines decision D1 of
+Status: lead design draft revision 3 (2026-11-04), after decision reviews rejected revision 1 (no runner-kind marker, UNKNOWN Attempts at closure, WAITING_FOR_APPROVAL transitions, no retry limits) and revision 2 (crash-reconciled final Attempt, unsandboxed approved commands at reconciliation). Refines decision D1 of
 the accepted [M2 integration design](M2_INTEGRATION_DESIGN.md) after mapping develop `a134c5a`.
 Nothing here is implemented.
 
@@ -33,6 +33,10 @@ changed.
 
 - Role approval is a catalog fact: Role id, revision, approving actor, time. Only an approved
   revision can be enabled for a real Task.
+- Product Tasks take their acceptance criteria from the user's submission (required, at least one).
+- The status lives in the product catalog records, not in the contract definitions; the snapshot
+  builder carries it into the snapshot's catalog provenance, and the runner refuses any non-fake
+  adapter when the snapshot holds a TEST_ONLY Role or Agent (the checkable guard).
 - Role and Agent definitions carry a status `TEST_ONLY` or `PRODUCT`. The product catalog refuses a
   `TEST_ONLY` definition unless the catalog was opened with an explicit test opt-in, and a catalog
   opened that way can never create a Task of runner kind PRODUCT against a real repository profile.
@@ -71,10 +75,15 @@ applies these rules in single CAS bundle writes:
   recorded reconciliation decision (actor runner, time, reason, the workspace checkpoint commit taken
   after the crash) that sets it FAILED with effects UNKNOWN; without that record the Task stays
   RECOVERING and cannot close.
-- Closure for PRODUCT Runs: bindings 3 and 4 (settled receipt with process terminated, every Run
-  artifact declared) apply to the final Attempt; every earlier Attempt is either settled by its own
-  receipt or carries the reconciliation record above; every Step and Attempt is terminal; the Run
-  state equals the last Step's state. FIXTURE Runs keep binding 2 unchanged. The rule set is chosen by
+- The runner records that decision automatically only when the Attempt's journal holds no ALLOW
+  whose outcome is unknown, or every such ALLOW was granted by an M2-02 rule that confines the action
+  to the workspace (approved commands run outside the Codex sandbox, live verification section 7).
+  Otherwise the Task stays RECOVERING until the user records the decision (same record, actor user).
+- Closure for PRODUCT Runs: every Step and Attempt is terminal; every Attempt is settled by its own
+  receipt or carries the reconciliation record; the Run state equals the last Step's state; binding 4
+  (every Run artifact declared) applies. For a COMPLETED Run the final Attempt must also be settled by
+  its own receipt (binding 3); for a FAILED or CANCELLED Run a reconciliation record is accepted in
+  its place. FIXTURE Runs keep binding 2 unchanged. The rule set is chosen by
   the Task's runner kind (R2a).
 
 ### R4. Result and evaluation
@@ -84,8 +93,9 @@ applies these rules in single CAS bundle writes:
   checkpoint commit.
 - A successful Developer Step does not complete the Task by itself: the Task enters
   WAITING_FOR_APPROVAL (accepted transition RUNNING -> WAITING_FOR_APPROVAL). The user's review
-  decision moves it back to RUNNING (an accepted transition) with dispatch forbidden for that Task,
-  records the evaluation report, and closes it: approve -> PASSED report -> COMPLETED; reject ->
+  decision is stored first as a fact on the Task (dispatch forbidden), then moves it back to RUNNING
+  (an accepted transition), records the evaluation report, and closes it; a restart that finds the
+  stored decision closes the Task and never dispatches: approve -> PASSED report -> COMPLETED; reject ->
   FAILED report -> FAILED. The transition table is not changed.
 - The USER_REVIEW report pins the actor, decision time, the result artifact sha256 and the head
   commit id it approves; a later commit on the branch invalidates a pending review.
@@ -107,8 +117,10 @@ applies these rules in single CAS bundle writes:
   adapter with the invocation's `InvocationActionJournal` and the Task-bound resolver, record the
   response, checkpoint-commit the workspace, project.
 - Limits (configured per Project, conservative defaults): at most 3 Attempts per Step, 4 Steps per
-  Run and 8 model turns per Task; reaching a limit ends the Step FAILED and the Task waits for the
-  user. Each Attempt is one model turn and counts against them.
+  Run and 8 model turns per Task; reaching a limit ends the Step FAILED. Each Attempt is one model turn and counts against them.
+  The Run then ends FAILED with reason LIMIT_REACHED and the Task closes FAILED; the workspace branch is kept,
+  and the user continues by submitting a follow-up Task on that branch (a new Task, so limits and
+  approvals start fresh).
 - Quota-aware failure handling: a provider failure is treated as a quota wait, never as a retry, when
   the adapter reported quota, or when an observation taken right after the failure (read-only,
   under the profile lock) shows the profile not AVAILABLE or a window at or above the margin.
