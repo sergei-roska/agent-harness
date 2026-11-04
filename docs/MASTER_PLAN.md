@@ -1190,3 +1190,31 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   (M2-08), the individually agreed Reviewer/Tester Role and workflow (M2-09), and the profile UI
   (M2-10) still require their accepted implementation and evidence. M1 remains fixture-only;
   full M2 and release-candidate acceptance remain open. No main promotion or remote write.
+
+
+## 105. M2-02a subscription-only guard and authorization boundary (2026-11-04)
+
+- User authorized continued development with 35 percent five-hour quota reported remaining.
+  Supported read-only observation at `2026-11-04T15:09:27Z` for `/home/sr/codex-home` confirmed
+  34 percent five-hour and 89 percent weekly remaining (300/10080-minute windows), no model turn.
+- Source analysis confirms the current `ActionAuthorizer` sees provider-requested escalation
+  only. Ordinary native sandbox commands/edits can proceed without it; current file-change
+  intents summarize paths/kinds and do not bind an entire patch. Generic action-approval data
+  contracts exist, but no live per-action approval store/lookup is integrated. Full Developer
+  enforcement cannot be claimed by adding an escalation callback or a command-text denylist.
+- Next bounded implementation: [M2-02a guard contract](CODEX_SPENDING_GUARD_DESIGN.md), the
+  subscription-only admission and in-turn interruption part of accepted integration D8.
+  Independent decision review precedes a junior-owned adapter/quota/test slice. METERED and
+  credit-holding profiles stay refused; this is not credit-use enablement or complete M2-02.
+- No product Role activation, real model turn, paid use, reset credit, account change, remote
+  write or main promotion is authorized by this continuation. The previous10-thread live
+  budget is exhausted. Complete action mediation, secret isolation and durable scoped human
+  approval/revocation remain separately gated; finer native permission mechanisms require
+  specific source/runtime evidence rather than an inference from the legacy sandbox schema.
+- Follow-up local inspection found a concrete next boundary option: Codex0.166.0 named beta
+  permission profiles can express filesystem read/write/deny paths and globs, selected separately
+  from legacy sandbox fields. A disposable empty-home strict-config startup accepted a profile
+  with root deny, minimal reads, one workspace write root, a .env deny glob and network disabled.
+  This is configuration acceptance only, not runtime enforcement or approval-conditional writes;
+  current Harness still uses the legacy workspace-write path. Evaluate this native mechanism in
+  the next action-boundary slice instead of inventing a shell-string security boundary.
