@@ -1134,7 +1134,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   caller cancellation. A junior repair owns the runner/selector/tests and implementation note in
   `feat/product-runner-recovery`. Repair `8264553` passed independent delta review: 4 original
   probes and 6 repair regressions; the worker's combined runner/recovery suite passed 123 tests.
-  Frozen combined final verification remains open.
+  The shared final offline verification below completes this library slice.
 - Lead decision: synthetic DISPATCHED retirement is accepted only as an ordering marker,
   never proof a provider ran. The runner-sealed NEVER_DISPATCHED receipt records no start,
   effects NONE and no model turn; the marker/receipt crash gap remains conservatively unknown.
@@ -1145,7 +1145,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   Source `0dcd9ff`, including repaired d3b, passed independent composition review: 14 new tests
   (real adapter with fake app-server and actual scopes) and 13 selected existing failure cases.
   The worker also passed affected client/adapter/quota/scope suites and locked tools. No real
-  provider or model execution is implied. Combined final verification remains open.
+  provider or model execution is implied. Shared final offline verification is recorded below.
 - No new live model turn is authorized here: the previous 10-thread verification budget is
   exhausted. The user approved [Developer definition v1](roles/developer.md), source `1aee842`,
   during this continuation; approval is recorded as `93c7cbd` on `docs/role-developer`. It pins
@@ -1154,6 +1154,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   compatibility check (1 passed), preserving the nine approved instructions and leaving it
   unapproved in disposable catalog tests. Authorizer enforcement, real catalog registration and
   activation remain separate gates. Runtime owner/UI integration and full M2 acceptance remain open.
+
+
+- Final combined acceptance: frozen source `f7bf71d` passed `uv run --locked pytest -q`:
+  3140 passed, 12 skipped in 1007.97 seconds. Live-test opt-in variables were unset. Locked sync,
+  Ruff lint/format, strict mypy (201 files), wheel/sdist build, ASCII/local-link/diff checks and
+  a source-external installed-wheel smoke with all 47 applicable runtime dependency pins passed.
+  The smoke covers interrupted-Task reconciliation without redispatch, quota wait/due/resume,
+  the actual scoped Codex adapter plus fake app-server through artifact/review/COMPLETED closure,
+  and passive Developer catalog refusal without a stored approval. Later documentation-only
+  commits preserve exact source, tests, lock and toolchain equality with `f7bf71d`.
+- M2-03d3b, M2-03d3c and the passive Developer v1 source definition are accepted. Their source
+  reviews remain separate; the full/build/installed evidence is shared for the exact combined
+  code, not claimed as three separate full runs. Actual enforcement/activation and live M2
+  acceptance remain open. Latest supported developer quota read at `2026-11-04T14:52:35Z`
+  reported 44 percent five-hour and 91 percent weekly remaining, without a model turn; it is an
+  observation with a timestamp, not proof of later availability.
 
 
 ## 104. Next M2 gates after reviewed recovery and composition

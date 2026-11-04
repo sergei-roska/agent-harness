@@ -1,6 +1,7 @@
 # Codex ProductRunner composition
 
-Status: local composition for the accepted ProductRunner interfaces. This does not claim full
+Status: independently accepted local composition for the ProductRunner interfaces. The combined
+offline checks passed; see [MASTER_PLAN](MASTER_PLAN.md) section 103. This does not claim full
 provider or isolation acceptance. It uses the existing Codex adapter, scoped quota observer and
 profile scope launcher; composition itself starts no process and reads no ambient configuration.
 

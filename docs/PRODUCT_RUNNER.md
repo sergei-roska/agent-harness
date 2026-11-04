@@ -2,8 +2,9 @@
 
 Status: implemented and tested against disposable SQLite stores, a real local git repository and
 fakes. M2-03d3a is accepted, and M2-03d3b (restart recovery and quota waits, below) passed
-independent source review including containment, deduplication and caller-cancellation repairs.
-Combined final verification is in progress. It implements the library-level part of decision R5 of the
+independent review including containment, deduplication and caller-cancellation repairs.
+The combined offline verification passed (3140 tests, 12 skipped); see [MASTER_PLAN](MASTER_PLAN.md)
+section 103 for the shared evidence and separate live/owner gates. It implements the library-level part of decision R5 of the
 accepted [M2 runner design](M2_RUNNER_DESIGN.md) (revision 3) and decision D1, D2, D4 and D8 of the
 [M2 integration design](M2_INTEGRATION_DESIGN.md), composing the accepted
 [product catalog](PRODUCT_CATALOG.md) (d1), [PRODUCT projection and closure](PRODUCT_CLOSURE.md) (d2),

@@ -7,8 +7,8 @@ workspace `.git` file, adapter.py owned by two slices)). Covers M2-03
 (adapter in the Task path), the M2-07 resume and M2-08 switching mechanisms, and the slices that
 implement them. Implementation status: scoped profile/process ownership, live action persistence,
 Task workspaces, the product catalog/projection/closure and the fake-backed runner core are
-independently accepted. Recovery and Codex composition passed source review and await final
-combined verification; automatic live Task
+independently accepted. Recovery and Codex composition are accepted library slices after
+combined offline verification; automatic live Task
 resume, owner integration and milestone acceptance remain open. See [MASTER_PLAN](MASTER_PLAN.md)
 sections 98-103. Design-baseline evidence: the context map of develop `fcbefb8` (file
 references below), [Codex adapter](CODEX_ADAPTER.md), [Codex quota](CODEX_QUOTA.md),
