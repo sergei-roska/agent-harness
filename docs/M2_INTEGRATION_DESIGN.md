@@ -1,150 +1,191 @@
 # M2 integration design: live Codex Tasks, resume and profile switching
 
-Status: lead design draft, 2026-11-04, pending independent decision review. Covers M2-03 (adapter in
-the Task path), the M2-07 resume and M2-08 switching mechanisms it must leave room for, and the
-slices that implement them. Nothing here is implemented. Evidence: the context map of develop
-`fcbefb8` (file references below), [Codex adapter](CODEX_ADAPTER.md),
-[Codex quota](CODEX_QUOTA.md), [Codex profile home](CODEX_PROFILE_HOME.md) and the live login and
-quota reads in [MASTER_PLAN](MASTER_PLAN.md) section 96.
+Status: lead design, revision 2 (2026-11-04), after an independent decision review rejected
+revision 1 (profile switch broke the Attempt/Agent contract, incomplete live journal, lock lost on
+owner crash, systemd scope env and containment over-claimed, pre-launch credit check). Covers M2-03
+(adapter in the Task path), the M2-07 resume and M2-08 switching mechanisms, and the slices that
+implement them. Nothing here is implemented. Evidence: the context map of develop `fcbefb8` (file
+references below), [Codex adapter](CODEX_ADAPTER.md), [Codex quota](CODEX_QUOTA.md),
+[Codex profile home](CODEX_PROFILE_HOME.md) and the live login and quota reads in
+[MASTER_PLAN](MASTER_PLAN.md) section 96.
 
 ## Principle
 
 The user's target (MASTER_PLAN section 6): an agent does real work, the Harness resumes it and
-switches accounts automatically; behavior is refined through use. Build from known components:
-the provider's own sandbox, approvals and thread resume; git worktrees for Task workspaces; kernel
-file locks; a systemd user scope (cgroup) for process ownership; LangGraph for the workflow. Do not
-build Harness replacements for what these already do.
+switches accounts automatically; behavior is refined through use. Build from known components: the
+provider's own sandbox, approvals and thread resume; git worktrees for Task workspaces; kernel file
+locks; a systemd user scope (cgroup) for process ownership; LangGraph for the workflow. Do not build
+Harness replacements for what these already do.
 
 ## Current state (gaps that matter)
 
 - The only Task path is the fixture owner -> lane -> visit -> `run_fixture_task` ->
   `OfflineRunDriver` (`runtime/fixture_visit.py:503-507` hard-wires the fake adapter). It is
-  test-only by design and assumes a single Attempt (`core/offline_run.py:730-743`) and adapters with
-  TEST evidence (`core/offline_run.py:702-728`).
+  test-only, assumes a single Attempt (`core/offline_run.py:730-743`) and TEST evidence
+  (`core/offline_run.py:702-728`).
 - The invocation plan is frozen at registration; `ProviderInvocationReceipt.validate_response`
-  (`state/invocations.py:68-72`) rejects any response action that is not a planned intent, and the
-  Run bundle checks (`state/sqlite_invocations.py:240-243`, `core/run_projection.py:378-388`) require
-  every action to be journaled there. Codex mints approval intents during the turn
-  (`providers/codex/adapter.py:1049-1110`), so a real Codex receipt with any approval cannot be
-  recorded today.
-- No per-Task working directory exists; `workspace_ref` is an opaque string with no resolver.
-- No per-profile lock; the adapter doc requires callers to serialize per profile.
-- Process-group teardown is best effort; a receipt settles only when the group is proven gone
-  (`adapter.py:1313`), otherwise NEEDS_RECONCILIATION.
-- `provider_session_ref` is stored only inside receipt JSON; nothing reads it. Quota observations
-  are consumed nowhere in dispatch.
+  (`state/invocations.py:68-72`) rejects a response action that is not a planned intent, and the
+  Run-bundle check (`core/run_projection.py:378-388`) requires every response action in the
+  execution-store bundle. Codex mints approval intents during the turn
+  (`providers/codex/adapter.py:1049-1112`), including intents it declines without asking the
+  authorizer (oversized, never-approvable, after stop). A real Codex receipt with any approval
+  cannot be recorded today.
+- An Attempt's Agent must equal its Step's Agent and the Agent's single profile
+  (`contracts/execution.py:499-511`, `contracts/configuration.py:184-191`).
+- No per-Task working directory; `workspace_ref` is an opaque string with no resolver.
+- No per-profile lock. Process-group teardown is best effort; a receipt settles only when the group
+  is proven gone (`adapter.py:1313`).
+- `provider_session_ref` lives only inside receipt JSON; `session.resume` is UNSUPPORTED in the
+  adapter (`adapter.py:278`). Quota observations are consumed nowhere in dispatch.
 
 ## Decisions
 
 ### D1. A product Task runner, separate from the fixture path
 
 A new product runner executes real Tasks. It reuses the generic contracts and stores (Task store,
-execution store with multiple Attempts per Step, invocation store, artifact store, closure) and the
-journal order proven by the offline driver: register invocation -> mark dispatched -> execute ->
-record response. It does not extend `OfflineRunDriver` or the fixture owner, lane and visit, which
-stay test-only and unchanged. Reason: the fixture path encodes fixture-only rules (planned actions
-only, single Attempt, TEST evidence, fixture catalogs); bending it would weaken accepted invariants
-and still not give resume or switching.
+execution store, invocation store, artifact store, closure) and the journal order proven by the
+offline driver: register invocation -> mark dispatched -> execute -> record response. It does not
+extend `OfflineRunDriver` or the fixture owner, lane and visit, which stay test-only and unchanged:
+they encode fixture-only rules (planned actions only, single Attempt, TEST evidence, fixture
+catalogs), and bending them would weaken accepted invariants without giving resume or switching.
 
-The workflow graph (LangGraph, SQLite checkpointer, single writer = the Task's runner lock) has the
-nodes: prepare workspace -> select profile -> run Developer Attempt -> (later, M2-09) run
-Reviewer/Tester Attempt -> close. A Step may have several Attempts; each Attempt is one Codex
-thread/turn on one profile.
+The workflow graph uses LangGraph with a SQLite checkpointer; its single writer is the Task's runner
+lock. The stores are authoritative and the checkpoint is a projection rebuilt from them after a
+restart, the reconciliation approach accepted in M1-04c; restart safety is claimed only with tests
+of that reconciliation. Nodes: prepare workspace -> select Agent -> run Developer Step -> (M2-09)
+Reviewer/Tester Step -> close.
 
-### D2. Live action journal (additive invocation-store extension)
+### D2. Account switching within the existing contract
 
-An invocation plan gains `live_actions: "NONE" | "PROVIDER_REQUESTED"` (default NONE keeps every
-existing digest and rule). For PROVIDER_REQUESTED, the runner's authorizer wrapper appends each
-approval intent and the Harness decision to an append-only `invocation_live_actions` table
-(invocation_id, sequence, intent JSON, decision, reason, decided_at) and commits it BEFORE the
-answer is sent to the provider. A crash between commit and answer leaves a decided intent whose
-answer may not have reached the provider; reconciliation treats its outcome as UNKNOWN. Receipt
-validation and the Run-bundle checks accept a response action that equals a planned intent or a
-journaled live intent of the same invocation, in sequence order, and nothing else. Outcomes stay as
-observed (UNKNOWN unless verified). Schema change: one new table, no change to existing rows; the
-store version and a migration test follow the existing store conventions.
+No contract change. Each account profile used by a Role gets its own Agent (for example
+`developer-codex-home`, `developer-codex-work`), all bound to the same accepted Role definition and
+listed in a configured priority order. Resume on the same profile is a new Attempt of the same Step.
+A switch to another profile is a new Step of the same Role, run by the Agent bound to that profile,
+continuing from the workspace (D9). Two Agents whose profiles report the same
+`account_id_sha256` are one quota bucket and are never counted as two (M2-08).
 
-### D3. Task workspace = git worktree
+### D3. Live action journal
+
+- The adapter gets an action-journal hook (part of the adapter contract for providers that request
+  approvals in-turn). It is called for every intent when the adapter creates it, before any
+  decision, and again when the decision is made, with the decision source (`AUTHORIZER` or
+  `ADAPTER_DECLINED` with its reason) and the answer actually sent. A failed journal write makes the
+  adapter decline that request. A journaled ALLOW whose answer the adapter could not build is
+  recorded as the decline actually sent.
+- The hook writes to an append-only `invocation_live_actions` table in the invocation store
+  (invocation_id, sequence, intent JSON, decision source, decision, answer sent, timestamps),
+  committed before the answer goes to the provider. A crash between commit and answer leaves a
+  decided intent whose effect is UNKNOWN.
+- Receipt validation and the Run-bundle check accept a response action that equals a planned intent
+  or a journaled live intent of the same invocation (sequence order, exact match) and nothing else.
+- Execution bundle: after `record_response`, the runner writes the live ActionRecords into the Run
+  bundle with `write_run_bundle`. Write order is journal, then receipt, then bundle, so a bundle
+  action never exists without its journal row. At restart, journal rows missing from the bundle are
+  copied into it (the journal wins); a bundle action without a journal row is a CONFLICT that blocks
+  the Task.
+- Format: the product runner uses invocation store version 2, which adds the table; version 1
+  stores (fixture runs) are unchanged and still refused by a version-2 opener, and vice versa, with
+  no migration: product runs always start fresh stores. The plan field
+  `live_actions: "NONE" | "PROVIDER_REQUESTED"` is omitted from serialization when NONE, with a
+  pinned cross-version digest test (.claude/pitfalls.md).
+
+### D4. Task workspace = git worktree, commits by the runner
 
 A Project definition names a local git repository and a base branch (configuration, not
 discovered). For each Task the runner creates `<state_root>/workspaces/<task_id>` as a worktree on
-branch `harness/<task_id>` from the base branch, owned 0700. `workspace_ref` resolves to that path
-through a single resolver; the Codex adapter's `workspace_resolver` uses it. The Task result is the
-commits on that branch plus the change report; the Harness never pushes, merges or deletes the
-branch (the user does). The worktree is removed only after closure and only when it has no
-uncommitted changes. The workspace, not the provider session, is the authoritative state of the
-work: every new Attempt inspects it (git status, log against base) before continuing.
+branch `harness/<task_id>` from the base branch, mode 0700, and resolves `workspace_ref` to it
+through one resolver used by the adapter's `workspace_resolver`. A linked worktree keeps its git
+metadata in the user's repository, outside the sandbox writable root, so the agent does not commit:
+the runner commits the workspace after each Attempt (a checkpoint commit) and at the end of the
+Step. Every Harness git command runs with an explicit minimal environment and user hooks and
+config neutralized (`-c core.hooksPath=/dev/null`, no global or system config). The Task result is
+the branch plus the change report; the Harness never pushes, merges or deletes the branch. The
+worktree is removed only after closure and only with no uncommitted changes.
 
-### D4. One profile, one execution at a time
+### D5. One profile, one execution, across owner crashes
 
-A kernel `flock` on `<profiles_root>/<profile_id>/profile.lock` (next to, not inside, CODEX_HOME,
-so the home integrity check is unaffected) is taken non-blocking before launch and held until
-teardown is complete. Busy means the profile is not eligible now; the runner picks another profile
-or waits. The quota observer takes the same lock, so a read never runs beside a live turn of the
-same account.
+- Lock: a kernel `flock` on `<profiles_root>/<profile_id>/profile.lock` (next to, not inside,
+  CODEX_HOME), taken non-blocking. The locked descriptor is passed into the scoped provider process,
+  so the lock stays held until the last holder exits, even if the runner dies.
+- Before taking the lock, the runner stops every leftover unit of that profile (unit names carry the
+  profile id, D6) and confirms their cgroups are empty.
+- Everything that touches the profile home runs under the lock: `prepare_launch` (config
+  regeneration), live turns and quota observations. Busy means not eligible now.
 
-### D5. Owned process boundary: systemd user scope
+### D6. Owned process boundary: systemd user scope
 
-The app-server starts inside a transient systemd user scope (`systemd-run --user --scope
---unit=agent-harness-attempt-<attempt_id> ...`) with the explicit environment from
-`build_child_environment`. Teardown keeps the current stdin-close / SIGTERM / SIGKILL ladder and
-then stops the unit; containment is proven when the unit is inactive and its cgroup has no
-processes. A leftover unit with the Attempt's name found at restart identifies the orphan
-precisely (no PID-reuse guessing). If the user systemd manager is unavailable, live execution is
-unsupported and refused. This turns `process_terminated` from best effort into a checked fact, so
-receipts can settle.
+- `systemd-run --user --scope --unit=agent-harness-<profile_id>-<attempt_or_observation_id>` runs
+  with its own launcher environment (PATH and XDG_RUNTIME_DIR only). The scoped command is
+  `/usr/bin/env -i <exact build_child_environment allowlist> <codex argv>`, so the provider process
+  sees exactly the allowlisted keys (no XDG_RUNTIME_DIR, no INVOCATION_ID); a test asserts the
+  child's exact environment.
+- Teardown keeps the stdin-close / SIGTERM / SIGKILL ladder, then stops the unit. The recorded fact
+  is "scope cgroup empty", which sets `process_terminated`; nothing more is claimed.
+- Residual risk: a process inside the scope that reaches the user bus can start a new scope outside
+  it. The Developer authorizer denies commands that invoke `systemd-run`, `systemctl`, `busctl` or
+  `dbus-*`, and live verification checks whether Codex's sandbox blocks the bus socket.
+- A scope that cannot be created (no user manager, systemd-run exits before exec) is a distinct
+  `LAUNCH_BOUNDARY_UNAVAILABLE` failure, not a provider failure, and live execution is refused.
 
-### D6. Eligibility of a live adapter
+### D7. Eligibility of a live adapter
 
 The runner accepts a provider adapter only when a recorded live verification exists for its exact
-CLI version (the checks listed in MASTER_PLAN section 95, run under the user's authorization).
-Until then Codex is refused by the product runner, exactly as unknown billing is. The
-`OfflineRunDriver` TEST-evidence rule is not changed.
+CLI version (MASTER_PLAN section 95 list plus the items added here), run under the user's
+authorization. The `OfflineRunDriver` TEST-evidence rule is not changed.
 
-### D7. Quota gate and profile choice (base for M2-08)
+### D8. Quota gate and Agent choice (base for M2-08)
 
-Before each Attempt the runner takes a fresh read-only observation (under the profile lock, no
-model turn) for each candidate profile of the Agent's provider, in the configured priority order.
-A profile is eligible when the observation is AVAILABLE and either billing is
-SUBSCRIPTION_INCLUDED, or the account holds credits, the profile's "allow credit use" switch is off
-and every window is below 90 percent used (MASTER_PLAN section 96). Credit use with the switch on
-waits for the M2-02 Spending Guard limit. `rateLimitReachedType` is not relied on (section 96). No
-eligible profile: the Task enters a quota wait recording the earliest reset hint.
+Before each Attempt the runner takes a fresh read-only observation (under the profile lock, in a
+scope, no model turn) for each candidate Agent's profile, in priority order, deduplicated by
+account. A profile is eligible only when the observation is AVAILABLE with billing
+SUBSCRIPTION_INCLUDED. Credit-holding (METERED) profiles stay ineligible, whatever the user's
+credit switch says, until both exist: an in-turn guard that interrupts the turn on an
+`account/rateLimits/updated` notification showing any window at or above the margin (90 percent)
+or `ordinaryUsageAllowed` false, independent of `rateLimitReachedType` (observed null at 100
+percent, section 96); and a live verification of whether plan exhaustion with credits present
+draws credits. A pre-launch check alone never controls in-turn spending (Agent-Harness.md section
+10). No eligible profile: the Task enters a quota wait with the earliest reset hint.
 
-### D8. Resume and switch (mechanism for M2-07 and M2-08)
+### D9. Resume and switch (mechanism for M2-07 and M2-08)
 
-- Each Attempt records `profile_id` (already in `AttemptRecord`) and its `provider_session_ref`
-  in a queryable column, not only in receipt JSON.
-- Usage limit during a turn (adapter reports VERIFIED_QUOTA exhaustion): the Attempt ends with a
-  quota outcome; the runner selects another eligible profile at once, or enters a quota wait.
-- Crash or restart: the leftover scope unit is stopped and proven empty (D5); the interrupted
-  Attempt is closed with UNKNOWN effects; its live actions without an outcome stay UNKNOWN.
-- Continuing work: on the same profile, `thread/resume` with the stored thread id, then a
-  continue turn; on another profile, a new thread whose prompt carries the Task text, the current
-  workspace state (D3) and the previous Attempt's final agent message when one was recorded. Codex
-  threads are per account, so switching never copies session files between homes.
-- Quota wait: one observation is scheduled at the reported reset time (plus a small delay), not a
-  polling timer; the reset time alone never proves availability. A failed or unknown observation
-  backs off and is shown in the UI as unknown.
-- Ambiguous effects: network is off and pushes are forbidden by the Role, so effects are limited
-  to the workspace, which the next Attempt inspects instead of replaying actions.
+- Each Attempt records its `provider_session_ref` in a queryable column of the product runner's
+  store, not only in receipt JSON.
+- Usage limit during a turn: the Attempt ends with a quota outcome; the runner checkpoints the
+  workspace and selects another eligible Agent at once (new Step), or enters a quota wait.
+- Crash or restart: leftover units are stopped and proven empty (D5, D6); the interrupted Attempt is
+  closed with UNKNOWN effects; live actions without an outcome stay UNKNOWN; the workspace is
+  checkpointed before anything continues.
+- Same profile: the adapter gains `thread/resume` by stored thread id (M2-07 slice, with the same
+  echoed-settings checks as a new thread and a live check), then a continue turn. Other profile: a
+  new thread whose prompt carries the Task text, the workspace state (git log and diff against the
+  base) and the previous Attempt's final agent message when recorded. Session files are never copied
+  between homes.
+- Quota wait: one observation at the reported reset time plus a small delay, not a polling timer; a
+  reset time alone never proves availability; an unknown result backs off and shows as unknown.
+- Effects: with network off and the Developer authorizer denying push, deploy and out-of-workspace
+  writes, effects are expected to stay in the workspace, which the next Attempt inspects instead of
+  replaying actions. This holds only as far as the authorizer and the provider sandbox hold, which
+  live verification checks for approved commands.
 
 ## Slices
 
-| Slice | Outcome | Depends on | Risk review |
-|---|---|---|---|
-| M2-03a | Live action journal (D2): plan field, table, receipt and bundle rules, migration | - | Opus (persistent format) |
-| M2-03b | Profile lock (D4) and systemd scope launcher with checked containment (D5) for the Codex client and quota observer | - | Opus (process lifetime) |
-| M2-03c | Project repository config, workspace manager and resolver (D3) | - | Sonnet |
-| M2-03d | Product Task runner, single Developer Step, multi-Attempt, quota gate and profile choice (D1, D6, D7), first with the fake adapter, then Codex behind the eligibility gate | a, b, c | Opus (integration) |
-| M2-07 / M2-08 | Resume, quota wait and switch (D8) on top of M2-03d | M2-03d | Opus |
-| M2-02 | Developer authorizer rules | user-approved Developer Role | Opus |
-| Live | Live verification record for codex-cli 0.166.0 (D6) | user authorization of model turns | lead + critic |
+| Slice | Outcome | Files (owner) | Depends on | Review |
+|---|---|---|---|---|
+| M2-03a | Live action journal (D3): adapter journal hook, invocation store v2 table, receipt and bundle rules, digest test | `providers/base.py`, `providers/codex/adapter.py`, `state/invocations.py`, `state/sqlite_invocations.py`, `core/run_projection.py` and their tests | - | Opus |
+| M2-03b | Profile lock with fd passing (D5) and systemd scope launcher with exact child env and "scope cgroup empty" teardown (D6), used by the app-server client and the quota observer | new `providers/codex/launch.py`, `providers/codex/client.py`, `providers/codex/quota.py` and their tests | - | Opus |
+| M2-03c | Project repository config, workspace manager, resolver and runner commits with neutralized git (D4) | new `core/workspaces.py`, project config contract addition and tests | - | Sonnet |
+| M2-03d | Product runner: one Developer Step, multi-Attempt, Agent per profile, quota gate (D1, D2, D7, D8), first with the fake adapter, then Codex behind the eligibility gate | new runner modules | a, b, c | Opus |
+| M2-07 / M2-08 | Adapter `thread/resume`, resume, quota wait and switch (D9) | runner, adapter | M2-03d | Opus |
+| M2-08b | In-turn credit guard (D8) | adapter | M2-03a | Opus |
+| M2-02 | Developer authorizer rules, including the D6 bus-command denial | new authorizer module | user-approved Developer Role | Opus |
+| Live | Live verification record for codex-cli 0.166.0 (D7), including bus reachability from the sandbox and credit draw at exhaustion | - | user authorization of model turns | lead + critic |
 
-M2-03a, b and c have disjoint files and run in parallel. M2-03d starts after all three are accepted.
+M2-03a, b and c have disjoint files and run in parallel. The adapter's `process_terminated` reads
+the client's teardown result, whose meaning M2-03b changes to "scope cgroup empty" without changing
+the client API. M2-03d starts after all three are accepted.
 
 ## Open points
 
-- The user's credit-switch limit semantics (amount, period) are defined with M2-02 Spending Guard.
+- The credit switch's limit semantics (amount, period) are defined with the M2-02 Spending Guard.
 - Whether the Reviewer/Tester runs in the Developer's worktree or a read-only copy is decided with
   that Role (M2-09).
