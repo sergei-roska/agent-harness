@@ -11,12 +11,16 @@ from codex_runner_support import (
     build_codex_env,
     successful_approval_scenario,
 )
+from product_runner_support import reading
 from scope_support import USER_MANAGER_AVAILABLE, stop_units
 
 from agent_harness.contracts import RunScope
+from agent_harness.core.product_runner_types import QuotaReading
 from agent_harness.core.product_snapshot import SnapshotTestOnlyRefused
 from agent_harness.core.workspaces import workspace_ref
+from agent_harness.providers.codex.adapter import CodexRoleEnforcementUnavailableError
 from agent_harness.providers.codex.launch import ScopeSettings, list_profile_units, try_lock_profile
+from agent_harness.roles import developer_role
 
 
 @pytest.mark.asyncio
@@ -90,3 +94,48 @@ async def test_test_only_provenance_refuses_real_adapter_before_thread_start(
             assert "turn/start" not in methods
     finally:
         stop_units(env.profile_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutated", [False, True])
+async def test_approved_developer_role_refuses_before_step_attempt_invocation_or_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutated: bool
+) -> None:
+    role = developer_role()
+    if mutated:
+        role = role.model_copy(
+            update={
+                "name": "Renamed definition",
+                "base_instructions": "Mutated instructions cannot enable execution.",
+            }
+        )
+    env = build_codex_env(
+        tmp_path,
+        role_definition=role,
+    )
+
+    async def available(profile_id: str) -> QuotaReading:
+        return reading()
+
+    monkeypatch.setattr(env.runner, "_observer", available)
+    key = await env.runner.submit(
+        task_id="task.developer-refusal",
+        goal="Must not dispatch.",
+        acceptance_criteria=("Execution is refused before an Attempt exists.",),
+        snapshot_id="snapshot.codex-runner",
+    )
+
+    with pytest.raises(CodexRoleEnforcementUnavailableError) as refused:
+        await env.runner.run(key)
+
+    assert refused.value.code == "ROLE_ENFORCEMENT_UNAVAILABLE"
+    assert refused.value.role_id == "role.developer"
+    assert refused.value.role_revision == role.revision
+    assert refused.value.profile_id == env.profile_id
+    scope = RunScope(project_id=PROJECT, task_id=key.task_id, run_id="run.1")
+    stored = env.execution_store.get_run_bundle(scope)
+    assert stored is not None
+    assert stored.bundle.steps == ()
+    assert stored.bundle.attempts == ()
+    assert env.invocation_store.get_invocation_for_attempt(scope, "attempt.1.1") is None
+    assert not env.received_log.exists()

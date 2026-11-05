@@ -14,7 +14,10 @@ import agent_harness.providers.codex.runner as runner_module
 from agent_harness.contracts import AccountProfile, AgentDefinition
 from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
 from agent_harness.core.product_runner_types import AdapterContext
-from agent_harness.providers.codex.adapter import CodexAppServerAdapter
+from agent_harness.providers.codex.adapter import (
+    CodexAppServerAdapter,
+    CodexRoleEnforcementUnavailableError,
+)
 from agent_harness.providers.codex.identity import PROVIDER_ID
 from agent_harness.providers.codex.launch import ProfileHolder, ProfileLock, ScopeSettings
 from agent_harness.providers.codex.quota import CodexQuotaError
@@ -37,7 +40,14 @@ def settings(tmp_path: Path, *, version: str = "0.166.0") -> CodexRunnerSettings
     )
 
 
-def context(tmp_path: Path, *, provider: str = PROVIDER_ID) -> AdapterContext:
+def context(
+    tmp_path: Path,
+    *,
+    provider: str = PROVIDER_ID,
+    role_id: str = "role.dev",
+    role_revision: int = 1,
+    agent_name: str = "Codex Agent",
+) -> AdapterContext:
     profile = AccountProfile(
         profile_id="profile.codex",
         revision=1,
@@ -47,9 +57,9 @@ def context(tmp_path: Path, *, provider: str = PROVIDER_ID) -> AdapterContext:
     agent = AgentDefinition(
         agent_id="agent.codex",
         revision=1,
-        name="Codex Agent",
-        role_id="role.dev",
-        role_revision=1,
+        name=agent_name,
+        role_id=role_id,
+        role_revision=role_revision,
         provider_id=provider,
         profile_id=profile.profile_id,
     )
@@ -90,6 +100,26 @@ def test_factory_refuses_foreign_provider_lineage(tmp_path: Path) -> None:
     composed = compose_codex_runner(settings(tmp_path))
     with pytest.raises(CodexCompositionRefused, match="Codex lineage"):
         composed.adapter_factory(context(tmp_path, provider="provider.other"))
+
+
+@pytest.mark.parametrize(
+    ("revision", "agent_name"), [(1, "Developer"), (3, "Renamed"), (99, "Fixture")]
+)
+def test_factory_refuses_reserved_developer_identity_for_every_revision(
+    tmp_path: Path, revision: int, agent_name: str
+) -> None:
+    factory = compose_codex_runner(settings(tmp_path)).adapter_factory
+    with pytest.raises(CodexRoleEnforcementUnavailableError) as refused:
+        factory(
+            context(
+                tmp_path, role_id="role.developer", role_revision=revision, agent_name=agent_name
+            )
+        )
+    assert refused.value.code == "ROLE_ENFORCEMENT_UNAVAILABLE"
+    assert refused.value.role_id == "role.developer"
+    assert refused.value.role_revision == revision
+    assert refused.value.profile_id == "profile.codex"
+    assert refused.value.contained is True
 
 
 @pytest.mark.asyncio

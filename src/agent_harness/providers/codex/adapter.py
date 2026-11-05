@@ -147,6 +147,19 @@ class CodexNonProviderError(Exception):
         self.profile_id = profile_id
 
 
+class CodexRoleEnforcementUnavailableError(CodexNonProviderError):
+    """A reserved product Role cannot execute until its action policy is enforced."""
+
+    code = "ROLE_ENFORCEMENT_UNAVAILABLE"
+
+    def __init__(self, role_id: str, role_revision: int, profile_id: str) -> None:
+        super().__init__("role execution is unavailable", profile_id)
+        self.role_id = role_id
+        self.role_revision = role_revision
+        self.contained = True
+        self.process_started = False
+
+
 class CodexProfileBusyError(CodexNonProviderError):
     """Another execution holds the profile lock; no process was started, no config written."""
 
@@ -382,6 +395,13 @@ class CodexAppServerAdapter:
             validate_request_lineage(request, snapshot, attempt)
         except (ValueError, TypeError) as error:
             return self._refusal(request, "INVALID_REQUEST", str(error), now)
+        selected_agent = next(item for item in snapshot.agents if item.agent_id == request.agent_id)
+        if selected_agent.role_id == "role.developer":
+            raise CodexRoleEnforcementUnavailableError(
+                selected_agent.role_id,
+                selected_agent.role_revision,
+                request.profile_id,
+            )
         if request.provider != IDENTITY:
             return self._refusal(
                 request,
