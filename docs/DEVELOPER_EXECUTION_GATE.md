@@ -1,6 +1,7 @@
 # Developer Execution Admission Gate
 
-Status: bounded M2-02a refusal slice. This is not full action authorization or M2-02 acceptance.
+Status: bounded M2-02a refusal slice independently accepted on 2026-11-05. This is not full
+action authorization or M2-02 acceptance.
 
 The Codex runner composition refuses the reserved `role.developer` identity for every Role
 revision before returning an adapter. The Codex adapter independently refuses after request
@@ -26,3 +27,18 @@ evidence that native provider capabilities cannot bypass those controls. Workspa
 sandboxing and on-request approval callbacks alone do not establish that boundary. Complete
 mediation of commands, paths, and privilege changes is a technical requirement; semantic quality
 of edits remains a review responsibility and is not mechanically inferred by this admission gate.
+
+## Verification
+
+Frozen implementation `79185f3` passed 174 affected tests across the Codex adapter, composition
+and product-runner integration suites. Independent review approved the change and separately
+ran 11 selected refusal and existing fake whole-path cases without skips. Tests include the
+exact approved Developer definition with disposable stored catalog approval, an ID-preserving
+mutation, later revisions, an ALLOW authorizer and a passive unselected Developer definition.
+
+Locked sync, Ruff lint/format, strict mypy, wheel/sdist build, ASCII/local-link/diff checks and
+a source-external installed-wheel smoke passed. The smoke matched all 47 applicable locked
+runtime dependency pins and verified both factory and direct-adapter refusal with a nonexistent
+executable and profile root, without workspace resolution or execution I/O. The full suite was
+not rerun for this admission-only change; the earlier combined offline acceptance is separate
+evidence. No real provider turn or product Role activation was performed.

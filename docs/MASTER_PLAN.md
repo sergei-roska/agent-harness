@@ -1190,3 +1190,34 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   (M2-08), the individually agreed Reviewer/Tester Role and workflow (M2-09), and the profile UI
   (M2-10) still require their accepted implementation and evidence. M1 remains fixture-only;
   full M2 and release-candidate acceptance remain open. No main promotion or remote write.
+
+## 105. Developer execution admission boundary (2026-11-05)
+
+- Supported read-only `account/rateLimits/read` for `/home/sr/codex-work` at
+  `2026-11-05T14:20:14Z` reported 95 percent five-hour and 58 percent weekly remaining,
+  with 300/10080-minute windows. No thread or model turn was started. This is a timestamped
+  development observation, not a continuing availability claim or a product profile reading.
+- A read-only source audit confirmed that Codex `on-request` approvals do not mediate ordinary
+  in-sandbox commands, file reads or edits. The outgoing RPC allowlist controls Harness messages,
+  not every operation performed by native provider tools. A workspace-write sandbox and an
+  injected ActionAuthorizer therefore cannot establish all Developer permission boundaries.
+- [M2-02a](DEVELOPER_EXECUTION_GATE.md) adds an explicit refusal for the reserved
+  `role.developer` identity, all revisions, in the Codex composition factory and independently
+  in direct adapter execution. It fails before execution setup; the composed runner creates no
+  Step, Attempt, invocation or provider thread. Separate quota observations during Agent
+  selection remain possible. Stored approval, altered instructions and an ALLOW authorizer do
+  not bypass the gate. Unrelated offline fixture Roles retain their existing behavior.
+- This bounded admission protection does not complete M2-02 or activate Developer. Next,
+  establish and independently review the technical boundary that mediates commands, file access
+  and privilege changes before implementing approval rules on top of it. Unsupported operations
+  must remain refused. Semantic judgments about Task scope or test quality still require review;
+  do not claim a prompt, command-name denylist or callback alone enforces them.
+- The approved definition remains unchanged. No new product Role, real Task, live model turn,
+  account mutation, paid use, main promotion or remote write is authorized by this slice.
+- Independent review approved frozen implementation `79185f3`. Its 174 affected tests passed;
+  the reviewer separately ran 11 selected refusal and existing fake whole-path cases without
+  skips. Locked sync, Ruff lint/format, strict mypy, wheel/sdist, structural checks and a
+  source-external installed-wheel factory/direct refusal smoke with 47 exact runtime pins
+  passed. No full-suite rerun is claimed. Later documentation edits preserve the exact reviewed
+  source, tests, lock and toolchain. M2-02a admission protection is accepted; full M2-02 permission
+  enforcement and activation remain open.
