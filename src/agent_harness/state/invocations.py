@@ -295,6 +295,10 @@ class InvocationActionJournal:
     async def record_decision(self, intent: ActionIntent, decision: LiveActionDecision) -> None:
         await asyncio.to_thread(self._store.record_live_decision, self._key, intent, decision)
 
+    async def get_live_actions(self) -> tuple[LiveActionEntry, ...]:
+        """Read retained action history for this invocation without changing the journal."""
+        return await asyncio.to_thread(self._store.get_live_actions, self._key)
+
 
 class ProviderInvocationHistory(Protocol):
     """Read-only lookup port for the retained invocation of one scoped Attempt."""

@@ -1,0 +1,803 @@
+"""Provider-neutral, journaled broker for the approved Developer tool set."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import math
+import os
+import shutil
+import tempfile
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Final, Protocol
+
+from pydantic import TypeAdapter, ValidationError
+
+from agent_harness.contracts import (
+    ActionIntent,
+    ActionRecord,
+    ConfigurationSnapshot,
+    ProviderExecutionRequest,
+)
+from agent_harness.contracts.common import OpaqueId
+from agent_harness.core.command_sandbox import CommandResult, CommandSpec
+from agent_harness.core.workspace_files import (
+    WorkspaceFileConflict,
+    WorkspaceFileDenied,
+    WorkspaceFileError,
+    WorkspaceFileIOError,
+    WorkspaceFileLimit,
+    WorkspaceFilePolicy,
+    WorkspaceFiles,
+)
+from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
+from agent_harness.state.developer_tool_bindings import DeveloperToolBindings
+from agent_harness.state.invocations import LiveActionEntry
+from agent_harness.state.product_catalog import ProductCatalog
+
+_OPAQUE_ID = TypeAdapter(OpaqueId)
+_MAX_TOOL_CONTENT_BYTES: Final = 1_048_576
+_MAX_COPY_ENTRIES: Final = 10_000
+_MAX_COPY_BYTES: Final = 64 * 1024 * 1024
+_MAX_COPY_DEPTH: Final = 32
+_MAX_CALL_ID_BYTES: Final = 256
+
+
+class DeveloperToolError(Exception):
+    """A Developer tool request could not be safely bound or dispatched."""
+
+
+class _ReadableActionJournal(Protocol):
+    async def record_intent(self, intent: ActionIntent) -> None: ...
+
+    async def get_live_actions(self) -> tuple[LiveActionEntry, ...]: ...
+
+
+class _CommandRunner(Protocol):
+    async def run(self, command_id: str, input_directory: Path) -> CommandResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class DeveloperToolPolicy:
+    """Frozen Project-specific file and exact-command policy for one snapshot."""
+
+    project_id: str
+    snapshot_id: str
+    files: WorkspaceFilePolicy
+    commands: tuple[CommandSpec, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name, value in (("project_id", self.project_id), ("snapshot_id", self.snapshot_id)):
+            try:
+                _OPAQUE_ID.validate_python(value)
+            except (ValidationError, TypeError, ValueError):
+                raise ValueError(f"{name} is invalid") from None
+        if not isinstance(self.files, WorkspaceFilePolicy):
+            raise TypeError("files must be a WorkspaceFilePolicy")
+        if not isinstance(self.commands, tuple) or any(
+            not isinstance(item, CommandSpec) for item in self.commands
+        ):
+            raise TypeError("commands must be a tuple of CommandSpec values")
+        command_ids = tuple(item.command_id for item in self.commands)
+        if len(command_ids) != len(set(command_ids)):
+            raise ValueError("command IDs must be unique")
+        for spec in self.commands:
+            try:
+                _OPAQUE_ID.validate_python(spec.command_id)
+            except (ValidationError, TypeError, ValueError):
+                raise ValueError("command ID is invalid") from None
+            if (
+                not isinstance(spec.arguments, tuple)
+                or any(not isinstance(item, str) or "\x00" in item for item in spec.arguments)
+                or not isinstance(spec.runtime_roots, tuple)
+                or isinstance(spec.timeout_seconds, bool)
+                or not math.isfinite(spec.timeout_seconds)
+                or not isinstance(spec.output_limit_bytes, int)
+                or isinstance(spec.output_limit_bytes, bool)
+            ):
+                raise ValueError("command specification is not immutable and bounded")
+            if (
+                spec.working_directory != Path("/workspace")
+                and Path("/workspace") not in spec.working_directory.parents
+            ):
+                raise ValueError("command working directory must be in /workspace")
+
+    @property
+    def policy_json(self) -> str:
+        data = {
+            "commands": [
+                {
+                    "arguments": list(spec.arguments),
+                    "command_id": spec.command_id,
+                    "executable": str(spec.executable),
+                    "output_limit_bytes": spec.output_limit_bytes,
+                    "runtime_roots": [str(root) for root in spec.runtime_roots],
+                    "timeout_seconds": spec.timeout_seconds,
+                    "working_directory": str(spec.working_directory),
+                }
+                for spec in self.commands
+            ],
+            "files": {
+                "denied_read_paths": list(self.files.denied_read_paths),
+                "protected_write_paths": list(self.files.protected_write_paths),
+                "read_prefixes": list(self.files.read_prefixes),
+                "write_prefixes": list(self.files.write_prefixes),
+            },
+            "developer_write_protection_version": 1,
+            "policy_version": 1,
+            "project_id": self.project_id,
+            "snapshot_id": self.snapshot_id,
+        }
+        return _canonical_json(data)
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.policy_json.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class DeveloperToolResult:
+    success: bool
+    text: str
+    action: ActionRecord | None = None
+    ambiguous: bool = False
+
+
+class DeveloperTools:
+    """One Task/Run tool broker; every effect follows durable intent and decision commits."""
+
+    def __init__(
+        self,
+        request: ProviderExecutionRequest,
+        snapshot: ConfigurationSnapshot,
+        workspace: Path,
+        policy: DeveloperToolPolicy,
+        bindings: DeveloperToolBindings,
+        catalog: ProductCatalog,
+        action_journal: _ReadableActionJournal,
+        clock: Callable[[], datetime],
+        stop_event: asyncio.Event,
+        command_runner: _CommandRunner | None = None,
+    ) -> None:
+        self._validate_lineage(request, snapshot, policy)
+        if not isinstance(stop_event, asyncio.Event):
+            raise TypeError("stop_event must be an asyncio.Event")
+        if not callable(clock):
+            raise TypeError("clock must be callable")
+        if not callable(getattr(action_journal, "get_live_actions", None)):
+            raise TypeError("action_journal must provide readable invocation history")
+        if policy.commands and command_runner is None:
+            raise DeveloperToolError("a configured command runner is required")
+        stored_role = catalog.get_role(DEVELOPER_ROLE_ID, developer_role().revision)
+        if stored_role is None or stored_role.definition.role != developer_role():
+            raise DeveloperToolError("the exact Developer source definition is not stored")
+        if stored_role.definition.status != "PRODUCT":
+            raise DeveloperToolError("the Developer source definition is not a PRODUCT Role")
+        if not isinstance(workspace, Path) or not workspace.is_absolute():
+            raise DeveloperToolError("workspace must be an explicit absolute path")
+        self._request = request
+        self._snapshot = snapshot
+        self._policy = policy
+        self._bindings = bindings
+        self._catalog = catalog
+        self._journal = action_journal
+        self._clock = clock
+        self._stop_event = stop_event
+        self._command_runner = command_runner
+        self._files = WorkspaceFiles(workspace, policy.files)
+        try:
+            binding = bindings.pin(request.scope, request.snapshot_id, policy.policy_json)
+        except BaseException:
+            self._files.close()
+            raise
+        if binding.policy_sha256 != policy.sha256 or binding.snapshot_id != policy.snapshot_id:
+            self._files.close()
+            raise DeveloperToolError("retained policy binding does not match this Run")
+        self._serial = asyncio.Lock()
+        self._cache: dict[str, tuple[str, DeveloperToolResult]] = {}
+        self._closed = False
+
+    async def perform(self, call_id: str, tool_name: str, arguments: object) -> DeveloperToolResult:
+        _validate_call_id(call_id)
+        if not isinstance(tool_name, str) or not tool_name.isascii() or len(tool_name) > 96:
+            return DeveloperToolResult(False, "unsupported Developer tool")
+        try:
+            normalized = _normalize_arguments(tool_name, arguments)
+        except DeveloperToolError as error:
+            return DeveloperToolResult(False, str(error))
+        signature = hashlib.sha256(
+            _canonical_json({"arguments": normalized, "tool_name": tool_name}).encode("utf-8")
+        ).hexdigest()
+        async with self._serial:
+            cached = self._cache.get(call_id)
+            if cached is not None:
+                if cached[0] == signature:
+                    return cached[1]
+                return DeveloperToolResult(False, "call ID was reused with different arguments")
+            if self._closed:
+                result = DeveloperToolResult(False, "Developer tool broker is closed")
+                self._cache[call_id] = (signature, result)
+                return result
+            if self._stop_event.is_set():
+                result = DeveloperToolResult(False, "Task stop is active")
+                self._cache[call_id] = (signature, result)
+                return result
+            intent = self._intent(call_id, tool_name, normalized)
+            result, cancelled = await self._perform_locked(intent, tool_name, normalized)
+            self._cache[call_id] = (signature, result)
+        if cancelled:
+            raise asyncio.CancelledError
+        return result
+
+    async def close(self) -> None:
+        async with self._serial:
+            if not self._closed:
+                self._closed = True
+                await _drain(asyncio.to_thread(self._files.close))
+
+    @staticmethod
+    def _validate_lineage(
+        request: ProviderExecutionRequest,
+        snapshot: ConfigurationSnapshot,
+        policy: DeveloperToolPolicy,
+    ) -> None:
+        if (
+            request.scope.project_id != policy.project_id
+            or request.scope.project_id != snapshot.project.project_id
+        ):
+            raise DeveloperToolError("request Project does not match the pinned tool policy")
+        if request.snapshot_id != policy.snapshot_id or request.snapshot_id != snapshot.snapshot_id:
+            raise DeveloperToolError("request snapshot does not match the pinned tool policy")
+        if request.workspace_ref != snapshot.project.workspace_ref:
+            raise DeveloperToolError("request workspace does not match the pinned snapshot")
+        roles = {role.role_id: role for role in snapshot.roles}
+        agents = {agent.agent_id: agent for agent in snapshot.agents}
+        profiles = {profile.profile_id: profile for profile in snapshot.profiles}
+        role = roles.get(DEVELOPER_ROLE_ID)
+        agent = agents.get(request.agent_id)
+        profile = profiles.get(request.profile_id)
+        if role != developer_role() or agent is None or profile is None:
+            raise DeveloperToolError("request does not resolve to the exact Developer source")
+        if (agent.role_id, agent.role_revision, agent.profile_id, agent.provider_id) != (
+            DEVELOPER_ROLE_ID,
+            developer_role().revision,
+            request.profile_id,
+            request.provider.provider_id,
+        ):
+            raise DeveloperToolError("request Agent/Profile linkage does not match the snapshot")
+        if profile.provider_id != request.provider.provider_id:
+            raise DeveloperToolError("request Profile provider does not match the snapshot")
+
+    def _intent(self, call_id: str, tool_name: str, arguments: dict[str, object]) -> ActionIntent:
+        safe_arguments = dict(arguments)
+        if tool_name == "harness_write_file":
+            content = safe_arguments.pop("content")
+            if not isinstance(content, str):
+                raise DeveloperToolError("write content must be UTF-8 text")
+            content_bytes = content.encode("utf-8")
+            safe_arguments["content_bytes"] = len(content_bytes)
+            safe_arguments["content_sha256"] = hashlib.sha256(content_bytes).hexdigest()
+        safe_arguments["policy_sha256"] = self._policy.sha256
+        target = str(safe_arguments.get("path", safe_arguments.get("command_id", "unsupported")))
+        action_key = _canonical_json(
+            {
+                "call_id": call_id,
+                "request_id": self._request.request_id,
+                "scope": self._request.scope.model_dump(mode="json"),
+            }
+        )
+        action_id = "action." + hashlib.sha256(action_key.encode("utf-8")).hexdigest()[:32]
+        return ActionIntent(
+            action_id=action_id,
+            scope=self._request.scope,
+            step_id=self._request.step_id,
+            attempt_id=self._request.attempt_id,
+            agent_id=self._request.agent_id,
+            snapshot_id=self._request.snapshot_id,
+            operation=f"harness.tool.v1.{tool_name}",
+            target=target,
+            arguments_json=_canonical_json(safe_arguments),
+            idempotency_key=action_id,
+        )
+
+    async def _perform_locked(
+        self, intent: ActionIntent, tool_name: str, arguments: dict[str, object]
+    ) -> tuple[DeveloperToolResult, bool]:
+        created_at = self._clock()
+        cancelled = False
+        try:
+            entries, was_cancelled = await _drain(self._journal.get_live_actions())
+            cancelled |= was_cancelled
+        except Exception:
+            return DeveloperToolResult(
+                False, "action history is unavailable", ambiguous=True
+            ), cancelled
+        if cancelled:
+            return DeveloperToolResult(False, "tool call was cancelled before intent"), True
+        if any(entry.intent.action_id == intent.action_id for entry in entries):
+            return DeveloperToolResult(
+                False, "previous action outcome requires reconciliation", ambiguous=True
+            ), cancelled
+        policy_allowed, policy_reason = self._check_tool_policy(tool_name, arguments)
+        try:
+            _, was_cancelled = await _drain(self._journal.record_intent(intent))
+            cancelled |= was_cancelled
+        except Exception:
+            return DeveloperToolResult(
+                False, "action intent could not be committed", ambiguous=True
+            ), cancelled
+        live_allowed, was_cancelled = await self._live_permits()
+        cancelled |= was_cancelled
+        allowed = (
+            policy_allowed and live_allowed and not cancelled and not self._stop_event.is_set()
+        )
+        reason = (
+            "policy and current Role restrictions permit this action"
+            if allowed
+            else policy_reason or "live restrictions or stop denied action"
+        )
+        try:
+            (_, created), was_cancelled = await _drain(
+                asyncio.to_thread(
+                    self._bindings.authorize,
+                    self._request.scope,
+                    self._request.snapshot_id,
+                    intent.action_id,
+                    intent.fingerprint,
+                    self._policy.sha256,
+                    allowed,
+                    reason[:1024],
+                    self._clock(),
+                )
+            )
+            cancelled |= was_cancelled
+        except Exception:
+            return DeveloperToolResult(
+                False, "local action authorization could not be committed", ambiguous=True
+            ), cancelled
+        # Only the call that created a receipt may dispatch. A matching old receipt proves
+        # only that a prior instance reached authorization, not that its effect completed.
+        if not created:
+            return DeveloperToolResult(
+                False, "previous authorization requires reconciliation", ambiguous=True
+            ), cancelled
+        live_allowed, was_cancelled = await self._live_permits()
+        cancelled |= was_cancelled
+        if not allowed or not live_allowed or cancelled or self._stop_event.is_set():
+            action = self._record(intent, "FAILED", created_at)
+            return DeveloperToolResult(False, "action denied before dispatch", action), cancelled
+        return await self._dispatch(intent, tool_name, arguments, created_at, cancelled)
+
+    def _check_tool_policy(self, tool_name: str, arguments: dict[str, object]) -> tuple[bool, str]:
+        try:
+            if tool_name == "harness_list_files":
+                self._files.check_list_path(str(arguments["path"]))
+            elif tool_name == "harness_read_file":
+                self._files.check_read_path(str(arguments["path"]))
+            elif tool_name == "harness_write_file":
+                path = str(arguments["path"])
+                self._files.check_write_path(path)
+                if _developer_protected_write(path):
+                    return False, "Developer write policy protects this configuration path"
+            elif tool_name == "harness_mkdir":
+                path = str(arguments["path"])
+                self._files.check_mkdir_path(path)
+                if _developer_protected_write(path):
+                    return False, "Developer write policy protects this configuration path"
+            elif tool_name == "harness_run_command":
+                command_id = str(arguments["command_id"])
+                if not any(spec.command_id == command_id for spec in self._policy.commands):
+                    return False, "command ID is not allowlisted"
+            else:
+                return False, "unsupported Developer tool"
+        except WorkspaceFileError:
+            return False, "workspace path is denied by policy"
+        return True, ""
+
+    async def _live_permits(self) -> tuple[bool, bool]:
+        cancelled = False
+        try:
+            role, was_cancelled = await _drain(
+                asyncio.to_thread(
+                    self._catalog.get_role, DEVELOPER_ROLE_ID, developer_role().revision
+                )
+            )
+            cancelled |= was_cancelled
+            restrictions, was_cancelled = await _drain(
+                asyncio.to_thread(
+                    self._catalog.get_live_restrictions,
+                    DEVELOPER_ROLE_ID,
+                    developer_role().revision,
+                    self._request.profile_id,
+                )
+            )
+            cancelled |= was_cancelled
+        except Exception:
+            return False, cancelled
+        exact_role = (
+            role is not None
+            and role.definition.role == developer_role()
+            and role.definition.status == "PRODUCT"
+            and role.approval is not None
+        )
+        return bool(exact_role and restrictions.permits_attempt), cancelled
+
+    async def _dispatch(
+        self,
+        intent: ActionIntent,
+        tool_name: str,
+        arguments: dict[str, object],
+        created_at: datetime,
+        cancelled: bool,
+    ) -> tuple[DeveloperToolResult, bool]:
+        if self._stop_event.is_set() or cancelled:
+            action = self._record(intent, "FAILED", created_at)
+            return DeveloperToolResult(False, "Task stop is active", action), cancelled
+        dispatched_at: datetime | None = None
+        try:
+            if tool_name == "harness_read_file":
+                dispatched_at = self._clock()
+                data, was_cancelled = await _drain(
+                    asyncio.to_thread(self._files.read_bytes, str(arguments["path"]))
+                )
+                cancelled |= was_cancelled
+                text = data.decode("utf-8", errors="strict")
+            elif tool_name == "harness_list_files":
+                dispatched_at = self._clock()
+                entries, was_cancelled = await _drain(
+                    asyncio.to_thread(self._files.list_dir, str(arguments["path"]))
+                )
+                cancelled |= was_cancelled
+                text = _canonical_json(list(entries))
+            elif tool_name == "harness_write_file":
+                dispatched_at = self._clock()
+                content = str(arguments["content"]).encode("utf-8")
+                expected_sha256 = arguments.get("expected_sha256")
+                if expected_sha256 is not None and not isinstance(expected_sha256, str):
+                    raise DeveloperToolError("expected_sha256 is invalid")
+                digest, was_cancelled = await _drain(
+                    asyncio.to_thread(
+                        self._files.write_bytes,
+                        str(arguments["path"]),
+                        content,
+                        expected_sha256=expected_sha256,
+                    )
+                )
+                cancelled |= was_cancelled
+                text = f"sha256:{digest}"
+            elif tool_name == "harness_mkdir":
+                dispatched_at = self._clock()
+                _, was_cancelled = await _drain(
+                    asyncio.to_thread(self._files.mkdir, str(arguments["path"]))
+                )
+                cancelled |= was_cancelled
+                text = "directory created"
+            elif tool_name == "harness_run_command":
+                text, was_cancelled, outcome, ambiguous, dispatched_at = await self._run_command(
+                    str(arguments["command_id"])
+                )
+                cancelled |= was_cancelled
+                finished = self._record(intent, outcome, created_at, dispatched_at)
+                return (
+                    DeveloperToolResult(outcome == "SUCCEEDED", text, finished, ambiguous),
+                    cancelled,
+                )
+            else:
+                raise DeveloperToolError("unsupported Developer tool")
+        except WorkspaceFileIOError:
+            outcome = (
+                "UNKNOWN" if tool_name in {"harness_write_file", "harness_mkdir"} else "FAILED"
+            )
+            action = self._record(intent, outcome, created_at, dispatched_at)
+            return (
+                DeveloperToolResult(
+                    False, "workspace operation failed safely", action, outcome == "UNKNOWN"
+                ),
+                cancelled,
+            )
+        except WorkspaceFileError as error:
+            action = self._record(intent, "FAILED", created_at, dispatched_at)
+            message = "workspace operation failed"
+            if isinstance(error, WorkspaceFileConflict):
+                message = "workspace content changed; compare-and-swap failed"
+            elif isinstance(error, WorkspaceFileDenied):
+                message = "workspace operation is denied"
+            elif isinstance(error, WorkspaceFileLimit):
+                message = "workspace operation exceeded a limit"
+            return DeveloperToolResult(False, message, action), cancelled
+        except UnicodeDecodeError:
+            action = self._record(intent, "FAILED", created_at, dispatched_at)
+            return DeveloperToolResult(False, "file is not valid UTF-8 text", action), cancelled
+        except Exception:
+            outcome = "UNKNOWN" if tool_name == "harness_run_command" else "FAILED"
+            action = self._record(intent, outcome, created_at, dispatched_at)
+            return (
+                DeveloperToolResult(
+                    False, "workspace operation failed", action, outcome == "UNKNOWN"
+                ),
+                cancelled,
+            )
+        action = self._record(intent, "SUCCEEDED", created_at, dispatched_at)
+        return DeveloperToolResult(True, text, action), cancelled
+
+    async def _run_command(self, command_id: str) -> tuple[str, bool, str, bool, datetime | None]:
+        if self._command_runner is None:
+            return "command runner unavailable", False, "FAILED", False, None
+        try:
+            root, cancelled = await _drain(asyncio.to_thread(self._create_snapshot))
+        except Exception:
+            return "command input could not be prepared", False, "FAILED", False, None
+        if cancelled:
+            await _drain(asyncio.to_thread(_cleanup_snapshot, root))
+            return "command was cancelled before dispatch", True, "FAILED", False, None
+        # Snapshot preparation awaits filesystem work. Approval can be revoked while that
+        # copy is being built, so check the live catalog and stop signal at the final
+        # boundary before invoking the configured runner.
+        live_allowed, was_cancelled = await self._live_permits()
+        cancelled |= was_cancelled
+        if not live_allowed or cancelled or self._stop_event.is_set():
+            await _drain(asyncio.to_thread(_cleanup_snapshot, root))
+            return "action denied before command dispatch", cancelled, "FAILED", False, None
+        dispatched_at = self._clock()
+        try:
+            result, command_cancelled = await _drain(self._command_runner.run(command_id, root))
+            cancelled |= command_cancelled
+            if not result.contained:
+                outcome = "UNKNOWN"
+                ambiguous = True
+            elif result.timed_out or result.exit_code != 0:
+                outcome = "FAILED"
+                ambiguous = False
+            else:
+                outcome = "SUCCEEDED"
+                ambiguous = False
+            text = _decode_command_output(result)
+        except Exception:
+            outcome = "UNKNOWN"
+            ambiguous = True
+            text = "command outcome is unknown and requires reconciliation"
+        except asyncio.CancelledError:
+            outcome = "UNKNOWN"
+            ambiguous = True
+            text = "command outcome is unknown and requires reconciliation"
+        finally:
+            _, cleanup_cancelled = await _drain(asyncio.to_thread(_cleanup_snapshot, root))
+            cancelled |= cleanup_cancelled
+        return text, cancelled, outcome, ambiguous, dispatched_at
+
+    def _create_snapshot(self) -> Path:
+        root = Path(tempfile.mkdtemp(prefix="harness-command-input-", dir=str(self._bindings.root)))
+        try:
+            count = 0
+            total_bytes = 0
+
+            def copy_directory(relative: str, destination: Path, depth: int) -> None:
+                nonlocal count, total_bytes
+                if depth > _MAX_COPY_DEPTH:
+                    raise DeveloperToolError("readable workspace exceeds command snapshot depth")
+                for name in self._files.list_dir(relative):
+                    if name in (".", "..") or "/" in name or "\\" in name or "\x00" in name:
+                        raise DeveloperToolError("workspace entry cannot be copied safely")
+                    count += 1
+                    if count > _MAX_COPY_ENTRIES:
+                        raise DeveloperToolError(
+                            "readable workspace exceeds command snapshot entries"
+                        )
+                    child = name if relative == "." else f"{relative}/{name}"
+                    target = destination / name
+                    try:
+                        self._files.list_dir(child)
+                    except WorkspaceFileDenied:
+                        payload = self._files.read_bytes(child)
+                        total_bytes += len(payload)
+                        if total_bytes > _MAX_COPY_BYTES:
+                            raise DeveloperToolError(
+                                "readable workspace exceeds command snapshot bytes"
+                            )
+                        fd = os.open(
+                            target,
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW,
+                            0o400,
+                        )
+                        try:
+                            _write_all(fd, payload)
+                            os.fchmod(fd, 0o444)
+                        finally:
+                            os.close(fd)
+                    else:
+                        target.mkdir(mode=0o700)
+                        copy_directory(child, target, depth + 1)
+                        target.chmod(0o555)
+
+            copy_directory(".", root, 0)
+            return root
+        except BaseException:
+            _cleanup_snapshot(root)
+            raise
+
+    def _record(
+        self,
+        intent: ActionIntent,
+        outcome: str,
+        created_at: datetime,
+        dispatched_at: datetime | None = None,
+    ) -> ActionRecord:
+        finished_at = self._clock()
+        if finished_at < created_at:
+            finished_at = created_at
+        if dispatched_at is not None and finished_at < dispatched_at:
+            finished_at = dispatched_at
+        return ActionRecord(
+            intent=intent,
+            outcome=outcome,  # type: ignore[arg-type]
+            created_at=created_at,
+            updated_at=finished_at,
+            dispatched_at=dispatched_at,
+            finished_at=finished_at if outcome != "PLANNED" else None,
+        )
+
+
+def _normalize_arguments(tool_name: str, arguments: object) -> dict[str, object]:
+    if not isinstance(arguments, dict) or any(not isinstance(key, str) for key in arguments):
+        raise DeveloperToolError("invalid Developer tool arguments")
+    fields: dict[str, tuple[set[str], set[str]]] = {
+        "harness_list_files": ({"path"}, set()),
+        "harness_read_file": (set(), {"path"}),
+        "harness_write_file": ({"expected_sha256"}, {"path", "content"}),
+        "harness_mkdir": (set(), {"path"}),
+        "harness_run_command": (set(), {"command_id"}),
+    }
+    definition = fields.get(tool_name)
+    if definition is None:
+        raise DeveloperToolError("unsupported Developer tool")
+    optional, required = definition
+    keys = set(arguments)
+    if not required.issubset(keys) or not keys.issubset(required | optional):
+        raise DeveloperToolError("invalid Developer tool arguments")
+    result = dict(arguments)
+    if tool_name == "harness_list_files" and "path" not in result:
+        result["path"] = "."
+    for key, value in result.items():
+        if key == "expected_sha256":
+            if value is not None and (
+                not isinstance(value, str)
+                or len(value) != 64
+                or any(character not in "0123456789abcdef" for character in value)
+            ):
+                raise DeveloperToolError("invalid Developer tool arguments")
+        elif not isinstance(value, str):
+            raise DeveloperToolError("invalid Developer tool arguments")
+        else:
+            try:
+                encoded = value.encode("utf-8")
+            except UnicodeEncodeError:
+                raise DeveloperToolError("invalid Developer tool arguments") from None
+            if len(encoded) > _MAX_TOOL_CONTENT_BYTES if key == "content" else len(encoded) > 4096:
+                raise DeveloperToolError("Developer tool argument exceeds its size limit")
+    return result
+
+
+def _validate_call_id(call_id: str) -> None:
+    if (
+        not isinstance(call_id, str)
+        or not call_id
+        or len(call_id.encode("utf-8", "surrogatepass")) > _MAX_CALL_ID_BYTES
+        or not call_id.isascii()
+        or any(ord(character) < 0x21 for character in call_id)
+    ):
+        raise DeveloperToolError("call ID is invalid")
+
+
+async def _drain[T](awaitable: Awaitable[T]) -> tuple[T, bool]:
+    task = asyncio.ensure_future(awaitable)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    return task.result(), cancelled
+
+
+def _canonical_json(value: object) -> str:
+    try:
+        return json.dumps(
+            value,
+            ensure_ascii=True,
+            allow_nan=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+    except (TypeError, ValueError, RecursionError):
+        raise DeveloperToolError("tool data is outside the supported JSON boundary") from None
+
+
+def _developer_protected_write(path: str) -> bool:
+    protected_exact = {
+        "azure-pipelines.yml",
+        "bitbucket-pipelines.yml",
+        "build.gradle",
+        "build.gradle.kts",
+        "cargo.lock",
+        "cargo.toml",
+        "composer.json",
+        "composer.lock",
+        ".gitattributes",
+        ".gitignore",
+        ".gitmodules",
+        "gemfile",
+        "gemfile.lock",
+        "go.mod",
+        "go.sum",
+        "gradle.lockfile",
+        "jenkinsfile",
+        "npm-shrinkwrap.json",
+        "package-lock.json",
+        "package.json",
+        "pipfile",
+        "pipfile.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "pyproject.toml",
+        "requirements.txt",
+        "setup.cfg",
+        "setup.py",
+        "tox.ini",
+        "travis.yml",
+        "uv.lock",
+        "yarn.lock",
+    }
+    protected_dirs = {".circleci", ".devcontainer", ".github"}
+    for component in path.lower().split("/"):
+        if (
+            component in protected_exact
+            or component in protected_dirs
+            or component == ".gitlab-ci.yml"
+            or component.startswith("dockerfile")
+            or (component.startswith("compose") and component.endswith((".yml", ".yaml")))
+            or (component.startswith("requirements") and component.endswith(".txt"))
+            or component.startswith("build.gradle")
+            or component.endswith((".csproj", ".props", ".targets"))
+            or component == "packages.lock.json"
+        ):
+            return True
+    return False
+
+
+def _decode_command_output(result: CommandResult) -> str:
+    stdout = result.stdout.decode("utf-8", errors="replace")
+    stderr = result.stderr.decode("utf-8", errors="replace")
+    data = f"stdout:\n{stdout}\nstderr:\n{stderr}"
+    if result.stdout_truncated or result.stderr_truncated:
+        data += "\noutput truncated by command policy"
+    return data
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("short write")
+        view = view[written:]
+
+
+def _cleanup_snapshot(root: Path) -> None:
+    """Remove a generated command copy, including its deliberately read-only dirs."""
+    try:
+        for current, directories, _ in os.walk(root, topdown=False, followlinks=False):
+            for name in directories:
+                path = Path(current) / name
+                if not path.is_symlink():
+                    path.chmod(0o700)
+        root.chmod(0o700)
+        shutil.rmtree(root)
+    except FileNotFoundError:
+        return
+
+
+__all__ = ["DeveloperToolError", "DeveloperToolPolicy", "DeveloperToolResult", "DeveloperTools"]

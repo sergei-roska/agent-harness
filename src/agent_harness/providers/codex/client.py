@@ -348,12 +348,16 @@ class AppServerClient:
         server_request_handler: ServerRequestHandler | None = None,
         limits: ClientLimits | None = None,
         client_version: str | None = None,
+        experimental_api: bool = False,
     ) -> None:
+        if type(experimental_api) is not bool:
+            raise ValueError("experimental_api must be a bool")
         self._spec = spec
         self._check_outgoing = check_outgoing
         self._handler = server_request_handler
         self._limits = limits if limits is not None else ClientLimits()
         self._client_version = client_version or _default_client_version()
+        self._experimental_api = experimental_api
 
         self._state = ClientState.NEW
         self._process: asyncio.subprocess.Process | None = None
@@ -492,7 +496,7 @@ class AppServerClient:
                 "initialize",
                 {
                     "clientInfo": {"name": "agent-harness", "version": self._client_version},
-                    "capabilities": {"experimentalApi": False},
+                    "capabilities": {"experimentalApi": self._experimental_api},
                 },
                 self._limits.handshake_timeout,
                 handshake=True,

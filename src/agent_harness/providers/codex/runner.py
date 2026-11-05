@@ -26,6 +26,10 @@ from agent_harness.providers.codex.adapter import (
     CodexRoleEnforcementUnavailableError,
 )
 from agent_harness.providers.codex.client import ClientLimits
+from agent_harness.providers.codex.developer import (
+    DeveloperControlSettings,
+    selected_developer_policy,
+)
 from agent_harness.providers.codex.identity import PROVIDER_ID, PROVIDER_VERSION
 from agent_harness.providers.codex.launch import (
     LaunchBoundaryUnavailableError,
@@ -71,6 +75,7 @@ class CodexRunnerSettings:
     cli_version: str
     scope: ScopeSettings
     client_limits: ClientLimits = ClientLimits()
+    developer_control: DeveloperControlSettings | None = None
 
     def __post_init__(self) -> None:
         if self.cli_version not in LIVE_VERIFICATION:
@@ -83,6 +88,12 @@ class CodexRunnerSettings:
             raise CodexCompositionRefused("path must be explicit and non-empty")
         if not isinstance(self.scope, ScopeSettings):
             raise CodexCompositionRefused("Codex requires explicit ScopeSettings")
+        if self.developer_control is not None and not isinstance(
+            self.developer_control, DeveloperControlSettings
+        ):
+            raise CodexCompositionRefused(
+                "developer_control must be explicit DeveloperControlSettings"
+            )
 
 
 @dataclass(frozen=True)
@@ -102,18 +113,25 @@ def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerCompositio
         raise CodexCompositionRefused("Codex CLI version does not match the adapter protocol pin")
 
     def adapter_factory(context: AdapterContext) -> CodexAppServerAdapter:
-        if context.agent.role_id == "role.developer":
-            raise CodexRoleEnforcementUnavailableError(
-                context.agent.role_id,
-                context.agent.role_revision,
-                context.profile.profile_id,
-            )
         if (
             context.agent.provider_id != PROVIDER_ID
             or context.profile.provider_id != PROVIDER_ID
             or context.agent.profile_id != context.profile.profile_id
         ):
             raise CodexCompositionRefused("selected Agent and Profile are not Codex lineage")
+        if context.agent.role_id == "role.developer":
+            control = settings.developer_control
+            policy = (
+                selected_developer_policy(control, context.snapshot, context.agent, context.profile)
+                if control is not None and context.snapshot is not None
+                else None
+            )
+            if policy is None:
+                raise CodexRoleEnforcementUnavailableError(
+                    context.agent.role_id,
+                    context.agent.role_revision,
+                    context.profile.profile_id,
+                )
         return CodexAppServerAdapter(
             CodexAdapterSettings(
                 codex_binary=settings.codex_binary,
@@ -122,6 +140,7 @@ def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerCompositio
                 workspace_resolver=context.workspace_resolver,
                 scope=settings.scope,
                 client_limits=settings.client_limits,
+                developer_control=settings.developer_control,
             )
         )
 

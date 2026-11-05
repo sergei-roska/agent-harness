@@ -14,6 +14,16 @@ actual permission enforcement exists. Stored Role approval and an injected autho
 enable it. Ordinary sandbox operations can bypass approval callbacks, so this refusal is not
 full M2-02 authorization enforcement. Developer activation and new live turns remain gated.
 
+Developer command/file control and activation are in progress on `feat/developer-tool-control`.
+The standalone file service, read-only command sandbox and fixed Codex dynamic-tool protocol
+passed bounded independent reviews. The combined broker/adapter implementation is not accepted:
+its first review reproduced four outcome, replay, revocation and cancellation defects. Reported
+repairs and focused checks are retained as a quota-paused checkpoint, not an activation or a merge
+into develop. See the [control handoff](docs/DEVELOPER_CONTROL_HANDOFF.md) and
+[implementation design](docs/DEVELOPER_TOOLS_DESIGN.md). The user has authorized activation
+after accepted enforcement; no new activation confirmation is needed, but the prior live-turn
+budget remains exhausted.
+
 The [integrated M1 core](docs/M1_CORE_ACCEPTANCE.md) is independently accepted and merged into develop. It combines [retained-history restart](docs/FIXTURE_HISTORY_RESTART.md), which parks consistent interrupted originals as UNRESOLVED and starts a new generation, with durable Task cancellation, the test-only fixture authoring core, scenario consumption and the fixed action policy. Its frozen full suite passed 1883 tests, and a source-external installed-package acceptance passed the whole-path, crash-recovery, cancellation and policy criteria.
 
 **M1 is accepted** (2026-11-03): the offline fake-provider end-to-end milestone passed an independent milestone audit and the user's live UI review; see [M1 acceptance](docs/M1_ACCEPTANCE.md). It is fixture-only; product Runtime, product Roles and live providers remain outside it. The accepted M1 integration: the independently reviewed core (restart parking of unresolved originals, durable cancellation and fixed fake scenarios; see [fixture history restart](docs/FIXTURE_HISTORY_RESTART.md), [fixture cancellation](docs/FIXTURE_CANCELLATION.md) and [fixture scenarios](docs/FIXTURE_SCENARIOS.md)) merged with the protected loopback [fixture application API](docs/FIXTURE_APPLICATION_API.md) and the Project/Task/Runtime [UI integration](docs/UI_INTEGRATION.md). It is fixture-only and offline: a fake provider, no product Runtime, no product Role and no live provider. The API and UI deltas passed independent review. The frozen full suite on `132b421` passed 2084 tests, and an installed-package UI acceptance in a real browser passed all 11 M1 criteria on the `132b421` wheel. An original parked at a restart reads as UNRESOLVED in the API and a cancellation request for it reports UNRESOLVED without changing any execution fact; that is covered by real child-owner crash and restart tests. Product Runtime acceptance remains open. The older paragraphs below describe the earlier accepted slices; where they say retained history blocks another START, or that e4c4, transport, cancellation or the integrated UI are open, the accepted M1 integration supersedes them.

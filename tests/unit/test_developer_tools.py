@@ -1,0 +1,724 @@
+from __future__ import annotations
+
+import asyncio
+import errno
+import hashlib
+import os
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from agent_harness.contracts import (
+    AccountProfile,
+    ActionIntent,
+    AgentDefinition,
+    ConfigurationSnapshot,
+    GlobalInstructionBundle,
+    ProjectDefinition,
+    ProviderExecutionRequest,
+    ProviderIdentity,
+    RunScope,
+)
+from agent_harness.core.command_sandbox import CommandResult, CommandSpec
+from agent_harness.core.developer_tools import (
+    DeveloperToolError,
+    DeveloperToolPolicy,
+    DeveloperTools,
+)
+from agent_harness.core.workspace_files import WorkspaceFilePolicy
+from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
+from agent_harness.state.developer_tool_bindings import (
+    DeveloperToolBindingConflict,
+    DeveloperToolBindings,
+)
+from agent_harness.state.invocations import (
+    LiveActionEntry,
+    ProviderInvocationPlan,
+    ProviderInvocationRecord,
+)
+from agent_harness.state.product_catalog import CatalogAgent, CatalogProfile, CatalogRole
+from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
+from agent_harness.state.tasks import unknown_outcome_action_ids
+
+NOW = datetime(2026, 11, 5, 12, tzinfo=UTC)
+
+
+class MemoryJournal:
+    def __init__(self, *, fail_intent: bool = False) -> None:
+        self.entries: list[LiveActionEntry] = []
+        self.fail_intent = fail_intent
+        self.decision_calls = 0
+
+    async def get_live_actions(self) -> tuple[LiveActionEntry, ...]:
+        return tuple(self.entries)
+
+    async def record_intent(self, intent) -> None:
+        if self.fail_intent:
+            raise RuntimeError("synthetic journal failure")
+        self.entries.append(
+            LiveActionEntry(
+                sequence=len(self.entries) + 1,
+                kind="INTENT",
+                intent=intent,
+                recorded_at=NOW,
+            )
+        )
+
+    async def record_decision(self, intent, decision) -> None:
+        self.decision_calls += 1
+        raise AssertionError("mediated actions must not use provider wire decisions")
+
+
+class ConcurrentJournal(MemoryJournal):
+    def __init__(self) -> None:
+        super().__init__()
+        self.read_count = 0
+        self.both_read = asyncio.Event()
+
+    async def get_live_actions(self) -> tuple[LiveActionEntry, ...]:
+        self.read_count += 1
+        if self.read_count == 2:
+            self.both_read.set()
+        await self.both_read.wait()
+        return tuple(self.entries)
+
+    async def record_intent(self, intent: ActionIntent) -> None:
+        if any(entry.intent.action_id == intent.action_id for entry in self.entries):
+            return
+        await super().record_intent(intent)
+
+
+class FakeCommandRunner:
+    def __init__(self, *, mutate_snapshot: bool = False) -> None:
+        self.roots: list[Path] = []
+        self.mutate_snapshot = mutate_snapshot
+
+    async def run(self, command_id: str, input_directory: Path) -> CommandResult:
+        assert command_id == "test.run"
+        self.roots.append(input_directory)
+        assert input_directory.is_dir()
+        assert not (input_directory / ".env").exists()
+        assert (input_directory / "src" / "main.py").read_bytes() == b"print('ok')"
+        if self.mutate_snapshot:
+            (input_directory / "src" / "main.py").write_bytes(b"command mutation")
+        return CommandResult(
+            command_id=command_id,
+            exit_code=0,
+            stdout=b"ok",
+            stderr=b"",
+            stdout_truncated=False,
+            stderr_truncated=False,
+            timed_out=False,
+            contained=True,
+        )
+
+
+class RevokingCatalog:
+    def __init__(self, catalog: SQLiteProductCatalog) -> None:
+        self.catalog = catalog
+        self.reads = 0
+
+    def get_role(self, role_id: str, revision: int):
+        return self.catalog.get_role(role_id, revision)
+
+    def get_live_restrictions(self, role_id: str, revision: int, profile_id: str):
+        self.reads += 1
+        restrictions = self.catalog.get_live_restrictions(role_id, revision, profile_id)
+        if self.reads >= 2:
+            return restrictions.model_copy(
+                update={"permits_attempt": False, "profile_enabled": False}
+            )
+        return restrictions
+
+
+def fixture(
+    tmp_path: Path,
+    *,
+    file_policy: WorkspaceFilePolicy | None = None,
+    commands: tuple[CommandSpec, ...] = (),
+    journal: MemoryJournal | None = None,
+    revoke_after_decision: bool = False,
+    command_runner: FakeCommandRunner | None = None,
+) -> tuple[DeveloperTools, Path, DeveloperToolPolicy, MemoryJournal, SQLiteProductCatalog]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(mode=0o700)
+    workspace.chmod(0o700)
+    (workspace / "src").mkdir(mode=0o755)
+    (workspace / "src" / "main.py").write_bytes(b"print('ok')")
+    (workspace / ".env").write_bytes(b"never exposed")
+    bindings_root = tmp_path / "bindings"
+    bindings_root.mkdir(mode=0o700)
+    bindings_root.chmod(0o700)
+
+    provider_id = "provider.codex"
+    profile = AccountProfile(
+        profile_id="profile.dev", revision=1, name="Developer Profile", provider_id=provider_id
+    )
+    agent = AgentDefinition(
+        agent_id="agent.dev",
+        revision=1,
+        name="Developer Agent",
+        role_id=DEVELOPER_ROLE_ID,
+        role_revision=1,
+        provider_id=provider_id,
+        profile_id=profile.profile_id,
+    )
+    snapshot = ConfigurationSnapshot(
+        snapshot_id="snapshot.dev",
+        created_at=NOW,
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.dev", revision=1, text="Explicit test instructions"
+        ),
+        project=ProjectDefinition(
+            project_id="project.dev",
+            config_revision=1,
+            name="Developer Test",
+            workspace_ref="workspace:task.dev",
+            project_type="test",
+            enabled_role_ids=(DEVELOPER_ROLE_ID,),
+            enabled_agent_ids=(agent.agent_id,),
+        ),
+        roles=(developer_role(),),
+        agents=(agent,),
+        profiles=(profile,),
+    )
+    scope = RunScope(project_id="project.dev", task_id="task.dev", run_id="run.dev")
+    request = ProviderExecutionRequest(
+        request_id="request.dev",
+        snapshot_id=snapshot.snapshot_id,
+        scope=scope,
+        step_id="step.dev",
+        attempt_id="attempt.dev",
+        agent_id=agent.agent_id,
+        profile_id=profile.profile_id,
+        provider=ProviderIdentity(
+            provider_id=provider_id,
+            adapter_id="adapter.codex",
+            adapter_version="1",
+            provider_version="0.166.0",
+        ),
+        instructions="Explicit instructions",
+        workspace_ref=snapshot.project.workspace_ref,
+        timeout_seconds=30,
+    )
+    catalog = SQLiteProductCatalog(tmp_path / "catalog.sqlite")
+    catalog.put_role(CatalogRole(role=developer_role(), status="PRODUCT"), None)
+    catalog.approve_role(DEVELOPER_ROLE_ID, 1, actor="user.owner", at=NOW, expected_events=0)
+    catalog.put_profile(
+        CatalogProfile(
+            settings_revision=1,
+            profile=profile,
+            profiles_root_ref="/var/lib/harness/profiles",
+            enabled=True,
+        ),
+        None,
+    )
+    catalog.put_agent(CatalogAgent(agent=agent, status="PRODUCT"), None)
+    selected_catalog = RevokingCatalog(catalog) if revoke_after_decision else catalog
+    policy = DeveloperToolPolicy(
+        project_id=snapshot.project.project_id,
+        snapshot_id=snapshot.snapshot_id,
+        files=file_policy or WorkspaceFilePolicy(read_prefixes=(".",), write_prefixes=(".",)),
+        commands=commands,
+    )
+    action_journal = journal or MemoryJournal()
+    broker = DeveloperTools(
+        request=request,
+        snapshot=snapshot,
+        workspace=workspace,
+        policy=policy,
+        bindings=DeveloperToolBindings(bindings_root),
+        catalog=selected_catalog,
+        action_journal=action_journal,
+        clock=lambda: NOW,
+        stop_event=asyncio.Event(),
+        command_runner=command_runner,
+    )
+    return broker, workspace, policy, action_journal, catalog
+
+
+@pytest.mark.asyncio
+async def test_file_tools_are_journaled_before_effect_and_cache_exact_duplicates(
+    tmp_path: Path,
+) -> None:
+    broker, workspace, _, journal, _ = fixture(tmp_path)
+    listed = await broker.perform("call.list", "harness_list_files", {})
+    assert listed.success and '"src"' in listed.text and ".env" not in listed.text
+    read = await broker.perform("call.read", "harness_read_file", {"path": "src/main.py"})
+    assert read.success and read.text == "print('ok')"
+    original_authorize = broker._bindings.authorize
+    original_write = broker._files.write_bytes
+    claimed_action: list[str] = []
+
+    def authorize_before_write(*args, **kwargs):
+        receipt, created = original_authorize(*args, **kwargs)
+        assert created
+        claimed_action.append(receipt.action_id)
+        return receipt, created
+
+    def check_receipt_before_write(
+        path: str, content: bytes, *, expected_sha256: str | None
+    ) -> str:
+        assert claimed_action
+        receipt = broker._bindings.get_authorization(broker._request.scope, claimed_action[0])
+        assert receipt is not None and receipt.allowed
+        return original_write(path, content, expected_sha256=expected_sha256)
+
+    broker._bindings.authorize = authorize_before_write
+    broker._files.write_bytes = check_receipt_before_write
+    write_args = {"path": "src/result.txt", "content": "approved"}
+    written = await broker.perform("call.write", "harness_write_file", write_args)
+    assert written.success and (workspace / "src" / "result.txt").read_text() == "approved"
+    assert written.action is not None
+    encoded_intent = written.action.intent.arguments_json
+    assert "approved" not in encoded_intent
+    assert hashlib.sha256(b"approved").hexdigest() in encoded_intent
+    assert '"content_bytes":8' in encoded_intent
+    assert written.action.intent.operation == "harness.tool.v1.harness_write_file"
+    assert [entry.kind for entry in journal.entries] == ["INTENT", "INTENT", "INTENT"]
+    assert journal.decision_calls == 0
+    receipt = broker._bindings.get_authorization(
+        broker._request.scope, written.action.intent.action_id
+    )
+    assert (
+        receipt is not None
+        and receipt.allowed
+        and receipt.intent_fingerprint == written.action.intent.fingerprint
+    )
+    repeated = await broker.perform("call.write", "harness_write_file", write_args)
+    assert repeated == written
+    assert len(journal.entries) == 3
+    changed = await broker.perform(
+        "call.write", "harness_write_file", {"path": "src/result.txt", "content": "changed"}
+    )
+    assert not changed.success and (workspace / "src" / "result.txt").read_text() == "approved"
+    mkdir = await broker.perform("call.mkdir", "harness_mkdir", {"path": "src/new-dir"})
+    assert mkdir.success and (workspace / "src" / "new-dir").is_dir()
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_developer_protected_config_and_unknown_commands_are_denied(
+    tmp_path: Path,
+) -> None:
+    broker, workspace, _, journal, _ = fixture(tmp_path)
+    protected = await broker.perform(
+        "call.package", "harness_write_file", {"path": "package.json", "content": "{}"}
+    )
+    assert not protected.success and protected.action is not None
+    receipt = broker._bindings.get_authorization(
+        broker._request.scope, protected.action.intent.action_id
+    )
+    assert receipt is not None and not receipt.allowed and journal.decision_calls == 0
+    workflow = await broker.perform("call.workflow", "harness_mkdir", {"path": ".github/workflows"})
+    assert not workflow.success and not (workspace / ".github").exists()
+    assert not (workspace / "package.json").exists()
+    for index, path in enumerate((".gitignore", ".gitattributes", "pyproject.toml")):
+        denied = await broker.perform(
+            f"call.protected.{index}",
+            "harness_write_file",
+            {"path": path, "content": "changed"},
+        )
+        assert not denied.success and denied.action is not None
+    unknown = await broker.perform(
+        "call.command", "harness_run_command", {"command_id": "test.unlisted"}
+    )
+    assert not unknown.success and unknown.action is not None
+    assert unknown.action.outcome == "FAILED"
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_path_denial_precedes_local_authorization_and_journal_failure_prevents_write(
+    tmp_path: Path,
+) -> None:
+    denied_journal = MemoryJournal()
+    broker, workspace, _, _, _ = fixture(
+        tmp_path / "denied",
+        file_policy=WorkspaceFilePolicy(read_prefixes=("src",), write_prefixes=("src",)),
+        journal=denied_journal,
+    )
+    denied = await broker.perform(
+        "call.denied", "harness_write_file", {"path": "outside.txt", "content": "no"}
+    )
+    assert not denied.success and denied.action is not None
+    receipt = broker._bindings.get_authorization(
+        broker._request.scope, denied.action.intent.action_id
+    )
+    assert receipt is not None and not receipt.allowed
+    assert not (workspace / "outside.txt").exists()
+    await broker.close()
+
+    failed_journal = MemoryJournal(fail_intent=True)
+    broker, workspace, _, _, _ = fixture(tmp_path / "journal-failure", journal=failed_journal)
+    failed = await broker.perform(
+        "call.failed", "harness_write_file", {"path": "src/no.txt", "content": "no"}
+    )
+    assert not failed.success and failed.action is None
+    assert not (workspace / "src" / "no.txt").exists()
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_local_authorization_commit_failure_prevents_effect_and_marks_intent_ambiguous(
+    tmp_path: Path,
+) -> None:
+    journal = MemoryJournal()
+    broker, workspace, _, _, _ = fixture(tmp_path, journal=journal)
+
+    def fail_authorize(*args, **kwargs):
+        raise OSError("synthetic local receipt failure")
+
+    broker._bindings.authorize = fail_authorize
+    result = await broker.perform(
+        "call.failed", "harness_write_file", {"path": "src/no.txt", "content": "no"}
+    )
+    assert not result.success and result.action is None and result.ambiguous
+    assert len(journal.entries) == 1 and journal.entries[0].kind == "INTENT"
+    assert journal.decision_calls == 0
+    assert not (workspace / "src" / "no.txt").exists()
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_visible_write_and_mkdir_fsync_failures_are_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broker, workspace, _, _, _ = fixture(tmp_path)
+    real_fsync = os.fsync
+    original_write = broker._files.write_bytes
+    write_calls = 0
+
+    def fail_second_fsync(fd: int) -> None:
+        nonlocal write_calls
+        write_calls += 1
+        if write_calls == 2:
+            raise OSError(errno.EIO, "synthetic directory sync failure")
+        real_fsync(fd)
+
+    def write_with_directory_sync_failure(
+        path: str, content: bytes, *, expected_sha256: str | None
+    ) -> str:
+        with monkeypatch.context() as patcher:
+            patcher.setattr(os, "fsync", fail_second_fsync)
+            return original_write(path, content, expected_sha256=expected_sha256)
+
+    broker._files.write_bytes = write_with_directory_sync_failure
+    written = await broker.perform(
+        "call.uncertain.write",
+        "harness_write_file",
+        {"path": "src/uncertain.txt", "content": "visible"},
+    )
+    assert not written.success and written.ambiguous and written.action is not None
+    assert written.action.outcome == "UNKNOWN"
+    assert (workspace / "src" / "uncertain.txt").read_text() == "visible"
+
+    def fail_directory_fsync(fd: int) -> None:
+        raise OSError(errno.EIO, "synthetic directory sync failure")
+
+    original_mkdir = broker._files.mkdir
+
+    def mkdir_with_directory_sync_failure(path: str) -> None:
+        with monkeypatch.context() as patcher:
+            patcher.setattr(os, "fsync", fail_directory_fsync)
+            original_mkdir(path)
+
+    broker._files.mkdir = mkdir_with_directory_sync_failure
+    made = await broker.perform(
+        "call.uncertain.mkdir", "harness_mkdir", {"path": "src/uncertain-dir"}
+    )
+    assert not made.success and made.ambiguous and made.action is not None
+    assert made.action.outcome == "UNKNOWN"
+    assert (workspace / "src" / "uncertain-dir").is_dir()
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_live_revocation_after_local_authorization_prevents_workspace_write(
+    tmp_path: Path,
+) -> None:
+    broker, workspace, _, journal, _ = fixture(tmp_path, revoke_after_decision=True)
+    result = await broker.perform(
+        "call.revoked", "harness_write_file", {"path": "src/revoked.txt", "content": "no"}
+    )
+    assert not result.success and result.action is not None
+    assert result.action.outcome == "FAILED"
+    receipt = broker._bindings.get_authorization(
+        broker._request.scope, result.action.intent.action_id
+    )
+    assert receipt is not None and receipt.allowed
+    assert journal.decision_calls == 0
+    assert not (workspace / "src" / "revoked.txt").exists()
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_persisted_action_is_not_replayed_by_a_new_broker(tmp_path: Path) -> None:
+    broker, workspace, policy, journal, _ = fixture(tmp_path)
+    first = await broker.perform(
+        "call.once", "harness_write_file", {"path": "src/once.txt", "content": "once"}
+    )
+    assert first.success
+    second = DeveloperTools(
+        request=broker._request,
+        snapshot=broker._snapshot,
+        workspace=workspace,
+        policy=policy,
+        bindings=broker._bindings,
+        catalog=broker._catalog,
+        action_journal=journal,
+        clock=lambda: NOW,
+        stop_event=asyncio.Event(),
+    )
+    await broker.close()
+    result = await second.perform(
+        "call.once", "harness_write_file", {"path": "src/once.txt", "content": "once"}
+    )
+    assert not result.success and result.action is None and result.ambiguous
+    assert (workspace / "src" / "once.txt").read_text() == "once"
+    await second.close()
+
+
+@pytest.mark.asyncio
+async def test_changed_policy_cannot_rebind_same_run(tmp_path: Path) -> None:
+    broker, workspace, policy, _, _ = fixture(tmp_path)
+    changed = DeveloperToolPolicy(
+        project_id=policy.project_id,
+        snapshot_id=policy.snapshot_id,
+        files=WorkspaceFilePolicy(read_prefixes=("src",), write_prefixes=("src",)),
+    )
+    with pytest.raises(DeveloperToolBindingConflict):
+        DeveloperTools(
+            request=broker._request,
+            snapshot=broker._snapshot,
+            workspace=workspace,
+            policy=changed,
+            bindings=broker._bindings,
+            catalog=broker._catalog,
+            action_journal=broker._journal,
+            clock=lambda: NOW,
+            stop_event=asyncio.Event(),
+        )
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_broker_rejects_a_modified_developer_role_definition(tmp_path: Path) -> None:
+    broker, workspace, policy, journal, _ = fixture(tmp_path)
+    altered_role = developer_role().model_copy(update={"base_instructions": "Changed source"})
+    altered_snapshot = broker._snapshot.model_copy(update={"roles": (altered_role,)})
+    with pytest.raises(DeveloperToolError):
+        DeveloperTools(
+            request=broker._request,
+            snapshot=altered_snapshot,
+            workspace=workspace,
+            policy=policy,
+            bindings=broker._bindings,
+            catalog=broker._catalog,
+            action_journal=journal,
+            clock=lambda: NOW,
+            stop_event=asyncio.Event(),
+        )
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_commands_get_only_a_fresh_readable_snapshot_under_binding_root(
+    tmp_path: Path,
+) -> None:
+    spec = CommandSpec(
+        command_id="test.run",
+        executable=Path(os.path.realpath("/usr/bin/true")),
+        arguments=(),
+        working_directory=Path("/workspace"),
+    )
+    runner = FakeCommandRunner()
+    broker, workspace, _, _, _ = fixture(
+        tmp_path,
+        file_policy=WorkspaceFilePolicy(read_prefixes=("src",), write_prefixes=("src",)),
+        commands=(spec,),
+        command_runner=runner,
+    )
+    result = await broker.perform("call.run", "harness_run_command", {"command_id": "test.run"})
+    assert result.success and "stdout:\nok" in result.text
+    snapshot = runner.roots[0]
+    assert snapshot.parent == broker._bindings.root
+    assert not snapshot.exists()
+    assert (workspace / ".env").read_bytes() == b"never exposed"
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_command_revocation_during_snapshot_copy_prevents_dispatch_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = CommandSpec(
+        command_id="test.run",
+        executable=Path(os.path.realpath("/usr/bin/true")),
+        arguments=(),
+        working_directory=Path("/workspace"),
+    )
+    runner = FakeCommandRunner()
+    broker, _, _, _, catalog = fixture(
+        tmp_path,
+        commands=(spec,),
+        command_runner=runner,
+    )
+
+    class RevocableCatalog:
+        revoked = False
+
+        def get_role(self, role_id: str, revision: int):
+            return catalog.get_role(role_id, revision)
+
+        def get_live_restrictions(self, role_id: str, revision: int, profile_id: str):
+            restrictions = catalog.get_live_restrictions(role_id, revision, profile_id)
+            if self.revoked:
+                return restrictions.model_copy(
+                    update={"permits_attempt": False, "profile_enabled": False}
+                )
+            return restrictions
+
+    live_catalog = RevocableCatalog()
+    broker._catalog = live_catalog
+    create_snapshot = broker._create_snapshot
+
+    def create_then_revoke() -> Path:
+        root = create_snapshot()
+        live_catalog.revoked = True
+        return root
+
+    monkeypatch.setattr(broker, "_create_snapshot", create_then_revoke)
+    result = await broker.perform(
+        "call.run.revoked", "harness_run_command", {"command_id": "test.run"}
+    )
+
+    assert not result.success and result.action is not None
+    assert result.action.outcome == "FAILED"
+    assert result.action.dispatched_at is None
+    assert runner.roots == []
+    assert list(broker._bindings.root.glob("harness-command-input-*")) == []
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_mediated_intent_is_unknown_until_action_record_settles_it(
+    tmp_path: Path,
+) -> None:
+    broker, _, _, journal, _ = fixture(tmp_path)
+    result = await broker.perform("call.recovery", "harness_read_file", {"path": "src/main.py"})
+    assert result.success and result.action is not None
+    invocation = ProviderInvocationRecord(
+        plan=ProviderInvocationPlan(request=broker._request, live_actions="PROVIDER_REQUESTED"),
+        registered_at=NOW,
+    )
+    unrelated = result.action.intent.model_copy(
+        update={"action_id": "action.unrelated", "operation": "other.read"}
+    )
+    entries = (
+        *journal.entries,
+        LiveActionEntry(
+            sequence=len(journal.entries) + 1,
+            kind="INTENT",
+            intent=unrelated,
+            recorded_at=NOW,
+        ),
+    )
+    unknown = unknown_outcome_action_ids(invocation, entries)
+    assert result.action.intent.action_id in unknown
+    assert unrelated.action_id not in unknown
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_brokers_only_dispatch_the_creator_of_local_claim(
+    tmp_path: Path,
+) -> None:
+    journal = ConcurrentJournal()
+    first, workspace, policy, _, _ = fixture(tmp_path, journal=journal)
+    second = DeveloperTools(
+        request=first._request,
+        snapshot=first._snapshot,
+        workspace=workspace,
+        policy=policy,
+        bindings=DeveloperToolBindings(first._bindings.root),
+        catalog=first._catalog,
+        action_journal=journal,
+        clock=lambda: NOW,
+        stop_event=asyncio.Event(),
+    )
+    count = 0
+    count_lock = threading.Lock()
+    for broker in (first, second):
+        original = broker._files.write_bytes
+
+        def count_write(
+            path: str, content: bytes, *, expected_sha256: str | None, inner=original
+        ) -> str:
+            nonlocal count
+            with count_lock:
+                count += 1
+            return inner(path, content, expected_sha256=expected_sha256)
+
+        broker._files.write_bytes = count_write
+    results = await asyncio.gather(
+        first.perform(
+            "call.race", "harness_write_file", {"path": "src/race.txt", "content": "one"}
+        ),
+        second.perform(
+            "call.race", "harness_write_file", {"path": "src/race.txt", "content": "one"}
+        ),
+    )
+    assert count == 1
+    assert sum(result.success for result in results) == 1
+    assert sum(result.ambiguous for result in results) == 1
+    assert (workspace / "src" / "race.txt").read_text() == "one"
+    assert len(journal.entries) == 1 and journal.decision_calls == 0
+    await first.close()
+    await second.close()
+
+
+@pytest.mark.asyncio
+async def test_stop_prevents_an_unstarted_operation(tmp_path: Path) -> None:
+    broker, workspace, _, journal, _ = fixture(tmp_path)
+    broker._stop_event.set()
+    result = await broker.perform(
+        "call.stop", "harness_write_file", {"path": "src/stop.txt", "content": "no"}
+    )
+    assert not result.success and result.action is None and not journal.entries
+    assert not (workspace / "src" / "stop.txt").exists()
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_started_write_drains_before_broker_release(tmp_path: Path) -> None:
+    broker, workspace, _, journal, _ = fixture(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+    original_write = broker._files.write_bytes
+
+    def gated_write(path: str, content: bytes, *, expected_sha256: str | None) -> str:
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError
+        return original_write(path, content, expected_sha256=expected_sha256)
+
+    broker._files.write_bytes = gated_write
+    task = asyncio.create_task(
+        broker.perform(
+            "call.cancel", "harness_write_file", {"path": "src/cancel.txt", "content": "done"}
+        )
+    )
+    assert await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.02)
+    assert not task.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (workspace / "src" / "cancel.txt").read_text() == "done"
+    assert [entry.kind for entry in journal.entries] == ["INTENT"]
+    await broker.close()

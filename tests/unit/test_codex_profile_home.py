@@ -281,6 +281,39 @@ def test_prepare_launch_combines_everything(root: Path, binary: Path) -> None:
     assert spec.layout.config_path.read_text() == CODEX_CONFIG_TOML
 
 
+def test_developer_mediated_launch_uses_fixed_read_only_profile(root: Path, binary: Path) -> None:
+    spec = prepare_launch(root, "acct-main", binary, path="/usr/bin", developer_mediated=True)
+    expected = (
+        CODEX_CONFIG_TOML.replace(
+            'sandbox_mode = "workspace-write"', 'sandbox_mode = "read-only"', 1
+        )
+        + "shell_tool = false\nview_image = false\nsleep_tool = false\n"
+    )
+    assert spec.layout.config_path.read_bytes() == expected.encode("ascii")
+    config = tomllib.loads(expected)
+    assert config["sandbox_mode"] == "read-only"
+    assert config["features"]["shell_tool"] is False
+    assert config["features"]["view_image"] is False
+    assert config["features"]["sleep_tool"] is False
+    assert "unified_exec" not in config["features"]
+
+    write_config(spec.layout)
+    assert spec.layout.config_path.read_bytes() == CODEX_CONFIG_TOML.encode("ascii")
+
+
+@pytest.mark.parametrize("bad", [1, 0, None, "yes"])
+def test_profile_mode_is_a_strict_boolean(root: Path, binary: Path, bad: object) -> None:
+    with pytest.raises(TypeError, match="developer_mediated must be a bool"):
+        prepare_launch(
+            root,
+            "acct-main",
+            binary,
+            path="/usr/bin",
+            developer_mediated=bad,  # type: ignore[arg-type]
+        )
+    assert list(root.iterdir()) == []
+
+
 def test_prepare_launch_failure_creates_nothing(root: Path, tmp_path: Path) -> None:
     with pytest.raises(CodexProfileHomeInvalidInput):
         prepare_launch(root, "acct-main", tmp_path / "missing", path="/usr/bin")
@@ -382,6 +415,38 @@ def _layers_result(root: Path) -> tuple[dict[str, object], CodexProfileLayout]:
         "config": tomllib.loads(CODEX_CONFIG_TOML),
     }
     return {"layers": [user]}, layout
+
+
+def _layers_result_for_mode(
+    root: Path, *, developer_mediated: bool
+) -> tuple[dict[str, object], CodexProfileLayout]:
+    layout = prepare_profile_home(root, "acct-main")
+    expected = CODEX_CONFIG_TOML
+    if developer_mediated:
+        expected = (
+            CODEX_CONFIG_TOML.replace(
+                'sandbox_mode = "workspace-write"', 'sandbox_mode = "read-only"', 1
+            )
+            + "shell_tool = false\nview_image = false\nsleep_tool = false\n"
+        )
+    user = {
+        "name": {"type": "user", "file": str(layout.config_path), "profile": None},
+        "version": "sha256:x",
+        "config": tomllib.loads(expected),
+    }
+    return {"layers": [user]}, layout
+
+
+def test_layer_validator_pins_the_selected_profile_mode(root: Path) -> None:
+    mediated, layout = _layers_result_for_mode(root, developer_mediated=True)
+    validate_config_read_layers(mediated, layout, developer_mediated=True)
+    with pytest.raises(CodexConfigLayerError, match="generated config"):
+        validate_config_read_layers(mediated, layout)
+
+    native, native_layout = _layers_result(root)
+    validate_config_read_layers(native, native_layout)
+    with pytest.raises(CodexConfigLayerError, match="generated config"):
+        validate_config_read_layers(native, native_layout, developer_mediated=True)
 
 
 def test_layer_validator_accepts_user_layer_alone_or_with_empty_system(root: Path) -> None:

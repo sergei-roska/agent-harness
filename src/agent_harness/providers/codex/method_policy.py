@@ -12,6 +12,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from agent_harness.providers.codex.developer_tools_protocol import (
+    is_canonical_developer_tool_definitions,
+)
+
 ALLOWED_CLIENT_REQUESTS: frozenset[str] = frozenset(
     {
         "initialize",
@@ -287,3 +291,43 @@ def check_outgoing(method: object, params: Mapping[str, object] | None = None) -
     if guard is not None:
         return guard
     return MethodDecision(True, "allowed client request")
+
+
+def check_outgoing_developer_mediated(
+    method: object, params: Mapping[str, object] | None = None
+) -> MethodDecision:
+    """Allow only the fixed experimental initialization and tool registration for Developer.
+
+    All remaining parameters flow through the stable policy after the one reviewed field is
+    removed or replaced. Native-only methods, including thread/resume, stay unavailable.
+    """
+    if method == "thread/resume":
+        return _deny("thread/resume is not enabled for Developer")
+    if method == "initialize":
+        if not isinstance(params, Mapping):
+            return _deny("mediated initialize requires an object")
+        capabilities = params.get("capabilities")
+        if (
+            not isinstance(capabilities, Mapping)
+            or set(capabilities) != {"experimentalApi"}
+            or capabilities.get("experimentalApi") is not True
+        ):
+            return _deny("mediated initialize requires exactly experimentalApi=true")
+        checked = dict(params)
+        checked["capabilities"] = {"experimentalApi": False}
+        return check_outgoing(method, checked)
+    if method == "thread/start":
+        if not isinstance(params, Mapping):
+            return _deny("mediated thread/start requires an object")
+        if not is_canonical_developer_tool_definitions(params.get("dynamicTools")):
+            return _deny("dynamicTools differ from the fixed Developer protocol")
+        if (
+            params.get("sandbox") != "read-only"
+            or params.get("approvalPolicy") != "on-request"
+            or params.get("approvalsReviewer") != "user"
+        ):
+            return _deny("mediated thread/start requires read-only sandbox and user approvals")
+        checked = dict(params)
+        checked.pop("dynamicTools", None)
+        return check_outgoing(method, checked)
+    return check_outgoing(method, params)

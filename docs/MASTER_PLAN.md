@@ -1221,3 +1221,28 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   passed. No full-suite rerun is claimed. Later documentation edits preserve the exact reviewed
   source, tests, lock and toolchain. M2-02a admission protection is accepted; full M2-02 permission
   enforcement and activation remain open.
+
+## 106. Developer command/file control and activation checkpoint (2026-11-05)
+
+- The user requested controls and activation of the existing approved Developer v1. Activation
+  is authorized after accepted implementation; no repeat confirmation is required. This grants
+  no real Task, new product Role, paid use or additional live model turn.
+- Work is retained on `feat/developer-tool-control`, based on develop `df93d88`, in
+  `../agent-harness-worktrees/developer-tool-control`. Standalone file, read-only command and
+  fixed dynamic-tool protocol slices passed bounded independent reviews. The actual 0.166.0
+  binary rejected injected native tools under the mediated configuration using an isolated
+  fake local model transport; no account or real model was used.
+- The combined review rejected post-effect I/O certainty, duplicate callback aggregation,
+  revocation during command preparation and canceled callback outcome retention. Workers froze
+  reported repairs with 49 core/file/binding tests and three final adapter-path tests passing;
+  independent re-review remains open. Full typing still reports 25 test-only errors. The Role
+  is not active and the real catalog is unchanged. No full-suite/build/
+  installed-package acceptance is claimed for this combined implementation.
+- Supported read-only developer quota at `2026-11-05T16:07:27Z` reported 0 percent five-hour and
+  43 percent weekly remaining. Preserve the checkpoint and pause under the developer-work quota
+  rule. Resume only after a fresh reading exceeds 10 percent or an explicit policy change.
+- The [durable handoff](DEVELOPER_CONTROL_HANDOFF.md) records source boundaries, evidence,
+  the four re-review cases, exact local authorization/recovery semantics and the remaining
+  activation sequence. The [design](DEVELOPER_TOOLS_DESIGN.md) and
+  [offline dispatcher evidence](research/CODEX_MEDIATED_TOOLS.md) distinguish implemented pieces
+  from accepted combined behavior. No develop/main promotion or remote write at this checkpoint.
