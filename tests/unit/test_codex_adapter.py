@@ -56,6 +56,7 @@ from agent_harness.providers.codex.adapter import (
     CodexLeftoverUnitError,
     CodexNonProviderError,
     CodexProfileBusyError,
+    CodexRoleEnforcementUnavailableError,
     _Outcome,
 )
 from agent_harness.providers.codex.client import (
@@ -112,23 +113,25 @@ PERMISSIONS_APPROVAL = "item/permissions/requestApproval"
 # ---- fixtures ------------------------------------------------------------------------------
 
 
-def make_snapshot() -> ConfigurationSnapshot:
+def make_snapshot(
+    *, role_id: str = "role.fixture", role_revision: int = 1, role_name: str = "Fixture role"
+) -> ConfigurationSnapshot:
     project = ProjectDefinition(
         project_id=SCOPE.project_id,
         config_revision=1,
         name="Fixture project",
         workspace_ref="workspace:fixture",
         project_type="test",
-        enabled_role_ids=("role.fixture",),
+        enabled_role_ids=(role_id,),
         enabled_agent_ids=("agent.fixture",),
     )
-    role = RoleDefinition(role_id="role.fixture", revision=1, name="Fixture role")
+    role = RoleDefinition(role_id=role_id, revision=role_revision, name=role_name)
     agent = AgentDefinition(
         agent_id="agent.fixture",
         revision=1,
         name="Fixture agent",
         role_id=role.role_id,
-        role_revision=1,
+        role_revision=role_revision,
         provider_id=IDENTITY.provider_id,
         profile_id="profile.fixture",
     )
@@ -458,6 +461,88 @@ async def test_request_validation_refuses_before_any_process(rig: Rig) -> None:
         assert result.error is not None and result.error.kind == kind
         assert result.effects == "NONE" and result.provider_session_ref is None
     assert not rig.log.exists()  # no process was ever started
+
+
+@pytest.mark.parametrize(
+    ("revision", "name"),
+    [(1, "Developer"), (9, "Renamed role"), (42, "Unrelated display name")],
+)
+async def test_reserved_developer_role_refuses_before_any_adapter_boundary(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, revision: int, name: str
+) -> None:
+    resolver_calls: list[str] = []
+    lock_calls: list[bool] = []
+    run_calls: list[bool] = []
+    authorizer_calls: list[bool] = []
+
+    def resolver(ref: str) -> Path:
+        resolver_calls.append(ref)
+        return rig.workspace
+
+    adapter = rig.adapter(workspace_resolver=resolver)
+    monkeypatch.setattr(adapter, "_acquire_profile", lambda session: lock_calls.append(True))
+    monkeypatch.setattr(adapter, "_run", lambda *args: run_calls.append(True))
+
+    async def allow(intent: ActionIntent) -> ActionPolicyDecision:
+        authorizer_calls.append(True)
+        return ActionPolicyDecision(allowed=True, reason="test")
+
+    with pytest.raises(CodexRoleEnforcementUnavailableError) as refused:
+        await adapter.execute(
+            make_request(),
+            make_snapshot(role_id="role.developer", role_revision=revision, role_name=name),
+            make_attempt(),
+            authorizer=allow,
+        )
+
+    error = refused.value
+    assert error.code == "ROLE_ENFORCEMENT_UNAVAILABLE"
+    assert error.role_id == "role.developer"
+    assert error.role_revision == revision
+    assert error.profile_id == "profile.fixture"
+    assert error.contained is True and error.process_started is False
+    assert str(error) == "role execution is unavailable"
+    assert not resolver_calls
+    assert not lock_calls
+    assert not run_calls
+    assert not authorizer_calls
+    assert rig.methods() == []
+
+
+async def test_unselected_developer_definition_does_not_block_fixture_role(rig: Rig) -> None:
+    fixture = make_snapshot()
+    developer = RoleDefinition(role_id="role.developer", revision=7, name="Passive definition")
+    developer_agent = AgentDefinition(
+        agent_id="agent.developer",
+        revision=1,
+        name="Developer Agent",
+        role_id=developer.role_id,
+        role_revision=developer.revision,
+        provider_id=IDENTITY.provider_id,
+        profile_id="profile.fixture",
+    )
+    project = fixture.project.model_copy(
+        update={
+            "enabled_role_ids": ("role.fixture", developer.role_id),
+            "enabled_agent_ids": ("agent.fixture", developer_agent.agent_id),
+        }
+    )
+    snapshot = ConfigurationSnapshot.model_validate(
+        fixture.model_dump()
+        | {
+            "project": project.model_dump(),
+            "roles": [fixture.roles[0].model_dump(), developer.model_dump()],
+            "agents": [fixture.agents[0].model_dump(), developer_agent.model_dump()],
+        }
+    )
+    cancellation = asyncio.Event()
+    cancellation.set()
+    outcome = await rig.adapter().execute(
+        make_request(), snapshot, make_attempt(), cancellation=cancellation
+    )
+    result = result_of(outcome)
+    assert result.outcome == "CANCELLED"
+    assert result.error is not None and result.error.kind == "CANCELLATION"
 
 
 async def test_preplanned_actions_are_refused(rig: Rig) -> None:

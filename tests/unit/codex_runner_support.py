@@ -64,7 +64,16 @@ class CodexRunnerEnv:
     received_log: Path
 
 
-def build_codex_env(tmp_path: Path, *, status: str = "PRODUCT") -> CodexRunnerEnv:
+def build_codex_env(
+    tmp_path: Path,
+    *,
+    status: str = "PRODUCT",
+    role_id: str = ROLE,
+    role_revision: int = 1,
+    role_name: str = "Codex developer",
+    role_instructions: str = "",
+    role_definition: RoleDefinition | None = None,
+) -> CodexRunnerEnv:
     base = tmp_path / "codex-product"
     base.mkdir()
     repository = make_repository(base)
@@ -76,10 +85,17 @@ def build_codex_env(tmp_path: Path, *, status: str = "PRODUCT") -> CodexRunnerEn
 
     profile_id = new_profile_id()
     catalog = SQLiteProductCatalog(base / "catalog.sqlite", test_only_opt_in=True)
-    role = RoleDefinition(role_id=ROLE, revision=1, name="Codex developer")
+    role = role_definition or RoleDefinition(
+        role_id=role_id,
+        revision=role_revision,
+        name=role_name,
+        base_instructions=role_instructions,
+    )
+    role_id = role.role_id
+    role_revision = role.revision
     catalog.put_role(CatalogRole(role=role, status=status), None)  # type: ignore[arg-type]
     if status == "PRODUCT":
-        catalog.approve_role(ROLE, 1, actor="user.owner", at=NOW, expected_events=0)
+        catalog.approve_role(role_id, role_revision, actor="user.owner", at=NOW, expected_events=0)
     profile = AccountProfile(
         profile_id=profile_id,
         revision=1,
@@ -99,8 +115,8 @@ def build_codex_env(tmp_path: Path, *, status: str = "PRODUCT") -> CodexRunnerEn
         agent_id=AGENT,
         revision=1,
         name="Codex developer",
-        role_id=ROLE,
-        role_revision=1,
+        role_id=role_id,
+        role_revision=role_revision,
         provider_id=PROVIDER_ID,
         profile_id=profile_id,
     )
@@ -171,7 +187,7 @@ def build_codex_env(tmp_path: Path, *, status: str = "PRODUCT") -> CodexRunnerEn
     runner = ProductRunner(
         state_root=state_root,
         project_id=PROJECT,
-        role_id=ROLE,
+        role_id=role_id,
         configuration_store=configuration_store,
         execution_store=execution_store,
         invocation_store=invocation_store,

@@ -23,6 +23,7 @@ from agent_harness.providers.codex.adapter import (
     CodexAdapterSettings,
     CodexAppServerAdapter,
     CodexNonProviderError,
+    CodexRoleEnforcementUnavailableError,
 )
 from agent_harness.providers.codex.client import ClientLimits
 from agent_harness.providers.codex.identity import PROVIDER_ID, PROVIDER_VERSION
@@ -101,6 +102,12 @@ def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerCompositio
         raise CodexCompositionRefused("Codex CLI version does not match the adapter protocol pin")
 
     def adapter_factory(context: AdapterContext) -> CodexAppServerAdapter:
+        if context.agent.role_id == "role.developer":
+            raise CodexRoleEnforcementUnavailableError(
+                context.agent.role_id,
+                context.agent.role_revision,
+                context.profile.profile_id,
+            )
         if (
             context.agent.provider_id != PROVIDER_ID
             or context.profile.provider_id != PROVIDER_ID
