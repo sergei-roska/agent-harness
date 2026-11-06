@@ -1704,3 +1704,21 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This accepts Task-specific workspace identity only. The full abandoned-generation scan before
   ClaimStart, recovery completion marker/retry scan, process-boundary integration, restart, live
   execution and full M2 acceptance remain open.
+
+## 127. M2 offline Codex subscription turn guard implemented and accepted (2026-11-07)
+
+- Commits `cde73b0`, `accc63e`, and `65c55e5` implement a same-client quota/billing preflight before
+  thread or turn start, conservative checks of each in-turn rate-limit notification, and a latched
+  guard stop that interrupts before one bounded confirmation read. Sparse notifications must prove
+  their own billing metadata; cached preflight metadata is not merged into them. Secondary-bucket
+  and malformed reached signals stop the turn without inventing verified primary quota exhaustion.
+- Confirmation text retains only a fixed sanitized classification. A zero remaining deadline skips
+  confirmation as unavailable and still returns the latched guard failure. Existing action outcomes
+  and process cleanup remain authoritative.
+- Independent review approved the implementation after a deterministic timeout probe found and
+  blocked the zero-timeout client call. The branch passed 370 focused Codex adapter/quota/runner
+  tests before the final fix; the final fix passed 179 adapter tests and 4 deadline/confirmation
+  cases. Independent review ran 22 guard-focused cases and 3 re-review cases. Ruff check/format,
+  targeted strict mypy, ASCII/link checks and diff checks passed.
+- This is offline implementation evidence only. No live provider turn or account operation occurred;
+  actual billing behavior, full action mediation, live acceptance and full M2 exit remain open.

@@ -23,8 +23,9 @@ direct Codex adapter path. It is not a generic policy sandbox. The later accepte
 implementation provides mediated file and command controls for the exact bound Developer path;
 see [Developer command/file controls](DEVELOPER_TOOLS_DESIGN.md). The admission refusal remains
 the default for an unbound or unactivated Role. This does not verify account billing behavior or
-complete the Spending Guard: UNKNOWN and METERED billing remain refused until the in-turn guard
-and live evidence are accepted. Semantic quality of edits remains a review responsibility and is
+complete M2-02. The offline in-turn guard is independently accepted, while UNKNOWN and METERED
+billing remain refused pending live billing evidence and full action mediation. Semantic quality
+of edits remains a review responsibility and is
 not mechanically inferred by this admission gate.
 
 ## Verification

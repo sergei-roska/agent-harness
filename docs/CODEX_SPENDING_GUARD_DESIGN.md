@@ -1,7 +1,7 @@
 # M2-02a / M2-08b precursor: Codex subscription-only turn guard
 
 Contract status: independently accepted bounded implementation contract (2026-11-04).
-Implementation status: pending independent review. This is one bounded part of M2-02, not complete Role authorization or permission to use credits. Existing M2 integration D8 already requires an in-turn guard; its remaining live billing check is a separate gate.
+Implementation status: independently accepted offline on 2026-11-07; see [MASTER_PLAN section 127](MASTER_PLAN.md#127-m2-offline-codex-subscription-turn-guard-implemented-and-accepted-2026-11-07). This is one bounded part of M2-02, not complete Role authorization or permission to use credits. Existing M2 integration D8 already requires an in-turn guard; its remaining live billing check is a separate gate.
 
 ## Boundary and scope
 
