@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from product_runner_support import (
     ScriptedBoundary,
+    later,
     make_env,
     raw_git,
     reading,
@@ -38,6 +39,7 @@ from agent_harness.core.product_runner_types import (
     ProductRunnerSettings,
     RunnerBlocked,
     RunnerConflict,
+    RunnerRefused,
 )
 from agent_harness.core.workspaces import workspace_ref
 
@@ -307,7 +309,7 @@ async def test_cancellation_drains_a_checkpoint_thread_before_releasing_runner_l
         from agent_harness.core.product_runner_types import RunnerBusy
 
         with pytest.raises(RunnerBusy):
-            with env.runner._lock(env.key().task_id):
+            with env.runner._lock(env.key()):
                 pass
         assert not active.done()
     finally:
@@ -729,9 +731,10 @@ async def test_the_earliest_reset_hint_is_queryable_and_listed_when_due(tmp_path
     assert wait is not None and wait.reset_hint == early and wait.unknown_count == 0
     assert wait.next_check_at == early + timedelta(seconds=60) == outcome.next_check_at
     restarted = env.new_runner()  # the record survives a restart
-    assert await restarted.due_quota_waits(early) == ()
-    assert await restarted.due_quota_waits(wait.next_check_at - timedelta(seconds=1)) == ()
-    assert await restarted.due_quota_waits(wait.next_check_at) == (env.key(),)
+    assert (await restarted.due_quota_waits(early)).task_keys == ()
+    before_due = await restarted.due_quota_waits(wait.next_check_at - timedelta(seconds=1))
+    assert before_due.task_keys == ()
+    assert (await restarted.due_quota_waits(wait.next_check_at)).task_keys == (env.key(),)
 
 
 async def test_run_takes_exactly_one_observation_per_profile_for_a_due_task(
@@ -744,16 +747,16 @@ async def test_run_takes_exactly_one_observation_per_profile_for_a_due_task(
     await env.runner.run(env.key())
     assert env.observer.calls == ["profile.alpha"]
     due = await env.runner.due_quota_waits(hint + timedelta(minutes=2))
-    assert due == (env.key(),)
+    assert due.task_keys == (env.key(),)
     env.observer.calls.clear()
     env.observer.answers = {"profile.alpha": reading("AVAILABLE")}
     env.factory_queue.append(env.fake("SUCCESS"))
-    resumed = await env.runner.run(due[0])
+    resumed = await env.runner.run(due.task_keys[0])
     assert resumed.status == "WAITING_FOR_APPROVAL"
     assert env.observer.calls == ["profile.alpha"]  # exactly one fresh observation
     # the Task no longer waits: no record, not listed
     assert await env.runner.quota_wait(env.key()) is None
-    assert await env.runner.due_quota_waits(hint + timedelta(days=1)) == ()
+    assert (await env.runner.due_quota_waits(hint + timedelta(days=1))).task_keys == ()
 
 
 async def test_two_exhausted_profiles_are_observed_once_each_on_resume(tmp_path: Path) -> None:
@@ -777,8 +780,9 @@ async def test_an_unknown_observation_backs_off_exponentially(tmp_path: Path) ->
     assert first.status == "WAITING_FOR_QUOTA" and first.reset_hint is None
     assert wait is not None and wait.unknown_count == 1 and wait.reset_hint is None
     assert wait.next_check_at - wait.observed_at == timedelta(seconds=300)
-    assert await env.runner.due_quota_waits(wait.observed_at + timedelta(seconds=299)) == ()
-    assert await env.runner.due_quota_waits(wait.next_check_at) == (env.key(),)
+    before_due = await env.runner.due_quota_waits(wait.observed_at + timedelta(seconds=299))
+    assert before_due.task_keys == ()
+    assert (await env.runner.due_quota_waits(wait.next_check_at)).task_keys == (env.key(),)
     await env.runner.run(env.key())
     again = await env.runner.quota_wait(env.key())
     assert again is not None and again.unknown_count == 2
@@ -814,16 +818,161 @@ async def test_stale_and_unreadable_wait_records_are_handled_safely(tmp_path: Pa
     await submit(env)
     await env.runner.run(env.key())
     directory = env.state_root / "runner-quota-waits"
-    record = directory / "task.one.json"
+    record = directory / env.key().project_id / "task.one.json"
     assert record.is_file() and (record.stat().st_mode & 0o077) == 0
     far = hint + timedelta(days=1)
     # unreadable record: due now (one extra observation is the safe direction)
     record.write_text("{not json")
-    assert await env.runner.due_quota_waits(datetime.now(UTC)) == (env.key(),)
+    assert (await env.runner.due_quota_waits(datetime.now(UTC))).task_keys == (env.key(),)
+    record.unlink()
+    assert (await env.runner.due_quota_waits(datetime.now(UTC))).task_keys == (env.key(),)
     # a record of a Task that is not waiting is ignored
     stale = directory / "task.other.json"
     stale.write_text("{}")
-    assert await env.runner.due_quota_waits(far) == (env.key(),)
+    assert (await env.runner.due_quota_waits(far)).task_keys == (env.key(),)
+
+
+async def test_page_reconciliation_returns_continuation_for_page_without_due_waits(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path, profiles=("alpha",))
+    await submit(env, "task.one")
+    await submit(env, "task.two")
+    env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=later(3600))}
+    await env.runner.run(env.key("task.two"))
+    first = await env.runner.due_quota_waits(later(7200), page_size=1)
+    assert first.task_keys == ()
+    assert first.next_cursor is not None
+    second = await env.runner.due_quota_waits(later(7200), after=first.next_cursor, page_size=1)
+    assert second.task_keys == (env.key("task.two"),)
+    assert second.next_cursor is None
+    assert env.observer.calls == ["profile.alpha"]
+    assert env.contexts == []
+
+
+async def test_page_arguments_are_rejected_before_task_store_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    calls = 0
+    original = env.task_store.list_project_tasks
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(env.task_store, "list_project_tasks", counted)
+    with pytest.raises(RunnerRefused, match="aware datetime"):
+        await env.runner.due_quota_waits(datetime(2026, 11, 4))
+    with pytest.raises(RunnerRefused, match="page_size"):
+        await env.runner.due_quota_waits(later(0), page_size=0)
+    assert calls == 0
+
+
+async def test_task_store_page_failure_returns_no_reconciliation_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+
+    def failed(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("TaskStore unavailable")
+
+    monkeypatch.setattr(env.task_store, "list_project_tasks", failed)
+    with pytest.raises(RuntimeError, match="TaskStore unavailable"):
+        await env.runner.due_quota_waits(later(0))
+    assert env.observer.calls == []
+    assert env.contexts == []
+
+
+async def test_due_visit_rechecks_matching_legacy_hint_and_explicit_run_stays_explicit(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    env = make_env(tmp_path, profiles=("alpha",))
+    hint = later(3600)
+    env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=hint)}
+    await submit(env)
+    await env.runner.run(env.key())
+    qualified = env.state_root / "runner-quota-waits" / env.key().project_id / "task.one.json"
+    legacy = qualified.parent.parent / "task.one.json"
+    os.replace(qualified, legacy)
+    candidate_page = await env.runner.due_quota_waits(hint + timedelta(hours=1))
+    assert candidate_page.task_keys == (env.key(),)
+    env.observer.calls.clear()
+    assert await env.runner.visit_due_quota_wait(env.key()) is None
+    assert env.observer.calls == []
+    env.observer.answers = {"profile.alpha": reading("AVAILABLE")}
+    env.factory_queue.append(env.fake("SUCCESS"))
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    env.observer.calls.clear()
+    assert await env.runner.visit_due_quota_wait(env.key()) is None
+    assert env.observer.calls == []
+
+
+async def test_wait_files_and_runner_locks_are_project_qualified(tmp_path: Path) -> None:
+    from agent_harness.core.product_runner_waits import QuotaWait, QuotaWaitRegistry
+    from agent_harness.state import TaskKey
+
+    env = make_env(tmp_path)
+    registry = QuotaWaitRegistry(env.state_root / "runner-quota-waits")
+    first = QuotaWait(
+        project_id="project.one",
+        task_id="task.same",
+        reset_hint=None,
+        next_check_at=later(600),
+        observed_at=later(0),
+    )
+    second = first.__class__(
+        project_id="project.two",
+        task_id=first.task_id,
+        reset_hint=None,
+        next_check_at=later(1200),
+        observed_at=first.observed_at,
+    )
+    registry.record(first)
+    registry.record(second)
+    assert registry.get("project.one", "task.same") == first
+    assert registry.get("project.two", "task.same") == second
+    with env.runner._lock(TaskKey(project_id="project.one", task_id="task.same")):
+        with env.runner._lock(TaskKey(project_id="project.two", task_id="task.same")):
+            pass
+
+
+def test_wrong_project_legacy_wait_is_a_miss_and_is_never_cleaned(tmp_path: Path) -> None:
+    import os
+
+    from agent_harness.core.product_runner_waits import QuotaWait, QuotaWaitRegistry
+
+    directory = tmp_path / "runner-quota-waits"
+    registry = QuotaWaitRegistry(directory)
+    foreign = QuotaWait(
+        project_id="project.two",
+        task_id="task.same",
+        reset_hint=None,
+        next_check_at=later(600),
+        observed_at=later(0),
+    )
+    registry.record(foreign)
+    qualified = directory / "project.two" / "task.same.json"
+    legacy = directory / "task.same.json"
+    os.replace(qualified, legacy)
+    assert registry.get("project.one", "task.same") is None
+    local = QuotaWait(
+        project_id="project.one",
+        task_id="task.same",
+        reset_hint=None,
+        next_check_at=later(1200),
+        observed_at=foreign.observed_at,
+    )
+    registry.record(local)
+    assert legacy.is_file()
+    assert registry.get("project.two", "task.same") == foreign
+    registry.remove("project.one", "task.same")
+    assert legacy.is_file()
+    assert registry.get("project.two", "task.same") == foreign
 
 
 async def test_a_crash_between_the_wait_record_and_the_task_write_converges(
@@ -844,10 +993,10 @@ async def test_a_crash_between_the_wait_record_and_the_task_write_converges(
     # the record exists but the Task still runs: it is not listed as waiting
     assert await env.runner.quota_wait(env.key()) is not None
     assert env.head().task.state == "RUNNING"
-    assert await env.runner.due_quota_waits(hint + timedelta(days=1)) == ()
+    assert (await env.runner.due_quota_waits(hint + timedelta(days=1))).task_keys == ()
     outcome = await env.new_runner().run(env.key())
     assert outcome.status == "WAITING_FOR_QUOTA" and env.head().task.state == "WAITING_FOR_QUOTA"
-    assert await env.runner.due_quota_waits(hint + timedelta(days=1)) == (env.key(),)
+    assert (await env.runner.due_quota_waits(hint + timedelta(days=1))).task_keys == (env.key(),)
 
 
 # ---- 5. a SWITCH target that became ineligible ---------------------------------------------

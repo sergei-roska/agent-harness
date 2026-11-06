@@ -39,13 +39,15 @@ see below.
 | --- | --- |
 | `submit(task_id, goal, acceptance_criteria, snapshot_id, constraints)` | Creates the PRODUCT Task (at least one acceptance criterion; the user review plan is pinned in the same write), its workspace (`WorkspaceManager.create`) and its Run (RUNNING, no Step yet), then moves the Task to RUNNING. The snapshot comes from the d1 builder and its `workspace_ref` must be `task-workspace`. A repeat finishes whatever is missing; different inputs for an existing id are refused. |
 | `run(key)` | Advances the Task until WAITING_FOR_APPROVAL, a terminal state, WAITING_FOR_QUOTA or RECOVERING. Also the resume call after a quota wait and the restart-recovery call (see Restart recovery). |
-| `due_quota_waits(now)` | Waiting Tasks whose recorded next check time has come (see Quota wait record). No timer: the Runtime owner calls it and then `run` for each key. |
+| `due_quota_waits(now, after=None, page_size=128)` | Reconciles exactly one TaskStore page and returns due `task_keys` plus the exact `next_cursor`. No timer: the Runtime owner retains the cursor for a pass, then restarts at `None`. |
+| `visit_due_quota_wait(key)` | Revalidates a discovered candidate under its Project/Task lock. Returns without provider activity when it no longer waits or its current hint is not due; otherwise advances through the normal locked run path. |
 | `quota_wait(key)` | The recorded wait of a Task (earliest reset hint, next check time, back-off count) or None. |
 | `record_review(key, decision, actor_id)` | Stores the user's decision (dispatch forbidden from then on), publishes the USER_REVIEW report, ends the Run and closes the Task. A repeat finishes the rest; a different decision is refused. |
 | `reconcile_attempt(key, attempt_id, ...)` | Records the decision that resolves an UNKNOWN Attempt (see Carry-over). When a process-boundary port is configured, it must prove the profile empty first. Without a port, the caller must ensure the provider process has already stopped. The Task stays RECOVERING until the next `run`, which moves it back to RUNNING. |
 
-Each call takes a non-blocking kernel `flock` on `<state_root>/runner-locks/<task_id>.lock`; a
-second concurrent call raises `RunnerBusy`. The stores are authoritative: every `run` iteration
+Each state-changing call takes a non-blocking kernel `flock` on
+`<state_root>/runner-locks/<project_id>/<task_id>.lock`; a second concurrent call for that exact
+Task raises `RunnerBusy`. The stores are authoritative: every `run` iteration
 re-derives the next transition from the Task head and the Run bundle, so any call can be repeated
 after a failure.
 
@@ -138,21 +140,28 @@ turn.
 
 ## Quota wait record
 
-The Task store has neither a field for a reset hint nor a listing, so the runner keeps one small
-file per waiting Task in `<state_root>/runner-quota-waits/<task_id>.json` (mode 0600, atomic
-replace, fsync). It is an index: the Task head (WAITING_FOR_QUOTA) stays authoritative, `run`
-always takes a fresh observation, and a lost, stale or unreadable file never changes a decision.
-It holds the earliest reset hint, the observation time, the next check time and a count of
-consecutive unknown observations. It is written before the Task moves to WAITING_FOR_QUOTA (a
-crash between the two leaves a stale file that `due_quota_waits` ignores) and removed when the
-Task leaves the wait. A Task that waits but has no file (written before this slice) is not listed.
+The Task store has no reset-hint field; bounded listing is provided by its Project page API. The
+runner keeps one file per waiting Task in
+`<state_root>/runner-quota-waits/<project_id>/<task_id>.json` (mode 0600, atomic replace, fsync).
+It is an index: the Task head stays authoritative, `run` always takes a fresh observation, and a
+lost, stale or unreadable file never changes a decision. It holds the earliest reset hint, the
+observation time, the next check time and a count of consecutive unknown observations. New writes
+are Project-qualified and happen before the Task moves to WAITING_FOR_QUOTA. A matching legacy
+flat record is read-only fallback; malformed or other-Project records are never overwritten or
+removed. The record is removed when its Task leaves the wait.
 
 - Next check time: a usable hint in the future gives hint plus `quota_check_delay_seconds` (60);
   no hint, or a hint that already passed while nobody was eligible, is an unknown observation and
   backs off from `quota_backoff_seconds` (300), doubling per consecutive unknown up to
   `quota_backoff_max_seconds` (3600). A usable hint resets the count.
-- `due_quota_waits(now)` lists Tasks of this Project whose head is WAITING_FOR_QUOTA and whose next
-  check time has come; an unreadable file counts as due (one extra observation is the safe side).
+- `due_quota_waits` validates aware `now`, page size 1 through 128, and a Project cursor before
+  reading exactly one TaskStore page. It returns due PRODUCT Tasks in TaskStore order and the
+  page's exact next cursor, including a cursor when the page has no due Tasks. It never scans wait
+  filenames or calls a provider. Only current PRODUCT/WAITING_FOR_QUOTA heads are considered.
+  A missing, unreadable, malformed or identity-mismatched wait record counts as due now.
+- `visit_due_quota_wait(key)` rereads the head and wait record under the composite Task lock and
+  compares against a fresh aware clock. It skips a changed Task or a future qualified or matching
+  legacy hint. Generic `run` remains an explicit resume and is not gated by the hint.
 - `run` for a waiting Task takes one fresh observation round: at most one observation per profile
   (account) in priority order, none repeated. `run` does not refuse a Task that is not due: due-ness
   is the Runtime owner's scheduling filter, not a gate on an explicit resume. There is no timer.
@@ -270,8 +279,8 @@ that failed in this very call).
 - Codex composition is implemented separately in [d3c](CODEX_RUNNER.md); the Runtime owner and
   UI do not consume it yet. Live Task acceptance and current scoped/hardened model-turn
   verification remain open.
-- The quota-wait timer itself and any Runtime owner integration (the owner calls `run` and
-  `due_quota_waits`).
+- The quota-wait timer, bounded owner integration, scheduler fairness, dispatch limits and restart
+  behavior. The owner must use paged discovery and locked due visits; it is not implemented here.
 - User cancellation of a Task, the Reviewer/Tester Step, the follow-up Task on an existing branch.
 - Open limits: the synthetic `NEVER_DISPATCHED` receipt records runner authorization to retire a
   never-marked Attempt; the crash after writing the marker but before that receipt remains
@@ -279,9 +288,10 @@ that failed in this very call).
   reconciliation applies to an unsettled receipt too, so a result that
   reported SUCCEEDED without proven containment becomes a FAILED Attempt with effects UNKNOWN (its
   workspace changes are checkpointed and the next Attempt inspects them); `RunnerOutcome` for an
-  unproven boundary reports RECOVERING with the Task state still RUNNING (nothing was written);
-  Tasks that wait without a wait file are not listed by `due_quota_waits`. There is no Task listing
-  port here to discover legacy or missing wait-index files automatically.
+  unproven boundary reports RECOVERING with the Task state still RUNNING (nothing was written).
+  Observer exceptions can still follow the pre-existing no-eligible-Agent path; reliable automatic
+  switching and resumption remain gated on separately distinguishing observation failure from a
+  confirmed quota block during owner acceptance.
 
 ## Checks
 
