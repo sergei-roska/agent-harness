@@ -5,18 +5,112 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
 import stat
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypeVar
+from urllib.parse import quote
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationError
 
 from agent_harness.contracts.common import OpaqueId
+from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
+from agent_harness.core.product_runner import ProductRunner
+from agent_harness.core.product_runner_types import QuotaReading
+from agent_harness.core.workspaces import WorkspaceManager, WorkspaceSettings
+from agent_harness.providers import FakeProviderAdapter
+from agent_harness.runtime.product_scheduler import ProductProjectBinding
+from agent_harness.state.product_catalog import ProjectRepositoryRecord
+from agent_harness.state.sqlite_artifacts import (
+    _APPLICATION_ID as _ARTIFACTS_APP_ID,
+)
+from agent_harness.state.sqlite_artifacts import (
+    _FORMAT_ID as _ARTIFACTS_FORMAT_ID,
+)
+from agent_harness.state.sqlite_artifacts import (
+    _FORMAT_VERSION as _ARTIFACTS_VERSION,
+)
+from agent_harness.state.sqlite_artifacts import (
+    SQLiteArtifactContentStore,
+)
+from agent_harness.state.sqlite_configuration import (
+    _FORMAT_APPLICATION_ID as _CONFIG_APP_ID,
+)
+from agent_harness.state.sqlite_configuration import (
+    _FORMAT_ID as _CONFIG_FORMAT_ID,
+)
+from agent_harness.state.sqlite_configuration import (
+    _FORMAT_VERSION as _CONFIG_VERSION,
+)
+from agent_harness.state.sqlite_configuration import (
+    SQLiteConfigurationStore,
+)
+from agent_harness.state.sqlite_execution import (
+    _APPLICATION_ID as _EXECUTION_APP_ID,
+)
+from agent_harness.state.sqlite_execution import (
+    _FORMAT_ID as _EXECUTION_FORMAT_ID,
+)
+from agent_harness.state.sqlite_execution import (
+    _FORMAT_VERSION as _EXECUTION_VERSION,
+)
+from agent_harness.state.sqlite_execution import (
+    SQLiteExecutionStore,
+)
+from agent_harness.state.sqlite_invocations import (
+    _APPLICATION_ID as _INVOCATIONS_APP_ID,
+)
+from agent_harness.state.sqlite_invocations import (
+    _FORMAT_ID as _INVOCATIONS_FORMAT_ID,
+)
+from agent_harness.state.sqlite_invocations import (
+    SQLiteProviderInvocationStore,
+)
+from agent_harness.state.sqlite_product_catalog import (
+    _FORMAT_APPLICATION_ID as _CATALOG_APP_ID,
+)
+from agent_harness.state.sqlite_product_catalog import (
+    _FORMAT_ID as _CATALOG_FORMAT_ID,
+)
+from agent_harness.state.sqlite_product_catalog import (
+    _FORMAT_VERSION as _CATALOG_VERSION,
+)
+from agent_harness.state.sqlite_product_catalog import (
+    SQLiteProductCatalog,
+)
+from agent_harness.state.sqlite_runtime_control import (
+    _APPLICATION_ID as _CONTROL_APP_ID,
+)
+from agent_harness.state.sqlite_runtime_control import (
+    _FORMAT_ID as _CONTROL_FORMAT_ID,
+)
+from agent_harness.state.sqlite_runtime_control import (
+    _VERSION as _CONTROL_VERSION,
+)
+from agent_harness.state.sqlite_runtime_control import (
+    SQLiteRuntimeControlStore,
+)
+from agent_harness.state.sqlite_tasks import (
+    _APPLICATION_ID as _TASKS_APP_ID,
+)
+from agent_harness.state.sqlite_tasks import (
+    _FORMAT_ID as _TASKS_FORMAT_ID,
+)
+from agent_harness.state.sqlite_tasks import (
+    _FORMAT_VERSION as _TASKS_VERSION,
+)
+from agent_harness.state.sqlite_tasks import (
+    SQLiteTaskStore,
+)
 
 MAX_MANIFEST_BYTES = 65536
+_GIT_PATH = "/usr/bin:/bin"
 _ID = TypeAdapter(OpaqueId)
+_T = TypeVar("_T")
 
 
 def _json_array(value: object) -> tuple[object, ...]:
@@ -35,6 +129,14 @@ class ProductManifestError(ProductResourceError):
 
 class ProductResourcePathError(ProductResourceError):
     """The dedicated Product Runtime state root is unsafe."""
+
+
+class ProductResourceStoreError(ProductResourceError):
+    """A pre-provisioned Product Runtime database is missing or unsupported."""
+
+
+class ProductResourceBindingError(ProductResourceError):
+    """A manifest Project or Role cannot be bound to approved local resources."""
 
 
 class ProductManifestProject(BaseModel):
@@ -236,3 +338,394 @@ def derive_product_runtime_paths(state_root: Path) -> ProductRuntimePaths:
         runner_quota_waits=state_root / "runner-quota-waits",
         projects=state_root / "projects",
     )
+
+
+@dataclass(frozen=True)
+class _StoreFormat:
+    filename: str
+    application_id: int
+    version: int
+    format_id: str
+
+
+_STORE_FORMATS = (
+    _StoreFormat("runtime-control.sqlite", _CONTROL_APP_ID, _CONTROL_VERSION, _CONTROL_FORMAT_ID),
+    _StoreFormat("configuration.sqlite", _CONFIG_APP_ID, _CONFIG_VERSION, _CONFIG_FORMAT_ID),
+    _StoreFormat("product-catalog.sqlite", _CATALOG_APP_ID, _CATALOG_VERSION, _CATALOG_FORMAT_ID),
+    _StoreFormat("tasks.sqlite", _TASKS_APP_ID, _TASKS_VERSION, _TASKS_FORMAT_ID),
+    _StoreFormat("execution.sqlite", _EXECUTION_APP_ID, _EXECUTION_VERSION, _EXECUTION_FORMAT_ID),
+    _StoreFormat("invocations.sqlite", _INVOCATIONS_APP_ID, 2, _INVOCATIONS_FORMAT_ID),
+    _StoreFormat("artifacts.sqlite", _ARTIFACTS_APP_ID, _ARTIFACTS_VERSION, _ARTIFACTS_FORMAT_ID),
+)
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+_SQLITE_HEADER_SIZE = 100
+_SQLITE_COMPANIONS = ("-journal", "-wal", "-shm")
+
+
+def _preflight_file(path: Path) -> tuple[int, int]:
+    try:
+        info = path.lstat()
+    except FileNotFoundError as error:
+        raise ProductResourceStoreError("a required Product Runtime database is missing") from error
+    except OSError as error:
+        raise ProductResourceStoreError("database metadata cannot be checked safely") from error
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        or info.st_nlink != 1
+    ):
+        raise ProductResourceStoreError("database metadata is unsafe")
+    return info.st_dev, info.st_ino
+
+
+def _preflight_sqlite(
+    path: Path, identity: tuple[int, int], store_format: _StoreFormat, runtime_id: str
+) -> None:
+    descriptor: int | None = None
+    try:
+        descriptor = os.open(
+            path,
+            os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0),
+        )
+        before = os.fstat(descriptor)
+        header = bytearray()
+        while len(header) < _SQLITE_HEADER_SIZE:
+            data = os.read(descriptor, _SQLITE_HEADER_SIZE - len(header))
+            if not data:
+                break
+            header.extend(data)
+        named = path.lstat()
+        after = os.fstat(descriptor)
+        if (
+            (before.st_dev, before.st_ino) != identity
+            or (named.st_dev, named.st_ino) != identity
+            or (after.st_dev, after.st_ino) != identity
+            or not stat.S_ISREG(after.st_mode)
+            or after.st_uid != os.getuid()
+            or after.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            or after.st_nlink != 1
+            or len(header) != _SQLITE_HEADER_SIZE
+            or bytes(header[:16]) != _SQLITE_MAGIC
+            or int.from_bytes(header[60:64], "big") != store_format.version
+            or int.from_bytes(header[68:72], "big") != store_format.application_id
+        ):
+            raise ProductResourceStoreError("database file format or identity is unsupported")
+    except ProductResourceError:
+        raise
+    except OSError as error:
+        raise ProductResourceStoreError("database cannot be opened safely") from error
+    finally:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError as error:
+                raise ProductResourceStoreError(
+                    "database descriptor could not be closed"
+                ) from error
+
+    uri_path = quote(str(path), safe="/")
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True, timeout=1.0)
+        app_id = connection.execute("PRAGMA application_id").fetchone()[0]
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if app_id != store_format.application_id or version != store_format.version:
+            raise ProductResourceStoreError("database format identity or version is unsupported")
+        metadata = dict(connection.execute("SELECT key,value FROM metadata").fetchall())
+        expected_metadata = {
+            "format_id": store_format.format_id,
+            "format_version": str(store_format.version),
+        }
+        if store_format.filename == "runtime-control.sqlite":
+            expected_metadata.update(runtime_id=runtime_id, mode="PRODUCT_DISPATCH")
+            row = connection.execute(
+                "SELECT runtime_id FROM control_head WHERE singleton=1"
+            ).fetchone()
+            if row is None or row[0] != runtime_id:
+                raise ProductResourceStoreError("Runtime control identity does not match")
+        if metadata != expected_metadata:
+            raise ProductResourceStoreError("database format metadata is unsupported")
+    except ProductResourceError:
+        raise
+    except (sqlite3.DatabaseError, OSError, ValueError) as error:
+        raise ProductResourceStoreError("database metadata cannot be verified safely") from error
+    finally:
+        if connection is not None:
+            connection.close()
+    if _preflight_file(path) != identity:
+        raise ProductResourceStoreError("database identity changed during preflight")
+
+
+def _validate_companions(root: Path) -> None:
+    for store_format in _STORE_FORMATS:
+        for suffix in _SQLITE_COMPANIONS:
+            companion = root / f"{store_format.filename}{suffix}"
+            try:
+                info = companion.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise ProductResourceStoreError("database companion is unsafe") from error
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                or info.st_nlink != 1
+            ):
+                raise ProductResourceStoreError("database companion metadata is unsafe")
+
+
+@dataclass(frozen=True)
+class ProductRuntimeResources:
+    """Existing-only Product stores and immutable per-Project runner bindings."""
+
+    paths: ProductRuntimePaths
+    root_device: int
+    root_inode: int
+    database_identities: tuple[tuple[str, int, int], ...]
+    manifest_loader: ProductRuntimeManifestLoader
+    manifest_observation: ProductManifestObservation
+    bindings: tuple[ProductProjectBinding, ...]
+    workspace_managers: tuple[WorkspaceManager, ...]
+    control: SQLiteRuntimeControlStore
+    configuration: SQLiteConfigurationStore
+    catalog: SQLiteProductCatalog
+    tasks: SQLiteTaskStore
+    execution: SQLiteExecutionStore
+    invocations: SQLiteProviderInvocationStore
+    artifacts: SQLiteArtifactContentStore
+
+    def revalidate_manifest(self) -> None:
+        self.manifest_loader.revalidate(self.manifest_observation)
+
+    def validate(self) -> None:
+        self.revalidate_manifest()
+        _verify_pins(
+            self.paths,
+            (self.root_device, self.root_inode),
+            {name: (device, inode) for name, device, inode in self.database_identities},
+        )
+
+
+class ProductRuntimeResourceFactory:
+    """Preflight and compose the offline-only Product Runtime from existing local files."""
+
+    def __init__(self, state_root: Path, runtime_id: str) -> None:
+        self._state_root = state_root
+        self._runtime_id = runtime_id
+
+    def open_existing(self) -> ProductRuntimeResources:
+        loader = ProductRuntimeManifestLoader(self._state_root)
+        observation = loader.load(self._runtime_id)
+        paths = derive_product_runtime_paths(self._state_root)
+        root_identity = _safe_root(self._state_root)
+
+        identities: dict[str, tuple[int, int]] = {}
+        for store_format in _STORE_FORMATS:
+            path = paths.state_root / store_format.filename
+            identities[store_format.filename] = _preflight_file(path)
+        if len(set(identities.values())) != len(identities):
+            raise ProductResourceStoreError("Product Runtime database paths alias one file")
+        _validate_companions(paths.state_root)
+        for store_format in _STORE_FORMATS:
+            path = paths.state_root / store_format.filename
+            _preflight_sqlite(
+                path, identities[store_format.filename], store_format, self._runtime_id
+            )
+
+        _verify_pins(paths, root_identity, identities)
+
+        def construct(factory: Callable[[], _T]) -> _T:
+            _verify_pins(paths, root_identity, identities)
+            try:
+                return factory()
+            finally:
+                _verify_pins(paths, root_identity, identities)
+
+        try:
+            configuration = construct(lambda: SQLiteConfigurationStore(paths.configuration))
+            catalog = construct(
+                lambda: SQLiteProductCatalog(paths.product_catalog, test_only_opt_in=False)
+            )
+            execution = construct(lambda: SQLiteExecutionStore(paths.execution, configuration))
+            invocations = construct(
+                lambda: SQLiteProviderInvocationStore(
+                    paths.invocations, execution, format_version=2
+                )
+            )
+            artifacts = construct(lambda: SQLiteArtifactContentStore(paths.artifacts))
+            tasks = construct(
+                lambda: SQLiteTaskStore(
+                    paths.tasks,
+                    configuration,
+                    execution,
+                    invocation_history=invocations,
+                    content_store=artifacts,
+                )
+            )
+            control = construct(
+                lambda: SQLiteRuntimeControlStore(
+                    paths.runtime_control, self._runtime_id, mode="PRODUCT_DISPATCH"
+                )
+            )
+            if (
+                control.mode != "PRODUCT_DISPATCH"
+                or control.get_head().runtime_id != self._runtime_id
+            ):
+                raise ProductResourceStoreError("Runtime control identity does not match")
+            bindings_data = self._validate_bindings(observation, configuration, catalog)
+        except ProductResourceError:
+            raise
+        except Exception as error:
+            raise ProductResourceBindingError(
+                "Product Runtime stores or bindings are invalid"
+            ) from error
+
+        bindings: list[ProductProjectBinding] = []
+        workspace_managers: list[WorkspaceManager] = []
+        workspace_settings = WorkspaceSettings(path=_GIT_PATH)
+        for project_id, role_id, repository in bindings_data:
+            workspaces = construct(
+                lambda: WorkspaceManager(
+                    paths.state_root,
+                    repository.to_settings(),
+                    workspace_settings,
+                    project_namespace=project_id,
+                )
+            )
+            runner = construct(
+                lambda: ProductRunner(
+                    state_root=paths.state_root,
+                    project_id=project_id,
+                    role_id=role_id,
+                    configuration_store=configuration,
+                    execution_store=execution,
+                    invocation_store=invocations,
+                    content_store=artifacts,
+                    task_store=tasks,
+                    catalog=catalog,
+                    workspaces=workspaces,
+                    adapter_factory=lambda _context: FakeProviderAdapter(fixture_test_only=True),
+                    quota_observer=_fake_quota_observer,
+                )
+            )
+            bindings.append(
+                ProductProjectBinding(
+                    project_id=project_id,
+                    role_id=role_id,
+                    task_store=tasks,
+                    runner=runner,
+                )
+            )
+            workspace_managers.append(workspaces)
+        resources = ProductRuntimeResources(
+            paths=paths,
+            root_device=root_identity[0],
+            root_inode=root_identity[1],
+            database_identities=tuple(
+                (name, identity[0], identity[1]) for name, identity in identities.items()
+            ),
+            manifest_loader=loader,
+            manifest_observation=observation,
+            bindings=tuple(bindings),
+            workspace_managers=tuple(workspace_managers),
+            control=control,
+            configuration=configuration,
+            catalog=catalog,
+            tasks=tasks,
+            execution=execution,
+            invocations=invocations,
+            artifacts=artifacts,
+        )
+        resources.validate()
+        return resources
+
+    @staticmethod
+    def _validate_bindings(
+        observation: ProductManifestObservation,
+        configuration: SQLiteConfigurationStore,
+        catalog: SQLiteProductCatalog,
+    ) -> tuple[tuple[str, str, ProjectRepositoryRecord], ...]:
+        if catalog.test_only_opt_in:
+            raise ProductResourceBindingError("TEST_ONLY catalog opt-in is forbidden")
+        stored_roles = catalog.list_roles()
+        stored_agents = catalog.list_agents()
+        validated: list[tuple[str, str, ProjectRepositoryRecord]] = []
+        for requested in observation.manifest.projects:
+            project = configuration.get_latest_project(requested.project_id)
+            if project is None or requested.role_id not in project.enabled_role_ids:
+                raise ProductResourceBindingError("manifest Project or Role is not enabled")
+            matching_roles = [
+                role for role in stored_roles if role.definition.role.role_id == requested.role_id
+            ]
+            if not matching_roles:
+                raise ProductResourceBindingError("manifest Role does not exist in the catalog")
+            role = max(matching_roles, key=lambda item: item.definition.role.revision)
+            if (
+                role.definition.status != "PRODUCT"
+                or role.approval is None
+                or role.definition.role.role_id != requested.role_id
+            ):
+                raise ProductResourceBindingError(
+                    "manifest Role is not an approved PRODUCT revision"
+                )
+            agent_ids = tuple(
+                item.agent.agent_id
+                for item in stored_agents
+                if item.agent.agent_id in project.enabled_agent_ids
+                and item.status == "PRODUCT"
+                and item.agent.role_id == requested.role_id
+                and item.agent.role_revision == role.definition.role.revision
+                and item.agent.provider_id == FakeProviderAdapter.identity.provider_id
+            )
+            if not agent_ids:
+                raise ProductResourceBindingError("Project has no eligible offline Role Agent")
+            resolved = catalog.resolve_enabled_set(agent_ids)
+            if not any(
+                item.definition.role.role_id == requested.role_id
+                and item.definition.role.revision == role.definition.role.revision
+                and item.definition.status == "PRODUCT"
+                and item.approval is not None
+                for item in resolved.roles
+            ):
+                raise ProductResourceBindingError("Project Role approval is unavailable")
+            if any(item.status != "PRODUCT" for item in resolved.agents):
+                raise ProductResourceBindingError("Project Agent is not PRODUCT")
+            repository = catalog.get_repository(requested.project_id)
+            if repository is None or repository.project_id != requested.project_id:
+                raise ProductResourceBindingError("Project repository settings are missing")
+            validated.append((requested.project_id, requested.role_id, repository))
+        return tuple(validated)
+
+
+async def _fake_quota_observer(_profile_id: str) -> QuotaReading:
+    now = datetime.now(UTC)
+    evidence = ProviderObservationEvidence(
+        source="TEST_FIXTURE",
+        reference="offline Product Runtime fake quota observer",
+        observed_at=now,
+        test_only=True,
+    )
+    return QuotaReading(
+        observation=QuotaObservation(
+            availability="UNKNOWN",
+            billing="UNKNOWN",
+            observed_at=now,
+            quota_evidence=evidence,
+        )
+    )
+
+
+def _verify_pins(
+    paths: ProductRuntimePaths,
+    root_identity: tuple[int, int],
+    identities: dict[str, tuple[int, int]],
+) -> None:
+    if _safe_root(paths.state_root) != root_identity:
+        raise ProductResourcePathError("state root identity changed")
+    for store_format in _STORE_FORMATS:
+        name = store_format.filename
+        if _preflight_file(paths.state_root / name) != identities.get(name):
+            raise ProductResourceStoreError("database identity changed")
+    _validate_companions(paths.state_root)
