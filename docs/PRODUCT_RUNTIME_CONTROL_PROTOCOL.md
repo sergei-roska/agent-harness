@@ -1,10 +1,11 @@
 # Product Runtime control mode protocol
 
 Status: accepted design. The mode-only SQLite constructor extension, shared child-side generation
-send/STOP fence, existing-only control command registration service, and fake-only child START
-handshake are implemented. The startup handshake is not a parent process controller and does not
-implement the scheduler loop, STOP/drain lifecycle, abandoned-generation takeover, live permission,
-or UI.
+send/STOP fence, existing-only control command registration service, fake-only child START
+handshake, and fake-only in-process scheduler/STOP drain coordinator are implemented. The loop
+confirms STOP only after the active visit drains and durable STOPPED state and receipt validate. It
+does not provide detached process ownership, process containment, abandoned-generation takeover,
+live permission, or UI.
 
 ## Purpose
 
@@ -134,6 +135,6 @@ Independent implementation acceptance must establish:
 - installed-wheel initialization/reopen/refusal from an external state root, with exact locked
   runtime pins and no live provider invocation.
 
-No Product owner, scheduler, live provider, paid action, account mutation, Task dispatch, or full
-M2 acceptance follows from this mode protocol. Those remain separate implementation and evidence
-gates.
+The in-process Product owner loop is fake-only and does not provide detached process ownership,
+process containment, abandoned-generation recovery, or full M2 acceptance. Live provider, paid
+action, account mutation, Task dispatch evidence, and remaining authorization gates stay separate.

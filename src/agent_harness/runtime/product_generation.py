@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
+from typing import Literal
 
 from agent_harness.contracts.runtime import RuntimeOwnerIdentity
 from agent_harness.core.product_dispatch import GenerationDispatchHandoff
@@ -63,6 +65,8 @@ class ProductRuntimeGeneration:
         self._recovery_recorded = False
         self._failure: str | None = None
         self._stop_committed = False
+        self._owner_loop_claim_lock = threading.Lock()
+        self._owner_loop_claimed = False
 
         self._validate_initial_state()
         self.handoff = GenerationDispatchHandoff(
@@ -104,6 +108,14 @@ class ProductRuntimeGeneration:
     def stop_committed(self) -> bool:
         """Whether BEGIN_STOP committed; this class never confirms STOPPED."""
         return self._stop_committed
+
+    def _claim_owner_loop(self) -> bool:
+        """Atomically permit exactly one in-process coordinator for this generation."""
+        with self._owner_loop_claim_lock:
+            if self._owner_loop_claimed:
+                return False
+            self._owner_loop_claimed = True
+            return True
 
     async def stop(self, command_id: str) -> None:
         """Durably apply BEGIN_STOP under the dispatch fence, then signal cancellation."""
@@ -215,7 +227,17 @@ class ProductRuntimeGeneration:
             return False
         return True
 
-    async def _require_recovery(self) -> None:
+    async def fail_closed(
+        self, reason: Literal["owner loop control or scheduler state is uncertain"]
+    ) -> None:
+        """Close future dispatches and persist a fixed recovery reason when possible."""
+        self._record_failure(reason)
+        await self._require_recovery(reason)
+
+    async def _require_recovery(
+        self,
+        reason: str = "Product Runtime manifest changed or became invalid",
+    ) -> None:
         try:
             for _attempt in range(3):
                 self._validate_owner_lock()
@@ -229,7 +251,7 @@ class ProductRuntimeGeneration:
                     expected_revision=head.revision,
                     operation=RequireRecovery(
                         owner_identity=self.owner_identity,
-                        reason="Product Runtime manifest changed or became invalid",
+                        reason=reason,
                     ),
                 )
                 try:
