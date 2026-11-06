@@ -11,6 +11,7 @@ from pathlib import Path
 from pydantic import TypeAdapter, ValidationError
 
 from agent_harness.contracts.common import OpaqueId
+from agent_harness.runtime.product_launch_binding import ProductRuntimeLaunchBinding
 from agent_harness.runtime.product_owner import ProductRuntimeOwnerLoop, ProductRuntimeOwnerResult
 from agent_harness.runtime.product_startup import start_product_runtime
 
@@ -27,7 +28,29 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-root", action="append", required=True)
     parser.add_argument("--runtime-id", action="append", required=True)
     parser.add_argument("--start-command-id", action="append", required=True)
+    parser.add_argument("--root-device", action="append", type=_identity_value, required=True)
+    parser.add_argument("--root-inode", action="append", type=_identity_value, required=True)
+    parser.add_argument("--manifest-device", action="append", type=_identity_value, required=True)
+    parser.add_argument("--manifest-inode", action="append", type=_identity_value, required=True)
+    parser.add_argument("--manifest-sha256", action="append", required=True)
+    parser.add_argument("--control-device", action="append", type=_identity_value, required=True)
+    parser.add_argument("--control-inode", action="append", type=_identity_value, required=True)
     return parser
+
+
+def _identity_value(value: str) -> int:
+    if (
+        not value.isascii()
+        or not value.isdecimal()
+        or not value
+        or len(value) > 20
+        or (len(value) > 1 and value.startswith("0"))
+    ):
+        raise argparse.ArgumentTypeError("filesystem identity is invalid")
+    parsed = int(value)
+    if parsed > 2**64 - 1:
+        raise argparse.ArgumentTypeError("filesystem identity is invalid")
+    return parsed
 
 
 def _canonical_state_root(value: str) -> Path:
@@ -51,19 +74,43 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run only the fixed Product child lifecycle; imports perform no work."""
     parser = _parser()
     args = parser.parse_args(argv)
-    if any(
-        len(values) != 1 for values in (args.state_root, args.runtime_id, args.start_command_id)
-    ):
+    argument_lists = (
+        args.state_root,
+        args.runtime_id,
+        args.start_command_id,
+        args.root_device,
+        args.root_inode,
+        args.manifest_device,
+        args.manifest_inode,
+        args.manifest_sha256,
+        args.control_device,
+        args.control_inode,
+    )
+    if any(len(values) != 1 for values in argument_lists):
         parser.error("each required option must be supplied exactly once")
     try:
         state_root = _canonical_state_root(args.state_root[0])
         runtime_id = _ID.validate_python(args.runtime_id[0])
         start_command_id = _ID.validate_python(args.start_command_id[0])
+        launch_binding = ProductRuntimeLaunchBinding(
+            root_device=args.root_device[0],
+            root_inode=args.root_inode[0],
+            manifest_device=args.manifest_device[0],
+            manifest_inode=args.manifest_inode[0],
+            manifest_sha256=args.manifest_sha256[0],
+            control_device=args.control_device[0],
+            control_inode=args.control_inode[0],
+        )
     except (OSError, RuntimeError, ValueError, TypeError, ValidationError):
         return _emit_failure()
 
     try:
-        generation = start_product_runtime(state_root, runtime_id, start_command_id)
+        generation = start_product_runtime(
+            state_root,
+            runtime_id,
+            start_command_id,
+            expected_launch_binding=launch_binding,
+        )
     except (Exception, KeyboardInterrupt):
         return _emit_failure()
 
