@@ -1,0 +1,76 @@
+# Product Runtime abandoned-generation recovery protocol
+
+Status: accepted design. No abandoned-generation recovery or automatic restart is implemented. This protocol extends the accepted Product Runtime owner, resource, control, and process-controller protocols. It remains offline/fake-only and does not complete M2.
+
+## Purpose and boundary
+
+The Product Runtime parent can launch and observe one fixed fake-only child. If that child exits before a verified STOPPED result, its Task work and process effects may need reconciliation before any later generation may dispatch. A free owner lock, a dead PID, a terminal command, or the current parent-to-child launch binding is not enough to establish that recovery is safe.
+
+Recovery is explicit: a caller registers a START command, the fixed child acquires the owner lock, reconciles the abandoned generation and its Tasks, and only then claims the new generation. There is no PID signaling, adopted process handle, blind provider retry, task dispatch during recovery, or automatic creation of a replacement command. The Product composition stays fake-only until the separate Role, permission, Spending Guard, billing, process-boundary, and live-evidence gates pass.
+
+## Two levels of resource identity
+
+The existing `ProductRuntimeLaunchBinding` is a one-launch race check for the state root, manifest, and control database. Keep that check before `CLAIM_START`; it does not describe the full prior generation and cannot authorize abandoned recovery.
+
+Add a bounded immutable fixed-resource binding for each Product generation. Its canonical digest covers:
+
+- the state-root device and inode;
+- the exact manifest device, inode, and SHA-256 of its bytes;
+- the device and inode of all seven fixed SQLite stores: control, configuration, Product catalog, Tasks, execution, provider invocations, and artifacts;
+- the device, inode, owner, and mode of the fixed `runtime-owner.lock` file and every pre-provisioned fixed resource directory: runner locks, quota waits, projects, each configured Project workspace root, and the fixed per-Project workspace, workspace-record, Git-home, and runner-lock directories; and
+- the Product Runtime identity, explicit Project set, binding-format version, and the mode `PRODUCT_DISPATCH`.
+
+Encode the fields in one versioned, sorted, compact ASCII JSON representation and hash those exact bytes with SHA-256. SQLite journal/WAL companion files are not stable identity members; retain their existing strict type/owner/mode checks and let the SQLite store recover or reject them. The resource factory must not create or replace a required directory while reopening a Runtime for recovery. Provisioning remains a separate operation.
+
+The controller can collect these fixed identities using safe metadata reads and its already pinned manifest. It must not open the other stores. The child opens the existing resource set, computes the same digest from its pinned handles and directory observations, and compares it with the parent-provided digest before any control write or Task discovery. The child also compares the existing root/manifest/control fields as today. This binds the parent observation to the exact full resource set opened by the child.
+
+`CLAIM_START` atomically stores the digest in that generation's immutable `RuntimeOwnerRecord`. Every owner transition retains it. `RecoverAbandoned` must carry the freshly computed digest and the Product-mode store must compare it with the retained generation before changing owner state. A mismatch, missing digest, legacy Product owner without a digest, malformed history, or changed fixed resource fails closed and retains the recovery fence. A clean new generation may use a newly validated manifest only after the prior generation has cleanly stopped or completed recovery. A completed-recovery marker records that reconciliation writes finished; it is not proof that resources remain unchanged on a later retry.
+
+The control journal format version and tables remain unchanged. The optional Product-only field is omitted from EMPTY_OWNER_ONLY and FIXTURE_DISPATCH serialized payloads when absent. Their existing request, owner-history, receipt, and database bytes and transition behavior remain byte-for-byte unchanged. New Product claims require the digest; non-Product claims reject it. Tests must exercise old payload parsing, exact serialized bytes in both existing modes, Product missing/mismatched bindings, and bounded owner history. Never infer a legacy Product binding from current files.
+
+## Task-specific workspace evidence
+
+Task workspaces are created during a generation and cannot be included in its fixed startup digest. Each Product workspace record must instead retain the physical identity of the workspace worktree directory, its worktree Git directory, the configured source repository directory, and the source repository Git directory, alongside the existing Project/Task/path/branch/base-commit binding. `WorkspaceManager` must compare those identities and the exact `.git` target before recovery, checkpoint, inspection, or provider path resolution. A Product workspace record without these identities, a replaced directory, a changed Git target, or a changed Project binding makes that Task unresolved. The non-Product workspace format keeps its current serialized bytes and behavior.
+
+Per-Task runner lock files are dynamic and are not members of the fixed digest. They stay beneath the pinned fixed lock directory; the configured per-Project lock directories are included in the digest. Recovery holds the global owner lock, takes the ordinary per-Task lock using the existing no-follow rules, and requires the prior owner process observation to be freshly ABSENT or DIFFERENT_IDENTITY. MATCH, UNKNOWN, CONTENDED, or an unavailable observation never authorizes recovery; a free lock alone is insufficient.
+
+## Recovery sequence
+
+1. Register and retain the caller's exact pending START command. The parent launches only the fixed child with the current full-resource digest and existing root/manifest/control binding.
+2. The child acquires the exact state-root owner lock before recovery. It opens and validates the full pre-existing resource set and refuses any parent/child binding mismatch. It reads the current head and prior owner without mutation.
+3. If a prior generation is nonterminal or recovery-fenced, compare its retained full-resource digest with the opened resources. Observe the prior process identity freshly. Only ABSENT or DIFFERENT_IDENTITY can proceed, and the exact owner lock must be held. A live or uncertain process, binding mismatch, lock uncertainty, or malformed state leaves the START pending and fails closed. A terminal FAILED owner with `recovery_only=true` is the durable completion marker described below; do not apply `RecoverAbandoned` to that sealed owner.
+4. Before touching Task, Run, invocation, action, artifact, or workspace recovery state, atomically move an abandoned nonterminal owner to `RECOVERY_REQUIRED` with exact-owner CAS. Preserve the resource digest and set the durable recovery-only fence. If the head is already `RECOVERY_REQUIRED`, retain that fence and repeat the pass. If it contains the terminal recovery-complete marker, retain it and perform the fresh continuity-validation pass. A crash while fenced repeats recovery-only work; it cannot clear the fence or dispatch.
+5. Scan every configured Project from its first bounded Task page through the end, using the exact Project binding and a fresh page read at each step. For every nonterminal PRODUCT Task, acquire its per-Task lock and call only `ProductRunner.recover(key)`. Do not call `run`, `visit_due_quota_wait`, an adapter, or the normal scheduler during this pass. Task, Run, invocation, authorization-action, and workspace facts remain authoritative; the owner record never substitutes for them.
+6. The recovery result must distinguish (a) READY, (b) safely parked for user reconciliation after every relevant provider boundary was proven empty, and (c) globally unsafe because process-boundary, store, workspace, page, or identity evidence is missing or uncertain. The coordinator must explicitly validate the durable Product workspace binding for every nonterminal Task, even when `ProductRunner.recover()` returns READY without inspecting a workspace. Safely parked Tasks remain RECOVERING and cannot be retried; other Tasks may proceed only after the entire scan completes and there is no global boundary uncertainty. Any page error or unsafe result leaves the old owner recovery-fenced and permits no new generation.
+7. After a complete scan, fresh process-boundary evidence for every affected profile, and no unresolved global uncertainty, atomically record abandoned-owner reconciliation complete as FAILED while retaining `recovery_only=true`. This terminal record is durable evidence that reconciliation writes completed. FAILED describes the abandoned owner process; it does not change any Task outcome. A child that performed this scan may continue under the held owner lock after revalidating the full-resource digest and control head immediately before ClaimStart.
+8. If a child later finds that terminal completion marker after a prior child exited, it must repeat a complete continuity-validation scan from the first page before ClaimStart. Compare the same fixed-resource digest, verify every nonterminal Task's durable workspace identity, re-read Task/Run/invocation/action facts, and obtain fresh boundary evidence for every affected profile. Idempotent reconciliation writes may be reused, but the previous completion marker alone never authorizes a new generation. Any changed or missing evidence leaves `recovery_only=true` and blocks the START. The Product-mode store also compares the ClaimStart digest with the retained digest when clearing a recovery fence, closing the fixed-resource race between scan and claim.
+9. Only after the applicable complete scan may the child atomically claim the pending START as the next generation, store its current full-resource digest with `CLAIM_START`, clear `recovery_only`, and publish READY. Before each later Task forward visit, the scheduler must validate that Task's workspace binding as well as call the recovery-ready check. It must still validate current Role/profile restrictions and normal action boundaries before any Task dispatch. The ordinary scheduler starts from the first page; each candidate goes through the existing recovery-ready check before normal forward progress.
+
+For a clean STOPPED prior generation, the owner protocol's verified drain remains authoritative and no abandoned-owner transition is needed. Each Task still goes through normal recovery before forward progress. An expired or otherwise unresolved START remains governed by the existing command deadline and receipt protocol; recovery never extends it.
+
+## Failure behavior
+
+- Any resource-binding, control-journal, Task page, workspace, per-Task lock, process identity, or provider-boundary uncertainty prevents terminalizing the old generation and prevents all new dispatch. If reconciliation was already marked complete, uncertainty still prevents ClaimStart; the completion marker is never a substitute for the fresh continuity scan.
+- A boundary proven empty with an unknown authorized action outcome parks only that Task for explicit reconciliation; the action is never blindly replayed. Without typed evidence that the boundary is empty, park the whole Runtime.
+- Recovery writes are idempotent and are repeated from the first page after a crash. A partial scan never counts as complete.
+- A prior owner record with no retained digest is not recoverable automatically. Do not reconstruct the digest from the current root.
+- No process is killed, signaled, adopted by PID, or treated as contained from parent exit, owner exit, a zombie, or lock release alone.
+- Replaced stores, directories, workspaces, or repositories are not repaired or migrated during recovery.
+
+## Required acceptance evidence
+
+Independent acceptance must cover:
+
+- exact canonical resource digest and parent/child replacement races for every fixed store and fixed directory, not only control, manifest, and root;
+- atomic generation digest persistence and exact EMPTY_OWNER_ONLY/FIXTURE_DISPATCH byte compatibility, including old history and operation request payloads;
+- missing, malformed, mismatched, legacy, or replaced resource bindings remaining fenced without generation allocation;
+- old process MATCH/UNKNOWN/zombie refusal, ABSENT/DIFFERENT_IDENTITY handling, lock disagreement, and no PID signaling;
+- replacement of workspace, Git directory, repository Git directory, `.git` target, workspace record, and per-Task lock, all refused before recovery can dispatch;
+- crashes before and after recovery fencing, during every bounded Project page, after each Task reconciliation, after durable recovery completion, and before/after the next ClaimStart; a retry after completion must revalidate all dynamic workspace identities and process boundaries before it can claim;
+- no adapter, Attempt, quota-wait visit, or forward scheduler progress during the recovery-only pass;
+- every nonterminal PRODUCT Task discovered from the first page; page errors preserve the fence; safely parked user-reconciliation Tasks are not retried while unrelated Tasks proceed only after complete boundary proof;
+- fresh ProcessBoundary evidence for every affected profile; unknown or late provider processes prevent owner recovery and dispatch;
+- an installed fake-only child restart scenario with exact receipts, Task/Run/invocation/workspace facts, bounded page work, and no live provider, account mutation, or paid action; and
+- no claim of process-tree containment or M2 exit from fake-only evidence.
+
+This protocol does not authorize live provider use, credit spending, account operations, Role activation, main promotion, or remote writes. Full M2 acceptance remains open.

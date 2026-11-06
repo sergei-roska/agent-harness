@@ -1650,3 +1650,16 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This remains fake-only parent process control. It does not provide process-tree containment,
   abandoned-generation recovery, automatic restart, live provider execution, billing or account
   actions. Restart integration, M2 exit and live acceptance remain open.
+
+## 124. M2 Product Runtime abandoned-generation recovery protocol accepted (2026-11-06)
+
+- An independent design review found that the accepted parent-to-child binding covers only the
+  state root, manifest, and control database. It cannot prove continuity of the Task, execution,
+  invocation, artifact, configuration, catalog, fixed-directory, or per-Task workspace evidence.
+- The accepted [abandoned-generation recovery protocol](PRODUCT_RUNTIME_RECOVERY_PROTOCOL.md)
+  defines a complete fixed-resource digest, generation-bound persistence, Task-specific workspace
+  identity checks, durable recovery-only fencing, a full recovery-only Task scan, typed safe-to-park
+  versus global-boundary-blocked outcomes, and a durable completion transition before ClaimStart.
+- Status: accepted design after independent decision review. The current process controller remains
+  fake-only and does not recover abandoned generations. No recovery or restart integration is
+  implemented, and M2 remains open.
