@@ -1501,3 +1501,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   strict mypy on touched files, diff and ASCII checks passed. No full suite was run. No process
   launcher, parent controller, command monitor, scheduler loop or full restart integration is
   implemented; no live provider or account operation occurred.
+
+## 118. M2 Product Runtime control-only command registration implemented (2026-11-06)
+
+- `feat/product-runtime-command-service` adds `ProductRuntimeCommandService`, an
+  existing-only caller boundary that reads the pinned manifest and fixed control journal without
+  opening the other six stores or resource directories. It checks exact Runtime ID, SQLite format,
+  full Runtime control metadata, and `PRODUCT_DISPATCH` mode before creating a store handle.
+- The service revalidates the manifest, state-root identity, and control database identity before
+  each write, then registers a validated immutable START/STOP command with `RegisterCommand`.
+  Stale expected-revision conflicts get at most three attempts; semantic conflicts propagate. It
+  does not spawn or terminate processes, acquire owner locks, monitor lifecycle outcomes, or expose
+  `ConfirmStop`.
+- Focused command-service tests cover control-only opening, missing resources, wrong mode and
+  Runtime identity, symlink refusal, START/STOP and duplicate registration, mismatched command
+  identity, manifest change and unsafe permission refusal, bounded stale retries, semantic refusal
+  without retry, and an explicit store-level absent-file no-create check. The 15 command-service
+  tests and 93 existing control/resource tests passed. Ruff check/format, strict mypy on the three
+  touched Python files, diff and ASCII checks passed. The full suite was not run. This is command
+  registration only; Product process ownership, command completion, process boundaries,
+  restart/drain integration, and full M2 acceptance remain open.

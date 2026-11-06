@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -145,6 +146,7 @@ class SQLiteRuntimeControlStore:
         runtime_id: str,
         *,
         mode: str = "EMPTY_OWNER_ONLY",
+        existing_only: bool = False,
         timeout: float = 1.0,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -156,6 +158,9 @@ class SQLiteRuntimeControlStore:
             raise ValueError("timeout must be finite and between 0 and 30 seconds")
         self._path = path
         self._mode = mode
+        if type(existing_only) is not bool:
+            raise TypeError("existing_only must be a bool")
+        self._existing_only = existing_only
         try:
             RuntimeControlHead(runtime_id=runtime_id, revision=0, last_generation=0)
         except (ValidationError, ValueError, TypeError) as error:
@@ -1862,7 +1867,16 @@ class SQLiteRuntimeControlStore:
     def _connection(self, *, validate: bool = True) -> Iterator[sqlite3.Connection]:
         db: sqlite3.Connection | None = None
         try:
-            db = sqlite3.connect(self._path, timeout=self._timeout, isolation_level=None)
+            if self._existing_only:
+                uri_path = quote(str(self._path), safe="/")
+                db = sqlite3.connect(
+                    f"file:{uri_path}?mode=rw",
+                    uri=True,
+                    timeout=self._timeout,
+                    isolation_level=None,
+                )
+            else:
+                db = sqlite3.connect(self._path, timeout=self._timeout, isolation_level=None)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
             db.execute(f"PRAGMA busy_timeout={int(self._timeout * 1000)}")
