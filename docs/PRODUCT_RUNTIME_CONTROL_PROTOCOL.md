@@ -2,10 +2,11 @@
 
 Status: accepted design. The mode-only SQLite constructor extension, shared child-side generation
 send/STOP fence, existing-only control command registration service, fake-only child START
-handshake, and fake-only in-process scheduler/STOP drain coordinator are implemented. The loop
-confirms STOP only after the active visit drains and durable STOPPED state and receipt validate. It
-does not provide detached process ownership, process containment, abandoned-generation takeover,
-live permission, or UI.
+handshake, fake-only in-process scheduler/STOP drain coordinator, and fixed fake-only child process
+entrypoint are implemented. The entrypoint takes only the canonical state root, Runtime ID and
+START command ID. It confirms STOP only after the active visit drains and durable STOPPED state and
+receipt validate. It does not provide parent process control, process containment,
+abandoned-generation takeover, live permission, or UI.
 
 ## Purpose
 

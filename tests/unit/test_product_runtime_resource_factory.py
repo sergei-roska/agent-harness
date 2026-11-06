@@ -6,6 +6,8 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -1579,3 +1581,211 @@ async def test_owner_loop_deadline_latches_recovery_and_retains_lock_until_drain
     assert confirm_attempts == 0
     final_head = resources.control.get_head()
     assert final_head.owner is not None and final_head.owner.state == "RECOVERY_REQUIRED"
+
+
+def test_product_runtime_child_process_reaches_ready_and_durable_stopped(
+    tmp_path: Path,
+) -> None:
+    root, start = _startup_root(tmp_path, command_id="command.start.subprocess")
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    now = datetime.now(UTC)
+    wrong_generation_stop = RuntimeCommand(
+        command_id="command.stop.wrong-generation",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="STOP",
+        target_generation=2,
+        requested_at=now,
+        deadline=now + timedelta(minutes=2),
+    )
+    _apply_control(control, RegisterCommand(command=wrong_generation_stop))
+
+    repository_root = Path(__file__).resolve().parents[2]
+    child_env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+        "LANG": "C.UTF-8",
+        "PYTHONPATH": str(repository_root),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "agent_harness.runtime.product_owner_process",
+            "--state-root",
+            str(root),
+            "--runtime-id",
+            RUNTIME,
+            "--start-command-id",
+            start.command_id,
+        ],
+        cwd=repository_root,
+        env=child_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        ready = False
+        while time.monotonic() < deadline:
+            head = control.get_head()
+            if head.owner is not None and head.owner.state == "RUNNING":
+                ready = True
+                break
+            if process.poll() is not None:
+                stdout, stderr = process.communicate(timeout=1)
+                pytest.fail(
+                    f"child exited before READY with code {process.returncode}: "
+                    f"stdout={stdout!r}, stderr={stderr!r}"
+                )
+            time.sleep(0.02)
+        assert ready
+        head = control.get_head()
+        assert head.owner is not None and head.owner.state == "RUNNING"
+        start_record = control.get_command(start.command_id)
+        assert start_record is not None and start_record.outcome == "SUCCEEDED"
+        contender = LocalOwnerLock(root, existing_only=True)
+        with pytest.raises(LocalOwnerLockContended):
+            contender.acquire()
+
+        _register_stop(control, "command.stop.subprocess")
+        return_code = process.wait(timeout=15)
+        stdout, stderr = process.communicate(timeout=1)
+        assert return_code == 0, f"stdout={stdout!r}, stderr={stderr!r}"
+        assert stdout == ""
+        assert stderr == ""
+
+        head = control.get_head()
+        stop = control.get_command("command.stop.subprocess")
+        ignored_stop = control.get_command(wrong_generation_stop.command_id)
+        assert head.owner is not None and head.owner.state == "STOPPED"
+        assert head.stop_command is None
+        assert stop is not None and stop.outcome == "SUCCEEDED"
+        assert stop.runtime_state == "STOPPED"
+        assert ignored_stop is not None and ignored_stop.outcome == "PENDING"
+
+        released = LocalOwnerLock(root, existing_only=True).acquire()
+        released.close()
+    finally:
+        if process.poll() is None:
+            try:
+                head = control.get_head()
+                if head.owner is not None and head.owner.state == "RUNNING":
+                    _register_stop(control, "command.stop.subprocess.cleanup")
+                process.wait(timeout=5)
+            except Exception:
+                # Test-only fallback prevents a failed fixture from leaking a child process.
+                process.kill()
+                process.communicate(timeout=5)
+
+
+def test_product_runtime_child_startup_refusal_is_sanitized_and_read_only(
+    tmp_path: Path,
+) -> None:
+    root, _start = _startup_root(tmp_path, command_id="command.start.subprocess.failure")
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    before = control.get_head()
+    repository_root = Path(__file__).resolve().parents[2]
+    child_env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+        "LANG": "C.UTF-8",
+        "PYTHONPATH": str(repository_root),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    import_result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import agent_harness.runtime.product_owner_process",
+        ],
+        cwd=repository_root,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert import_result.returncode == 0
+    assert import_result.stdout == ""
+    assert import_result.stderr == ""
+    assert control.get_head() == before
+
+    help_result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agent_harness.runtime.product_owner_process",
+            "--help",
+        ],
+        cwd=repository_root,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert help_result.returncode == 2
+    assert "Traceback" not in help_result.stderr
+    assert control.get_head() == before
+
+    duplicate_option_result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agent_harness.runtime.product_owner_process",
+            "--state-root",
+            str(root),
+            "--state-root",
+            str(root),
+            "--runtime-id",
+            RUNTIME,
+            "--start-command-id",
+            "command.start.missing",
+        ],
+        cwd=repository_root,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert duplicate_option_result.returncode == 2
+    assert "exactly once" in duplicate_option_result.stderr
+    assert "Traceback" not in duplicate_option_result.stderr
+    assert control.get_head() == before
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agent_harness.runtime.product_owner_process",
+            "--state-root",
+            str(root),
+            "--runtime-id",
+            RUNTIME,
+            "--start-command-id",
+            "command.start.missing",
+        ],
+        cwd=repository_root,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    after = control.get_head()
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == ("Product Runtime child did not reach a verified STOPPED state\n")
+    assert after == before
+    released = LocalOwnerLock(root, existing_only=True).acquire()
+    released.close()

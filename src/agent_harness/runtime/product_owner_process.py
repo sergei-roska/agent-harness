@@ -1,0 +1,83 @@
+"""Fixed fake-only child entrypoint for one Product Runtime generation."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from pydantic import TypeAdapter, ValidationError
+
+from agent_harness.contracts.common import OpaqueId
+from agent_harness.runtime.product_owner import ProductRuntimeOwnerLoop, ProductRuntimeOwnerResult
+from agent_harness.runtime.product_startup import start_product_runtime
+
+_ID = TypeAdapter(OpaqueId)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m agent_harness.runtime.product_owner_process",
+        allow_abbrev=False,
+        add_help=False,
+        description="Run one fake-only Product Runtime child generation.",
+    )
+    parser.add_argument("--state-root", action="append", required=True)
+    parser.add_argument("--runtime-id", action="append", required=True)
+    parser.add_argument("--start-command-id", action="append", required=True)
+    return parser
+
+
+def _canonical_state_root(value: str) -> Path:
+    if len(value) > 4096:
+        raise ValueError("state root exceeds the supported bound")
+    root = Path(value)
+    if not root.is_absolute() or root.resolve(strict=True) != root or not root.is_dir():
+        raise ValueError("state root is not a canonical directory")
+    return root
+
+
+def _emit_failure() -> int:
+    print(
+        "Product Runtime child did not reach a verified STOPPED state",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run only the fixed Product child lifecycle; imports perform no work."""
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if any(
+        len(values) != 1 for values in (args.state_root, args.runtime_id, args.start_command_id)
+    ):
+        parser.error("each required option must be supplied exactly once")
+    try:
+        state_root = _canonical_state_root(args.state_root[0])
+        runtime_id = _ID.validate_python(args.runtime_id[0])
+        start_command_id = _ID.validate_python(args.start_command_id[0])
+    except (OSError, RuntimeError, ValueError, TypeError, ValidationError):
+        return _emit_failure()
+
+    try:
+        generation = start_product_runtime(state_root, runtime_id, start_command_id)
+    except (Exception, KeyboardInterrupt):
+        return _emit_failure()
+
+    try:
+        result: ProductRuntimeOwnerResult = asyncio.run(
+            ProductRuntimeOwnerLoop(generation).run_until_stopped()
+        )
+    except (Exception, asyncio.CancelledError, KeyboardInterrupt):
+        return _emit_failure()
+    return 0 if result.status == "STOPPED" else _emit_failure()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = ["main"]

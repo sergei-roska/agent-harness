@@ -1,13 +1,15 @@
 # Product Runtime owner and scheduler protocol
 
 Status: accepted design. It defines an offline, single-owner coordinator for already-persisted
-PRODUCT Tasks. The fake-only child START handshake and in-process owner loop are implemented. One
-owner loop can claim a generation, scans bounded command pages, and runs at most one scheduler visit
-at a time with a minimum configured delay between completed visits. It uses the shared generation
-fence for matching STOP and confirms STOPPED only after the active visit drains and the durable
-state and receipt validate. The generation retains its owner lock. This does not provide a detached
-parent process controller, process containment, abandoned-generation recovery, live provider
-execution, submission UI, or M2 acceptance (see Master Plan section 120).
+PRODUCT Tasks. The fake-only child START handshake, in-process owner loop, and fixed child process
+entrypoint are implemented. The entrypoint takes only the canonical state root, Runtime ID and
+START command ID, and composes the existing bootstrap and owner loop. One owner loop can claim a
+generation, scans bounded command pages, and runs at most one scheduler visit at a time with a
+minimum configured delay between completed visits. It uses the shared generation fence for
+matching STOP and confirms STOPPED only after the active visit drains and durable state and receipt
+validate. The generation retains its owner lock through child exit. This does not provide parent
+process control, process containment, abandoned-generation recovery, live provider execution,
+submission UI, or M2 acceptance (see Master Plan section 121).
 
 ## Purpose and boundary
 

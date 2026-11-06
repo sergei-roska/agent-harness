@@ -1573,3 +1573,29 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   containment, abandoned-generation recovery, restart integration, live Codex execution and M2
   exit remain open. No Product Runtime process or live provider was launched; no paid action or
   account mutation occurred.
+
+## 121. M2 Product Runtime child process entrypoint implemented (2026-11-06)
+
+- `feat/product-runtime-process-entrypoint` adds the fixed module entrypoint
+  `python -m agent_harness.runtime.product_owner_process`. Its only required arguments are the
+  canonical state root, Runtime ID and registered START command ID. It composes
+  `start_product_runtime` with `ProductRuntimeOwnerLoop.run_until_stopped`; imports perform no
+  Runtime work.
+- The entrypoint accepts no executable, provider, profile or environment-discovery options. It
+  uses only the existing fake-only resource composition. Exit code zero requires the loop's
+  verified durable STOPPED result; errors and unresolved outcomes produce a fixed sanitized
+  message and nonzero exit. The child retains its generation and owner lock until it exits. Normal
+  shutdown uses the durable STOP command; the entrypoint adds no PID signaling or termination path.
+- A real subprocess test launches the exact module with an explicit minimal environment, observes
+  RUNNING/READY, registers a matching STOP, and verifies child exit, STOPPED, successful command
+  receipt, ignored wrong-generation STOP, and owner-lock release. It also verifies import-only
+  execution is read-only and startup refusal is sanitized and leaves the head unchanged.
+- `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py
+  tests/unit/test_product_runtime_resources.py tests/unit/test_product_runtime_scheduler.py
+  tests/unit/test_product_dispatch.py tests/unit/test_local_owner.py
+  tests/unit/test_sqlite_runtime_control.py` passed 179 tests. Ruff check/format, strict mypy on
+  touched Python files, diff, ASCII and the Master Plan anchor check passed; the full suite was not
+  run.
+- This is a child entrypoint only. Parent/controller integration, process containment, abandoned-
+  generation recovery and restart integration, live provider execution, paid actions, account
+  operations and M2 exit remain open. No provider or account action is included.
