@@ -59,9 +59,11 @@ after a failure.
 `recover(key)` is the owner-facing recovery-only operation. READY means there are no unresolved
 Attempt facts and a later owner visit may call `run`; RECOVERING means existing uncertainty still
 needs evidence. Recovery keeps the synthetic NOT_STARTED retirement path separate from provider
-dispatch. The adapter factory contract is side-effect-free construction; recovery may use it only
-to read immutable adapter identity when a missing invocation must be retired, and it never calls
-`execute` or the dispatch callback.
+dispatch. It never constructs an adapter or calls the dispatch callback. If an interrupted Attempt
+has no invocation record and therefore lacks retained provider identity, recovery-only parks it in
+RECOVERING. A later explicit `run` may use the side-effect-free adapter factory to obtain identity
+and retire the Attempt as synthetic NOT_STARTED; the factory must not start a provider or submit
+work during construction.
 
 When configured with both `dispatch_handoff` and `dispatch_generation`, ProductRunner passes a
 split-phase callback to an adapter that supports it. The adapter invokes that callback exactly

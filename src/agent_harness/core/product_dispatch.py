@@ -86,14 +86,10 @@ class GenerationDispatchHandoff:
                     {pending}, timeout=self._handoff_timeout, return_when=asyncio.FIRST_COMPLETED
                 )
             except asyncio.CancelledError:
-                drained = await self._cancel_and_drain(pending)
-                if not drained:
-                    self._blocked = True
+                await self._cancel_and_drain(pending)
                 raise
             if not done:
                 drained = await self._cancel_and_drain(pending)
-                if not drained:
-                    self._blocked = True
                 return DispatchHandoffResult(
                     status="AMBIGUOUS",
                     detail=(
@@ -140,9 +136,37 @@ class GenerationDispatchHandoff:
             raise DispatchFenceBlocked("STOP belongs to another owner generation")
 
     async def _cancel_and_drain(self, pending: asyncio.Future[Any]) -> bool:
+        # Fence STOP before beginning cleanup. A repeated cancellation of this handoff must
+        # not release the owner lock while the provider send can still be running.
+        self._blocked = True
+        cleanup = asyncio.create_task(self._cancel_and_drain_bounded(pending))
+        cancelled = False
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                cancelled = True
+            except BaseException:
+                break
+        try:
+            drained = bool(cleanup.result())
+        except BaseException:
+            drained = False
+        # Only a completed drain permits STOP or a later generation request to proceed.
+        self._blocked = not drained
+        if cancelled:
+            raise asyncio.CancelledError
+        return drained
+
+    async def _cancel_and_drain_bounded(self, pending: asyncio.Future[Any]) -> bool:
         if not pending.done():
             pending.cancel()
         done, _ = await asyncio.wait({pending}, timeout=self._drain_timeout)
+        if done:
+            try:
+                pending.exception()
+            except BaseException:
+                pass
         return bool(done)
 
 

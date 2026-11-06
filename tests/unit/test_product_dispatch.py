@@ -117,6 +117,46 @@ async def test_undrained_handoff_blocks_stop_and_all_later_dispatch() -> None:
     await asyncio.sleep(0)
 
 
+async def test_repeated_cancellation_cannot_release_stop_fence_during_drain() -> None:
+    handoff = GenerationDispatchHandoff(
+        "generation.one", handoff_timeout_seconds=0.01, drain_timeout_seconds=0.2
+    )
+    send_started, release_send, send_finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def send() -> None:
+        send_started.set()
+        try:
+            while not release_send.is_set():
+                try:
+                    await release_send.wait()
+                except asyncio.CancelledError:
+                    continue
+        finally:
+            send_finished.set()
+
+    dispatch = asyncio.create_task(handoff.handoff("generation.one", invocation_key(), _noop, send))
+    await asyncio.wait_for(send_started.wait(), timeout=1)
+    await asyncio.sleep(0.03)  # the handoff has timed out and is draining the send
+    dispatch.cancel()
+    dispatch.cancel()
+    committed = False
+
+    async def commit_stop() -> None:
+        nonlocal committed
+        committed = True
+
+    stop = asyncio.create_task(handoff.stop("generation.one", commit_stop))
+    await asyncio.sleep(0.03)
+    assert not committed and not stop.done()
+    with pytest.raises(DispatchFenceBlocked):
+        await stop
+    with pytest.raises(asyncio.CancelledError):
+        await dispatch
+    assert not committed
+    release_send.set()
+    await asyncio.wait_for(send_finished.wait(), timeout=1)
+
+
 async def test_stale_generation_never_marks_or_submits() -> None:
     handoff = GenerationDispatchHandoff("generation.one", generation_is_active=_inactive_generation)
     marked = False

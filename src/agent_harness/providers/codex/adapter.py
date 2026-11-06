@@ -1053,8 +1053,14 @@ class CodexAppServerAdapter:
                         pending.cancel()
                 await asyncio.gather(call, stop, return_exceptions=True)
         else:
+            send_entered = False
 
             async def submit() -> Any:
+                nonlocal send_entered
+                # This is the actual request boundary. After this point a lost acknowledgment
+                # cannot be reported as a clean cancellation, even if the client call is canceled.
+                send_entered = True
+                session.turn_start_sent = True
                 try:
                     return await client.call("turn/start", params)
                 except PolicyDeniedError as error:
@@ -1067,7 +1073,13 @@ class CodexAppServerAdapter:
                 if not handoff.done():
                     handoff.cancel()
                     await asyncio.gather(handoff, return_exceptions=True)
-                    raise _Stopped
+                    if send_entered:
+                        raise DispatchAmbiguous(
+                            "turn/start was entered but its handoff acknowledgment was cancelled"
+                        )
+                    raise DispatchNotStarted(
+                        "turn/start was cancelled before the request send began"
+                    )
                 receipt = handoff.result()
             finally:
                 if not stop.done():

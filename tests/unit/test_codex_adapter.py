@@ -48,6 +48,7 @@ from agent_harness.contracts.providers import (
 )
 from agent_harness.providers import ActionPolicyDecision, ProviderAdapterResult
 from agent_harness.providers.base import (
+    DispatchAmbiguous,
     DispatchHandoffResult,
     JournalingProviderAdapter,
     LiveActionDecision,
@@ -659,6 +660,21 @@ async def test_dispatch_handoff_encloses_actual_turn_start_send_and_ack(rig: Rig
 
     assert result_of(outcome).outcome == "SUCCEEDED"
     assert events == ["handoff-entered", "turn-start-acknowledged"]
+
+
+async def test_cancellation_after_turn_start_send_is_ambiguous(rig: Rig) -> None:
+    rig.scenario(turn_start="hang")
+    cancellation = asyncio.Event()
+
+    async def handoff(submit: Any) -> DispatchHandoffResult:
+        return DispatchHandoffResult(status="ACKNOWLEDGED", value=await submit())
+
+    active = asyncio.create_task(rig.run(cancellation=cancellation, dispatch_handoff=handoff))
+    await rig.wait_for_method("turn/start")
+    cancellation.set()
+
+    with pytest.raises(DispatchAmbiguous, match="entered"):
+        await active
 
 
 async def test_every_wire_message_passes_the_real_method_policy(rig: Rig) -> None:
