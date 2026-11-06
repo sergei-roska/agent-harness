@@ -60,10 +60,12 @@ after a failure.
 Attempt facts and a later owner visit may call `run`; RECOVERING means existing uncertainty still
 needs evidence. Recovery keeps the synthetic NOT_STARTED retirement path separate from provider
 dispatch. It never constructs an adapter or calls the dispatch callback. If an interrupted Attempt
-has no invocation record and therefore lacks retained provider identity, recovery-only parks it in
-RECOVERING. A later explicit `run` may use the side-effect-free adapter factory to obtain identity
-and retire the Attempt as synthetic NOT_STARTED; the factory must not start a provider or submit
-work during construction.
+has no invocation record, the register-before-dispatch ordering proves it never reached the
+provider boundary. Recovery-only returns READY without changing the Task or constructing an
+adapter; a separate `run` call uses the existing side-effect-free adapter factory to obtain
+identity and retire the Attempt as synthetic NOT_STARTED. The factory must not start a provider or
+submit work during construction. PLANNED and DISPATCHED invocations still require their usual
+receipt or process-boundary reconciliation before recovery can return READY.
 
 When configured with both `dispatch_handoff` and `dispatch_generation`, ProductRunner passes a
 split-phase callback to an adapter that supports it. The adapter invokes that callback exactly

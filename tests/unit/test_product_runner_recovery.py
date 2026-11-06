@@ -90,7 +90,7 @@ async def test_an_attempt_without_an_invocation_is_retired_as_not_started(
     assert log == ["attempt.1.2"]  # the retired Attempt never executed
 
 
-async def test_recovery_only_parks_missing_invocation_without_constructing_adapter(
+async def test_recovery_only_allows_safe_missing_invocation_then_run_retires_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env = make_env(tmp_path, limits=(3, 4, 1))
@@ -105,8 +105,13 @@ async def test_recovery_only_parks_missing_invocation_without_constructing_adapt
     def forbidden_factory(context: Any) -> Any:
         raise AssertionError("recovery-only must not construct an adapter")
 
+    task_before = env.task_store.get_task(env.key())
+    assert task_before is not None
+    state_before = task_before.task.state
     recovery = await env.new_runner(adapter_factory=forbidden_factory).recover(env.key())
-    assert recovery.status == "RECOVERING" and recovery.task_state == "RECOVERING"
+    assert recovery.status == "READY" and recovery.task_state == "RUNNING"
+    task_after = env.task_store.get_task(env.key())
+    assert task_after is not None and task_after.task.state == state_before
     assert log == []
     assert len(env.contexts) == factory_calls
     assert attempts(env) == [("attempt.1.1", "PENDING")]

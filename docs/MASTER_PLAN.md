@@ -1361,7 +1361,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md) remains proposed pending independent design
   review.
 - Review follow-up hardens repeated-cancellation drain fencing and makes an entered Codex
-  `turn/start` with a cancelled acknowledgment ambiguous. Recovery-only now parks a missing
-  invocation identity without constructing an adapter. The four affected focused files passed
-  240 tests; locked Ruff lint/format and strict mypy (`222 source files`) passed for this delta.
-  The full suite remains unrun for this slice.
+  `turn/start` with a cancelled acknowledgment ambiguous. Recovery-only returns READY without
+  mutation or adapter construction when the invocation is absent, since register-before-dispatch
+  proves the request never began. The four affected focused files passed 240 tests; locked Ruff
+  lint/format and strict mypy (`222 source files`) passed for that delta. The full suite remains
+  unrun for this slice.

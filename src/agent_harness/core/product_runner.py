@@ -588,9 +588,18 @@ class ProductRunner:
                     )
                     continue
                 return RecoveryOutcome(status="READY", task_state=state)
-            step = await self._resolve_inflight(
-                key, head, stored.bundle, open_attempts[0], recovery_only=True
-            )
+            interrupted = open_attempts[0]
+            invocation = await self._invocation(head.current_run, interrupted.attempt_id)
+            if invocation is None:
+                # _start_attempt registers before marking or submitting. An absent record proves
+                # this Attempt is before the external dispatch boundary; leave it for a distinct
+                # run() call to retire through the existing NOT_STARTED journal path.
+                return RecoveryOutcome(
+                    status="READY",
+                    task_state=state,
+                    detail="the interrupted Attempt has no invocation and is not dispatched",
+                )
+            step = await self._resolve_inflight(key, head, stored.bundle, interrupted)
             if step.outcome is not None and step.outcome.status == "RECOVERING":
                 return RecoveryOutcome(
                     status="RECOVERING",
@@ -1138,8 +1147,6 @@ class ProductRunner:
         head: StoredTaskRecord,
         bundle: ExecutionBundle,
         attempt: AttemptRecord,
-        *,
-        recovery_only: bool = False,
     ) -> _Next:
         """An unfinished Attempt after an interruption: retire it, recover it or finish it.
 
@@ -1149,9 +1156,7 @@ class ProductRunner:
         scope = bundle.run.scope
         invocation = await self._invocation(scope, attempt.attempt_id)
         if invocation is None or invocation.phase == "PLANNED":
-            return await self._retire_undispatched(
-                key, head, bundle, attempt, invocation, recovery_only=recovery_only
-            )
+            return await self._retire_undispatched(key, head, bundle, attempt, invocation)
         if invocation.phase == "DISPATCHED":
             return await self._recover_attempt(
                 key, head, scope, attempt.attempt_id, invocation, head.task.state
@@ -1165,8 +1170,6 @@ class ProductRunner:
         bundle: ExecutionBundle,
         attempt: AttemptRecord,
         invocation: ProviderInvocationRecord | None,
-        *,
-        recovery_only: bool = False,
     ) -> _Next:
         """Retire an Attempt that provably never ran as a runner-recorded "not started" result.
 
@@ -1181,24 +1184,6 @@ class ProductRunner:
         without a receipt; that window is not distinguishable from a real dispatch and takes the
         UNKNOWN path (fail closed), never a retry.
         """
-        if invocation is None and recovery_only:
-            if head.task.state != "RECOVERING":
-                await self._set_task_state(
-                    head,
-                    "RECOVERING",
-                    "An interrupted Attempt has no retained invocation identity.",
-                )
-            current = await self._head(key)
-            return _Next(
-                outcome=RunnerOutcome(
-                    status="RECOVERING",
-                    task_state=current.task.state,
-                    detail=(
-                        "the interrupted Attempt has no retained invocation identity; "
-                        "recovery-only did not construct an adapter"
-                    ),
-                )
-            )
         scope = bundle.run.scope
         step_ordinal = next(
             i for i, s in enumerate(bundle.steps, 1) if s.step_id == attempt.step_id
