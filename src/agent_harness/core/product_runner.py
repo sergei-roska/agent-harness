@@ -28,7 +28,7 @@ import json
 import logging
 import os
 import stat
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -56,6 +56,7 @@ from agent_harness.contracts.evaluation import (
 )
 from agent_harness.contracts.execution import AttemptReconciliation, ConfiningRule, TaskState
 from agent_harness.core.product_closure import close_task_for_runner_kind, record_user_review
+from agent_harness.core.product_dispatch import DispatchHandoffPort
 from agent_harness.core.product_projection import (
     ProductProjection,
     RunDecision,
@@ -96,6 +97,7 @@ from agent_harness.core.product_runner_types import (
     ProductRunnerSettings,
     QuotaObserver,
     QuotaReading,
+    RecoveryOutcome,
     RunnerBlocked,
     RunnerBusy,
     RunnerConflict,
@@ -118,7 +120,12 @@ from agent_harness.core.workspaces import (
     WorkspaceManager,
     workspace_ref,
 )
-from agent_harness.providers.base import ActionAuthorizer, ProviderAdapter
+from agent_harness.providers.base import (
+    ActionAuthorizer,
+    DispatchAmbiguous,
+    DispatchNotStarted,
+    ProviderAdapter,
+)
 from agent_harness.providers.fake import FakeProviderAdapter
 from agent_harness.state import (
     ArtifactContentStore,
@@ -193,6 +200,8 @@ class ProductRunner:
         authorizer: ActionAuthorizer | None = None,
         clock: Callable[[], datetime] | None = None,
         process_boundary: ProcessBoundary | None = None,
+        dispatch_handoff: DispatchHandoffPort | None = None,
+        dispatch_generation: str | None = None,
     ) -> None:
         if not isinstance(state_root, Path) or not state_root.is_absolute():
             raise RunnerRefused("state_root must be an absolute Path")
@@ -213,6 +222,14 @@ class ProductRunner:
         self._authorizer = authorizer
         self._clock = clock
         self._boundary = process_boundary
+        if (dispatch_handoff is None) != (dispatch_generation is None):
+            raise RunnerRefused(
+                "dispatch_handoff and dispatch_generation must be configured together"
+            )
+        if dispatch_generation is not None and not dispatch_generation:
+            raise RunnerRefused("dispatch_generation must be non-empty")
+        self._dispatch_handoff = dispatch_handoff
+        self._dispatch_generation = dispatch_generation
         self._lock_dir = state_root / "runner-locks"
         self._lock_dir.mkdir(mode=0o700, exist_ok=True)
         self._waits = QuotaWaitRegistry(state_root / "runner-quota-waits")
@@ -294,6 +311,16 @@ class ProductRunner:
         """
         with self._lock(key):
             return await self._run_locked(key, cancellation)
+
+    async def recover(self, key: TaskKey) -> RecoveryOutcome:
+        """Resolve only existing interrupted facts and never start another Attempt.
+
+        READY means the Task has no unresolved Attempt facts, so a later `run` call may make
+        forward progress. Recovery that needs user input or a proven process boundary remains
+        RECOVERING. This method never constructs or calls a provider adapter.
+        """
+        with self._lock(key):
+            return await self._recover_only_locked(key)
 
     async def record_review(
         self,
@@ -500,6 +527,13 @@ class ProductRunner:
     async def _run_locked(self, key: TaskKey, cancellation: asyncio.Event | None) -> RunnerOutcome:
         fresh: str | None = None
         for _ in range(_MAX_TRANSITIONS_PER_CALL):
+            if cancellation is not None and cancellation.is_set():
+                head = await self._head(key)
+                return RunnerOutcome(
+                    status="DISPATCH_FENCED",
+                    task_state=head.task.state,
+                    detail="owner generation stopped before another Task transition",
+                )
             head = await self._head(key)
             state = head.task.state
             if state in _TERMINAL:
@@ -533,6 +567,35 @@ class ProductRunner:
                 return step.outcome
             fresh = step.fresh_failure
         raise RunnerConflict("the runner did not settle within its transition bound")
+
+    async def _recover_only_locked(self, key: TaskKey) -> RecoveryOutcome:
+        """Reconcile existing Attempt records until READY or a recovery boundary is needed."""
+        for _ in range(_MAX_TRANSITIONS_PER_CALL):
+            head = await self._head(key)
+            state = head.task.state
+            if state in _TERMINAL or state == "WAITING_FOR_APPROVAL" or head.review is not None:
+                return RecoveryOutcome(status="READY", task_state=state)
+            if head.current_run is None:
+                raise RunnerRefused("the Task has not been submitted")
+            stored = await self._bundle(head.current_run)
+            open_attempts = [
+                item for item in stored.bundle.attempts if item.outcome not in _KNOWN_OUTCOMES
+            ]
+            if not open_attempts:
+                if state == "RECOVERING":
+                    await self._set_task_state(
+                        head, "RUNNING", "Interrupted Attempts are resolved; continuing."
+                    )
+                    continue
+                return RecoveryOutcome(status="READY", task_state=state)
+            step = await self._resolve_inflight(key, head, stored.bundle, open_attempts[0])
+            if step.outcome is not None and step.outcome.status == "RECOVERING":
+                return RecoveryOutcome(
+                    status="RECOVERING",
+                    task_state=step.outcome.task_state,
+                    detail=step.outcome.detail,
+                )
+        raise RunnerConflict("the recovery pass did not settle within its transition bound")
 
     async def _advance(
         self,
@@ -903,20 +966,101 @@ class ProductRunner:
         )
         plan = ProviderInvocationPlan(request=request, live_actions="PROVIDER_REQUESTED")
         await self._call(self._invocations.register_invocation, plan)
-        await self._call(self._invocations.mark_dispatched, plan.key)
+        dispatch_port = self._dispatch_handoff
+        handoff_requested = False
+        dispatch_marked = False
+
+        async def mark_dispatched() -> None:
+            nonlocal dispatch_marked
+            await self._call(self._invocations.mark_dispatched, plan.key)
+            dispatch_marked = True
+
         keywords: dict[str, Any] = {
             "cancellation": cancellation,
             "authorizer": self._authorizer,
             "actions": plan.actions,
         }
-        if "action_journal" in inspect.signature(adapter.execute).parameters:
+        adapter_parameters = inspect.signature(adapter.execute).parameters
+        if "action_journal" in adapter_parameters:
             keywords["action_journal"] = InvocationActionJournal(self._invocations, plan.key)
+        if dispatch_port is None:
+            await mark_dispatched()
+        else:
+            accepts_handoff = "dispatch_handoff" in adapter_parameters or any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in adapter_parameters.values()
+            )
+            if not accepts_handoff:
+                raise RunnerRefused("the adapter does not support the owner dispatch handoff")
+
+            async def dispatch_handoff(send: Callable[[], Awaitable[Any]]) -> Any:
+                nonlocal handoff_requested
+                handoff_requested = True
+                assert self._dispatch_generation is not None
+                return await dispatch_port.handoff(
+                    self._dispatch_generation, plan.key, mark_dispatched, send
+                )
+
+            keywords["dispatch_handoff"] = dispatch_handoff
         try:
             # An adapter cannot claim NOT_STARTED: only the runner records that kind.
             response = normalize_adapter_result(
                 await adapter.execute(request, snapshot, attempt, **keywords)
             )
+            if self._dispatch_handoff is not None and not dispatch_marked:
+                invocation = await self._invocation(scope, attempt_id)
+                retired = await self._retire_undispatched(key, head, target, attempt, invocation)
+                if handoff_requested:
+                    return _Next(
+                        outcome=RunnerOutcome(
+                            status="DISPATCH_FENCED",
+                            task_state=head.task.state,
+                            detail="the owner generation refused provider request submission",
+                        )
+                    )
+                return retired
+        except DispatchNotStarted as error:
+            invocation = await self._invocation(scope, attempt_id)
+            if invocation is None or invocation.phase == "PLANNED":
+                finished = await self._retire_undispatched(key, head, target, attempt, invocation)
+            else:
+                response = not_started_response(
+                    request, now=self._now(), contained=True, code="HANDOFF_NOT_STARTED"
+                )
+                await self._call(self._invocations.record_response, plan.key, response)
+                finished = await self._finish_attempt(key, head, scope, attempt_id)
+            if handoff_requested and not dispatch_marked:
+                return _Next(
+                    outcome=RunnerOutcome(
+                        status="DISPATCH_FENCED",
+                        task_state=head.task.state,
+                        detail=str(error)
+                        or "the owner generation refused provider request submission",
+                    )
+                )
+            return finished
+        except DispatchAmbiguous as error:
+            logger.warning("provider request handoff is ambiguous (%s)", type(error).__name__)
+            invocation = await self._invocation(scope, attempt_id)
+            if invocation is None or invocation.phase == "PLANNED":
+                raise RunnerConflict("ambiguous handoff has no durable dispatch marker") from error
+            recovery = await self._recover_attempt(
+                key, head, scope, attempt_id, invocation, head.task.state
+            )
+            if recovery.outcome is not None:
+                return _Next(outcome=recovery.outcome)
+            current = await self._head(key)
+            return _Next(
+                outcome=RunnerOutcome(
+                    status="RECOVERING",
+                    task_state=current.task.state,
+                    detail="provider request handoff was ambiguous; recovery must be rechecked",
+                )
+            )
         except self._settings.non_provider_errors as error:
+            if self._dispatch_handoff is not None and not dispatch_marked:
+                invocation = await self._invocation(scope, attempt_id)
+                return await self._retire_undispatched(key, head, target, attempt, invocation)
             response = not_started_response(
                 request,
                 now=self._now(),
@@ -1014,9 +1158,9 @@ class ProductRunner:
     ) -> _Next:
         """Retire an Attempt that provably never ran as a runner-recorded "not started" result.
 
-        The dispatch marker is written before `adapter.execute` is called, so an invocation that
-        is absent or still PLANNED means the provider was never called and no journal row can
-        exist (the journal refuses rows before the marker). The accepted stores offer no
+        The external dispatch boundary is owned by the adapter handoff, so an invocation that
+        is absent or still PLANNED means the provider request was never submitted and no journal
+        row can exist (the journal refuses rows before the marker). The accepted stores offer no
         "retire a planned invocation" path, so the runner uses the accepted ones in order:
         register (when the crash came before it), mark dispatched, record the not-started
         response, then the normal receipt projection. The result is FAILED, effects NONE, no
@@ -1030,7 +1174,9 @@ class ProductRunner:
             i for i, s in enumerate(bundle.steps, 1) if s.step_id == attempt.step_id
         )
         if invocation is None:
-            agent = next(a for a in bundle.snapshot.agents if a.agent_id == attempt.agent_id)
+            agent = next(
+                item for item in bundle.snapshot.agents if item.agent_id == attempt.agent_id
+            )
             adapter = self._build_adapter(key, bundle, agent)
             index = next(
                 i for i, a in enumerate(bundle.attempts) if a.attempt_id == attempt.attempt_id

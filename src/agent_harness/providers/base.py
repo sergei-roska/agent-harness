@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Literal, Protocol
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import Field, model_validator
 
@@ -30,6 +31,30 @@ LiveDecisionSource = Literal["AUTHORIZER", "ADAPTER_DECLINED"]
 PolicyDenialKind = Literal[
     "POLICY_ABSENT", "POLICY_DENIED", "POLICY_MALFORMED", "POLICY_ERROR", "POLICY_CANCELLED"
 ]
+
+
+@dataclass(frozen=True)
+class DispatchHandoffResult:
+    """Bounded result of an owner-fenced provider request submission."""
+
+    status: Literal["ACKNOWLEDGED", "NOT_STARTED", "AMBIGUOUS"]
+    value: Any = None
+    detail: str = ""
+
+
+DispatchSubmit = Callable[[Callable[[], Awaitable[Any]]], Awaitable[DispatchHandoffResult]]
+
+
+class DispatchNotStarted(Exception):
+    """The owner fence or adapter proved that the provider request was not submitted."""
+
+
+class DispatchAmbiguous(Exception):
+    """The request handoff timed out or could not establish whether the provider received it."""
+
+
+class DispatchFenceBlocked(Exception):
+    """The generation fence cannot prove prior handoff work drained."""
 
 
 class LiveActionDecision(ContractModel):

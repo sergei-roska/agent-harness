@@ -1340,3 +1340,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   implemented. The in-turn Spending Guard, verified billing, observer-error classification,
   integrated resume/switch evidence, individually developed Reviewer/Tester Role, account UI,
   release workflows and M2 user review remain open. M3 remains gated on M2 exit.
+
+## 111. M2 ProductRunner owner seams implemented (2026-11-06)
+
+- This offline implementation adds `ProductRunner.recover(key)`, which resolves existing
+  interrupted facts and returns READY or RECOVERING without starting another Attempt or calling an
+  adapter. It also adds a generation-scoped split-phase dispatch port: the adapter wraps the actual
+  request send/ack, durable invocation dispatch marking and STOP commit share one fence, and bounded
+  timeout cancellation/drain either completes or blocks subsequent dispatch and STOP acknowledgment.
+- Codex wraps the actual `turn/start` JSON-RPC call and acknowledgment; Fake wraps its exchange
+  boundary. An ambiguous handoff is parked in RECOVERING immediately, with no next Attempt in that
+  runner call. Recovery retirement of a never-dispatched invocation stays on its separate synthetic
+  NOT_STARTED path.
+- Focused implementation checks passed: 297 runner/recovery/dispatch and Codex composition/adapter
+  tests, followed after the final adapter-boundary regression by 83 dispatch/recovery and exact
+  Codex send/ack tests. Locked sync, Ruff lint/format, `mypy src tests` (222 source files),
+  `git diff --check`, and ASCII checks passed. No full suite or build was run for this seam.
+- This remains an unreviewed runner seam only: no owner, durable Product Runtime control format,
+  scheduler, live-provider enablement or M2 acceptance is included. The accepted
+  [owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md) remains proposed pending independent design
+  review.

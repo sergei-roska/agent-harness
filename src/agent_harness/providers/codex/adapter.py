@@ -54,6 +54,9 @@ from agent_harness.providers.base import (
     ActionAuthorizer,
     ActionJournal,
     ActionPolicyDecision,
+    DispatchAmbiguous,
+    DispatchNotStarted,
+    DispatchSubmit,
     LiveActionDecision,
     LiveDecisionSource,
     PolicyDenialKind,
@@ -330,6 +333,7 @@ class _Session:
         self.error_info: Any = None
         self.rate_limit_reached = False
         self.journal: ActionJournal | None = None
+        self.dispatch_handoff: DispatchSubmit | None = None
         self.last_time = datetime.now(UTC)
 
     def now(self) -> datetime:
@@ -427,6 +431,7 @@ class CodexAppServerAdapter:
         authorizer: ActionAuthorizer | None = None,
         actions: tuple[ActionIntent, ...] = (),
         action_journal: ActionJournal | None = None,
+        dispatch_handoff: DispatchSubmit | None = None,
     ) -> ProviderAdapterResult:
         """Run one Codex turn. Caller task cancellation is propagated after teardown."""
         now = datetime.now(UTC)
@@ -490,6 +495,7 @@ class CodexAppServerAdapter:
             cancellation,
             authorizer,
             action_journal,
+            dispatch_handoff,
             snapshot=snapshot,
             developer_policy=developer_policy,
         )
@@ -503,12 +509,14 @@ class CodexAppServerAdapter:
         cancellation: asyncio.Event | None,
         authorizer: ActionAuthorizer | None,
         action_journal: ActionJournal | None,
+        dispatch_handoff: DispatchSubmit | None,
         *,
         snapshot: ConfigurationSnapshot,
         developer_policy: DeveloperToolPolicy | None,
     ) -> ProviderAdapterResult:
         session = _Session(request, developer_policy=developer_policy)
         session.journal = action_journal
+        session.dispatch_handoff = dispatch_handoff
         if developer_policy is not None:
             self._prepare_developer_tools(
                 session, snapshot, developer_policy, workspace, action_journal
@@ -629,6 +637,8 @@ class CodexAppServerAdapter:
             return refused.outcome
         except _Stopped:
             return self._stop_outcome(session)
+        except (DispatchAmbiguous, DispatchNotStarted):
+            raise
         except CodexNonProviderError:
             raise
         except LaunchBoundaryUnavailableError as error:
@@ -1026,23 +1036,50 @@ class CodexAppServerAdapter:
         }
         if session.stop.is_set():
             raise _Stopped
-        session.turn_start_sent = True
-        call = asyncio.ensure_future(client.call("turn/start", params))
-        stop = asyncio.ensure_future(session.stop.wait())
-        try:
-            await asyncio.wait({call, stop}, return_when=asyncio.FIRST_COMPLETED)
-            if not call.done():
-                # Stopped while the turn start is unresolved: give the answer a bounded
-                # chance so the turn can be interrupted by id.
-                await asyncio.wait({call}, timeout=self._settings.interrupt_grace_seconds)
-            if not call.done():
-                raise _Stopped
-            result = _as_dict(call.result())
-        finally:
-            for pending in (call, stop):
-                if not pending.done():
-                    pending.cancel()
-            await asyncio.gather(call, stop, return_exceptions=True)
+        if session.dispatch_handoff is None:
+            session.turn_start_sent = True
+            call = asyncio.ensure_future(client.call("turn/start", params))
+            stop = asyncio.ensure_future(session.stop.wait())
+            try:
+                await asyncio.wait({call, stop}, return_when=asyncio.FIRST_COMPLETED)
+                if not call.done():
+                    await asyncio.wait({call}, timeout=self._settings.interrupt_grace_seconds)
+                if not call.done():
+                    raise _Stopped
+                result = _as_dict(call.result())
+            finally:
+                for pending in (call, stop):
+                    if not pending.done():
+                        pending.cancel()
+                await asyncio.gather(call, stop, return_exceptions=True)
+        else:
+
+            async def submit() -> Any:
+                try:
+                    return await client.call("turn/start", params)
+                except PolicyDeniedError as error:
+                    raise DispatchNotStarted(str(error)) from error
+
+            handoff = asyncio.ensure_future(session.dispatch_handoff(submit))
+            stop = asyncio.ensure_future(session.stop.wait())
+            try:
+                await asyncio.wait({handoff, stop}, return_when=asyncio.FIRST_COMPLETED)
+                if not handoff.done():
+                    handoff.cancel()
+                    await asyncio.gather(handoff, return_exceptions=True)
+                    raise _Stopped
+                receipt = handoff.result()
+            finally:
+                if not stop.done():
+                    stop.cancel()
+                await asyncio.gather(stop, return_exceptions=True)
+            if receipt.status == "NOT_STARTED":
+                raise DispatchNotStarted(receipt.detail)
+            if receipt.status != "ACKNOWLEDGED":
+                session.turn_start_sent = True
+                raise DispatchAmbiguous(receipt.detail)
+            session.turn_start_sent = True
+            result = _as_dict(receipt.value)
         turn = _as_dict(result.get("turn")) if result is not None else None
         turn_id = turn.get("id") if turn is not None else None
         if not isinstance(turn_id, str) or not turn_id:

@@ -90,6 +90,28 @@ async def test_an_attempt_without_an_invocation_is_retired_as_not_started(
     assert log == ["attempt.1.2"]  # the retired Attempt never executed
 
 
+async def test_recovery_only_retires_pending_attempt_without_constructing_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path, limits=(3, 4, 1))
+    log: list[str] = []
+    await submit(env)
+    runner = env.new_runner(adapter_factory=recording_factory(log))
+    crash_on(monkeypatch, env.invocation_store, "register_invocation")
+    with pytest.raises(Crash):
+        await runner.run(env.key())
+    factory_calls = len(env.contexts)
+
+    recovery = await env.new_runner(adapter_factory=recording_factory(log)).recover(env.key())
+    assert recovery.status == "READY" and recovery.task_state == "RUNNING"
+    assert log == []
+    assert len(env.contexts) == factory_calls
+    assert result_of(env, "attempt.1.1").error.kind == "NOT_STARTED"
+    outcome = await env.new_runner(adapter_factory=recording_factory(log)).run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    assert log == ["attempt.1.2"]
+
+
 async def test_a_planned_invocation_is_retired_as_not_started_and_the_profile_is_not_blamed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

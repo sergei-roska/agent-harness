@@ -4,7 +4,7 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-M2 work resumed on 2026-11-06. ProductRunner now has accepted bounded TaskStore page reconciliation and locked quota-wait visits. The Product Runtime owner/scheduler protocol is under independent design review; no Product owner or dispatch integration is implemented yet. See [MASTER_PLAN sections 108-110](docs/MASTER_PLAN.md#110-m2-product-runtime-owner-and-scheduler-protocol-proposed-2026-11-06).
+M2 work resumed on 2026-11-06. ProductRunner has accepted bounded TaskStore page reconciliation and locked quota-wait visits. A recovery-only Task operation and generation-scoped split-phase dispatch/STOP fence are implemented as an offline runner seam and await independent review. The Product Runtime owner, durable control integration and scheduler remain unimplemented; this seam does not enable live-provider execution. See [MASTER_PLAN sections 108-111](docs/MASTER_PLAN.md#111-m2-product-runner-owner-seams-implemented-2026-11-06).
 
 The M1 fake-provider end-to-end milestone is accepted. M2 remains in progress: the library path has Codex composition, recovery, quota waiting and profile switching foundations, but the owner scheduler, live acceptance, account UI and release-candidate review remain open. See [MASTER_PLAN section 103](docs/MASTER_PLAN.md#103-m2-recovery-review-and-codex-composition-resumed-2026-11-04).
 
@@ -113,7 +113,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Developer Role definition](docs/roles/developer.md) | User-approved v1 and reviewed passive source; enforcement/registration/activation pending |
 | [Product catalog](docs/PRODUCT_CATALOG.md) | Approved Role revisions, Agents, profiles, live restrictions and immutable snapshot provenance |
 | [Product closure](docs/PRODUCT_CLOSURE.md) | PRODUCT multi-Step/Attempt projection, reconciliation and stored user-review closure; FIXTURE rules preserved |
-| [Product runner](docs/PRODUCT_RUNNER.md) | Library submit/run/review calls, quota gate, bounded retries and profile switching; accepted library recovery and quota waits |
+| [Product runner](docs/PRODUCT_RUNNER.md) | Library submit/run/review and recovery-only calls, quota gate, generation dispatch fence, bounded retries and profile switching; owner integration remains open |
 | [Codex runner composition](docs/CODEX_RUNNER.md) | Provider-local adapter/quota/recovery ports and exact-version evidence; fake-server whole-path test under real local scopes |
 | [Task workspaces](docs/TASK_WORKSPACES.md) | Per-Task worktrees and runner-owned checkpoint commits with explicit git metadata and configuration |
 | [Codex scope launch](docs/CODEX_SCOPE_LAUNCH.md) | Profile locks inherited by child processes, systemd scopes and cgroup-empty teardown evidence |
