@@ -1275,14 +1275,16 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   wheel/sdist build, and source-external installed-wheel pagination smoke passed. Both first-page
   and keyset query plans use the composite index without a temporary sort.
 - No Task database was operationally migrated. The migration was exercised only against temporary
-  test databases. No Runtime owner, quota-wait reconciliation, scheduler, dispatch, live provider,
-  account mutation, or paid operation is included.
-- Next: implement the accepted section 108 quota-wait reconciliation protocol over paginated
-  TaskStore authority, then integrate the offline Runtime owner/
-  scheduler. M2 remains open for in-turn Spending Guard and billing evidence, owner/operator
-  integration, M2-07/08 integration, the agreed Reviewer/Tester Role/workflow, account UI,
-  release workflows and user review. M3 remains gated on M2 exit. No main promotion or remote
-  write.
+  test databases. No Runtime owner, scheduler, live provider, account mutation, or paid operation
+  is included.
+- The quota-wait reconciliation protocol in section 108 is independently accepted and implemented
+  in section 109. The bounded Product owner/scheduler protocol in section 110 is now proposed for
+  independent review.
+- Next: review section 110, then implement the offline Runtime owner/scheduler against the accepted
+  TaskStore and quota-wait APIs. M2 remains open for in-turn Spending Guard and billing evidence,
+  owner/operator integration, M2-07/08 integration, the agreed Reviewer/Tester Role/workflow,
+  account UI, release workflows and user review. M3 remains gated on M2 exit. No main promotion
+  or remote write.
 
 ## 108. M2 quota-wait index reconciliation protocol accepted (2026-11-06)
 
@@ -1296,15 +1298,45 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   hint. Missing or unreadable wait metadata is due immediately; a due-page read performs no writes
   or provider activity. A later runner visit must re-read Task state and timing under the
   Task lock before advancing.
-- Research traced the current gap: `due_quota_waits` enumerates index files, so a waiting Task
-  without one is invisible. TaskStore pages are Project-scoped and internally consistent, but a
-  multi-page pass is not a snapshot and must restart at the beginning after process restart. Task
-  IDs can repeat across Projects while `state_root` is not proven Project-exclusive, so the
-  proposal requires Project-qualified wait and due-visit lock namespaces.
-- Status: design independently accepted. The review fixed a locked-revalidation gap: a due visit
-  must preserve a future hint found only in a matching legacy record. The accepted contract also
-  rejects naive `now` before page access and keeps quota-observer error classification as a
-  separate owner-acceptance requirement. No source implementation, Runtime owner, scheduler,
-  dispatch, provider action, or application test is included in this protocol. Next implement the
-  protocol with focused offline checks, then integrate a bounded scan into an offline owner. M2
-  remains open and M3 remains gated on M2 exit.
+- Research traced the original gap: `due_quota_waits` enumerated index files, so a waiting Task
+  without one was invisible. TaskStore pages are Project-scoped and internally consistent, but a
+  multi-page pass is not a snapshot and must restart at the beginning after process restart.
+  Task IDs can repeat across Projects while `state_root` is not proven Project-exclusive.
+- Status: the design was independently accepted and implemented in section 109. It includes
+  bounded Project Task pages, reserved Project-qualified wait records with identity-checked
+  legacy fallback, composite due-visit locks, and locked state/timing revalidation. The review
+  fixed and tested two edge cases: UTC underflow in malformed wait timestamps and collision between
+  valid Project IDs and legacy flat filenames. No Runtime owner, scheduler or live provider
+  integration is included in this slice.
+
+## 109. M2 quota-wait reconciliation implementation accepted (2026-11-06)
+
+- Source commits `b2503fd` and review fix `59cac37` on `feat/quota-wait-reconcile` add one-page
+  TaskStore-based due discovery, exact continuation cursors, `visit_due_quota_wait` revalidation,
+  Project-qualified wait paths under a reserved namespace, identity-checked read-only legacy
+  fallback, and composite Project/Task locks. Explicit `run()` remains an unrestricted resume call.
+- Independent implementation review accepted the code after reproducing and fixing timestamp
+  normalization overflow and a Project-ID/legacy-file collision. Focused runner/recovery checks
+  passed (`131 passed` after the fixes), and the first implementation passed the full offline suite
+  (`3285 passed, 13 skipped`), locked Ruff/format/mypy, build-independent structural/ASCII checks.
+  The narrow review-fix delta passed its regressions, focused runner/recovery tests, and locked
+  Ruff/format/mypy; no second full-suite run was needed for that delta.
+- This provides discovery and revalidation only. Provider observer failures still require explicit
+  handling evidence; no owner timer, scheduler, chat-disconnect execution, STOP lifecycle,
+  dispatch, live provider, account mutation, or paid operation is accepted.
+
+## 110. M2 Product Runtime owner and scheduler protocol proposed (2026-11-06)
+
+- The user-directed target is durable chat-submitted work that continues independently of the
+  chat connection, switches among eligible accounts, waits when all are quota-blocked, and resumes
+  automatically after fresh quota checks.
+- The proposed [Product Runtime owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md) defines a
+  single lock-owning offline coordinator over already-persisted PRODUCT Tasks. It consumes bounded
+  Project Task pages, alternates Projects/pages fairly, uses only ProductRunner `run` and locked
+  due-wait visits, restarts scans from the first page, and fences STOP before draining active work.
+  Existing `EMPTY_OWNER_ONLY` control files and behavior remain immutable; product dispatch needs
+  its own reviewed control capability and durable generation/command fencing.
+- Status: proposed, independent design review pending. No Runtime owner or scheduler is
+  implemented. The in-turn Spending Guard, verified billing, observer-error classification,
+  integrated resume/switch evidence, individually developed Reviewer/Tester Role, account UI,
+  release workflows and M2 user review remain open. M3 remains gated on M2 exit.
