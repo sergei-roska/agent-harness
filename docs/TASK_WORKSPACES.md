@@ -58,9 +58,12 @@ repository path, repository git directory, the recorded worktree git directory
 (`<repository git dir>/worktrees/<name>`), workspace path, branch, base branch, base commit and a
 state (`ACTIVE` or `REMOVED`). Product records also retain bounded device/inode identities for the
 workspace, worktree git directory, source repository and source repository git directory. Every
-Product operation validates these identities using no-follow path checks and checks the exact
-`.git` target. Legacy Product records without all four identities fail closed; the non-Product
-record payload remains byte-compatible. ProductRunner recovery calls the read-only
+Product operation validates these identities using no-follow path checks, verifies that the
+source repository's current `.git` directory or gitfile resolves to the recorded source git
+directory, and checks the exact workspace `.git` target. A bare source repository remains valid
+when its root is the recorded Git directory and it has no `.git` entry. Legacy Product records
+without all four identities fail closed; the non-Product record payload remains byte-compatible.
+ProductRunner recovery calls the read-only
 `validate_binding(task_id)` gate even on a path that would otherwise return READY. The record is
 written only after git created the worktree and is read back with strict key and consistency checks.
 It lives outside the workspace; the workspace `.git` file is never trusted. Mutating operations

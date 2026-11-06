@@ -112,6 +112,26 @@ def make_product_manager(
     )
 
 
+def make_separate_git_repository(root: Path) -> tuple[Path, Path]:
+    repository = root / "separate-repository"
+    git_dir = root / "separate-repository-metadata"
+    repository.mkdir()
+    raw_git(
+        root,
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--separate-git-dir",
+        str(git_dir),
+        str(repository),
+    )
+    (repository / "README.md").write_text("separate metadata\n")
+    raw_git(repository, "add", "README.md")
+    raw_git(repository, "commit", "-q", "-m", "initial")
+    return repository, git_dir
+
+
 @pytest.fixture
 def manager(state_root: Path, repository: Path) -> WorkspaceManager:
     return make_manager(state_root, repository)
@@ -345,6 +365,44 @@ def test_product_workspace_symlink_replacement_is_refused(
     record.workspace_path.symlink_to(moved, target_is_directory=True)
     with pytest.raises(WorkspaceIntegrityError):
         manager.validate_binding("task.symlink")
+
+
+@pytest.mark.parametrize("change", ["retarget", "remove", "symlink"])
+def test_product_source_git_locator_changes_are_refused(
+    state_root: Path, base: Path, change: str
+) -> None:
+    repository, git_dir = make_separate_git_repository(base)
+    manager = make_product_manager(state_root, repository)
+    record = manager.create("task.source-locator")
+    locator = repository / ".git"
+    assert record.repository_git_dir == git_dir
+
+    if change == "retarget":
+        other_git_dir = base / "other-git-metadata"
+        raw_git(base, "init", "-q", "--bare", str(other_git_dir))
+        locator.write_text(f"gitdir: {other_git_dir}\n")
+    elif change == "remove":
+        locator.unlink()
+    else:
+        original = base / "original-source-gitfile"
+        locator.rename(original)
+        locator.symlink_to(original)
+
+    with pytest.raises(WorkspaceIntegrityError):
+        manager.validate_binding("task.source-locator")
+
+
+def test_product_bare_source_repository_without_git_locator_remains_supported(
+    state_root: Path, base: Path, repository: Path
+) -> None:
+    bare_repository = base / "bare-repository"
+    raw_git(base, "clone", "-q", "--bare", str(repository), str(bare_repository))
+    manager = make_product_manager(state_root, bare_repository)
+    record = manager.create("task.bare-source")
+
+    assert record.repository_git_dir == bare_repository
+    assert not (bare_repository / ".git").exists()
+    assert manager.validate_binding("task.bare-source") == record
 
 
 def test_create_is_idempotent_and_survives_restart(

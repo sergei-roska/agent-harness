@@ -114,9 +114,12 @@ serialization omit it, preserving those modes' existing request, history and dat
 
 This digest covers only fixed startup resources. Dynamic Task workspace directories, worktree Git
 directories, source repositories and source repository Git directories have separate retained
-identities in Product workspace records. ProductRunner validates the binding before recovery can
-return READY, including when no interrupted attempt otherwise requires inspection. This is
-Task-specific evidence only; it does not implement abandoned-generation discovery, ClaimStart
+identities in Product workspace records. Product checks that the source repository's current
+`.git` directory or gitfile still resolves to the retained Git directory (or that a bare repository
+root remains the Git directory), as well as checking the workspace `.git` target. ProductRunner
+validates the binding before recovery can return READY, including when no interrupted attempt
+otherwise requires inspection. This is Task-specific evidence only; it does not implement
+abandoned-generation discovery, ClaimStart
 recovery, automatic restart or global recovery coordination. A fixed-resource digest is not
 evidence that abandoned generations were recovered.
 

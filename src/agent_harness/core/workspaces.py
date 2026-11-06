@@ -630,6 +630,7 @@ class WorkspaceManager:
             for path, expected in zip(paths, identities, strict=True):
                 if _directory_identity(path) != expected:
                     raise WorkspaceIntegrityError("Product workspace directory identity changed")
+            self._verify_source_repository_locator(record)
         try:
             info = os.lstat(record.workspace_path)
         except OSError as error:
@@ -641,6 +642,34 @@ class WorkspaceManager:
         if self._read_gitfile(record.workspace_path) != record.git_dir:
             raise WorkspaceIntegrityError("workspace .git file no longer names the recorded gitdir")
         self._check_config(record.git_dir)
+
+    def _verify_source_repository_locator(self, record: WorkspaceRecord) -> None:
+        """Require a working tree's current .git locator to resolve to its recorded git dir."""
+        locator = record.repository_path / ".git"
+        try:
+            info = os.lstat(locator)
+        except FileNotFoundError:
+            # A bare repository has its Git directory at the repository root and no .git entry.
+            if record.repository_git_dir != record.repository_path:
+                raise WorkspaceIntegrityError("source repository Git locator is missing")
+        except OSError as error:
+            raise WorkspaceIntegrityError("source repository Git locator is unavailable") from error
+        else:
+            if stat.S_ISLNK(info.st_mode):
+                raise WorkspaceIntegrityError("source repository Git locator is a symlink")
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                raise WorkspaceIntegrityError(
+                    "source repository Git locator is not a directory or file"
+                )
+            if stat.S_ISDIR(info.st_mode):
+                _directory_identity(locator)
+
+        try:
+            current_git_dir = self._repository_git_dir()
+        except WorkspaceError as error:
+            raise WorkspaceIntegrityError("source repository Git locator is invalid") from error
+        if current_git_dir != record.repository_git_dir:
+            raise WorkspaceIntegrityError("source repository Git locator changed")
 
     def _read_gitfile(self, workspace: Path) -> Path:
         try:
