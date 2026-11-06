@@ -1599,3 +1599,18 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This is a child entrypoint only. Parent/controller integration, process containment, abandoned-
   generation recovery and restart integration, live provider execution, paid actions, account
   operations and M2 exit remain open. No provider or account action is included.
+
+## 122. M2 Product Runtime parent process controller sequence proposed (2026-11-06)
+
+- The child entrypoint is now independently accepted, but no parent currently launches or observes
+  it. The proposed [parent controller protocol](PRODUCT_RUNTIME_PROCESS_CONTROLLER_PROTOCOL.md)
+  defines control-only START/STOP registration and readback, fixed isolated Python launch, bounded
+  process observation, honest timeout results, and no PID signaling or automatic retry.
+- The controller would retain only Popen handles it created. Child START/STOP transitions remain
+  authoritative in the existing journal; the parent cannot claim readiness or clean STOPPED from
+  command intent, process exit, terminal history, or a free lock alone. Same-command concurrent
+  launches remain bounded by the existing child lock and exact generation claim.
+- This is a proposed implementation sequence pending independent design review. No controller
+  implementation or parent-process integration is claimed. Process-tree containment,
+  abandoned-generation recovery, automatic restart, live provider execution and full M2 acceptance
+  remain separate gates.
