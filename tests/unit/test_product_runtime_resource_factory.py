@@ -14,11 +14,12 @@ from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 import pytest
 
 import agent_harness.runtime.product_owner as product_owner
+import agent_harness.runtime.product_recovery as product_recovery
 import agent_harness.runtime.product_resources as product_resources
 import agent_harness.runtime.product_startup as product_startup
 from agent_harness.contracts import (
@@ -895,6 +896,153 @@ def test_startup_refuses_nonterminal_previous_owner_without_mutation(tmp_path: P
     with pytest.raises(ProductRuntimeStartupError):
         _start_product_runtime(root, RUNTIME, second.command_id)
     assert control.get_head() == before
+
+
+@pytest.mark.parametrize("process_status", ("ABSENT", "DIFFERENT_IDENTITY"))
+def test_startup_recovers_abandoned_owner_before_claim(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    process_status: Literal["ABSENT", "DIFFERENT_IDENTITY"],
+) -> None:
+    root, first = _startup_root(tmp_path)
+    generation = _start_product_runtime(root, RUNTIME, first.command_id)
+    generation._owner_lock.close()
+    prior_owner = generation.resources.control.get_head().owner
+    assert prior_owner is not None
+    second = RuntimeCommand(
+        command_id="command.start.after-abandonment",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=1,
+        requested_at=datetime.now(UTC),
+        deadline=datetime.now(UTC) + timedelta(hours=1),
+    )
+    ProductRuntimeCommandService(root, RUNTIME).register(second)
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda identity: type("Observation", (), {"status": process_status})(),
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: prior_owner.process.model_copy(update={"pid": prior_owner.process.pid + 1}),
+    )
+
+    recovered = _start_product_runtime(root, RUNTIME, second.command_id)
+    head = recovered.resources.control.get_head()
+    assert head.owner is not None and head.owner.identity == recovered.owner_identity
+    assert head.owner.state == "RUNNING" and head.recovery_only is False
+    assert head.last_generation == 2
+    recovered._owner_lock.close()
+
+
+@pytest.mark.parametrize("process_status", ("MATCH", "UNKNOWN"))
+def test_startup_keeps_start_pending_when_prior_process_is_present_or_unknown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    process_status: Literal["MATCH", "UNKNOWN"],
+) -> None:
+    root, first = _startup_root(tmp_path)
+    generation = _start_product_runtime(root, RUNTIME, first.command_id)
+    generation._owner_lock.close()
+    second = RuntimeCommand(
+        command_id="command.start.uncertain-owner",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=1,
+        requested_at=datetime.now(UTC),
+        deadline=datetime.now(UTC) + timedelta(hours=1),
+    )
+    ProductRuntimeCommandService(root, RUNTIME).register(second)
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda _identity: type("Observation", (), {"status": process_status})(),
+    )
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    before = control.get_head()
+
+    with pytest.raises(ProductRuntimeStartupError):
+        _start_product_runtime(root, RUNTIME, second.command_id)
+
+    assert control.get_head() == before
+    pending = control.get_command(second.command_id)
+    assert pending is not None and pending.outcome == "PENDING"
+
+
+def test_completed_recovery_marker_requires_fresh_process_observation_and_rescan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, first = _startup_root(tmp_path)
+    generation = _start_product_runtime(root, RUNTIME, first.command_id)
+    generation._owner_lock.close()
+    prior_owner = generation.resources.control.get_head().owner
+    assert prior_owner is not None
+    second = RuntimeCommand(
+        command_id="command.start.retry-recovery",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=1,
+        requested_at=datetime.now(UTC),
+        deadline=datetime.now(UTC) + timedelta(hours=1),
+    )
+    ProductRuntimeCommandService(root, RUNTIME).register(second)
+
+    observations: list[str] = []
+
+    def observe_owner(_identity: Any) -> Any:
+        observations.append("observed")
+        return type("Observation", (), {"status": "ABSENT"})()
+
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        observe_owner,
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: prior_owner.process.model_copy(update={"pid": prior_owner.process.pid + 1}),
+    )
+    scans: list[str] = []
+    scan_projects = product_recovery._scan_projects
+
+    async def count_scan(resources: ProductRuntimeResources, boundary: Any) -> Any:
+        scans.append("scan")
+        return await scan_projects(resources, boundary)
+
+    monkeypatch.setattr(product_recovery, "_scan_projects", count_scan)
+    apply_claim = product_startup._apply_claim
+    failed_once = False
+
+    def interrupt_first_claim(*args: Any) -> None:
+        nonlocal failed_once
+        if not failed_once:
+            failed_once = True
+            raise RuntimeError("simulated stop before CLAIM_START")
+        apply_claim(*args)
+
+    monkeypatch.setattr(product_startup, "_apply_claim", interrupt_first_claim)
+    with pytest.raises(ProductRuntimeStartupError):
+        _start_product_runtime(root, RUNTIME, second.command_id)
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    marker = control.get_head()
+    assert marker.recovery_only is True
+    assert marker.owner is not None and marker.owner.state == "FAILED"
+    assert len(scans) == 1 and len(observations) == 1
+
+    retried = _start_product_runtime(root, RUNTIME, second.command_id)
+    assert len(scans) == 2 and len(observations) == 2
+    assert retried.owner_identity.generation == 2
+    retried._owner_lock.close()
 
 
 def test_concurrent_start_attempts_claim_only_one_generation(tmp_path: Path) -> None:

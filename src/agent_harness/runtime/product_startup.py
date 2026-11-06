@@ -10,12 +10,14 @@ from agent_harness.contracts.runtime import (
     RuntimeCommand,
     RuntimeOwnerIdentity,
 )
+from agent_harness.core.product_runner_types import ProcessBoundary
 from agent_harness.runtime.local import (
     LocalOwnerLock,
     read_current_process_identity,
 )
 from agent_harness.runtime.product_generation import ProductRuntimeGeneration
 from agent_harness.runtime.product_launch_binding import ProductRuntimeLaunchBinding
+from agent_harness.runtime.product_recovery import recover_abandoned_product_generation
 from agent_harness.runtime.product_resources import (
     ProductRuntimeResourceFactory,
     ProductRuntimeResources,
@@ -42,6 +44,7 @@ def start_product_runtime(
     start_command_id: str,
     *,
     expected_launch_binding: ProductRuntimeLaunchBinding,
+    process_boundary: ProcessBoundary | None = None,
 ) -> ProductRuntimeGeneration:
     """Claim one pending START, acknowledge READY, and retain its owner lock."""
     owner_lock = LocalOwnerLock(state_root, existing_only=True)
@@ -52,6 +55,22 @@ def start_product_runtime(
         owner_lock.acquire()
         resources = ProductRuntimeResourceFactory(state_root, runtime_id).open_existing()
         _require_launch_binding(resources, owner_lock, expected_launch_binding)
+        head = resources.control.get_head()
+        owner = head.owner
+        if owner is not None and (
+            owner.state in ("STARTING", "RUNNING", "STOPPING", "RECOVERY_REQUIRED")
+            or head.recovery_only
+        ):
+            assessment = recover_abandoned_product_generation(
+                resources,
+                owner_lock,
+                expected_resource_digest=expected_launch_binding.resource_digest,
+                process_boundary=process_boundary,
+            )
+            if assessment.status == "GLOBAL_UNSAFE":
+                raise ProductRuntimeStartupError(
+                    "abandoned Product generation remains recovery-fenced"
+                )
         _validate_pending_start(resources, runtime_id, start_command_id)
         head = resources.control.get_head()
         owner_identity = RuntimeOwnerIdentity(
@@ -60,6 +79,8 @@ def start_product_runtime(
             owner_token=uuid.uuid4().hex + uuid.uuid4().hex,
         )
         process_identity = read_current_process_identity()
+        _require_launch_binding(resources, owner_lock, expected_launch_binding)
+        _validate_pending_start(resources, runtime_id, start_command_id)
         _apply_claim(
             resources,
             owner_lock,
@@ -96,7 +117,9 @@ def _validate_pending_start(
     if resources.control.mode != "PRODUCT_DISPATCH":
         raise ProductRuntimeStartupError("Product dispatch control mode is required")
     head = resources.control.get_head()
-    if head.runtime_id != runtime_id or head.recovery_only:
+    if head.runtime_id != runtime_id:
+        raise ProductRuntimeStartupError("Runtime control journal identity does not match")
+    if head.recovery_only and not (head.owner is not None and head.owner.state == "FAILED"):
         raise ProductRuntimeStartupError("Runtime control journal is fenced or mismatched")
     command = resources.control.get_command(command_id)
     if (

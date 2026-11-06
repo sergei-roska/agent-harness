@@ -177,6 +177,7 @@ class _Next:
 
     outcome: RunnerOutcome | None = None
     fresh_failure: str | None = None
+    process_boundary: Literal["NOT_REQUIRED", "PROVEN_EMPTY", "UNPROVEN"] = "NOT_REQUIRED"
 
 
 class ProductRunner:
@@ -630,6 +631,7 @@ class ProductRunner:
                     status="RECOVERING",
                     task_state=step.outcome.task_state,
                     detail=step.outcome.detail,
+                    process_boundary=step.process_boundary,
                 )
         raise RunnerConflict("the recovery pass did not settle within its transition bound")
 
@@ -1314,7 +1316,8 @@ class ProductRunner:
                     status="RECOVERING",
                     task_state=projection.task_state or "RECOVERING",
                     detail=detail + "; no process boundary is configured",
-                )
+                ),
+                process_boundary="UNPROVEN",
             )
         proof = await self._prove_boundary(attempt.profile_id)
         if proof is None or not proof.empty:
@@ -1325,7 +1328,8 @@ class ProductRunner:
                     detail=detail
                     + "; the profile process boundary is not proven empty"
                     + ("" if proof is None or not proof.detail else f" ({proof.detail[:200]})"),
-                )
+                ),
+                process_boundary="UNPROVEN",
             )
         # The processes are gone: the journal can no longer grow. Read it now.
         entries = await self._live_entries(scope, attempt_id, invocation)
@@ -1346,7 +1350,8 @@ class ProductRunner:
                     status="RECOVERING",
                     task_state="RECOVERING",
                     detail="an authorized action has an unknown outcome; the user must reconcile",
-                )
+                ),
+                process_boundary="PROVEN_EMPTY",
             )
         await self._reconcile_locked(
             key,

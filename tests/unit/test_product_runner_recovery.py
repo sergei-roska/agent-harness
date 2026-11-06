@@ -362,6 +362,9 @@ async def test_an_authorized_action_with_an_unknown_outcome_needs_the_user(
     assert env.head().task.state == "RECOVERING"
     assert attempts(env) == [("attempt.1.1", "UNKNOWN")]
     assert env.bundle().attempts[0].reconciliation is None
+    recovery = await runner.recover(env.key())
+    assert recovery.status == "RECOVERING"
+    assert recovery.process_boundary == "PROVEN_EMPTY"
     # repeating changes nothing and dispatches nothing
     revision = run_revision(env)
     again = await runner.run(env.key())
@@ -380,6 +383,14 @@ async def test_an_authorized_action_with_an_unknown_outcome_needs_the_user(
     assert resumed.status == "WAITING_FOR_APPROVAL"
     assert env.bundle().attempts[0].reconciliation.actor_kind == "USER"
     assert log == ["attempt.1.2"]
+
+
+async def test_recovery_marks_missing_process_boundary_unproven(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env)
+    recovery = await env.new_runner(process_boundary=None).recover(env.key())
+    assert recovery.status == "RECOVERING"
+    assert recovery.process_boundary == "UNPROVEN"
 
 
 async def test_a_crash_between_the_user_reconciliation_and_the_resume_converges(

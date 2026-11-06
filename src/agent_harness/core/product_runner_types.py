@@ -173,6 +173,7 @@ class RecoveryOutcome:
     status: Literal["READY", "RECOVERING"]
     task_state: TaskState
     detail: str = ""
+    process_boundary: Literal["NOT_REQUIRED", "PROVEN_EMPTY", "UNPROVEN"] = "NOT_REQUIRED"
 
 
 @dataclass(frozen=True)
