@@ -1,0 +1,469 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import cast
+
+import pytest
+
+from agent_harness.contracts import (
+    AccountProfile,
+    AgentDefinition,
+    ProjectDefinition,
+    RoleDefinition,
+)
+from agent_harness.core.product_runner import ProductRunner
+from agent_harness.core.product_runner_types import AdapterContext, QuotaReading, RunnerRefused
+from agent_harness.core.workspaces import WorkspaceManager
+from agent_harness.providers import FakeProviderAdapter
+from agent_harness.runtime.product_resources import (
+    ProductResourceBindingError,
+    ProductResourcePathError,
+    ProductResourceStoreError,
+    ProductRuntimeResourceFactory,
+)
+from agent_harness.state.product_catalog import (
+    CatalogAgent,
+    CatalogProfile,
+    CatalogRole,
+    ProjectRepositoryRecord,
+)
+from agent_harness.state.sqlite_artifacts import SQLiteArtifactContentStore
+from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
+from agent_harness.state.sqlite_execution import SQLiteExecutionStore
+from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
+from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
+from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
+from agent_harness.state.sqlite_tasks import SQLiteTaskStore
+from agent_harness.state.tasks import TaskKey
+
+RUNTIME = "runtime.local"
+ROLE = "role.developer"
+PROJECTS = ("project.alpha", "project.beta")
+
+
+def _git(cwd: Path, *args: str) -> None:
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(cwd), "GIT_CONFIG_NOSYSTEM": "1"}
+    subprocess.run(["/usr/bin/git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+
+
+def _repository(root: Path) -> Path:
+    path = root / "repo"
+    path.mkdir()
+    _git(path, "init", "-q", "-b", "main")
+    (path / "README.md").write_text("fixture\n")
+    _git(
+        path,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "add",
+        "README.md",
+    )
+    _git(
+        path,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "initial",
+    )
+    return path
+
+
+def _manifest(root: Path, *, projects: tuple[str, ...] = PROJECTS, role_id: str = ROLE) -> None:
+    payload = {
+        "format": "agent-harness-product-runtime-v1",
+        "runtime_id": RUNTIME,
+        "projects": [{"project_id": project_id, "role_id": role_id} for project_id in projects],
+    }
+    path = root / "product-runtime.json"
+    path.write_text(json.dumps(payload, separators=(",", ":")))
+    path.chmod(0o600)
+
+
+def _provision(
+    root: Path,
+    repository: Path,
+    *,
+    control_mode: str = "PRODUCT_DISPATCH",
+    control_runtime_id: str = RUNTIME,
+    invocation_version: int = 2,
+) -> None:
+    configuration = SQLiteConfigurationStore(root / "configuration.sqlite")
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite")
+    role = RoleDefinition(role_id=ROLE, revision=1, name="Developer")
+    catalog.put_role(CatalogRole(role=role, status="PRODUCT"), None)
+    from datetime import UTC, datetime
+
+    catalog.approve_role(
+        ROLE,
+        1,
+        actor="user.owner",
+        at=datetime(2026, 11, 6, tzinfo=UTC),
+        expected_events=0,
+    )
+    catalog.put_profile(
+        CatalogProfile(
+            settings_revision=1,
+            profile=AccountProfile(
+                profile_id="profile.fake",
+                revision=1,
+                name="Offline Fake",
+                provider_id=FakeProviderAdapter.identity.provider_id,
+            ),
+            profiles_root_ref=str(root / "profiles"),
+            enabled=True,
+        ),
+        None,
+    )
+    catalog.put_agent(
+        CatalogAgent(
+            agent=AgentDefinition(
+                agent_id="agent.fake",
+                revision=1,
+                name="Offline Agent",
+                role_id=ROLE,
+                role_revision=1,
+                provider_id=FakeProviderAdapter.identity.provider_id,
+                profile_id="profile.fake",
+            ),
+            status="PRODUCT",
+        ),
+        None,
+    )
+    for project_id in PROJECTS:
+        configuration.save_project_revision(
+            ProjectDefinition(
+                project_id=project_id,
+                config_revision=1,
+                name=project_id,
+                workspace_ref="task-workspace",
+                project_type="software",
+                enabled_role_ids=(ROLE,),
+                enabled_agent_ids=("agent.fake",),
+            ),
+            None,
+        )
+        catalog.put_repository(
+            ProjectRepositoryRecord(
+                project_id=project_id,
+                settings_revision=1,
+                repository_path=str(repository),
+                base_branch="main",
+            ),
+            None,
+        )
+    execution = SQLiteExecutionStore(root / "execution.sqlite", configuration)
+    invocations = SQLiteProviderInvocationStore(
+        root / "invocations.sqlite", execution, format_version=invocation_version
+    )
+    artifacts = SQLiteArtifactContentStore(root / "artifacts.sqlite")
+    SQLiteTaskStore(
+        root / "tasks.sqlite",
+        configuration,
+        execution,
+        invocation_history=invocations,
+        content_store=artifacts,
+    )
+    SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", control_runtime_id, mode=control_mode
+    )
+
+
+def _valid_root(
+    tmp_path: Path,
+    *,
+    control_mode: str = "PRODUCT_DISPATCH",
+    control_runtime_id: str = RUNTIME,
+    invocation_version: int = 2,
+) -> Path:
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+    repository = _repository(tmp_path)
+    _manifest(root)
+    _provision(
+        root,
+        repository,
+        control_mode=control_mode,
+        control_runtime_id=control_runtime_id,
+        invocation_version=invocation_version,
+    )
+    return root
+
+
+def _file_hashes(root: Path) -> dict[str, str]:
+    return {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.iterdir()
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def test_existing_factory_composes_only_fake_per_project_resources(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert [(binding.project_id, binding.role_id) for binding in resources.bindings] == [
+        ("project.alpha", ROLE),
+        ("project.beta", ROLE),
+    ]
+    assert all(binding.runner.project_id == binding.project_id for binding in resources.bindings)
+    assert all(binding.runner.role_id == binding.role_id for binding in resources.bindings)
+    assert all(isinstance(manager, WorkspaceManager) for manager in resources.workspace_managers)
+    assert all(
+        manager._settings.path == "/usr/bin:/bin" for manager in resources.workspace_managers
+    )
+    assert [manager._project_namespace for manager in resources.workspace_managers] == list(
+        PROJECTS
+    )
+    assert not resources.catalog.test_only_opt_in
+    assert resources.paths.runner_locks.is_dir()
+    assert resources.paths.runner_quota_waits.is_dir()
+    assert resources.paths.projects.is_dir()
+    assert [manager._workspaces.parent for manager in resources.workspace_managers] == [
+        resources.paths.project_workspace_root(project_id) for project_id in PROJECTS
+    ]
+    agent = resources.catalog.get_agent("agent.fake")
+    profile = resources.catalog.get_profile("profile.fake")
+    assert agent is not None
+    assert profile is not None
+    runner = cast(ProductRunner, resources.bindings[0].runner)
+    context = AdapterContext(
+        task_key=TaskKey(project_id="project.alpha", task_id="task.fake"),
+        agent=agent.agent,
+        profile=profile.profile,
+        workspace_resolver=lambda _reference: root,
+    )
+    adapter = runner._adapter_factory(context)
+    assert isinstance(adapter, FakeProviderAdapter)
+    assert adapter.identity.provider_id == "provider.fake"
+
+    async def read_quota() -> QuotaReading:
+        return await runner._observer("profile.fake")
+
+    quota = asyncio.run(read_quota())
+    assert quota.observation.availability == "UNKNOWN"
+    assert quota.observation.billing == "UNKNOWN"
+    resources.validate()
+
+
+def test_shared_repository_projects_get_distinct_workspace_roots_and_branches(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    records = [manager.create("task.shared") for manager in resources.workspace_managers]
+    assert records[0].workspace_path != records[1].workspace_path
+    assert records[0].branch != records[1].branch
+    assert records[0].branch == "harness/{}/{}".format(
+        hashlib.sha256(b"project.alpha").hexdigest(), hashlib.sha256(b"task.shared").hexdigest()
+    )
+    assert records[1].branch == "harness/{}/{}".format(
+        hashlib.sha256(b"project.beta").hexdigest(), hashlib.sha256(b"task.shared").hexdigest()
+    )
+
+
+@pytest.mark.parametrize(
+    ("control_mode", "invocation_version"),
+    [("FIXTURE_DISPATCH", 2), ("PRODUCT_DISPATCH", 1)],
+)
+def test_existing_factory_refuses_wrong_control_mode_or_invocation_v1_without_mutation(
+    tmp_path: Path, control_mode: str, invocation_version: int
+) -> None:
+    root = _valid_root(tmp_path, control_mode=control_mode, invocation_version=invocation_version)
+    before = _file_hashes(root)
+    with pytest.raises(ProductResourceStoreError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert _file_hashes(root) == before
+    assert not (root / "runner-locks").exists()
+
+
+def test_existing_factory_refuses_control_runtime_mismatch_without_mutation(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path, control_runtime_id="runtime.other")
+    before = _file_hashes(root)
+    with pytest.raises(ProductResourceStoreError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert _file_hashes(root) == before
+    assert not (root / "runner-locks").exists()
+
+
+@pytest.mark.parametrize("target", ["missing", "symlink", "wrong-format", "task-v1"])
+def test_existing_factory_refuses_invalid_store_preflight_without_mutation(
+    tmp_path: Path, target: str
+) -> None:
+    root = _valid_root(tmp_path)
+    victim = root / ("artifacts.sqlite" if target in {"missing", "symlink"} else "tasks.sqlite")
+    if target == "missing":
+        victim.unlink()
+    elif target == "symlink":
+        victim.unlink()
+        victim.symlink_to(root / "execution.sqlite")
+    else:
+        import sqlite3
+
+        with sqlite3.connect(victim) as connection:
+            if target == "wrong-format":
+                connection.execute("PRAGMA application_id=0")
+            else:
+                connection.execute("PRAGMA user_version=1")
+    before = _file_hashes(root)
+    with pytest.raises(ProductResourceStoreError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert _file_hashes(root) == before
+    assert not (root / "runner-locks").exists()
+
+
+def test_existing_factory_refuses_database_inode_aliases_without_mutation(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    alias = root / "artifacts.sqlite"
+    alias.unlink()
+    os.link(root / "execution.sqlite", alias)
+    before = _file_hashes(root)
+    with pytest.raises(ProductResourceStoreError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert _file_hashes(root) == before
+    assert not (root / "runner-locks").exists()
+
+
+def test_existing_factory_refuses_unsafe_sqlite_companion(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    target = root / "execution.sqlite"
+    (root / "configuration.sqlite-wal").symlink_to(target)
+    before = _file_hashes(root)
+    with pytest.raises(ProductResourceStoreError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert _file_hashes(root) == before
+    assert not (root / "runner-locks").exists()
+
+
+@pytest.mark.parametrize("directory_name", ["runner-locks", "runner-quota-waits", "projects"])
+def test_existing_factory_refuses_external_directory_symlinks_before_writes(
+    tmp_path: Path, directory_name: str
+) -> None:
+    root = _valid_root(tmp_path)
+    external = tmp_path / "external"
+    external.mkdir(mode=0o700)
+    (root / directory_name).symlink_to(external, target_is_directory=True)
+    before = _file_hashes(root)
+    with pytest.raises(ProductResourcePathError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert _file_hashes(root) == before
+    assert list(external.iterdir()) == []
+
+
+def test_existing_factory_refuses_external_project_namespace_symlink_before_writes(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    projects = root / "projects"
+    projects.mkdir(mode=0o700)
+    external = tmp_path / "external-project"
+    external.mkdir(mode=0o700)
+    project_root = projects / hashlib.sha256(b"project.alpha").hexdigest()
+    project_root.symlink_to(external, target_is_directory=True)
+    before = _file_hashes(root)
+    with pytest.raises(ProductResourcePathError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert _file_hashes(root) == before
+    assert list(external.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("projects", "role_id"),
+    [(("project.alpha",), "role.missing"), (("project.missing",), ROLE)],
+)
+def test_invalid_project_or_role_is_rejected_before_workspace_directories(
+    tmp_path: Path, projects: tuple[str, ...], role_id: str
+) -> None:
+    root = _valid_root(tmp_path)
+    _manifest(root, projects=projects, role_id=role_id)
+    before = _file_hashes(root)
+    with pytest.raises(ProductResourceBindingError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert _file_hashes(root) == before
+    assert not (root / "projects").exists()
+    assert not (root / "runner-locks").exists()
+
+
+def test_handle_validation_detects_database_inode_replacement(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    original = root / "configuration.sqlite"
+    replacement = root / "configuration.replacement"
+    replacement.write_bytes(original.read_bytes())
+    replacement.chmod(0o600)
+    os.replace(replacement, original)
+    with pytest.raises(ProductResourceStoreError):
+        resources.validate()
+
+
+def test_handle_validation_detects_state_root_replacement(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    replacement = tmp_path / "replacement"
+    shutil.copytree(root, replacement)
+    old_root = tmp_path / "old-state"
+    os.replace(root, old_root)
+    os.replace(replacement, root)
+    with pytest.raises(ProductResourcePathError):
+        resources.validate()
+
+
+@pytest.mark.parametrize("directory_name", ["runner-locks", "runner-quota-waits", "projects"])
+def test_handle_validation_detects_resource_directory_replacement(
+    tmp_path: Path, directory_name: str
+) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    directory = root / directory_name
+    moved = root / f"{directory_name}.old"
+    os.replace(directory, moved)
+    directory.mkdir(mode=0o700)
+    with pytest.raises(ProductResourcePathError):
+        resources.validate()
+
+
+def test_handle_validation_detects_project_workspace_root_replacement(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    project_root = resources.paths.project_workspace_root("project.alpha")
+    moved = project_root.with_name("project.alpha.old")
+    os.replace(project_root, moved)
+    project_root.mkdir(mode=0o700)
+    with pytest.raises(ProductResourcePathError):
+        resources.validate()
+
+
+def test_handle_validation_detects_directory_permission_drift(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    resources.paths.runner_quota_waits.chmod(0o750)
+    with pytest.raises(ProductResourcePathError):
+        resources.validate()
+
+
+@pytest.mark.asyncio
+async def test_runner_refuses_missing_snapshot_pin_before_workspace_creation(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    runner = cast(ProductRunner, resources.bindings[0].runner)
+    with pytest.raises(RunnerRefused):
+        await runner.submit(
+            task_id="task.invalid-snapshot",
+            goal="Implement a bounded feature",
+            acceptance_criteria=("The feature is complete",),
+            snapshot_id="snapshot.missing",
+        )
+    assert not (resources.workspace_managers[0]._workspaces / "task.invalid-snapshot").exists()
