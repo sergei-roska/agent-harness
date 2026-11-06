@@ -27,6 +27,14 @@ FIXTURE_DISPATCH. Invalid values raise ValueError with a fixed message and
 leave an absent database absent. Existing path/runtime/timeout checks retain
 their behavior; existing callers retain the default mode without edits.
 
+Historical scope: e4a accepted only EMPTY_OWNER_ONLY and FIXTURE_DISPATCH; it
+did not grant Product dispatch authority. The later accepted M2
+[Product Runtime control mode protocol](PRODUCT_RUNTIME_CONTROL_PROTOCOL.md)
+adds PRODUCT_DISPATCH as a separate exact value. The current constructor's
+fixed invalid-mode message is `mode must be EMPTY_OWNER_ONLY, FIXTURE_DISPATCH, or PRODUCT_DISPATCH`.
+This later wording/value extension does not change the e4a fixture meaning or
+enable a Product controller.
+
 The instance pins this value once at construction and exposes a read-only
 mode property returning that string. No setter, environment override, root
 search, mode inference from existing contents, fallback, migration or conversion
@@ -49,9 +57,10 @@ coordinator, process entry or Task consumer is implemented in e4a.
 ## One immutable mode per owned journal
 
 Keep the existing schema version 1, application ID 1096111179, format ID
-agent-harness-runtime-control, tables/indexes and four metadata keys. The
-existing mode metadata value is the only newly supported alternative; no new
-SQLite format or schema migration is introduced. runtime_id and mode are exact
+agent-harness-runtime-control, tables/indexes and four metadata keys. At e4a,
+FIXTURE_DISPATCH was the only new mode alternative. The later accepted Product
+mode adds a second alternative through the same metadata value; no new SQLite
+format or schema migration is introduced. runtime_id and mode are exact
 immutable expected identity, not discoverable defaults. Existing empty-mode
 files remain byte-compatible and need no upgrade.
 

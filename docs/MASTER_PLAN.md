@@ -1401,3 +1401,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This is only a store mode extension; no Product controller, owner, scheduler, provider dispatch,
   live permission, account action, or full M2 acceptance is included. Independent implementation
   review remains pending.
+- The first implementation review rejected only the inherited e4a invalid-mode error assertion
+  and its historical protocol wording after the fixed message expanded to list all three modes.
+  This narrow follow-up updates that assertion and explicitly preserves e4a's historical scope;
+  `tests/unit/test_sqlite_runtime_modes.py` passed 52 tests and the runtime-control/history suites
+  passed 78 tests. Ruff lint/format, diff and local-link/ASCII checks passed; re-review is pending.
