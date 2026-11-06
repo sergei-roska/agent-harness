@@ -73,6 +73,60 @@ async def test_product_runner_accepts_real_adapter_path_with_fake_server(tmp_pat
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not USER_MANAGER_AVAILABLE, reason="no disposable systemd user manager")
+async def test_product_runner_records_guard_refusal_as_not_started(tmp_path: Path) -> None:
+    env = build_codex_env(tmp_path)
+    try:
+        env.scenario_path.write_text(
+            json.dumps(
+                {
+                    "rate_limits": {
+                        "rateLimits": {
+                            "planType": "plus",
+                            "primary": {"usedPercent": 90, "windowDurationMins": 300},
+                            "credits": {"hasCredits": False, "unlimited": False},
+                            "rateLimitReachedType": None,
+                        },
+                        "ordinaryUsageAllowed": True,
+                        "accountId": "fake-account",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        key = await env.runner.submit(
+            task_id="task.codex-guard-refusal",
+            goal="Must not start a model turn.",
+            acceptance_criteria=("The fresh guard snapshot blocks dispatch.",),
+            snapshot_id="snapshot.codex-runner",
+        )
+
+        await env.runner.run(key)
+
+        scope = RunScope(project_id=PROJECT, task_id=key.task_id, run_id="run.1")
+        stored = env.execution_store.get_run_bundle(scope)
+        assert stored is not None
+        assert len(stored.bundle.attempts) == 1
+        assert stored.bundle.attempts[0].outcome == "FAILED"
+        invocation = env.invocation_store.get_invocation_for_attempt(scope, "attempt.1.1")
+        assert invocation is not None and invocation.receipt is not None
+        result = invocation.receipt.response.exchange.result
+        assert result is not None and result.error is not None
+        assert result.error.kind == "NOT_STARTED"
+        methods = [
+            json.loads(line).get("method") for line in env.received_log.read_text().splitlines()
+        ]
+        assert methods.count("account/rateLimits/read") == 2
+        assert "thread/start" not in methods and "turn/start" not in methods
+        assert await list_profile_units(ScopeSettings(), env.profile_id) == ()
+        lock = try_lock_profile(env.profiles_root, env.profile_id)
+        assert lock is not None
+        lock.release()
+    finally:
+        stop_units(env.profile_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not USER_MANAGER_AVAILABLE, reason="no disposable systemd user manager")
 async def test_test_only_provenance_refuses_real_adapter_before_thread_start(
     tmp_path: Path,
 ) -> None:

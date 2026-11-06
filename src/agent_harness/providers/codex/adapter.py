@@ -109,6 +109,7 @@ from agent_harness.providers.codex.profile_home import (
     prepare_launch,
     validate_config_read_layers,
 )
+from agent_harness.providers.codex.quota import subscription_guard_safe
 from agent_harness.roles.developer import DEVELOPER_REVISION
 
 # Kick-off user text. The task itself travels as thread developerInstructions; the request
@@ -210,6 +211,16 @@ class CodexLeftoverUnitError(CodexNonProviderError):
     def __init__(self, profile_id: str, units: tuple[str, ...]) -> None:
         super().__init__("a leftover scope unit could not be proven empty", profile_id)
         self.units = units
+
+
+class CodexSubscriptionGuardError(CodexNonProviderError):
+    """A fresh quota snapshot did not prove safe subscription-only admission."""
+
+    code = "SUBSCRIPTION_GUARD_BLOCKED"
+
+    def __init__(self, profile_id: str) -> None:
+        super().__init__("Codex profile is not eligible under the subscription guard", profile_id)
+        self.contained = False
 
 
 @dataclass(frozen=True)
@@ -332,6 +343,9 @@ class _Session:
         self.seen_server_ids: set[str] = set()
         self.error_info: Any = None
         self.rate_limit_reached = False
+        self.account: Mapping[str, Any] | None = None
+        self.guard_stop = False
+        self.guard_confirmation_done = False
         self.journal: ActionJournal | None = None
         self.dispatch_handoff: DispatchSubmit | None = None
         self.last_time = datetime.now(UTC)
@@ -525,9 +539,16 @@ class CodexAppServerAdapter:
         deadline = loop.time() + request.timeout_seconds
         watcher = asyncio.ensure_future(self._watch(session, cancellation, deadline))
         try:
-            outcome = await self._drive(session, workspace, authorizer)
-        finally:
-            await self._shielded(self._cleanup(session, watcher))
+            try:
+                outcome = await self._drive(session, workspace, authorizer)
+            finally:
+                await self._shielded(self._cleanup(session, watcher))
+        except CodexSubscriptionGuardError as error:
+            termination = (
+                session.client.termination if session.client is not None else _NOTHING_STARTED
+            )
+            error.contained = self._scope_empty(session, termination)
+            raise
         termination = session.client.termination if session.client is not None else _NOTHING_STARTED
         return self._finish(session, outcome, termination)
 
@@ -614,7 +635,8 @@ class CodexAppServerAdapter:
         remaining = max(0.0, deadline - loop.time())
         if cancellation is None:
             await asyncio.sleep(remaining)
-            session.stop_reason = "TIMEOUT"
+            if not session.stop.is_set():
+                session.stop_reason = "TIMEOUT"
         else:
             waiter = asyncio.ensure_future(cancellation.wait())
             try:
@@ -622,7 +644,8 @@ class CodexAppServerAdapter:
             finally:
                 waiter.cancel()
                 await asyncio.gather(waiter, return_exceptions=True)
-            session.stop_reason = "CANCELLATION" if cancellation.is_set() else "TIMEOUT"
+            if not session.stop.is_set():
+                session.stop_reason = "CANCELLATION" if cancellation.is_set() else "TIMEOUT"
         session.stop.set()
 
     async def _drive(
@@ -776,8 +799,17 @@ class CodexAppServerAdapter:
         session.client = client
         initialized = await self._race(session, client.start())
         self._check_cli_version(initialized)
-        await self._check_account(session, client)
+        account = await self._check_account(session, client)
+        session.account = account
         await self._check_config(session, client, launch, workspace)
+        rate_limits = await self._call(
+            session,
+            client,
+            "account/rateLimits/read",
+            {"supportsLunaReserve": False, "excludeResetCreditDetails": True},
+        )
+        if not subscription_guard_safe(account, rate_limits):
+            raise CodexSubscriptionGuardError(request.profile_id)
         await self._start_thread(session, client, workspace)
         await self._start_turn(session, client)
         await self._turn_loop(session, client)
@@ -869,7 +901,7 @@ class CodexAppServerAdapter:
             )
         )
 
-    async def _check_account(self, session: _Session, client: AppServerClient) -> None:
+    async def _check_account(self, session: _Session, client: AppServerClient) -> Mapping[str, Any]:
         result = await self._call(session, client, "account/read", {"refreshToken": False})
         body = _as_dict(result)
         if body is None:
@@ -891,9 +923,11 @@ class CodexAppServerAdapter:
                     "codex.account_missing",
                 )
             )
-        kind = account.get("type") if isinstance(account, dict) else None
+        account_data = _as_dict(account)
+        kind = account_data.get("type") if account_data is not None else None
         if kind == "chatgpt":
-            return
+            assert account_data is not None
+            return account_data
         label = _safe_code(kind) or "unrecognized"
         raise _Refused(
             _Outcome(
@@ -1133,23 +1167,46 @@ class CodexAppServerAdapter:
     async def _interrupt(self, session: _Session, client: AppServerClient) -> None:
         """Send turn/interrupt once and wait a bounded grace for turn/completed."""
         grace = self._settings.interrupt_grace_seconds
+        deadline = asyncio.get_running_loop().time() + grace
         session.interrupt_sent = True
         try:
-            async with asyncio.timeout(grace):
-                if session.thread_id is not None and session.turn_id is not None:
-                    with contextlib.suppress(JsonRpcError, CallTimeoutError):
-                        await client.call(
-                            "turn/interrupt",
-                            {"threadId": session.thread_id, "turnId": session.turn_id},
-                            timeout=grace,
-                        )
-                while session.turn is None:
+            if session.thread_id is not None and session.turn_id is not None:
+                remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+                with contextlib.suppress(JsonRpcError, CallTimeoutError):
+                    await client.call(
+                        "turn/interrupt",
+                        {"threadId": session.thread_id, "turnId": session.turn_id},
+                        timeout=remaining,
+                    )
+            if session.guard_stop and not session.guard_confirmation_done:
+                session.guard_confirmation_done = True
+                remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+                with contextlib.suppress(AppServerError, JsonRpcError, TimeoutError):
+                    await client.call(
+                        "account/rateLimits/read",
+                        {"supportsLunaReserve": False, "excludeResetCreditDetails": True},
+                        timeout=remaining,
+                    )
+            while session.turn is None:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError
+                async with asyncio.timeout(remaining):
                     self._on_notification(session, await client.notifications.__anext__())
         except (TimeoutError, StopAsyncIteration, AppServerError):
             if session.turn is None:
                 raise _Refused(self._forced_outcome(session)) from None
 
     def _forced_outcome(self, session: _Session) -> _Outcome:
+        if session.guard_stop:
+            return _Outcome(
+                "FAILED",
+                "PROVIDER_FAILURE",
+                "subscription spending guard stopped the turn; completion was not confirmed",
+                "codex.subscription_guard_stop",
+                "UNKNOWN",
+                forced=True,
+            )
         timeout = session.stop_reason != "CANCELLATION"
         kind: ProviderErrorKind = "TIMEOUT" if timeout else "CANCELLATION"
         text = "request timeout elapsed" if timeout else "cancellation was requested"
@@ -1167,14 +1224,23 @@ class CodexAppServerAdapter:
 
     def _on_notification(self, session: _Session, note: JsonRpcNotification) -> None:
         params = _as_dict(note.params)
+        if note.method == "account/rateLimits/updated":
+            safe = (
+                params is not None
+                and session.account is not None
+                and subscription_guard_safe(session.account, params, require_ordinary_usage=False)
+            )
+            if not safe and not session.stop.is_set():
+                session.guard_stop = True
+                limits = _as_dict(params.get("rateLimits")) if params is not None else None
+                session.rate_limit_reached = bool(
+                    limits is not None and limits.get("rateLimitReachedType") is not None
+                )
+                session.stop.set()
+            return
         if params is None:
             return
         method = note.method
-        if method == "account/rateLimits/updated":
-            limits = _as_dict(params.get("rateLimits"))
-            if limits is not None and limits.get("rateLimitReachedType") is not None:
-                session.rate_limit_reached = True
-            return
         if params.get("threadId") != session.thread_id:
             return
         turn_ref = params.get("turnId")
@@ -1317,6 +1383,18 @@ class CodexAppServerAdapter:
                 "UNKNOWN",
             )
         any_effect, all_terminal = self._effect_state(session)
+        if session.guard_stop:
+            guard_effects: Literal["NONE", "PARTIAL", "UNKNOWN"] = (
+                "NONE" if not any_effect else "PARTIAL" if all_terminal else "UNKNOWN"
+            )
+            return _Outcome(
+                "FAILED",
+                "VERIFIED_QUOTA" if session.rate_limit_reached else "PROVIDER_FAILURE",
+                "subscription spending guard stopped the turn",
+                "codex.subscription_guard_stop",
+                guard_effects,
+                quota_signal=session.rate_limit_reached,
+            )
         status = turn.get("status")
         if status == "completed":
             if not all_terminal:

@@ -62,6 +62,7 @@ from agent_harness.providers.codex.adapter import (
     CodexNonProviderError,
     CodexProfileBusyError,
     CodexRoleEnforcementUnavailableError,
+    CodexSubscriptionGuardError,
     _Outcome,
 )
 from agent_harness.providers.codex.client import (
@@ -598,6 +599,266 @@ async def test_unresolvable_workspace_is_refused_without_a_process(rig: Rig) -> 
 # ---- success path --------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "rate_limits",
+    [
+        {
+            "rateLimits": {
+                "planType": "team",
+                "primary": {"usedPercent": 10},
+                "credits": {"hasCredits": True, "unlimited": False},
+            },
+            "ordinaryUsageAllowed": True,
+        },
+        {
+            "rateLimits": {
+                "planType": "unknown",
+                "primary": {"usedPercent": 10},
+                "credits": {"hasCredits": False, "unlimited": False},
+            },
+            "ordinaryUsageAllowed": True,
+        },
+        {
+            "rateLimits": {
+                "planType": "plus",
+                "primary": {"usedPercent": 10},
+                "credits": {"hasCredits": False, "unlimited": False},
+            },
+            "ordinaryUsageAllowed": False,
+        },
+        {
+            "rateLimits": {
+                "planType": "plus",
+                "primary": {"usedPercent": 90},
+                "credits": {"hasCredits": False, "unlimited": False},
+            },
+            "ordinaryUsageAllowed": True,
+        },
+        {
+            "rateLimits": {
+                "planType": "plus",
+                "primary": {"usedPercent": 10},
+                "secondary": "malformed",
+                "credits": {"hasCredits": False, "unlimited": False},
+            },
+            "ordinaryUsageAllowed": True,
+        },
+        {
+            "rateLimits": {
+                "planType": "plus",
+                "primary": {"usedPercent": 10},
+                "secondary": {"usedPercent": 90},
+                "credits": {"hasCredits": False, "unlimited": False},
+            },
+            "ordinaryUsageAllowed": True,
+        },
+        {
+            "rateLimits": {
+                "planType": "plus",
+                "primary": {"usedPercent": 10},
+                "credits": {"hasCredits": False, "unlimited": False},
+            },
+            "ordinaryUsageAllowed": True,
+            "rateLimitsByLimitId": {
+                "secondary": {
+                    "planType": "plus",
+                    "primary": {"usedPercent": 95},
+                    "credits": {"hasCredits": False, "unlimited": False},
+                }
+            },
+        },
+    ],
+)
+async def test_subscription_guard_preflight_blocks_before_thread(
+    rig: Rig, rate_limits: dict[str, Any]
+) -> None:
+    rig.scenario(rate_limits=rate_limits)
+    with pytest.raises(CodexSubscriptionGuardError) as refused:
+        await rig.adapter().execute(make_request(), make_snapshot(), make_attempt())
+    await rig.assert_server_gone()
+    assert refused.value.code == "SUBSCRIPTION_GUARD_BLOCKED"
+    assert refused.value.contained is True
+    assert rig.methods()[-1] == "account/rateLimits/read"
+    assert "thread/start" not in rig.methods() and "turn/start" not in rig.methods()
+    assert_lock_free(rig)
+    assert await scope_cgroup_empty(ScopeSettings(), UNIT) is True
+
+
+async def test_subscription_guard_notification_interrupts_before_confirmation(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": {
+                    "rateLimits": {
+                        "planType": "plus",
+                        "primary": {"usedPercent": 90},
+                        "credits": {"hasCredits": False, "unlimited": False},
+                        "rateLimitReachedType": None,
+                    }
+                },
+            },
+            {"op": "complete", "status": "interrupted"},
+        ]
+    )
+    outcome = await rig.run()
+    result = result_of(outcome)
+    assert result.outcome == "FAILED" and result.error is not None
+    assert result.error.kind == "PROVIDER_FAILURE"
+    assert result.error.native_code == "codex.subscription_guard_stop"
+    methods = rig.methods()
+    assert methods.index("turn/interrupt") < max(
+        index for index, method in enumerate(methods) if method == "account/rateLimits/read"
+    )
+    assert methods.count("account/rateLimits/read") == 2
+
+
+async def test_subscription_guard_latch_survives_later_healthy_notification(rig: Rig) -> None:
+    healthy = {
+        "planType": "plus",
+        "primary": {"usedPercent": 10},
+        "credits": {"hasCredits": False, "unlimited": False},
+        "rateLimitReachedType": None,
+    }
+    rig.scenario(
+        turn=[
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": {
+                    "rateLimits": {
+                        **healthy,
+                        "primary": {"usedPercent": 100},
+                    }
+                },
+            },
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": {"rateLimits": healthy},
+            },
+            {"op": "complete", "status": "interrupted"},
+        ]
+    )
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED"
+    assert result.error is not None and result.error.native_code == "codex.subscription_guard_stop"
+
+
+@pytest.mark.parametrize(
+    "notification_limits",
+    [
+        None,
+        {"rateLimits": {"primary": {"usedPercent": "10"}}},
+        {
+            "rateLimits": {
+                "planType": "plus",
+                "primary": {"usedPercent": 10},
+                "credits": {"hasCredits": True, "unlimited": False},
+            }
+        },
+        {
+            "rateLimits": {
+                "planType": "plus",
+                "primary": {"usedPercent": 10},
+                "credits": {"hasCredits": False, "unlimited": False},
+                "spendControlReached": True,
+            }
+        },
+        {
+            "rateLimits": {
+                "planType": "plus",
+                "primary": {"usedPercent": 100},
+                "credits": {"hasCredits": False, "unlimited": False},
+                "rateLimitReachedType": None,
+            }
+        },
+        {
+            "rateLimits": {
+                "planType": "plus",
+                "primary": {"usedPercent": 10},
+                "credits": {"hasCredits": False, "unlimited": False},
+            },
+            "rateLimitsByLimitId": {
+                "extra": {
+                    "primary": {"usedPercent": 92},
+                    "credits": {"hasCredits": False, "unlimited": False},
+                }
+            },
+        },
+    ],
+)
+async def test_subscription_guard_rejects_unsafe_raw_notifications(
+    rig: Rig, notification_limits: dict[str, Any] | None
+) -> None:
+    rig.scenario(
+        turn=[
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": notification_limits,
+            }
+        ]
+    )
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED"
+    assert result.error is not None
+    assert result.error.native_code == "codex.subscription_guard_stop"
+
+
+async def test_subscription_guard_allows_sparse_safe_notification_without_ordinary_flag(
+    rig: Rig,
+) -> None:
+    rig.scenario(
+        turn=[
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": {
+                    "rateLimits": {
+                        "planType": "plus",
+                        "primary": {"usedPercent": 20},
+                        "credits": {"hasCredits": False, "unlimited": False},
+                        "rateLimitReachedType": None,
+                    }
+                },
+            },
+            {"op": "complete", "status": "completed"},
+        ]
+    )
+    result = result_of(await rig.run())
+    assert result.outcome == "SUCCEEDED"
+    assert "turn/interrupt" not in rig.methods()
+
+
+@pytest.mark.parametrize("confirmation_mode", ["error", "hang"])
+async def test_subscription_guard_confirmation_failure_does_not_reopen_turn(
+    rig: Rig, confirmation_mode: str
+) -> None:
+    rig.scenario(
+        rate_limits_read_modes=["ok", confirmation_mode],
+        turn=[
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": {
+                    "rateLimits": {
+                        "planType": "plus",
+                        "primary": {"usedPercent": 100},
+                        "credits": {"hasCredits": False, "unlimited": False},
+                    }
+                },
+            }
+        ],
+    )
+    result = result_of(await rig.run(adapter=rig.adapter(interrupt_grace_seconds=0.25)))
+    assert result.outcome == "FAILED"
+    assert result.error is not None
+    assert result.error.native_code == "codex.subscription_guard_stop"
+    assert rig.methods().count("account/rateLimits/read") == 2
+
+
 async def test_success_path_maps_events_result_and_wire_calls(rig: Rig) -> None:
     rig.scenario(
         turn=[
@@ -624,10 +885,15 @@ async def test_success_path_maps_events_result_and_wire_calls(rig: Rig) -> None:
         "initialized",
         "account/read",
         "config/read",
+        "account/rateLimits/read",
         "thread/start",
         "turn/start",
     ]
     assert rig.params_of("account/read") == {"refreshToken": False}
+    assert rig.params_of("account/rateLimits/read") == {
+        "supportsLunaReserve": False,
+        "excludeResetCreditDetails": True,
+    }
     assert rig.params_of("config/read") == {"includeLayers": True, "cwd": str(rig.workspace)}
     assert rig.params_of("thread/start") == {
         "allowProviderModelFallback": False,
@@ -681,7 +947,7 @@ async def test_every_wire_message_passes_the_real_method_policy(rig: Rig) -> Non
     rig.scenario(turn=[*agent_message("done"), {"op": "complete", "status": "completed"}])
     await rig.run()
     sent = rig.client_messages()
-    assert len(sent) == 6
+    assert len(sent) == 7
     for message in sent:
         decision = method_policy.check_outgoing(message["method"], message.get("params"))
         assert decision.allowed, (message["method"], decision.reason)
@@ -1945,7 +2211,11 @@ def failed_turn(info: Any, *, rate_limit: bool = False, via_notification: bool =
             "VERIFIED_QUOTA",
             "usageLimitExceeded",
         ),
-        (failed_turn("rateLimitExceeded", rate_limit=True), "VERIFIED_QUOTA", "rateLimitExceeded"),
+        (
+            failed_turn("rateLimitExceeded", rate_limit=True),
+            "VERIFIED_QUOTA",
+            "codex.subscription_guard_stop",
+        ),
         (failed_turn("rateLimitExceeded"), "PROVIDER_FAILURE", "rateLimitExceeded"),
         (failed_turn("serverOverloaded"), "PROVIDER_FAILURE", "serverOverloaded"),
         (failed_turn({"httpConnectionFailed": {}}), "PROVIDER_FAILURE", "codex.turn_failed"),

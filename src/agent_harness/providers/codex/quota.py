@@ -440,6 +440,94 @@ def _map_rate_limits(
     return CodexQuotaResult(observation, detail, reason, cli_version, now)
 
 
+def subscription_guard_safe(
+    account: Mapping[str, Any], response: object, *, require_ordinary_usage: bool = True
+) -> bool:
+    """Return whether raw rate-limit data proves subscription-only use is below margin."""
+    body = _mapping(response)
+    limits = _mapping(body.get("rateLimits")) if body is not None else None
+    if body is None or limits is None:
+        return False
+    if require_ordinary_usage and body.get("ordinaryUsageAllowed") is not True:
+        return False
+    if not require_ordinary_usage and "ordinaryUsageAllowed" in body:
+        # Notifications do not carry this account-level permission signal.
+        return False
+
+    def checked_windows(raw: Mapping[str, Any]) -> tuple[bool, list[int]]:
+        values: list[int] = []
+        for name in ("primary", "secondary"):
+            if name not in raw or raw[name] is None:
+                continue
+            window = _mapping(raw[name])
+            if window is None:
+                return False, values
+            used = _int_or_none(window.get("usedPercent"))
+            if used is None or not 0 <= used <= 100:
+                return False, values
+            for optional in ("windowDurationMins", "resetsAt"):
+                value = window.get(optional)
+                if value is not None and _int_or_none(value) is None:
+                    return False, values
+            values.append(used)
+        return True, values
+
+    valid, percentages = checked_windows(limits)
+    if not valid or not percentages:
+        return False
+    buckets_raw = body.get("rateLimitsByLimitId")
+    if buckets_raw is not None:
+        buckets = _mapping(buckets_raw)
+        if buckets is None:
+            return False
+        for value in buckets.values():
+            bucket = _mapping(value)
+            if bucket is None:
+                return False
+            bucket_valid, bucket_percentages = checked_windows(bucket)
+            if not bucket_valid or not bucket_percentages:
+                return False
+            percentages.extend(bucket_percentages)
+            if bucket.get("rateLimitReachedType") is not None:
+                return False
+            if bucket.get("planType") is not None and not isinstance(bucket.get("planType"), str):
+                return False
+            if not _signal_shape_ok(bucket):
+                return False
+
+    if limits.get("rateLimitReachedType") is not None:
+        return False
+    if not _signal_shape_ok(limits):
+        return False
+    bucket_summaries, bucket_maps, malformed_buckets = _buckets(buckets_raw)
+    del bucket_summaries
+    if malformed_buckets or any(
+        bucket.get("rateLimitReachedType") is not None for bucket in bucket_maps
+    ):
+        return False
+    if require_ordinary_usage:
+        mapped = _map_rate_limits(account, response, cli_version="guard", now=datetime.now(UTC))
+        if (
+            mapped.observation.availability != "AVAILABLE"
+            or mapped.observation.billing != "SUBSCRIPTION_INCLUDED"
+        ):
+            return False
+    elif (
+        _classify_chatgpt_billing(
+            (
+                limits.get("planType"),
+                account.get("planType"),
+                *(b.get("planType") for b in bucket_maps),
+            ),
+            (limits, *bucket_maps),
+            malformed_buckets,
+        )
+        != "SUBSCRIPTION_INCLUDED"
+    ):
+        return False
+    return all(percent < 90 for percent in percentages)
+
+
 def _now(clock: Callable[[], datetime] | None) -> datetime:
     value = clock() if clock is not None else datetime.now(UTC)
     if not isinstance(value, datetime) or value.utcoffset() is None:

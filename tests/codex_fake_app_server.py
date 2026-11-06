@@ -261,6 +261,15 @@ def handle_codex_request(
             {"account": account, "requiresOpenaiAuth": bool(scenario.get("requires_auth"))},
         )
     elif method == "account/rateLimits/read":
+        read_count = _STATE.get("rate_limits_read_count", 0)
+        _STATE["rate_limits_read_count"] = read_count + 1
+        read_modes = scenario.get("rate_limits_read_modes", [])
+        mode = read_modes[read_count] if read_count < len(read_modes) else "ok"
+        if mode == "hang":
+            return True
+        if mode == "error":
+            respond_error(request_id, -32000, "rate limits unavailable")
+            return True
         result = scenario.get(
             "rate_limits",
             {
@@ -277,6 +286,8 @@ def handle_codex_request(
                 "accountId": "fake-account",
             },
         )
+        if isinstance(result, list):
+            result = result[min(read_count, len(result) - 1)] if result else None
         respond(request_id, result)
     elif method == "config/read":
         respond(
