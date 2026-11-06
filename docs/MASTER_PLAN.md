@@ -1680,5 +1680,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   optional digest fields and preserve their request and owner-history bytes.
 - Focused tests cover digest changes, fixed-resource no-create behavior, parent-child replacement
   races, Product digest retention/recovery checks, and exact existing-mode payload compatibility.
-  This slice does not implement Task-specific workspace identity, abandoned-generation recovery,
+- Status: independently accepted after Sol source review. The focused runtime/resource suite passed
+  430 tests; the independent review passed 36 decisive tests and verified exact base/candidate
+  database-byte equality for EMPTY_OWNER_ONLY and FIXTURE_DISPATCH, plus refusal of legacy Product
+  recovery without writes. The follow-up re-review passed 3 tests. Ruff check/format, strict mypy on
+  touched source, ASCII/local-link checks and diff checks passed.
+- This slice does not implement Task-specific workspace identity, abandoned-generation recovery,
   restart integration, process containment, live providers or M2 exit.
