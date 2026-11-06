@@ -138,6 +138,7 @@ RunnerStatus = Literal[
     "DISPATCH_FENCED",
     "WAITING_FOR_APPROVAL",
     "WAITING_FOR_QUOTA",
+    "OBSERVATION_FAILED",
     "CLOSED",
     "RECOVERING",
 ]
@@ -150,6 +151,8 @@ class RunnerOutcome:
     WAITING_FOR_APPROVAL: the change report is published and the user's review is awaited.
     WAITING_FOR_QUOTA: no Agent was eligible; `reset_hint` is the earliest hint (never proof) and
     `next_check_at` is when the Runtime owner should call `run` again (see `due_quota_waits`).
+    OBSERVATION_FAILED: no eligible Agent was found because at least one quota observation failed
+    or remained unresolved; no quota wait or execution state is written.
     CLOSED: the Task is terminal (`closure` is set when this call closed it).
     RECOVERING: an interrupted Attempt is not resolved yet: the process boundary is missing or
     not proven, or an authorized action has an unknown outcome and the user must reconcile.
@@ -188,6 +191,13 @@ class NoEligibleAgent:
     considered: tuple[str, ...] = field(default=())
 
 
+@dataclass(frozen=True)
+class QuotaObservationFailure:
+    """At least one observation failed or was unresolved during selection."""
+
+    account_id_sha256: str | None = field(default=None, repr=False)
+
+
 def is_eligible(reading: QuotaReading) -> bool:
     """Eligible only when AVAILABLE with SUBSCRIPTION_INCLUDED billing (D8).
 
@@ -214,6 +224,7 @@ __all__ = [
     "ProcessBoundary",
     "ProductRunnerError",
     "ProductRunnerSettings",
+    "QuotaObservationFailure",
     "RecoveryOutcome",
     "QuotaObserver",
     "QuotaReading",

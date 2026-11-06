@@ -803,32 +803,23 @@ async def test_two_exhausted_profiles_are_observed_once_each_on_resume(tmp_path:
     assert env.observer.calls == ["profile.alpha", "profile.beta"]
 
 
-async def test_an_unknown_observation_backs_off_exponentially(tmp_path: Path) -> None:
+async def test_an_observation_failure_does_not_record_a_quota_wait(tmp_path: Path) -> None:
     env = make_env(tmp_path, profiles=("alpha",))
     env.observer.answers = {"profile.alpha": RuntimeError("observer down")}
     await submit(env)
     first = await env.runner.run(env.key())
-    wait = await env.runner.quota_wait(env.key())
-    assert first.status == "WAITING_FOR_QUOTA" and first.reset_hint is None
-    assert wait is not None and wait.unknown_count == 1 and wait.reset_hint is None
-    assert wait.next_check_at - wait.observed_at == timedelta(seconds=300)
-    before_due = await env.runner.due_quota_waits(wait.observed_at + timedelta(seconds=299))
-    assert before_due.task_keys == ()
-    assert (await env.runner.due_quota_waits(wait.next_check_at)).task_keys == (env.key(),)
-    await env.runner.run(env.key())
-    again = await env.runner.quota_wait(env.key())
-    assert again is not None and again.unknown_count == 2
-    assert again.next_check_at - again.observed_at == timedelta(seconds=600)
-    # a usable future hint resets the back-off and is checked just after the hint
-    hint = datetime.now(UTC) + timedelta(minutes=30)
-    env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=hint)}
-    await env.runner.run(env.key())
-    third = await env.runner.quota_wait(env.key())
-    assert third is not None and third.unknown_count == 0
-    assert third.next_check_at == hint + timedelta(seconds=60)
+    assert first.status == "OBSERVATION_FAILED"
+    assert env.head().task.state == "RUNNING"
+    assert env.bundle().steps == () and env.bundle().attempts == ()
+    assert await env.runner.quota_wait(env.key()) is None
+    assert (await env.runner.due_quota_waits(datetime.now(UTC) + timedelta(days=1))).task_keys == ()
+    again = await env.runner.run(env.key())
+    assert again.status == "OBSERVATION_FAILED"
+    assert env.head().task.state == "RUNNING"
+    assert await env.runner.quota_wait(env.key()) is None
 
 
-async def test_the_back_off_is_capped(tmp_path: Path) -> None:
+async def test_unresolved_observations_never_advance_an_attempt(tmp_path: Path) -> None:
     settings = ProductRunnerSettings(
         required_capability_ids=("execution.fake_fixture",),
         quota_backoff_seconds=300,
@@ -838,9 +829,11 @@ async def test_the_back_off_is_capped(tmp_path: Path) -> None:
     env.observer.answers = {"profile.alpha": RuntimeError("observer down")}
     await submit(env)
     for _ in range(3):
-        await env.runner.run(env.key())
-    wait = await env.runner.quota_wait(env.key())
-    assert wait is not None and wait.next_check_at - wait.observed_at == timedelta(seconds=500)
+        outcome = await env.runner.run(env.key())
+        assert outcome.status == "OBSERVATION_FAILED"
+    assert env.head().task.state == "RUNNING"
+    assert env.bundle().steps == () and env.bundle().attempts == ()
+    assert await env.runner.quota_wait(env.key()) is None
 
 
 async def test_stale_and_unreadable_wait_records_are_handled_safely(tmp_path: Path) -> None:
@@ -1164,6 +1157,26 @@ async def test_a_switch_target_that_became_ineligible_waits_when_nobody_is_eligi
     resumed = await env.new_runner().run(env.key())
     assert resumed.status == "WAITING_FOR_APPROVAL"
     assert [a.attempt_id for a in env.bundle().attempts] == ["attempt.1.1", "attempt.2.1"]
+
+
+async def test_unresolved_switch_target_observation_does_not_replace_or_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await interrupted_switch(env, monkeypatch)
+    env.observer.answers = {
+        "profile.alpha": reading("EXHAUSTED"),
+        "profile.beta": reading("AVAILABLE", billing="UNKNOWN"),
+    }
+    outcome = await env.new_runner().run(env.key())
+    assert outcome.status == "OBSERVATION_FAILED"
+    assert env.head().task.state == "RUNNING"
+    assert [(step.step_id, step.state) for step in env.bundle().steps] == [
+        ("step.1", "FAILED"),
+        ("step.2", "PENDING"),
+    ]
+    assert [attempt.attempt_id for attempt in env.bundle().attempts] == ["attempt.1.1"]
+    assert await env.runner.quota_wait(env.key()) is None
 
 
 async def test_empty_switch_selection_reuses_observed_account_exclusions(

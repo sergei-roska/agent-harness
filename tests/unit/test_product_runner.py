@@ -205,7 +205,7 @@ async def test_quota_failure_with_nobody_else_waits_then_resumes_in_the_same_ste
     assert [s.state for s in bundle.steps] == ["COMPLETED"]
 
 
-async def test_metered_and_unknown_billing_profiles_are_ineligible(tmp_path: Path) -> None:
+async def test_unknown_billing_does_not_become_a_quota_wait(tmp_path: Path) -> None:
     from agent_harness.state.product_catalog import CatalogProfile
 
     env = make_env(tmp_path)
@@ -228,7 +228,11 @@ async def test_metered_and_unknown_billing_profiles_are_ineligible(tmp_path: Pat
     }
     await submit(env)
     outcome = await env.runner.run(env.key())
-    assert outcome.status == "WAITING_FOR_QUOTA" and env.contexts == []
+    assert outcome.status == "OBSERVATION_FAILED"
+    assert outcome.detail == "Quota observation failed or was unresolved."
+    assert env.head().task.state == "RUNNING"
+    assert env.bundle().steps == () and env.bundle().attempts == () and env.contexts == []
+    assert await env.runner.quota_wait(env.key()) is None
     env.observer.answers["profile.beta"] = reading("AVAILABLE")
     env.factory_queue.append(env.fake("SUCCESS"))
     await env.runner.run(env.key())
@@ -301,7 +305,51 @@ async def test_failed_observation_is_not_repeated_for_agents_sharing_a_profile(
     snapshot = ConfigurationSnapshot.model_validate(data)
     env.observer.answers = {"profile.alpha": RuntimeError("observer unavailable")}
 
-    await select_agent(env.catalog, snapshot, env.observer, role_id=ROLE, role_revision=1)
+    result = await select_agent(env.catalog, snapshot, env.observer, role_id=ROLE, role_revision=1)
+    from agent_harness.core.product_runner_types import QuotaObservationFailure
+
+    assert isinstance(result, QuotaObservationFailure)
+    assert env.observer.calls == ["profile.alpha"]
+
+
+async def test_malformed_observation_is_a_distinct_selection_failure(tmp_path: Path) -> None:
+    from product_runner_support import ROLE
+
+    from agent_harness.core.product_runner_select import select_agent
+    from agent_harness.core.product_runner_types import QuotaObservationFailure
+
+    env = make_env(tmp_path, profiles=("alpha",))
+    calls: list[str] = []
+
+    async def malformed(profile_id: str) -> Any:
+        calls.append(profile_id)
+        return object()
+
+    result = await select_agent(env.catalog, env.snapshot, malformed, role_id=ROLE, role_revision=1)
+    assert isinstance(result, QuotaObservationFailure)
+    assert calls == ["profile.alpha"]
+
+
+async def test_unknown_observation_identity_skips_catalog_known_shared_account(
+    tmp_path: Path,
+) -> None:
+    from product_runner_support import ROLE
+
+    from agent_harness.core.product_runner_select import select_agent
+    from agent_harness.core.product_runner_types import QuotaObservationFailure
+
+    shared = "c" * 64
+    env = make_env(tmp_path, shared_account={"beta": shared})
+    env.observer.answers = {
+        "profile.alpha": reading("UNKNOWN", billing="UNKNOWN", account=shared),
+        "profile.beta": reading("AVAILABLE"),
+    }
+
+    result = await select_agent(
+        env.catalog, env.snapshot, env.observer, role_id=ROLE, role_revision=1
+    )
+    assert isinstance(result, QuotaObservationFailure)
+    assert "c" * 64 not in repr(result)
     assert env.observer.calls == ["profile.alpha"]
 
 
@@ -312,8 +360,10 @@ async def test_observed_shared_account_is_not_repeated_after_a_failed_observatio
     env.observer.answers = {"profile.alpha": RuntimeError("observer unavailable")}
     await submit(env)
     outcome = await env.runner.run(env.key())
-    assert outcome.status == "WAITING_FOR_QUOTA"
+    assert outcome.status == "OBSERVATION_FAILED"
     assert env.observer.calls == ["profile.alpha"]
+    assert env.head().task.state == "RUNNING"
+    assert env.bundle().steps == () and await env.runner.quota_wait(env.key()) is None
 
 
 # ---- provider failure rule --------------------------------------------------------------
@@ -360,7 +410,7 @@ async def test_a_second_provider_failure_in_a_step_is_not_retried(tmp_path: Path
     ],
     ids=["at-margin", "unknown-percent", "exhausted", "unknown"],
 )
-async def test_a_provider_failure_without_a_healthy_observation_is_a_quota_wait(
+async def test_a_provider_failure_without_a_healthy_observation_switches_profiles(
     tmp_path: Path, observation: Any
 ) -> None:
     env = make_env(tmp_path)
@@ -373,6 +423,44 @@ async def test_a_provider_failure_without_a_healthy_observation_is_a_quota_wait(
     assert outcome.status == "WAITING_FOR_APPROVAL"
     assert [c.agent.agent_id for c in env.contexts] == ["agent.alpha", "agent.beta"]
     assert [s.end_reason for s in env.bundle().steps] == ["QUOTA", None]
+
+
+async def test_failed_prior_profile_observation_does_not_retry_or_write_a_quota_wait(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await submit(env)
+    env.observer.queued["profile.alpha"] = [reading("AVAILABLE"), RuntimeError("private detail")]
+    env.observer.answers["profile.beta"] = reading("EXHAUSTED")
+    env.factory_queue.append(env.fake("TRANSIENT_FAILURE"))
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "OBSERVATION_FAILED"
+    assert outcome.detail == "Quota observation failed or was unresolved."
+    assert [attempt.attempt_id for attempt in env.bundle().attempts] == ["attempt.1.1"]
+    assert env.bundle().attempts[0].outcome == "FAILED"
+    assert [step.agent_id for step in env.bundle().steps] == ["agent.alpha"]
+    assert env.head().task.state == "RUNNING"
+    assert await env.runner.quota_wait(env.key()) is None
+
+
+async def test_unknown_retry_observation_identity_skips_catalog_known_shared_account(
+    tmp_path: Path,
+) -> None:
+    shared = "d" * 64
+    env = make_env(tmp_path, shared_account={"beta": shared})
+    await submit(env)
+    env.observer.queued["profile.alpha"] = [
+        reading("AVAILABLE"),
+        reading("UNKNOWN", billing="UNKNOWN", account=shared),
+    ]
+    env.observer.answers["profile.beta"] = reading("AVAILABLE")
+    env.factory_queue.append(env.fake("TRANSIENT_FAILURE"))
+
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "OBSERVATION_FAILED"
+    assert env.observer.calls == ["profile.alpha", "profile.alpha"]
+    assert [attempt.attempt_id for attempt in env.bundle().attempts] == ["attempt.1.1"]
+    assert await env.runner.quota_wait(env.key()) is None
 
 
 # ---- limits -----------------------------------------------------------------------------

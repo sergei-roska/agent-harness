@@ -16,6 +16,7 @@ from datetime import datetime
 from agent_harness.contracts import AgentDefinition, ConfigurationSnapshot
 from agent_harness.core.product_runner_types import (
     NoEligibleAgent,
+    QuotaObservationFailure,
     QuotaObserver,
     QuotaReading,
     Selection,
@@ -62,7 +63,7 @@ async def select_agent(
     hints: Collection[datetime] = (),
     attempted_profiles: set[str] | None = None,
     seen_accounts: set[str] | None = None,
-) -> Selection | NoEligibleAgent:
+) -> Selection | NoEligibleAgent | QuotaObservationFailure:
     """Pick the first eligible Agent, observing lazily in priority order.
 
     `exclude_profile_ids` (and every profile sharing their account) are skipped for this round,
@@ -77,6 +78,7 @@ async def select_agent(
     seen.update(excluded_accounts)
     reset_hints: list[datetime] = list(hints)
     considered: list[str] = []
+    observation_failed = False
     for agent in candidate_agents(snapshot, role_id, role_revision):
         if only_agent_id is not None and agent.agent_id != only_agent_id:
             continue
@@ -91,9 +93,12 @@ async def select_agent(
         # still one observation per profile/account in this selection round.
         attempted.add(agent.profile_id)
         seen.add(key)
-        reading = await _observe(observer, agent.profile_id)
+        reading = await observe_quota(observer, agent.profile_id)
         considered.append(agent.agent_id)
-        if reading is None:
+        if isinstance(reading, QuotaObservationFailure):
+            observation_failed = True
+            if reading.account_id_sha256 is not None:
+                seen.add(f"account:{reading.account_id_sha256}")
             continue
         if reading.account_id_sha256 is not None:
             observed_key = f"account:{reading.account_id_sha256}"
@@ -108,6 +113,8 @@ async def select_agent(
         if not await agent_permits(catalog, agent, role_id, role_revision):
             continue
         return Selection(agent=agent, reading=reading)
+    if observation_failed:
+        return QuotaObservationFailure()
     return NoEligibleAgent(
         reset_hint=min(reset_hints) if reset_hints else None, considered=tuple(considered)
     )
@@ -123,16 +130,21 @@ async def agent_permits(
     return bool(restrictions.permits_attempt)
 
 
-async def _observe(observer: QuotaObserver, profile_id: str) -> QuotaReading | None:
+async def observe_quota(
+    observer: QuotaObserver, profile_id: str
+) -> QuotaReading | QuotaObservationFailure:
     try:
         reading = await observer(profile_id)
-    except Exception as error:  # fail closed: any observation failure means not eligible now
-        logger.warning("quota observation failed (%s); profile not eligible", type(error).__name__)
-        return None
+    except Exception as error:
+        logger.warning("quota observation failed (%s)", type(error).__name__)
+        return QuotaObservationFailure()
     if not isinstance(reading, QuotaReading):
-        logger.warning("quota observer returned an unusable value; profile not eligible")
-        return None
+        logger.warning("quota observer returned an unusable value")
+        return QuotaObservationFailure()
+    if reading.observation.availability == "UNKNOWN" or reading.observation.billing == "UNKNOWN":
+        logger.warning("quota observation is unresolved")
+        return QuotaObservationFailure(account_id_sha256=reading.account_id_sha256)
     return reading
 
 
-__all__ = ["account_key", "agent_permits", "candidate_agents", "select_agent"]
+__all__ = ["account_key", "agent_permits", "candidate_agents", "observe_quota", "select_agent"]
