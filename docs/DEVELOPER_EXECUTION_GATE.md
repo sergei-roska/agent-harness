@@ -19,14 +19,13 @@ claim applies to the execution attempt, not the entire runner call. Other fixtur
 retain their existing behavior.
 
 This gate protects the reserved Developer identity only through the composed Codex factory and
-direct Codex adapter path. It is not a generic policy sandbox, and it does not enforce actions
-inside a running Codex turn. Before activation, M2-02 still requires enforceable mediation for
-all sandbox commands and filesystem changes, scoped approvals bound to action identity, current
-revocation and restriction checks, Spending Guard behavior including unknown billing, and
-evidence that native provider capabilities cannot bypass those controls. Workspace-write
-sandboxing and on-request approval callbacks alone do not establish that boundary. Complete
-mediation of commands, paths, and privilege changes is a technical requirement; semantic quality
-of edits remains a review responsibility and is not mechanically inferred by this admission gate.
+direct Codex adapter path. It is not a generic policy sandbox. The later accepted offline M2-02
+implementation provides mediated file and command controls for the exact bound Developer path;
+see [Developer command/file controls](DEVELOPER_TOOLS_DESIGN.md). The admission refusal remains
+the default for an unbound or unactivated Role. This does not verify account billing behavior or
+complete the Spending Guard: UNKNOWN and METERED billing remain refused until the in-turn guard
+and live evidence are accepted. Semantic quality of edits remains a review responsibility and is
+not mechanically inferred by this admission gate.
 
 ## Verification
 

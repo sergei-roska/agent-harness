@@ -1,9 +1,10 @@
 # Developer command and file controls
 
-Status: quota-paused implementation checkpoint, not accepted as a combined boundary. Developer
-v1 is approved. The user requested its command/file controls and activation on 2026-11-05.
-Activation remains conditional on accepted technical enforcement; the default admission refusal
-is still in effect. See the [handoff](DEVELOPER_CONTROL_HANDOFF.md).
+Status: the offline command/file authorization boundary for the approved Developer v1 was
+independently reviewed and accepted on 2026-11-06. This does not complete the Spending Guard or
+activate the Role. Catalog activation remains pending, and live account billing remains UNKNOWN.
+The default refusal still applies to unbound Developer execution. See the
+[handoff](DEVELOPER_CONTROL_HANDOFF.md).
 
 ## Boundary
 
@@ -18,35 +19,25 @@ the advertised tool set and injected native tool calls. This is an offline adapt
 live model turn or a Role behavior calibration Task. The earlier live-turn budget remains
 exhausted; activation does not authorize paid use, a real Task or another live model turn.
 
-## Delivery sequence
+## Delivery sequence and current status
 
-1. Verify native tool suppression and dynamic tool callbacks against Codex 0.166.0. The
-   `shell_tool` feature and native command dispatcher must be tested together: `unified_exec`
-   ignores user opt-outs, which alone does not prove command tools remain callable.
-2. Add a standalone provider-neutral workspace byte-access service with default-deny read/write
-   prefixes, protected paths, bounded access, no-follow descriptor traversal, hardlink/special-file
-   refusal and atomic compare-and-swap writes. It controls mechanical file access, not the
-   semantic quality of edits. Projects must classify additional secret paths and protected
-   configuration; filename patterns are not a universal secret detector.
-3. Add a standalone exact-command catalog and Linux process sandbox. A caller selects only a
-   configured command ID; executable, arguments, environment, input, timeout and output bounds
-   are Harness-controlled. Initial commands receive a sanitized read-only input tree and
-   ephemeral scratch space, with no network, host homes, user bus or Task-write capability.
-   Unsupported local-environment commands, dependency installation and broader access remain
-   refused. File edits use the separate file service.
-4. Bind the reviewed services to the exact Developer source and Task/Run context. Pin the
-   effective tool policy before execution, recheck live restrictions at each operation, journal
-   intent and commit a separate local authorization receipt before effects, and preserve unknown
-   outcomes for reconciliation. Existing native approval DECISION rows retain their exact wire
-   answer semantics. Mediated `harness.tool.v1.*` intents use the local authorization ledger and
-   remain potentially authorized until a retained known ActionRecord settles them. Atomic receipt
-   creation grants dispatch only to its creator; an existing receipt never permits replay.
-   Only this mediated mode can replace the existing Developer admission refusal. Existing
-   fixture behavior and its stable method policy remain separate and unchanged.
-5. Independently review the combined boundary and its cancellation/recovery behavior, run
-   concrete escape probes and relevant integration/installed-package checks, then register and
-   activate the accepted Developer revision in an explicit Harness-owned catalog. Report catalog
-   availability separately from Runtime dispatch, UI integration and live-provider acceptance.
+1. Native tool suppression and mediated dynamic callbacks are verified against the pinned Codex
+   0.166.0 binary using an offline fake local Responses transport. Injected native command/file
+   calls are refused; no live model is used.
+2. The provider-neutral workspace file service is implemented with default-deny path policies,
+   protected paths, bounded access, no-follow traversal, hardlink/special-file refusal and atomic
+   compare-and-swap writes. It controls mechanical access, not edit quality.
+3. The fixed command catalog and Linux process sandbox are implemented with controlled command
+   IDs, sanitized read-only snapshots, restricted mounts, no network, bounded output and awaited
+   descendant teardown. Unsupported operations remain refused.
+4. The exact Developer source and Task/Run context are bound to the local authorization ledger.
+   Current restrictions are rechecked at action boundaries; only a newly created matching receipt
+   may dispatch. Existing native approval DECISION rows retain their wire semantics, and uncertain
+   effects remain UNKNOWN.
+5. The combined offline boundary passed independent review, the locked source checks, the full
+   offline suite, wheel/sdist build and source-external installed-wheel checks. See the
+   [handoff](DEVELOPER_CONTROL_HANDOFF.md) for exact evidence. Catalog activation is still
+   pending, account billing remains UNKNOWN, and this acceptance does not close M2-02 or M2.
 
 Each step requires its own checkable evidence. A standalone backend is not an active Role, and
 an approved definition or catalog row is not permission to bypass incomplete tool controls.

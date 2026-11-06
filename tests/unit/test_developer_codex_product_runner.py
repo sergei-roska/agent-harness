@@ -16,10 +16,11 @@ from agent_harness.contracts import RunScope
 from agent_harness.contracts.execution import ActionRecord
 from agent_harness.core.command_sandbox import CommandSpec
 from agent_harness.core.developer_tools import DeveloperToolResult, DeveloperTools
-from agent_harness.core.product_runner_types import QuotaReading, RunnerRefused
+from agent_harness.core.product_runner_types import AdapterContext, QuotaReading, RunnerRefused
 from agent_harness.core.workspace_files import WorkspaceFilePolicy, WorkspaceFiles
 from agent_harness.core.workspaces import workspace_ref
 from agent_harness.providers.base import ActionPolicyDecision
+from agent_harness.providers.codex.adapter import CodexAppServerAdapter
 
 
 def _developer_turn() -> dict[str, object]:
@@ -358,8 +359,9 @@ async def test_cancelled_slow_tool_call_finishes_unknown_after_callback_drain(
     )
     original_factory = env.runner._adapter_factory
 
-    def short_request_timeout(context: object) -> object:
+    def short_request_timeout(context: AdapterContext) -> CodexAppServerAdapter:
         adapter = original_factory(context)
+        assert isinstance(adapter, CodexAppServerAdapter)
         limits = replace(adapter._settings.client_limits, server_request_timeout=0.05)
         adapter._settings = replace(adapter._settings, client_limits=limits)
         return adapter

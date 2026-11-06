@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 import pytest
-from codex_runner_support import PROJECT, build_codex_env
+from codex_runner_support import PROJECT, CodexRunnerEnv, build_codex_env
 from developer_codex_support import build_developer_codex_env
 from product_runner_support import NOW
 
@@ -13,13 +14,16 @@ from agent_harness.contracts import AttemptRecord, ProviderExecutionRequest, Run
 from agent_harness.core.product_runner_types import AdapterContext
 from agent_harness.core.workspace_files import WorkspaceFilePolicy
 from agent_harness.providers.base import ActionPolicyDecision
-from agent_harness.providers.codex.adapter import CodexRoleEnforcementUnavailableError
+from agent_harness.providers.codex.adapter import (
+    CodexAppServerAdapter,
+    CodexRoleEnforcementUnavailableError,
+)
 from agent_harness.providers.codex.identity import IDENTITY
 from agent_harness.roles import developer_role
 from agent_harness.state import TaskKey
 
 
-def _context(env: Any, resolver: Any = None) -> AdapterContext:
+def _context(env: CodexRunnerEnv, resolver: Callable[[str], Path] | None = None) -> AdapterContext:
     snapshot = env.snapshot
     agent = snapshot.agents[0]
     profile = snapshot.profiles[0]
@@ -32,7 +36,7 @@ def _context(env: Any, resolver: Any = None) -> AdapterContext:
     )
 
 
-def _request_attempt(env: Any) -> tuple[ProviderExecutionRequest, AttemptRecord]:
+def _request_attempt(env: CodexRunnerEnv) -> tuple[ProviderExecutionRequest, AttemptRecord]:
     snapshot = env.snapshot
     agent = snapshot.agents[0]
     scope = RunScope(project_id=PROJECT, task_id="task.direct", run_id="run.1")
@@ -81,7 +85,7 @@ def test_runner_factory_admits_only_exact_approved_developer_source(
         with pytest.raises(CodexRoleEnforcementUnavailableError):
             env.runner._adapter_factory(_context(env))
     else:
-        adapter = env.runner._adapter_factory(_context(env))
+        adapter = cast(CodexAppServerAdapter, env.runner._adapter_factory(_context(env)))
         assert adapter._settings.developer_control is not None
 
 
@@ -104,8 +108,13 @@ async def test_direct_adapter_requires_readable_action_journal_before_workspace_
 ) -> None:
     env = build_developer_codex_env(tmp_path, files=WorkspaceFilePolicy(read_prefixes=("src",)))
     resolved: list[str] = []
-    context = _context(env, lambda ref: resolved.append(ref) or Path("/missing"))
-    adapter = env.runner._adapter_factory(context)
+
+    def record_resolution(ref: str) -> Path:
+        resolved.append(ref)
+        return Path("/missing")
+
+    context = _context(env, record_resolution)
+    adapter = cast(CodexAppServerAdapter, env.runner._adapter_factory(context))
     request, attempt = _request_attempt(env)
 
     async def allow(_: object) -> ActionPolicyDecision:
