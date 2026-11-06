@@ -4,6 +4,8 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
+Work is paused. See the [session handoff](docs/SESSION_HANDOFF.md) for the saved draft and next steps.
+
 The M1 fake-provider end-to-end milestone is accepted. M2 remains in progress: the library path has Codex composition, recovery, quota waiting and profile switching foundations, but the owner scheduler, live acceptance, account UI and release-candidate review remain open. See [MASTER_PLAN section 103](docs/MASTER_PLAN.md#103-m2-recovery-review-and-codex-composition-resumed-2026-11-04).
 
 The user-approved Developer v1 now has an independently reviewed offline command/file control path. The locked tool checks, full offline suite and focused installed-wheel checks passed; evidence and limits are in [MASTER_PLAN section 106](docs/MASTER_PLAN.md) and the [control handoff](docs/DEVELOPER_CONTROL_HANDOFF.md). The Harness-owned product catalog is still absent, so Developer v1 is not activated. Catalog activation is pending; no live provider Task or account mutation was performed.
