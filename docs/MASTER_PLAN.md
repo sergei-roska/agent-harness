@@ -1441,15 +1441,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   derivation without store creation, and opt-in Project workspace paths and hashed branches.
   Workspace record reopening accepts the same branch policy as creation; callers without the
   Product namespace keep their existing layout and branch names.
-- Independent implementation review initially reproduced a Product workspace reopen failure;
-  the fix was approved after focused tests covered `resolve`, repeated creation and a new manager.
-  The final focused workspace/resource run passed 81 tests, with Ruff, format, strict mypy, diff
-  and ASCII checks. No full suite was run. No SQLite store opening or ProductRunner composition is
-  implemented yet.
-- Next: implement the offline resource factory over pre-existing stores while preserving default
-  WorkspaceManager behavior, then integrate durable START/STOP and process ownership. Spending
-  Guard and billing, live verification, account UI, release workflows and M2 user review remain
-  open. No provider call, account mutation, or paid action is included.
+- Commits `f5cc378` and `6f7b81b` on `feat/product-runtime-resource-factory` add an existing-only
+  factory that preflights all seven fixed SQLite stores, exact formats and identities, Product
+  control mode and Runtime identity, TaskStore v2 and invocation v2 before opening any store. It
+  constructs approved Project/Role bindings with isolated workspaces and fake-only adapter/quota
+  ports. Unsafe runner, quota-wait and workspace directories are rejected and pinned for handle
+  revalidation; no store or Task migration is performed.
+- Independent review found and fixed two boundary defects before acceptance: Product workspace
+  records initially failed to reopen under their hashed branch namespace, and symlinked runner
+  directories could write quota-wait state outside the root. The final focused resource/workspace
+  run passed 106 tests, with Ruff, format, strict mypy, diff and ASCII checks. No full suite was
+  run. No process owner/controller, START/STOP integration or live provider is implemented.
+- Next: integrate durable Product START/STOP, shared dispatch fencing, process ownership and
+  restart recovery. Spending Guard and billing, live verification, account UI, release workflows
+  and M2 user review remain open. No provider call, account mutation, or paid action is included.
 
 ## 116. M2 quota observation failure handling accepted (2026-11-06)
 
