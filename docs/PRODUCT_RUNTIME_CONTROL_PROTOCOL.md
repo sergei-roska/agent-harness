@@ -31,7 +31,8 @@ semantic refusals are returned to the caller. Store idempotency for the command 
 The receipt proves registration only. This service does not launch or terminate a process, monitor
 command completion, acquire an owner lock, acknowledge STOPPED, or expose `ConfirmStop`.
 Its SQLite handle uses existing-file mode, so a control database removed after preflight cannot be
-silently recreated during open.
+silently recreated during open. If the pinned file is replaced by an empty SQLite database, the
+store refuses it before schema initialization or DDL.
 
 ## Exact mode extension
 

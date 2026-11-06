@@ -1830,6 +1830,9 @@ class SQLiteRuntimeControlStore:
                     raise UnsupportedStorageFormat(
                         "database format identity or version is unsupported"
                     )
+                if self._existing_only:
+                    db.rollback()
+                    raise UnsupportedStorageFormat("Runtime control database is not initialized")
                 for ddl in _DDL.values():
                     db.execute(ddl)
                 for ddl in _INDEXES.values():

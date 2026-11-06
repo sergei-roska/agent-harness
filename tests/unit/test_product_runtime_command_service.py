@@ -7,6 +7,7 @@ from typing import Literal, cast
 
 import pytest
 
+import agent_harness.runtime.product_control as product_control
 from agent_harness.contracts.runtime import RuntimeCommand
 from agent_harness.runtime.product_control import (
     ProductRuntimeCommandError,
@@ -65,6 +66,25 @@ def test_existing_only_store_open_does_not_create_missing_database(tmp_path: Pat
     with pytest.raises(StorageCorruptionError):
         SQLiteRuntimeControlStore(path, RUNTIME_ID, mode="PRODUCT_DISPATCH", existing_only=True)
     assert not path.exists()
+
+
+def test_replaced_empty_control_database_is_not_initialized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    control_path = root / "runtime-control.sqlite"
+
+    def replace_after_preflight(
+        path: Path, runtime_id: str, *, mode: str, existing_only: bool
+    ) -> SQLiteRuntimeControlStore:
+        path.unlink()
+        path.write_bytes(b"")
+        return SQLiteRuntimeControlStore(path, runtime_id, mode=mode, existing_only=existing_only)
+
+    monkeypatch.setattr(product_control, "SQLiteRuntimeControlStore", replace_after_preflight)
+    with pytest.raises(ProductRuntimeCommandError):
+        ProductRuntimeCommandService(root, RUNTIME_ID)
+    assert control_path.read_bytes() == b""
 
 
 @pytest.mark.parametrize(

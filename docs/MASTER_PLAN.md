@@ -1516,8 +1516,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Focused command-service tests cover control-only opening, missing resources, wrong mode and
   Runtime identity, symlink refusal, START/STOP and duplicate registration, mismatched command
   identity, manifest change and unsafe permission refusal, bounded stale retries, semantic refusal
-  without retry, and an explicit store-level absent-file no-create check. The 15 command-service
-  tests and 93 existing control/resource tests passed. Ruff check/format, strict mypy on the three
-  touched Python files, diff and ASCII checks passed. The full suite was not run. This is command
+  without retry, absent-file no-create, and deterministic replacement by an empty database after
+  preflight without DDL or byte changes. The combined command-service, control, and
+  resource-factory test command passed 109 tests. Ruff check/format, strict mypy on touched Python
+  files, diff and ASCII checks passed. The full suite was not run. This is command
   registration only; Product process ownership, command completion, process boundaries,
   restart/drain integration, and full M2 acceptance remain open.
