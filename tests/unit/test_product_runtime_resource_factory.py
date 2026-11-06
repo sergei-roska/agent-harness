@@ -726,6 +726,49 @@ async def test_begin_stop_serializes_with_handoff_and_fences_later_send(
 
 
 @pytest.mark.asyncio
+async def test_begin_stop_refusal_keeps_cancellation_unset_and_fences_dispatch(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, resources, _, _, generation = running_generation
+    _register_stop(resources.control)
+
+    def refuse_begin_stop(request: RuntimeControlWriteRequest) -> RuntimeControlReceipt:
+        if isinstance(request.operation, BeginStop):
+            raise OSError("simulated refusal before durable STOP")
+        raise AssertionError("unexpected control write")
+
+    monkeypatch.setattr(resources.control, "apply", refuse_begin_stop)
+
+    with pytest.raises(OSError, match="simulated refusal"):
+        await generation.stop("command.stop")
+
+    assert not generation.stop_committed
+    assert not generation.cancellation.is_set()
+    assert generation.recovery_failure is not None
+    head = resources.control.get_head()
+    assert head.owner is not None and head.owner.state == "RUNNING"
+    sent = False
+
+    async def submit() -> object:
+        nonlocal sent
+        sent = True
+        return None
+
+    result, marked = await _handoff(generation, submit)
+    assert result.status == "NOT_STARTED"
+    assert marked == []
+    assert not sent
+    assert not hasattr(generation, "confirm_stopped")
+
+
+@pytest.mark.asyncio
 async def test_manifest_replacement_durably_requires_recovery_before_next_send(
     running_generation: tuple[
         Path,

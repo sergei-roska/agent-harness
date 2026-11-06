@@ -146,6 +146,7 @@ class ProductRuntimeGeneration:
                     self.resources.control.apply(request)
                 except RuntimeControlStoreConflict:
                     continue
+                self._stop_committed = True
                 self.owner_lock.validate()
                 self.resources.validate_storage()
                 stopped = self.resources.control.get_head()
@@ -157,17 +158,17 @@ class ProductRuntimeGeneration:
                     or stopped.stop_command.command.command_id != command_id
                 ):
                     raise ProductRuntimeGenerationError("durable STOP state could not be verified")
-                self._stop_committed = True
                 return
             raise ProductRuntimeGenerationError("STOP control head kept changing")
 
         try:
             await self.handoff.stop(self.generation, commit)
         except BaseException:
-            self._record_failure("durable STOP transition failed")
+            self._record_failure("durable STOP transition failed", signal_cancellation=False)
             raise
         finally:
-            self.cancellation.set()
+            if self._stop_committed:
+                self.cancellation.set()
 
     def _validate_initial_state(self) -> None:
         try:
@@ -181,8 +182,10 @@ class ProductRuntimeGeneration:
             raise ProductRuntimeGenerationError("generation startup validation failed") from error
 
     async def _generation_is_active(self, generation: str) -> bool:
-        if generation != self.generation or self._failure is not None or self._recovery_recorded:
+        if generation != self.generation:
             self.cancellation.set()
+            return False
+        if self._failure is not None or self._recovery_recorded:
             return False
         try:
             self.owner_lock.validate()
@@ -266,9 +269,10 @@ class ProductRuntimeGeneration:
         if not self._is_running_head(head):
             raise ProductRuntimeGenerationError("durable owner is not RUNNING for this generation")
 
-    def _record_failure(self, reason: str) -> None:
+    def _record_failure(self, reason: str, *, signal_cancellation: bool = True) -> None:
         self._failure = self._failure or reason
-        self.cancellation.set()
+        if signal_cancellation:
+            self.cancellation.set()
 
 
 def _write_id(prefix: str) -> str:
