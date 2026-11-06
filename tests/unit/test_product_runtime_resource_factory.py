@@ -6,6 +6,8 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Awaitable, Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -16,22 +18,46 @@ from agent_harness.contracts import (
     AgentDefinition,
     ProjectDefinition,
     RoleDefinition,
+    RunScope,
 )
+from agent_harness.contracts.runtime import RuntimeCommand, RuntimeOwnerIdentity
 from agent_harness.core.product_runner import ProductRunner
-from agent_harness.core.product_runner_types import AdapterContext, QuotaReading, RunnerRefused
+from agent_harness.core.product_runner_types import (
+    AdapterContext,
+    QuotaReading,
+    RunnerRefused,
+)
 from agent_harness.core.workspaces import WorkspaceManager
 from agent_harness.providers import FakeProviderAdapter
+from agent_harness.providers.base import DispatchHandoffResult
+from agent_harness.runtime.local import LocalOwnerLock, read_current_process_identity
+from agent_harness.runtime.product_generation import (
+    ProductRuntimeGeneration,
+    ProductRuntimeGenerationError,
+)
 from agent_harness.runtime.product_resources import (
     ProductResourceBindingError,
     ProductResourcePathError,
     ProductResourceStoreError,
     ProductRuntimeResourceFactory,
+    ProductRuntimeResources,
 )
+from agent_harness.state.invocations import ProviderInvocationKey
 from agent_harness.state.product_catalog import (
     CatalogAgent,
     CatalogProfile,
     CatalogRole,
     ProjectRepositoryRecord,
+)
+from agent_harness.state.runtime_control import (
+    BeginStop,
+    ClaimStart,
+    Ready,
+    RegisterCommand,
+    RequireRecovery,
+    RuntimeControlOperation,
+    RuntimeControlReceipt,
+    RuntimeControlWriteRequest,
 )
 from agent_harness.state.sqlite_artifacts import SQLiteArtifactContentStore
 from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
@@ -467,3 +493,345 @@ async def test_runner_refuses_missing_snapshot_pin_before_workspace_creation(
             snapshot_id="snapshot.missing",
         )
     assert not (resources.workspace_managers[0]._workspaces / "task.invalid-snapshot").exists()
+
+
+def _apply_control(control: SQLiteRuntimeControlStore, operation: RuntimeControlOperation) -> None:
+    head = control.get_head()
+    control.apply(
+        RuntimeControlWriteRequest(
+            write_id=f"write.{os.urandom(16).hex()}",
+            runtime_id=RUNTIME,
+            expected_revision=head.revision,
+            operation=operation,
+        )
+    )
+
+
+def _register_stop(control: SQLiteRuntimeControlStore, command_id: str = "command.stop") -> None:
+    now = datetime.now(UTC)
+    command = RuntimeCommand(
+        command_id=command_id,
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="STOP",
+        target_generation=1,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+    )
+    _apply_control(control, RegisterCommand(command=command))
+
+
+@pytest.fixture
+def running_generation(
+    tmp_path: Path,
+) -> Iterator[
+    tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ]
+]:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    lease = LocalOwnerLock(root).acquire()
+    identity = RuntimeOwnerIdentity(
+        runtime_id=RUNTIME,
+        generation=1,
+        owner_token="a" * 64,
+    )
+    now = datetime.now(UTC)
+    start = RuntimeCommand(
+        command_id="command.start",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=0,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+    )
+    _apply_control(resources.control, RegisterCommand(command=start))
+    _apply_control(
+        resources.control,
+        ClaimStart(
+            command_id=start.command_id,
+            owner_identity=identity,
+            process_identity=read_current_process_identity(),
+        ),
+    )
+    _apply_control(resources.control, Ready(command_id=start.command_id, owner_identity=identity))
+    generation = ProductRuntimeGeneration(resources, lease, identity)
+    yield root, resources, lease, identity, generation
+    lease.close()
+
+
+def _invocation_key(project_id: str = "project.alpha") -> ProviderInvocationKey:
+    return ProviderInvocationKey(
+        scope=RunScope(project_id=project_id, task_id="task.handoff", run_id="run.handoff"),
+        attempt_id="attempt.handoff",
+        request_id="request.handoff",
+    )
+
+
+async def _handoff(
+    generation: ProductRuntimeGeneration,
+    submit: Callable[[], Awaitable[object]],
+) -> tuple[DispatchHandoffResult, list[bool]]:
+    marked: list[bool] = []
+
+    async def mark_dispatched() -> None:
+        marked.append(True)
+
+    result = await generation.handoff.handoff(
+        generation.generation,
+        _invocation_key(),
+        mark_dispatched,
+        submit,
+    )
+    return result, marked
+
+
+@pytest.mark.asyncio
+async def test_generation_binds_one_handoff_and_generation_to_all_projects(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+) -> None:
+    _, resources, _, _, generation = running_generation
+    assert len(generation.bindings) == 2
+    assert generation.generation == "1"
+    bound_runners = [cast(ProductRunner, binding.runner) for binding in generation.bindings]
+    assert all(runner._dispatch_handoff is generation.handoff for runner in bound_runners)
+    assert all(runner._dispatch_generation == generation.generation for runner in bound_runners)
+    assert not hasattr(generation, "confirm_stopped")
+    agent = resources.catalog.get_agent("agent.fake")
+    profile = resources.catalog.get_profile("profile.fake")
+    assert agent is not None and profile is not None
+    for binding in generation.bindings:
+        runner = cast(ProductRunner, binding.runner)
+        adapter = runner._adapter_factory(
+            AdapterContext(
+                task_key=TaskKey(project_id=binding.project_id, task_id="task.fake"),
+                agent=agent.agent,
+                profile=profile.profile,
+                workspace_resolver=lambda _reference: Path("/unused"),
+            )
+        )
+        assert isinstance(adapter, FakeProviderAdapter)
+        assert adapter.effect_calls == 0
+
+
+def test_generation_rejects_owner_record_for_another_process(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    lease = LocalOwnerLock(root).acquire()
+    identity = RuntimeOwnerIdentity(
+        runtime_id=RUNTIME,
+        generation=1,
+        owner_token="b" * 64,
+    )
+    now = datetime.now(UTC)
+    start = RuntimeCommand(
+        command_id="command.start",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=0,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+    )
+    _apply_control(resources.control, RegisterCommand(command=start))
+    process = read_current_process_identity()
+    wrong_process = process.model_copy(update={"pid": process.pid + 1})
+    _apply_control(
+        resources.control,
+        ClaimStart(
+            command_id=start.command_id,
+            owner_identity=identity,
+            process_identity=wrong_process,
+        ),
+    )
+    _apply_control(resources.control, Ready(command_id=start.command_id, owner_identity=identity))
+    try:
+        with pytest.raises(ProductRuntimeGenerationError):
+            ProductRuntimeGeneration(resources, lease, identity)
+    finally:
+        lease.close()
+
+
+@pytest.mark.asyncio
+async def test_begin_stop_serializes_with_handoff_and_fences_later_send(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, resources, _, _, generation = running_generation
+    _register_stop(resources.control)
+    send_started = asyncio.Event()
+    release_send = asyncio.Event()
+    cancellation_at_begin: list[bool] = []
+    original_apply = resources.control.apply
+
+    def observe_apply(request: RuntimeControlWriteRequest) -> RuntimeControlReceipt:
+        if isinstance(request.operation, BeginStop):
+            cancellation_at_begin.append(generation.cancellation.is_set())
+        return original_apply(request)
+
+    monkeypatch.setattr(resources.control, "apply", observe_apply)
+
+    async def submit() -> object:
+        send_started.set()
+        await release_send.wait()
+        return "local fake acknowledgment"
+
+    in_flight = asyncio.create_task(_handoff(generation, submit))
+    await send_started.wait()
+    stop = asyncio.create_task(generation.stop("command.stop"))
+    await asyncio.sleep(0)
+    assert not stop.done()
+    assert not generation.cancellation.is_set()
+    before_stop = resources.control.get_head()
+    assert before_stop.owner is not None and before_stop.owner.state == "RUNNING"
+    release_send.set()
+    result, marked = await in_flight
+    await stop
+    assert result.status == "ACKNOWLEDGED"
+    assert marked == [True]
+    assert cancellation_at_begin == [False]
+    after_stop = resources.control.get_head()
+    assert after_stop.owner is not None and after_stop.owner.state == "STOPPING"
+    assert generation.stop_committed
+    assert generation.cancellation.is_set()
+
+    sent_again = False
+
+    async def later_send() -> object:
+        nonlocal sent_again
+        sent_again = True
+        return None
+
+    result, _ = await _handoff(generation, later_send)
+    assert result.status == "NOT_STARTED"
+    assert not sent_again
+
+
+@pytest.mark.asyncio
+async def test_manifest_replacement_durably_requires_recovery_before_next_send(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+) -> None:
+    root, resources, _, _, generation = running_generation
+    manifest = root / "product-runtime.json"
+    manifest.write_bytes(manifest.read_bytes() + b" ")
+    sent = False
+
+    async def submit() -> object:
+        nonlocal sent
+        sent = True
+        return None
+
+    result, marked = await _handoff(generation, submit)
+    head = resources.control.get_head()
+    assert result.status == "NOT_STARTED"
+    assert marked == []
+    assert not sent
+    assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
+    assert generation.cancellation.is_set()
+    assert not generation.stop_committed
+
+
+@pytest.mark.asyncio
+async def test_failed_recovery_write_cannot_later_stop_or_acknowledge(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, resources, _, _, generation = running_generation
+    _register_stop(resources.control)
+    manifest = root / "product-runtime.json"
+    manifest.write_bytes(manifest.read_bytes() + b" ")
+    original_apply = resources.control.apply
+
+    def fail_recovery(request: RuntimeControlWriteRequest) -> RuntimeControlReceipt:
+        if isinstance(request.operation, RequireRecovery):
+            raise OSError("simulated control write failure")
+        return original_apply(request)
+
+    monkeypatch.setattr(resources.control, "apply", fail_recovery)
+
+    async def submit() -> object:
+        raise AssertionError("fenced generation must not submit")
+
+    result, marked = await _handoff(generation, submit)
+    assert result.status == "NOT_STARTED"
+    assert marked == []
+    assert generation.recovery_failure is not None
+    assert generation.cancellation.is_set()
+    with pytest.raises(ProductRuntimeGenerationError):
+        await generation.stop("command.stop")
+    failed_head = resources.control.get_head()
+    assert failed_head.owner is not None and failed_head.owner.state == "RUNNING"
+    assert not generation.stop_committed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uncertainty", ["resource", "control", "lock"])
+async def test_resource_control_and_lock_uncertainty_fail_closed(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    uncertainty: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, resources, lease, _, generation = running_generation
+    if uncertainty == "resource":
+        original = resources.paths.configuration
+        replacement = original.with_name("configuration.replacement")
+        replacement.write_bytes(original.read_bytes())
+        replacement.chmod(0o600)
+        os.replace(replacement, original)
+    elif uncertainty == "control":
+        monkeypatch.setattr(
+            resources.control,
+            "get_head",
+            lambda: (_ for _ in ()).throw(OSError("simulated control read failure")),
+        )
+    else:
+        lease.close()
+    sent = False
+
+    async def submit() -> object:
+        nonlocal sent
+        sent = True
+        return None
+
+    result, marked = await _handoff(generation, submit)
+    assert result.status == "NOT_STARTED"
+    assert marked == []
+    assert not sent
+    assert generation.recovery_failure is not None
+    assert generation.cancellation.is_set()
