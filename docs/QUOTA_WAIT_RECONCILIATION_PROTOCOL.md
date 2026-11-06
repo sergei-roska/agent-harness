@@ -33,6 +33,7 @@ provider, workspace, or adapter. Existing spending and execution gates remain au
 - One call examines exactly one TaskStore page. It uses the ProductRunner's configured Project,
   the supplied `TaskPageCursor | None`, and a strict `page_size` from 1 through 128. It does not
   enumerate the wait directory or loop over subsequent TaskStore pages.
+- `now` must be timezone-aware; reject a naive or non-datetime value before reading a page.
 - The result contains up to `page_size` due `TaskKey` values and the TaskStore page's
   `next_cursor`. Due keys retain the TaskStore order `(created_at_us, task_id)`, including when
   the due-key tuple is empty but a next cursor exists.
@@ -90,7 +91,10 @@ runner calls:
 
 1. Re-reads the current Task head and confirms the exact Project/Task identity, `PRODUCT` runner
    kind, and `WAITING_FOR_QUOTA` state.
-2. Re-reads the Project-qualified wait entry and evaluates it against a fresh aware current time.
+2. Resolves the wait entry with the same Project-qualified-first, identity-checked legacy fallback
+   used by page discovery, then evaluates it against a fresh aware current time. A future matching
+   legacy-only record must defer the visit just like a future Project-qualified record; a missing,
+   malformed, unreadable, or identity-mismatched record is due now.
 3. Returns without provider activity when the Task is no longer waiting or a valid entry is not
    due; otherwise advances the Task through the existing `_run_locked` path.
 
@@ -109,7 +113,7 @@ or uncertainty about current state must not dispatch from the stale page candida
 The implementation and focused evidence must establish:
 
 - strict page-size and cursor validation, one TaskStore page per call, including empty due pages
-  with a continuation cursor;
+  with a continuation cursor, and rejection of naive `now` before page access;
 - missing, unreadable, malformed, wrong-Project, future, and exactly-due wait records;
 - only current Product Tasks in `WAITING_FOR_QUOTA` are returned, and scanning performs no writes
   or provider/adapter calls;
@@ -117,11 +121,15 @@ The implementation and focused evidence must establish:
   `state_root`; a valid legacy record preserves its hint, while a wrong-Project legacy record is
   neither read as authority nor overwritten or removed;
 - a stale page candidate that becomes non-waiting or not-yet-due is skipped after locked
-  revalidation, while an explicit `run()` remains unaffected;
+  revalidation, including when the only valid future hint is in a matching legacy record, while
+  an explicit `run()` remains unaffected;
 - interruption/restart begins a complete scan at `after=None`; an item inserted behind a cursor
   is observed on a later full pass; no cross-page snapshot is claimed;
 - TaskStore read failure does not advance a cursor or authorize a due visit; wait-file read
   failure follows the due-now recovery rule;
+- provider quota observer errors remain distinguishable from a confirmed quota block and cannot
+  be silently converted into an automatic quota wait; validate this separately in owner
+  acceptance before claiming reliable automatic account switching and resumption;
 - bounded owner integration, scheduler fairness, dispatch limits, and restart behavior are tested
   separately before any Runtime owner acceptance; the end-to-end owner must continue without an
   open chat connection, switch eligible accounts on quota exhaustion, and resume quota waits
