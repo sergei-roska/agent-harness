@@ -502,6 +502,9 @@ class ProductRuntimeResources:
 
     def validate(self) -> None:
         self.revalidate_manifest()
+        self.validate_storage()
+
+    def validate_storage(self) -> None:
         _verify_pins(
             self.paths,
             (self.root_device, self.root_inode),

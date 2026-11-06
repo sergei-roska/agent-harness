@@ -149,6 +149,20 @@ def test_lock_bytes_inode_and_existing_mode_survive_acquire_release(tmp_path: Pa
     assert path.read_bytes() == b"existing bytes\x00\xff"
 
 
+def test_lease_can_be_validated_against_expected_root_identity(tmp_path: Path) -> None:
+    root = tmp_path / "state"
+    other = tmp_path / "other"
+    _make_root(root)
+    _make_root(other)
+    info = root.stat()
+    with LocalOwnerLock(root) as lease:
+        lease.validate_for_root(root, (info.st_dev, info.st_ino))
+        with pytest.raises(LocalOwnerPathError):
+            lease.validate_for_root(other, (info.st_dev, info.st_ino))
+        with pytest.raises(LocalOwnerPathError):
+            lease.validate_for_root(root, (info.st_dev, info.st_ino + 1))
+
+
 def test_lock_file_is_created_private_and_only_at_fixed_name(tmp_path: Path) -> None:
     root = tmp_path / "state"
     _make_root(root)
