@@ -29,6 +29,10 @@ from agent_harness.contracts.providers import (
 from agent_harness.providers.base import (
     ActionAuthorizer,
     ActionPolicyDecision,
+    DispatchAmbiguous,
+    DispatchHandoffResult,
+    DispatchNotStarted,
+    DispatchSubmit,
     PolicyDenialKind,
     ProviderAdapterResult,
 )
@@ -109,6 +113,7 @@ class FakeProviderAdapter:
         cancellation: asyncio.Event | None = None,
         authorizer: ActionAuthorizer | None = None,
         actions: tuple[ActionIntent, ...] = (),
+        dispatch_handoff: DispatchSubmit | None = None,
     ) -> ProviderAdapterResult:
         """Run one local fixture. Caller task cancellation is propagated after cleanup."""
         now = datetime.now(UTC)
@@ -154,6 +159,13 @@ class FakeProviderAdapter:
                 now,
                 started=False,
             )
+
+        if dispatch_handoff is not None:
+            receipt = await dispatch_handoff(self._submit_fake_request)
+            if receipt.status == "NOT_STARTED":
+                raise DispatchNotStarted(receipt.detail)
+            if receipt.status != "ACKNOWLEDGED":
+                raise DispatchAmbiguous(receipt.detail)
 
         if self.scenario == "AUTHENTICATION":
             return self._result(
@@ -391,6 +403,12 @@ class FakeProviderAdapter:
             effects="COMPLETE" if actions else "NONE",
             actions=tuple(action_records),
         )
+
+    @staticmethod
+    async def _submit_fake_request() -> DispatchHandoffResult:
+        """The fake handoff boundary is entry to its deterministic local exchange."""
+        await asyncio.sleep(0)
+        return DispatchHandoffResult(status="ACKNOWLEDGED")
 
     def _validate_actions(
         self, request: ProviderExecutionRequest, actions: tuple[ActionIntent, ...]

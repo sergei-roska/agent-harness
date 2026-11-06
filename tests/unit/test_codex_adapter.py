@@ -47,7 +47,12 @@ from agent_harness.contracts.providers import (
     ProviderTerminalPayload,
 )
 from agent_harness.providers import ActionPolicyDecision, ProviderAdapterResult
-from agent_harness.providers.base import JournalingProviderAdapter, LiveActionDecision
+from agent_harness.providers.base import (
+    DispatchAmbiguous,
+    DispatchHandoffResult,
+    JournalingProviderAdapter,
+    LiveActionDecision,
+)
 from agent_harness.providers.codex import method_policy
 from agent_harness.providers.codex.adapter import (
     CodexAdapterSettings,
@@ -637,6 +642,39 @@ async def test_success_path_maps_events_result_and_wire_calls(rig: Rig) -> None:
     assert set(turn_params) == {"threadId", "input"}
     assert turn_params["threadId"] == "thr-1"
     assert [item["type"] for item in turn_params["input"]] == ["text"]
+
+
+async def test_dispatch_handoff_encloses_actual_turn_start_send_and_ack(rig: Rig) -> None:
+    rig.scenario(turn=[*agent_message("done"), {"op": "complete", "status": "completed"}])
+    events: list[str] = []
+
+    async def handoff(submit: Any) -> DispatchHandoffResult:
+        assert "turn/start" not in rig.methods()
+        events.append("handoff-entered")
+        result = await submit()
+        assert "turn/start" in rig.methods()
+        events.append("turn-start-acknowledged")
+        return DispatchHandoffResult(status="ACKNOWLEDGED", value=result)
+
+    outcome = await rig.run(dispatch_handoff=handoff)
+
+    assert result_of(outcome).outcome == "SUCCEEDED"
+    assert events == ["handoff-entered", "turn-start-acknowledged"]
+
+
+async def test_cancellation_after_turn_start_send_is_ambiguous(rig: Rig) -> None:
+    rig.scenario(turn_start="hang")
+    cancellation = asyncio.Event()
+
+    async def handoff(submit: Any) -> DispatchHandoffResult:
+        return DispatchHandoffResult(status="ACKNOWLEDGED", value=await submit())
+
+    active = asyncio.create_task(rig.run(cancellation=cancellation, dispatch_handoff=handoff))
+    await rig.wait_for_method("turn/start")
+    cancellation.set()
+
+    with pytest.raises(DispatchAmbiguous, match="entered"):
+        await active
 
 
 async def test_every_wire_message_passes_the_real_method_policy(rig: Rig) -> None:

@@ -73,6 +73,7 @@ class AdapterContext:
 
 
 AdapterFactory = Callable[[AdapterContext], ProviderAdapter]
+"""Construct one adapter without starting a provider process or submitting work."""
 
 
 @dataclass(frozen=True)
@@ -134,6 +135,7 @@ class ProductRunnerSettings:
 
 
 RunnerStatus = Literal[
+    "DISPATCH_FENCED",
     "WAITING_FOR_APPROVAL",
     "WAITING_FOR_QUOTA",
     "CLOSED",
@@ -159,6 +161,15 @@ class RunnerOutcome:
     closure: TaskClosure | None = None
     detail: str = ""
     next_check_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class RecoveryOutcome:
+    """Recovery-only result; READY means no existing fact needs reconciliation before run()."""
+
+    status: Literal["READY", "RECOVERING"]
+    task_state: TaskState
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -203,6 +214,7 @@ __all__ = [
     "ProcessBoundary",
     "ProductRunnerError",
     "ProductRunnerSettings",
+    "RecoveryOutcome",
     "QuotaObserver",
     "QuotaReading",
     "RunnerBlocked",

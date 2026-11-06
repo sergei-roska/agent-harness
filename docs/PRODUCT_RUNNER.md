@@ -21,6 +21,8 @@ see below.
 ## Files
 
 - `src/agent_harness/core/product_runner.py`: `ProductRunner` (the calls and the main loop).
+- `src/agent_harness/core/product_dispatch.py`: generation-scoped split-phase dispatch fence shared
+  by request submission and the owner's durable STOP transition.
 - `src/agent_harness/core/product_runner_types.py`: settings, ports (`QuotaObserver`,
   `AdapterFactory`), `RunnerOutcome`, errors, eligibility rules.
 - `src/agent_harness/core/product_runner_select.py`: Agent selection and the quota gate.
@@ -39,6 +41,7 @@ see below.
 | --- | --- |
 | `submit(task_id, goal, acceptance_criteria, snapshot_id, constraints)` | Creates the PRODUCT Task (at least one acceptance criterion; the user review plan is pinned in the same write), its workspace (`WorkspaceManager.create`) and its Run (RUNNING, no Step yet), then moves the Task to RUNNING. The snapshot comes from the d1 builder and its `workspace_ref` must be `task-workspace`. A repeat finishes whatever is missing; different inputs for an existing id are refused. |
 | `run(key)` | Advances the Task until WAITING_FOR_APPROVAL, a terminal state, WAITING_FOR_QUOTA or RECOVERING. Also the resume call after a quota wait and the restart-recovery call (see Restart recovery). |
+| `recover(key)` | Reconciles only existing interrupted facts and returns READY or RECOVERING. It never advances into a new Attempt and never executes an adapter. |
 | `due_quota_waits(now, after=None, page_size=128)` | Reconciles exactly one TaskStore page and returns due `task_keys` plus the exact `next_cursor`. No timer: the Runtime owner retains the cursor for a pass, then restarts at `None`. |
 | `visit_due_quota_wait(key)` | Revalidates a discovered candidate under its Project/Task lock. Returns without provider activity when it no longer waits or its current hint is not due; otherwise advances through the normal locked run path. |
 | `quota_wait(key)` | The recorded wait of a Task (earliest reset hint, next check time, back-off count) or None. |
@@ -50,6 +53,31 @@ Each state-changing call takes a non-blocking kernel `flock` on
 Task raises `RunnerBusy`. The stores are authoritative: every `run` iteration
 re-derives the next transition from the Task head and the Run bundle, so any call can be repeated
 after a failure.
+
+## Owner recovery and dispatch handoff
+
+`recover(key)` is the owner-facing recovery-only operation. READY means there are no unresolved
+Attempt facts and a later owner visit may call `run`; RECOVERING means existing uncertainty still
+needs evidence. Recovery keeps the synthetic NOT_STARTED retirement path separate from provider
+dispatch. It never constructs an adapter or calls the dispatch callback. If an interrupted Attempt
+has no invocation record, the register-before-dispatch ordering proves it never reached the
+provider boundary. Recovery-only returns READY without changing the Task or constructing an
+adapter; a separate `run` call uses the existing side-effect-free adapter factory to obtain
+identity and retire the Attempt as synthetic NOT_STARTED. The factory must not start a provider or
+submit work during construction. PLANNED and DISPATCHED invocations still require their usual
+receipt or process-boundary reconciliation before recovery can return READY.
+
+When configured with both `dispatch_handoff` and `dispatch_generation`, ProductRunner passes a
+split-phase callback to an adapter that supports it. The adapter invokes that callback exactly
+around its actual request submission and bounded acknowledgment. For Codex, the callback encloses
+`turn/start`; the Fake adapter encloses its exchange boundary. `GenerationDispatchHandoff` serializes
+generation validation, the durable invocation DISPATCHED write, and that send/ack against
+`stop(generation, durable_stop_commit)`. It releases the fence after acknowledgment or a definite
+not-started result, not after the full provider turn. A timed-out send is cancelled and drained
+while fenced; failure to drain blocks future dispatch and STOP acknowledgment. An ambiguous result
+returns the Task to RECOVERING immediately, without scheduling another Attempt in the same runner
+call. The owning Runtime and its durable control format are not implemented here, and this seam
+does not enable live-provider execution.
 
 ## Attempt
 
