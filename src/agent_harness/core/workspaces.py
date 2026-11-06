@@ -330,12 +330,7 @@ class WorkspaceManager:
                 self._verify(existing)
                 return existing
             workspace = self._workspaces / task_id
-            if self._project_namespace is None:
-                branch = f"harness/{task_id}"
-            else:
-                project_hash = hashlib.sha256(self._project_namespace.encode("utf-8")).hexdigest()
-                task_hash = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
-                branch = f"harness/{project_hash}/{task_hash}"
+            branch = self._branch_name(task_id)
             if os.path.lexists(workspace):
                 raise WorkspaceConflict("workspace directory exists without a record")
             repository_git_dir = self._repository_git_dir()
@@ -751,6 +746,13 @@ class WorkspaceManager:
     def _record_path(self, task_id: str) -> Path:
         return self._records / f"{task_id}.json"
 
+    def _branch_name(self, task_id: str) -> str:
+        if self._project_namespace is None:
+            return f"harness/{task_id}"
+        project_hash = hashlib.sha256(self._project_namespace.encode("utf-8")).hexdigest()
+        task_hash = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+        return f"harness/{project_hash}/{task_hash}"
+
     def _write_record(self, record: WorkspaceRecord, state: str | None = None) -> None:
         payload = {
             "schema_version": 1,
@@ -823,7 +825,7 @@ class WorkspaceManager:
             if (
                 record.task_id != task_id
                 or record.workspace_path != self._workspaces / task_id
-                or record.branch != f"harness/{task_id}"
+                or record.branch != self._branch_name(task_id)
                 or _COMMIT_ID.fullmatch(record.base_commit) is None
                 or not record.repository_git_dir.is_absolute()
                 or record.git_dir.parent != record.repository_git_dir / "worktrees"

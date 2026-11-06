@@ -155,6 +155,16 @@ def test_product_namespace_isolates_same_task_across_projects_and_branch_refs(
     assert first_record.workspace_path.is_relative_to(
         state_root / "projects" / hashlib.sha256(b"project.alpha").hexdigest()
     )
+    assert first.resolve(workspace_ref("task.same")) == first_record.workspace_path
+    assert first.create("task.same") == first_record
+    reopened = WorkspaceManager(
+        state_root,
+        ProjectRepositorySettings("project.alpha", repository, "main"),
+        WorkspaceSettings(path=PATH),
+        project_namespace="project.alpha",
+    )
+    assert reopened.create("task.same") == first_record
+    assert reopened.resolve(workspace_ref("task.same")) == first_record.workspace_path
 
 
 def test_product_namespace_must_match_project_and_defaults_keep_legacy_layout(
