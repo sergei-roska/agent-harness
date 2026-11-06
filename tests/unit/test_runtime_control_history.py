@@ -72,7 +72,7 @@ def _write(
     )
 
 
-@pytest.mark.parametrize("mode", ["EMPTY_OWNER_ONLY", "FIXTURE_DISPATCH"])
+@pytest.mark.parametrize("mode", ["EMPTY_OWNER_ONLY", "FIXTURE_DISPATCH", "PRODUCT_DISPATCH"])
 def test_global_cutoff_selects_independent_owner_and_command_facts(
     tmp_path: Path, mode: str
 ) -> None:

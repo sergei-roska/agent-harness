@@ -45,6 +45,7 @@ from agent_harness.state.runtime_control_history import (
 _APPLICATION_ID = 1096111179
 _FORMAT_ID = "agent-harness-runtime-control"
 _VERSION = 1
+_SUPPORTED_MODES = ("EMPTY_OWNER_ONLY", "FIXTURE_DISPATCH", "PRODUCT_DISPATCH")
 _TABLES = {
     "metadata",
     "control_head",
@@ -147,8 +148,8 @@ class SQLiteRuntimeControlStore:
         timeout: float = 1.0,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        if type(mode) is not str or mode not in ("EMPTY_OWNER_ONLY", "FIXTURE_DISPATCH"):
-            raise ValueError("mode must be EMPTY_OWNER_ONLY or FIXTURE_DISPATCH")
+        if type(mode) is not str or mode not in _SUPPORTED_MODES:
+            raise ValueError("mode must be EMPTY_OWNER_ONLY, FIXTURE_DISPATCH, or PRODUCT_DISPATCH")
         if not isinstance(path, Path):
             raise TypeError("path must be a pathlib.Path")
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:

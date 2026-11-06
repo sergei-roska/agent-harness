@@ -177,7 +177,10 @@ def test_invalid_mode_fails_before_path_or_clock_io(tmp_path: Path, mode: object
         clock_calls += 1
         raise AssertionError("invalid mode must fail before clock use")
 
-    with pytest.raises(ValueError, match="mode must be EMPTY_OWNER_ONLY or FIXTURE_DISPATCH"):
+    with pytest.raises(
+        ValueError,
+        match="mode must be EMPTY_OWNER_ONLY, FIXTURE_DISPATCH, or PRODUCT_DISPATCH",
+    ):
         SQLiteRuntimeControlStore(path, "runtime.test", mode=mode, clock=clock)  # type: ignore[arg-type]
 
     assert not path.exists()
