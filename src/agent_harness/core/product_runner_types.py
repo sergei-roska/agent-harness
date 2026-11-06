@@ -195,6 +195,8 @@ class NoEligibleAgent:
 class QuotaObservationFailure:
     """At least one observation failed or was unresolved during selection."""
 
+    account_id_sha256: str | None = field(default=None, repr=False)
+
 
 def is_eligible(reading: QuotaReading) -> bool:
     """Eligible only when AVAILABLE with SUBSCRIPTION_INCLUDED billing (D8).

@@ -330,6 +330,29 @@ async def test_malformed_observation_is_a_distinct_selection_failure(tmp_path: P
     assert calls == ["profile.alpha"]
 
 
+async def test_unknown_observation_identity_skips_catalog_known_shared_account(
+    tmp_path: Path,
+) -> None:
+    from product_runner_support import ROLE
+
+    from agent_harness.core.product_runner_select import select_agent
+    from agent_harness.core.product_runner_types import QuotaObservationFailure
+
+    shared = "c" * 64
+    env = make_env(tmp_path, shared_account={"beta": shared})
+    env.observer.answers = {
+        "profile.alpha": reading("UNKNOWN", billing="UNKNOWN", account=shared),
+        "profile.beta": reading("AVAILABLE"),
+    }
+
+    result = await select_agent(
+        env.catalog, env.snapshot, env.observer, role_id=ROLE, role_revision=1
+    )
+    assert isinstance(result, QuotaObservationFailure)
+    assert "c" * 64 not in repr(result)
+    assert env.observer.calls == ["profile.alpha"]
+
+
 async def test_observed_shared_account_is_not_repeated_after_a_failed_observation(
     tmp_path: Path,
 ) -> None:
@@ -417,6 +440,26 @@ async def test_failed_prior_profile_observation_does_not_retry_or_write_a_quota_
     assert env.bundle().attempts[0].outcome == "FAILED"
     assert [step.agent_id for step in env.bundle().steps] == ["agent.alpha"]
     assert env.head().task.state == "RUNNING"
+    assert await env.runner.quota_wait(env.key()) is None
+
+
+async def test_unknown_retry_observation_identity_skips_catalog_known_shared_account(
+    tmp_path: Path,
+) -> None:
+    shared = "d" * 64
+    env = make_env(tmp_path, shared_account={"beta": shared})
+    await submit(env)
+    env.observer.queued["profile.alpha"] = [
+        reading("AVAILABLE"),
+        reading("UNKNOWN", billing="UNKNOWN", account=shared),
+    ]
+    env.observer.answers["profile.beta"] = reading("AVAILABLE")
+    env.factory_queue.append(env.fake("TRANSIENT_FAILURE"))
+
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "OBSERVATION_FAILED"
+    assert env.observer.calls == ["profile.alpha", "profile.alpha"]
+    assert [attempt.attempt_id for attempt in env.bundle().attempts] == ["attempt.1.1"]
     assert await env.runner.quota_wait(env.key()) is None
 
 

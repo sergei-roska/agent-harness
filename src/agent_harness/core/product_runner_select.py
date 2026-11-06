@@ -97,6 +97,8 @@ async def select_agent(
         considered.append(agent.agent_id)
         if isinstance(reading, QuotaObservationFailure):
             observation_failed = True
+            if reading.account_id_sha256 is not None:
+                seen.add(f"account:{reading.account_id_sha256}")
             continue
         if reading.account_id_sha256 is not None:
             observed_key = f"account:{reading.account_id_sha256}"
@@ -141,7 +143,7 @@ async def observe_quota(
         return QuotaObservationFailure()
     if reading.observation.availability == "UNKNOWN" or reading.observation.billing == "UNKNOWN":
         logger.warning("quota observation is unresolved")
-        return QuotaObservationFailure()
+        return QuotaObservationFailure(account_id_sha256=reading.account_id_sha256)
     return reading
 
 

@@ -792,6 +792,7 @@ class ProductRunner:
             return await self._end_step(scope, last, limit=True)
         hints = [item for item in (reset_hint(invocation),) if item is not None]
         exclude: set[str] = {last.profile_id} if fresh and klass != "PROVIDER" else set()
+        retry_seen_accounts: set[str] = set()
         if klass == "PROVIDER":
             failures = 0
             for item in attempts:
@@ -836,10 +837,20 @@ class ProductRunner:
             exclude = {last.profile_id}
             if isinstance(reading, QuotaReading) and reading.observation.reset_at is not None:
                 hints.append(reading.observation.reset_at)
+            if (
+                isinstance(reading, QuotaObservationFailure)
+                and reading.account_id_sha256 is not None
+            ):
+                retry_seen_accounts.add(f"account:{reading.account_id_sha256}")
         prior_observation_failed = (
             isinstance(reading, QuotaObservationFailure) if klass == "PROVIDER" else False
         )
-        selection = await self._select(bundle, exclude_profile_ids=exclude, hints=hints)
+        selection = await self._select(
+            bundle,
+            exclude_profile_ids=exclude,
+            hints=hints,
+            seen_accounts=retry_seen_accounts if klass == "PROVIDER" else None,
+        )
         if isinstance(selection, QuotaObservationFailure):
             return _Next(outcome=self._observation_failed(head))
         if isinstance(selection, NoEligibleAgent):
