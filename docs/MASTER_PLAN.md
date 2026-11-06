@@ -1443,3 +1443,19 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   START/STOP and process ownership. Spending Guard and billing, live verification, account UI,
   release workflows and M2 user review remain open. No provider call, account mutation, or paid
   action is included.
+
+## 116. M2 quota observation failure handling accepted (2026-11-06)
+
+- Source commits `ed8b8c4` and review fix `c7f104c` on `fix/product-quota-observation` add a
+  sanitized `OBSERVATION_FAILED` result when selection has no eligible Agent and at least one
+  quota observation failed, returned malformed data, or had UNKNOWN availability/billing.
+  ProductRunner does not record a quota wait or start another Attempt for this result, while a
+  separately observed eligible account can still proceed. Confirmed ineligible readings retain
+  their normal quota-wait behavior.
+- The review fix preserves an account hash learned from a structured UNKNOWN result for internal
+  shared-account deduplication, including provider-failure alternate selection, without exposing
+  it in diagnostics. Independent review reproduced and then approved the shared-account regression.
+- Focused ProductRunner tests passed 137 cases. Ruff check/format and `mypy src tests` passed on
+  224 source files; diff checks passed. The full suite was not run. Owner-level retry backoff and
+  sanitized diagnostics remain part of owner integration. Live billing and M2 acceptance remain
+  open; no live provider or account operation occurred.
