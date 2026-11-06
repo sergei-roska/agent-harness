@@ -1189,8 +1189,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   separately scoped user authorization. The previously bounded 10-thread allowance is exhausted.
 - Runtime owner scheduling and operator visibility remain open. The accepted
   [TaskStore v2 migration and pagination slice](TASK_STORE_PAGINATION_PROTOCOL.md) is recorded in
-  section 107. Next, define and independently review a bounded quota-wait index-reconciliation
-  protocol over TaskStore pages, then implement it; do not duplicate ProductRunner recovery logic.
+  section 107. The bounded quota-wait index-reconciliation protocol in section 108 is proposed
+  and awaits independent review; implementation follows acceptance. Do not duplicate
+  ProductRunner recovery logic.
 - M2-07/08 offline resume and switching code remains separate from accepted normal owner
   integration and live evidence. M2-09 still needs an individually agreed Reviewer/Tester Role and
   fixed workflow. M2-10 account login/quota/removal UI, M2-05 release workflows and M2-06 user
@@ -1276,9 +1277,31 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - No Task database was operationally migrated. The migration was exercised only against temporary
   test databases. No Runtime owner, quota-wait reconciliation, scheduler, dispatch, live provider,
   account mutation, or paid operation is included.
-- Next: define and independently review the bounded quota-wait index-reconciliation protocol,
-  implement it over paginated TaskStore authority, then integrate the offline Runtime owner/
+- Next: independently review the section 108 quota-wait reconciliation protocol, implement it
+  over paginated TaskStore authority if accepted, then integrate the offline Runtime owner/
   scheduler. M2 remains open for in-turn Spending Guard and billing evidence, owner/operator
-  integration, M2-07/08 integration, the
-  agreed Reviewer/Tester Role/workflow, account UI, release workflows and user review. M3 remains
-  gated on M2 exit. No main promotion or remote write.
+  integration, M2-07/08 integration, the agreed Reviewer/Tester Role/workflow, account UI,
+  release workflows and user review. M3 remains gated on M2 exit. No main promotion or remote
+  write.
+
+## 108. M2 quota-wait index reconciliation protocol proposed (2026-11-06)
+
+- User decision (2026-11-06): the target workflow is a persistent chat-submitted Task that runs
+  independently of the chat window, switches automatically among eligible accounts, waits
+  automatically when all are quota-blocked, and resumes after fresh quota checks without manual
+  intervention. Ask the user only for genuinely unresolved questions that code and documentation
+  cannot answer. Safety, authorization, and verified recovery gates still apply.
+- The proposed [quota-wait reconciliation contract](QUOTA_WAIT_RECONCILIATION_PROTOCOL.md) uses
+  one bounded TaskStore page as the discovery authority and the quota-wait file only as a timing
+  hint. Missing or unreadable wait metadata is due immediately; a due-page read performs no writes
+  or provider activity. A later runner visit must re-read Task state and timing under the
+  Task lock before advancing.
+- Research traced the current gap: `due_quota_waits` enumerates index files, so a waiting Task
+  without one is invisible. TaskStore pages are Project-scoped and internally consistent, but a
+  multi-page pass is not a snapshot and must restart at the beginning after process restart. Task
+  IDs can repeat across Projects while `state_root` is not proven Project-exclusive, so the
+  proposal requires Project-qualified wait and due-visit lock namespaces.
+- Status: proposed, independent review pending. No source implementation, Runtime owner,
+  scheduler, dispatch, provider action, or application test is included in this protocol draft.
+  After review, implement the protocol with focused offline tests, then integrate the bounded scan
+  into an offline owner. M2 remains open and M3 remains gated on M2 exit.
