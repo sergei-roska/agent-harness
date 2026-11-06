@@ -2,11 +2,14 @@
 
 Status: accepted design. The strict manifest loader, fixed path derivation, Product-only Project
 workspace namespace, existing-store factory and fake-only Project/Role runner construction are
-implemented and independently accepted. An existing-only control command registration service is
-implemented separately; it does not construct the full resource graph or own a process. A process
-owner/controller, live provider configuration and Codex execution remain outside the
-implementation. The shared generation handoff and STOP fence are recorded in Master Plan section
-117. This protocol does not complete M2.
+implemented and independently accepted. The full factory opens the existing Product control store
+without initializing a replacement database; the separate control-only command service and
+fake-only child START handshake are implemented. The startup handshake acquires an existing owner
+lock and returns a READY generation only after resource preflight; it does not own or launch a
+parent process. A parent owner/controller, scheduler loop, STOP/drain, abandoned recovery, live
+provider configuration and Codex execution remain outside the implementation. The shared
+generation handoff and STOP fence are recorded in Master Plan section 117. This protocol does not
+complete M2.
 
 ## Goals and boundaries
 
