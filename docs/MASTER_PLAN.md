@@ -1364,7 +1364,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   files passed 240 tests; the narrow recovery follow-up passed two source tests plus eight
   independently selected tests. Locked Ruff/format/mypy and structural checks passed. No full suite
   or build was run for this slice.
-- This accepts runner seams only: no owner, durable Product Runtime control mode, scheduler,
+- This accepts runner seams only: no owner, Product Runtime control mode, scheduler,
   live-provider enablement or M2 acceptance is included. The accepted [owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md)
   remains a design pending implementation.
 ## 112. M2 Product Runtime control mode protocol accepted (2026-11-06)
@@ -1378,10 +1378,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   through the existing accepted Runtime control semantics.
 - Status: accepted design. The mode-only store extension is recorded in section 113. No Product
   controller, owner process, scheduler, live provider, or account action is included. Product
-  owner implementation remains gated on its separate control integration and the accepted owner
-  protocol.
+  owner implementation still requires the separate controller, process, and STOP/handoff
+  integration against the accepted owner protocol.
 
-## 113. M2 Product Runtime control mode extension implemented (2026-11-06)
+## 113. M2 Product Runtime control mode extension accepted (2026-11-06)
 
 - `SQLiteRuntimeControlStore` accepts the exact additional mode `PRODUCT_DISPATCH`. The default
   remains `EMPTY_OWNER_ONLY`; `FIXTURE_DISPATCH` keeps its existing behavior. Reopen checks match
@@ -1400,9 +1400,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   full suite was not run.
 - This is only a store mode extension; no Product controller, owner, scheduler, provider dispatch,
   live permission, account action, or full M2 acceptance is included. Independent implementation
-  review remains pending.
+  review approved the implementation and narrow follow-up.
 - The first implementation review rejected only the inherited e4a invalid-mode error assertion
   and its historical protocol wording after the fixed message expanded to list all three modes.
   This narrow follow-up updates that assertion and explicitly preserves e4a's historical scope;
   `tests/unit/test_sqlite_runtime_modes.py` passed 52 tests and the runtime-control/history suites
-  passed 78 tests. Ruff lint/format, diff and local-link/ASCII checks passed; re-review is pending.
+  passed 78 tests. Ruff lint/format, diff and local-link/ASCII checks passed. No full suite was run
+  for the narrow follow-up.
