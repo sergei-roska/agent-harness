@@ -1600,10 +1600,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   generation recovery and restart integration, live provider execution, paid actions, account
   operations and M2 exit remain open. No provider or account action is included.
 
-## 122. M2 Product Runtime parent process controller sequence proposed (2026-11-06)
+## 122. M2 Product Runtime parent process controller protocol accepted (2026-11-06)
 
 - The child entrypoint is now independently accepted, but no parent currently launches or observes
-  it. The proposed [parent controller protocol](PRODUCT_RUNTIME_PROCESS_CONTROLLER_PROTOCOL.md)
+  it. The accepted [parent controller protocol](PRODUCT_RUNTIME_PROCESS_CONTROLLER_PROTOCOL.md)
   defines control-only START/STOP registration and readback, fixed isolated Python launch, bounded
   process observation, a parent-to-child root/manifest/control identity binding before
   `CLAIM_START`, honest timeout results, and no PID signaling or automatic retry.
@@ -1611,7 +1611,12 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   authoritative in the existing journal; the parent cannot claim readiness or clean STOPPED from
   command intent, process exit, terminal history, or a free lock alone. Same-command concurrent
   launches remain bounded by the existing child lock and exact generation claim.
-- This is a proposed implementation sequence pending independent design review. No controller
-  implementation or parent-process integration is claimed. Process-tree containment,
+- Independent review rejected the first draft because a root or pinned file could be replaced
+  between parent validation and child open. The accepted revision binds the exact root inode,
+  manifest inode/digest, and control database inode and requires child comparison before
+  `CLAIM_START`. Implementation must pass this binding into startup; a separate precheck would
+  retain the race.
+- The controller implementation and parent-process integration have not started. Process-tree
+  containment,
   abandoned-generation recovery, automatic restart, live provider execution and full M2 acceptance
   remain separate gates.

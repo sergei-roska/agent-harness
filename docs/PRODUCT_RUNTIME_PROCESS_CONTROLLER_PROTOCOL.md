@@ -1,9 +1,10 @@
 # Product Runtime parent process controller protocol
 
-Status: proposed implementation sequence for the fake-only Product Runtime parent controller.
-The fixed child entrypoint and in-process owner loop are implemented; this protocol adds no code
-or M2 acceptance. It preserves the accepted [Product Runtime owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md)
-and keeps parent process control separate from child lifecycle authority.
+Status: accepted implementation sequence after independent review on 2026-11-06. It defines the
+fake-only Product Runtime parent controller; the fixed child entrypoint and in-process owner loop
+are implemented, but the controller itself is not. This protocol adds no code or M2 acceptance. It
+preserves the accepted [Product Runtime owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md) and
+keeps parent process control separate from child lifecycle authority.
 
 ## Boundary
 
