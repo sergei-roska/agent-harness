@@ -1187,9 +1187,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   written. The accepted Role definition remains separate from catalog activation.
 - Before a real Task, complete live billing and process-boundary verification under fresh,
   separately scoped user authorization. The previously bounded 10-thread allowance is exhausted.
-- Runtime owner scheduling and operator visibility remain open. The next dependency-ordered
-  offline slice is explicit TaskStore v2 migration plus bounded Project-scoped Task enumeration,
-  followed by quota-wait index reconciliation; do not duplicate ProductRunner recovery logic.
+- Runtime owner scheduling and operator visibility remain open. The proposed
+  [TaskStore v2 migration and pagination protocol](TASK_STORE_PAGINATION_PROTOCOL.md) passed
+  independent review for implementation readiness as a standalone prerequisite. Implement its
+  migration and bounded enumeration, then add quota-wait index reconciliation; do not duplicate
+  ProductRunner recovery logic.
 - M2-07/08 offline resume and switching code remains separate from accepted normal owner
   integration and live evidence. M2-09 still needs an individually agreed Reviewer/Tester Role and
   fixed workflow. M2-10 account login/quota/removal UI, M2-05 release workflows and M2-06 user
