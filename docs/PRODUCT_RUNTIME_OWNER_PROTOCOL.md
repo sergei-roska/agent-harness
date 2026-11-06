@@ -1,13 +1,12 @@
 # Product Runtime owner and scheduler protocol
 
 Status: accepted design. It defines an offline, single-owner coordinator for already-persisted
-PRODUCT Tasks. The fake-only child START handshake is implemented: it accepts one registered START
-after existing lock and full resource preflight, records CLAIM_START and READY, then returns the
-generation with its owner lock retained. It refuses nonterminal prior owners and does not recover
-or take over abandoned generations. It does not authorize live provider execution, change Runtime
-control formats, implement a submission UI, or claim M2 acceptance. The parent process controller,
-owner loop, command monitor, STOP/drain lifecycle, and restart recovery remain open (see Master Plan
-section 119).
+PRODUCT Tasks. The fake-only child START handshake and in-process owner loop are implemented. The
+loop scans bounded command pages, runs at most one scheduler visit at a time, and uses the shared
+generation fence for matching STOP; it confirms STOPPED only after the active visit drains and the
+durable state and receipt validate. The generation retains its owner lock. This does not provide a
+detached parent process controller, process containment, abandoned-generation recovery, live
+provider execution, submission UI, or M2 acceptance (see Master Plan section 120).
 
 ## Purpose and boundary
 
@@ -197,7 +196,7 @@ Independent implementation acceptance must cover:
   owner process restart, with no live provider or paid action in default checks;
 - exact process/store composition and sanitized diagnostics from an installed-package entry point.
 
-The shared generation fence alone does not implement the Runtime owner, scheduler loop, UI, or
-process recovery, and does not claim M2 acceptance. Live provider, paid action, account mutation,
-Role activation, and remaining authorization, spending, billing, UI, release and user-review gates
-stay separate.
+The in-process fake-only loop does not provide detached process ownership, process containment,
+abandoned-generation recovery, or restart integration, and does not claim M2 acceptance. Live
+provider, paid action, account mutation, Role activation, and remaining authorization, spending,
+billing, UI, release and user-review gates stay separate.

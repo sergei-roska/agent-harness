@@ -1543,3 +1543,30 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   passed 155 tests. Ruff check/format, strict mypy on the four touched Python files, diff, ASCII,
   and documentation-link checks passed. Parent process ownership, scheduler execution, STOP/drain
   and abandoned-generation recovery remain open; no provider or account action is included.
+
+## 120. M2 Product Runtime owner loop and STOP drain implemented (2026-11-06)
+
+- `feat/product-runtime-owner-loop` adds a fake-only in-process `ProductRuntimeOwnerLoop` for an
+  already READY `ProductRuntimeGeneration`. It creates one scheduler over the generation's exact
+  Project bindings and active-owner gate, begins command history at the first page on each loop
+  start, bounds command page work per poll, and permits at most one active scheduler visit.
+- Before another visit it scans to the observed command-history end. A currently pending STOP must
+  match the exact Runtime and generation. The loop calls the shared generation STOP handoff,
+  signals cancellation only after BEGIN_STOP, and waits for the active scheduler visit to settle
+  before ConfirmStop. It then revalidates the held owner lock, root/resources, process identity,
+  exact durable STOPPING state and command, and verifies the receipt plus terminal STOPPED state.
+- Scheduler/control/page uncertainty, cancellation, or a drain deadline latches the generation
+  closed, attempts fixed-reason RECOVERY_REQUIRED, and never confirms STOPPED without a complete
+  drain. On a deadline or caller cancellation, the owner call remains pending until locally owned
+  scheduler/handoff tasks settle; the owner lock remains held. Ambiguous final state returns
+  UNKNOWN. No arbitrary exception text is persisted.
+- Deterministic fake-scheduler tests cover pending STOP before any visit, STOP during a visit with
+  cancellation and full drain before confirmation, page failure recovery, bounded pagination and
+  cursor restart, cancellation drain, drain deadline lock retention, and verified terminal state.
+  The focused resource-factory, Product Runtime resource, scheduler, dispatch, local-owner and
+  SQLite control tests passed 175 cases. Ruff, format, strict mypy on touched Python files, diff,
+  ASCII and documentation checks passed; the full suite was not run.
+- This slice is only an in-process fake-backed owner loop. Detached process ownership, process
+  containment, abandoned-generation recovery, restart integration, live Codex execution and M2
+  exit remain open. No Product Runtime process or live provider was launched; no paid action or
+  account mutation occurred.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from typing import Literal
 
 from agent_harness.contracts.runtime import RuntimeOwnerIdentity
 from agent_harness.core.product_dispatch import GenerationDispatchHandoff
@@ -215,7 +216,17 @@ class ProductRuntimeGeneration:
             return False
         return True
 
-    async def _require_recovery(self) -> None:
+    async def fail_closed(
+        self, reason: Literal["owner loop control or scheduler state is uncertain"]
+    ) -> None:
+        """Close future dispatches and persist a fixed recovery reason when possible."""
+        self._record_failure(reason)
+        await self._require_recovery(reason)
+
+    async def _require_recovery(
+        self,
+        reason: str = "Product Runtime manifest changed or became invalid",
+    ) -> None:
         try:
             for _attempt in range(3):
                 self._validate_owner_lock()
@@ -229,7 +240,7 @@ class ProductRuntimeGeneration:
                     expected_revision=head.revision,
                     operation=RequireRecovery(
                         owner_identity=self.owner_identity,
-                        reason="Product Runtime manifest changed or became invalid",
+                        reason=reason,
                     ),
                 )
                 try:
