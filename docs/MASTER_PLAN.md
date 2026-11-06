@@ -1172,24 +1172,29 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   observation with a timestamp, not proof of later availability.
 
 
-## 104. Next M2 gates after reviewed recovery and composition
+## 104. Remaining M2 gates after offline Developer controls
 
-- Implement the approved Developer Role enforcement as its own M2-02 change before activation:
-  bind the reviewed source definition to actual tools/permissions, default-deny unsupported
-  operations, preserve workspace-only edits and runner-owned git, and enforce approval/denial
-  for network, dependency and configuration changes. Text and declaration fields do not enforce
-  these boundaries. No other Role is authorized by the Developer v1 decision.
-- Before a real Task, verify the current scoped/hardened Codex adapter under separately scoped
-  user authorization. The previous 10-thread budget is exhausted; definition approval grants no
-  new model turns or credit use. Keep METERED profiles ineligible until the accepted in-turn
-  guard and its evidence exist.
-- The library recovery/quota ports do not implement a Runtime owner, timer or UI: wire scheduling,
-  command/cancellation handling and operator visibility as separate reviewed slices. Lost or
-  legacy quota-wait index files are not discoverable without a Task enumeration mechanism.
-- Same-profile thread/resume (M2-07), complete automatic live account switching/wait scheduling
-  (M2-08), the individually agreed Reviewer/Tester Role and workflow (M2-09), and the profile UI
-  (M2-10) still require their accepted implementation and evidence. M1 remains fixture-only;
-  full M2 and release-candidate acceptance remain open. No main promotion or remote write.
+- The approved Developer v1 now has an independently reviewed offline command/file enforcement
+  path. This covers fixed Harness tools, exact Role/policy binding, live restriction checks,
+  durable local authorization receipts, replay refusal and UNKNOWN effect handling. See section
+  106 and the [design](DEVELOPER_TOOLS_DESIGN.md). This acceptance supersedes the next-step
+  boundary implementation described in section 105.
+- Full M2-02 remains open for the in-turn Spending Guard and verified account billing. The
+  `billing.metered_controls` capability remains UNKNOWN; METERED and UNKNOWN profiles stay
+  ineligible. No new live-turn authorization follows from offline enforcement acceptance.
+- Developer v1 is not active in a product catalog. The explicit catalog write was rejected by the
+  approval reviewer as a persistent permission-boundary change; no Role/catalog state was
+  written. The accepted Role definition remains separate from catalog activation.
+- Before a real Task, complete live billing and process-boundary verification under fresh,
+  separately scoped user authorization. The previously bounded 10-thread allowance is exhausted.
+- Runtime owner scheduling and operator visibility remain open. The next dependency-ordered
+  offline slice is explicit TaskStore v2 migration plus bounded Project-scoped Task enumeration,
+  followed by quota-wait index reconciliation; do not duplicate ProductRunner recovery logic.
+- M2-07/08 offline resume and switching code remains separate from accepted normal owner
+  integration and live evidence. M2-09 still needs an individually agreed Reviewer/Tester Role and
+  fixed workflow. M2-10 account login/quota/removal UI, M2-05 release workflows and M2-06 user
+  review remain open. M1 remains fixture-only. M2 exit precedes M3. No main promotion or remote
+  write.
 
 ## 105. Developer execution admission boundary (2026-11-05)
 
@@ -1221,3 +1226,34 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   passed. No full-suite rerun is claimed. Later documentation edits preserve the exact reviewed
   source, tests, lock and toolchain. M2-02a admission protection is accepted; full M2-02 permission
   enforcement and activation remain open.
+
+## 106. M2-02 offline Developer command/file controls accepted (2026-11-06)
+
+- The user-approved Developer v1 has an independently reviewed offline mediated file/command
+  boundary on `feat/developer-tool-control`, source commit `11d3c08`, based on develop `df93d88`.
+  The acceptance batch adds test typing fixes and a thread-safe STOP-during-snapshot regression.
+- The final independent review approved the combined boundary. It rechecked all four prior
+  rejection paths: visible filesystem mutation with failed directory fsync remains UNKNOWN;
+  duplicate dynamic callbacks are idempotent and changed arguments are refused; revocation/STOP
+  during snapshot preparation prevents dispatch and cleans up; cancellation after callback dispatch
+  drains and prevents a false success. The code guard for cancellation during local authorization
+  was reviewed as fail-closed; a direct timing test remains non-blocking hardening.
+- Locked sync, Ruff lint/format and strict mypy passed (`219 source files`). Seven focused boundary
+  files passed 87 tests on source and 87 against the separately installed wheel. The full offline
+  suite passed 3261 tests with 13 skips in 900.41 seconds. Wheel and sdist built successfully with
+  cached hatchling 1.27.0; installed-wheel tests used a fresh Python 3.13.12 environment and
+  imported the package from `site-packages` outside the checkout.
+- The sandbox's pytest selector required a temporary polling-loop test plugin. The final full run
+  used the branch venv directly, a clean environment with `uv` available, no child wrapper, and
+  real local bubblewrap/loopback fixtures. An earlier contaminated run had four environment-only
+  failures; each was reproduced passing with the corrected environment before the final full run.
+- This accepts only offline M2-02 command/file enforcement. Account billing remains UNKNOWN and the
+  in-turn Spending Guard/live billing evidence are open. No real provider turn, model task, paid
+  use or account mutation occurred.
+- The product catalog was absent at last inspection. The explicit Developer activation command was
+  rejected by automatic approval review as a persistent permission-boundary change; it wrote no
+  catalog file. Do not retry through another path. Catalog activation remains pending through the
+  supported user-facing approval flow; the Role is not active.
+- Runtime owner scheduling, Task enumeration, integrated M2-07/08 evidence, Reviewer/Tester
+  collaboration and workflow, M2-10 UI, M2-05 release workflows, M2-06 user review and the full M2
+  exit remain open. M3 stays gated on M2 exit. No main promotion or remote write.

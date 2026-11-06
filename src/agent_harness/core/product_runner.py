@@ -814,6 +814,7 @@ class ProductRunner:
                 agent=agent,
                 profile=profile,
                 workspace_resolver=self._resolver(key.task_id),
+                snapshot=snapshot,
             )
         )
         if not isinstance(adapter, FakeProviderAdapter):

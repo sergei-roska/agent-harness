@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from agent_harness.contracts import AccountProfile, AgentDefinition
+from agent_harness.contracts import AccountProfile, AgentDefinition, ConfigurationSnapshot
 from agent_harness.contracts.execution import TaskState
 from agent_harness.contracts.providers import QuotaObservation
 from agent_harness.core.task_closure import TaskClosure
@@ -69,6 +69,7 @@ class AdapterContext:
     agent: AgentDefinition
     profile: AccountProfile
     workspace_resolver: Callable[[str], Path]
+    snapshot: ConfigurationSnapshot | None = None
 
 
 AdapterFactory = Callable[[AdapterContext], ProviderAdapter]

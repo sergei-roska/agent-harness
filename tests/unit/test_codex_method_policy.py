@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from agent_harness.providers.codex import method_policy as mp
+from agent_harness.providers.codex.developer_tools_protocol import developer_tool_definitions
 
 RATE_OK = {"supportsLunaReserve": False, "excludeResetCreditDetails": True}
 
@@ -411,3 +413,97 @@ def test_server_request_name_sets() -> None:
     assert mp.SERVER_APPROVAL_REQUEST_METHODS < mp.KNOWN_SERVER_REQUEST_METHODS
     assert len(mp.KNOWN_SERVER_REQUEST_METHODS) == 11
     assert not (mp.KNOWN_SERVER_REQUEST_METHODS & mp.ALLOWED_CLIENT_REQUESTS)
+
+
+def _mediated_thread_start() -> dict[str, object]:
+    return {
+        **FB,
+        "cwd": "/workspace",
+        "sandbox": "read-only",
+        "approvalPolicy": "on-request",
+        "approvalsReviewer": "user",
+        "developerInstructions": "fixed harness instructions",
+        "dynamicTools": developer_tool_definitions(),
+    }
+
+
+def test_stable_policy_still_refuses_experimental_capability_and_dynamic_tools() -> None:
+    assert not mp.check_outgoing(
+        "initialize", {**INIT, "capabilities": {"experimentalApi": True}}
+    ).allowed
+    assert not mp.check_outgoing(
+        "thread/start", {**FB, "dynamicTools": developer_tool_definitions()}
+    ).allowed
+
+
+def test_mediated_policy_allows_only_fixed_experimental_initialization() -> None:
+    params = {**INIT, "capabilities": {"experimentalApi": True}}
+    decision = mp.check_outgoing_developer_mediated("initialize", params)
+    assert decision.allowed, decision.reason
+    assert params["capabilities"] == {"experimentalApi": True}
+
+    assert not mp.check_outgoing_developer_mediated("initialize", INIT).allowed
+    assert not mp.check_outgoing_developer_mediated(
+        "initialize", {**params, "capabilities": {"experimentalApi": True, "extensions": {}}}
+    ).allowed
+    assert not mp.check_outgoing_developer_mediated(
+        "initialize", {**params, "capabilities": {"experimentalApi": 1}}
+    ).allowed
+    assert not mp.check_outgoing_developer_mediated("initialize", {**params, "extra": 1}).allowed
+
+
+def test_mediated_policy_allows_only_fixed_read_only_thread_registration() -> None:
+    params = _mediated_thread_start()
+    decision = mp.check_outgoing_developer_mediated("thread/start", params)
+    assert decision.allowed, decision.reason
+    assert params["dynamicTools"] == developer_tool_definitions()
+
+    reordered = _mediated_thread_start()
+    tools = cast(list[dict[str, object]], reordered["dynamicTools"])
+    reordered["dynamicTools"] = [dict(reversed(tuple(item.items()))) for item in tools]
+    assert mp.check_outgoing_developer_mediated("thread/start", reordered).allowed
+
+    for mutation in (
+        "tool_name",
+        "tool_schema",
+        "extra_tool",
+        "sandbox",
+        "approval",
+        "reviewer",
+        "config",
+        "service_tier",
+        "unknown",
+    ):
+        changed = _mediated_thread_start()
+        if mutation in {"tool_name", "tool_schema", "extra_tool"}:
+            tools = cast(list[dict[str, object]], changed["dynamicTools"])
+            if mutation == "tool_name":
+                tools[0]["name"] = "exec_command"
+            elif mutation == "tool_schema":
+                schema = cast(dict[str, object], tools[0]["inputSchema"])
+                schema["additionalProperties"] = True
+            else:
+                tools.append({"type": "function", "name": "extra"})
+        elif mutation == "sandbox":
+            changed["sandbox"] = "workspace-write"
+        elif mutation == "approval":
+            changed["approvalPolicy"] = "untrusted"
+        elif mutation == "reviewer":
+            changed["approvalsReviewer"] = "auto_review"
+        elif mutation == "config":
+            changed["config"] = {}
+        elif mutation == "service_tier":
+            changed["serviceTier"] = "priority"
+        else:
+            changed["unknown"] = True
+        assert not mp.check_outgoing_developer_mediated("thread/start", changed).allowed
+
+
+def test_mediated_policy_keeps_resume_and_existing_denials_closed() -> None:
+    assert not mp.check_outgoing_developer_mediated("thread/resume", {"threadId": "t"}).allowed
+    assert not mp.check_outgoing_developer_mediated(
+        "account/rateLimitResetCredit/consume", {}
+    ).allowed
+    assert mp.check_outgoing_developer_mediated(
+        "turn/start", {"threadId": "t", "input": [{"type": "text", "text": "x"}]}
+    ).allowed

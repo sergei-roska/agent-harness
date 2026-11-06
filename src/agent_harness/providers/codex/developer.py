@@ -1,0 +1,97 @@
+"""Explicit inputs and source checks for the mediated Developer Codex path."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from agent_harness.contracts import AccountProfile, AgentDefinition, ConfigurationSnapshot
+from agent_harness.core.developer_tools import DeveloperToolPolicy
+from agent_harness.roles.developer import DEVELOPER_REVISION, DEVELOPER_ROLE_ID, developer_role
+from agent_harness.state.developer_tool_bindings import DeveloperToolBindings
+from agent_harness.state.product_catalog import ProductCatalog
+
+
+@dataclass(frozen=True, slots=True)
+class DeveloperControlSettings:
+    """Explicit catalog, retained-binding location, and exact Project/snapshot policies."""
+
+    catalog: ProductCatalog
+    binding_root: Path
+    policies: tuple[DeveloperToolPolicy, ...]
+
+    def __post_init__(self) -> None:
+        if not callable(getattr(self.catalog, "get_role", None)) or not callable(
+            getattr(self.catalog, "get_live_restrictions", None)
+        ):
+            raise TypeError("catalog must provide Role and live restriction reads")
+        if not isinstance(self.binding_root, Path) or not self.binding_root.is_absolute():
+            raise ValueError("binding_root must be an explicit absolute Path")
+        if not isinstance(self.policies, tuple) or any(
+            not isinstance(policy, DeveloperToolPolicy) for policy in self.policies
+        ):
+            raise TypeError("policies must be an immutable tuple of DeveloperToolPolicy values")
+        keys = tuple((policy.project_id, policy.snapshot_id) for policy in self.policies)
+        if len(keys) != len(set(keys)):
+            raise ValueError("Developer policies must be unique per Project and snapshot")
+
+    def policy_for(self, project_id: str, snapshot_id: str) -> DeveloperToolPolicy | None:
+        return next(
+            (
+                policy
+                for policy in self.policies
+                if policy.project_id == project_id and policy.snapshot_id == snapshot_id
+            ),
+            None,
+        )
+
+    def open_bindings(self) -> DeveloperToolBindings:
+        """Open the explicit retained binding root only when a Developer Attempt starts."""
+        return DeveloperToolBindings(self.binding_root)
+
+
+def selected_developer_policy(
+    settings: DeveloperControlSettings,
+    snapshot: ConfigurationSnapshot,
+    agent: AgentDefinition,
+    profile: AccountProfile,
+) -> DeveloperToolPolicy | None:
+    """Return the policy only for the approved source Role and a current catalog approval."""
+    if agent.role_id != DEVELOPER_ROLE_ID:
+        return None
+    expected_role = developer_role()
+    if agent.role_revision != DEVELOPER_REVISION:
+        return None
+    role = next((item for item in snapshot.roles if item.role_id == agent.role_id), None)
+    if role != expected_role or profile.profile_id != agent.profile_id:
+        return None
+    policy = settings.policy_for(snapshot.project.project_id, snapshot.snapshot_id)
+    if policy is None:
+        return None
+    try:
+        stored = settings.catalog.get_role(DEVELOPER_ROLE_ID, DEVELOPER_REVISION)
+        restrictions = settings.catalog.get_live_restrictions(
+            DEVELOPER_ROLE_ID, DEVELOPER_REVISION, profile.profile_id
+        )
+    except Exception:
+        return None
+    if (
+        stored is None
+        or stored.definition.role != expected_role
+        or stored.definition.status != "PRODUCT"
+        or stored.approval is None
+        or stored.approval.role_id != DEVELOPER_ROLE_ID
+        or stored.approval.role_revision != DEVELOPER_REVISION
+        or not restrictions.permits_attempt
+        or restrictions.role_status != "PRODUCT"
+        or restrictions.role_approval is None
+        or restrictions.role_approval != stored.approval
+        or restrictions.profile_id != profile.profile_id
+        or not restrictions.profile_present
+        or not restrictions.profile_enabled
+    ):
+        return None
+    return policy
+
+
+__all__ = ["DeveloperControlSettings", "selected_developer_policy"]

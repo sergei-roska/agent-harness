@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import ValidationError
 
@@ -45,6 +45,11 @@ from agent_harness.contracts.providers import (
     validate_request_capabilities,
     validate_request_lineage,
 )
+from agent_harness.core.command_sandbox import CommandSandbox
+from agent_harness.core.developer_tools import (
+    DeveloperToolPolicy,
+    DeveloperTools,
+)
 from agent_harness.providers.base import (
     ActionAuthorizer,
     ActionJournal,
@@ -64,6 +69,15 @@ from agent_harness.providers.codex.client import (
     LaunchSpec,
     PolicyDeniedError,
     TerminationReport,
+)
+from agent_harness.providers.codex.developer import (
+    DeveloperControlSettings,
+    selected_developer_policy,
+)
+from agent_harness.providers.codex.developer_tools_protocol import (
+    DeveloperToolProtocolError,
+    developer_tool_definitions,
+    validate_developer_tool_arguments,
 )
 from agent_harness.providers.codex.identity import (
     IDENTITY,
@@ -92,6 +106,7 @@ from agent_harness.providers.codex.profile_home import (
     prepare_launch,
     validate_config_read_layers,
 )
+from agent_harness.roles.developer import DEVELOPER_REVISION
 
 # Kick-off user text. The task itself travels as thread developerInstructions; the request
 # contract has no separate prompt field, so this fixed text only starts the turn.
@@ -211,6 +226,7 @@ class CodexAdapterSettings:
     max_progress_events: int = 64
     max_progress_text_bytes: int = 4096
     max_action_argument_bytes: int = 32768
+    developer_control: DeveloperControlSettings | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.codex_binary, Path) or not isinstance(self.profiles_root, Path):
@@ -221,6 +237,10 @@ class CodexAdapterSettings:
             raise ValueError("workspace_resolver must be callable")
         if not isinstance(self.scope, ScopeSettings):
             raise ValueError("scope must be ScopeSettings: the adapter refuses to run unscoped")
+        if self.developer_control is not None and not isinstance(
+            self.developer_control, DeveloperControlSettings
+        ):
+            raise ValueError("developer_control must be DeveloperControlSettings")
         if self.interrupt_grace_seconds <= 0 or self.approval_timeout_seconds <= 0:
             raise ValueError("grace and approval timeouts must be positive")
         if self.max_progress_events < 2 or self.max_progress_text_bytes < 16:
@@ -274,8 +294,20 @@ class _ActionEntry:
 class _Session:
     """Mutable state of one execute() call."""
 
-    def __init__(self, request: ProviderExecutionRequest) -> None:
+    def __init__(
+        self,
+        request: ProviderExecutionRequest,
+        *,
+        developer_policy: DeveloperToolPolicy | None = None,
+    ) -> None:
         self.request = request
+        self.developer_policy = developer_policy
+        self.developer_tools: DeveloperTools | None = None
+        self.developer_bindings: Any = None
+        self.developer_actions: list[ActionRecord] = []
+        self.developer_ambiguous = False
+        self.action_order: list[str] = []
+        self.mediated_request_lock = asyncio.Lock()
         self.stop = asyncio.Event()
         self.stop_reason: Literal["TIMEOUT", "CANCELLATION"] | None = None
         self.client: AppServerClient | None = None
@@ -318,6 +350,13 @@ def _truncate(text: str, max_bytes: int) -> str:
     if len(data) <= max_bytes:
         return text
     return data[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _tool_call_result(success: bool, text: str) -> dict[str, Any]:
+    return {
+        "contentItems": [{"type": "inputText", "text": _truncate(text, 65536)}],
+        "success": success,
+    }
 
 
 def _safe_code(value: object) -> str | None:
@@ -396,12 +435,27 @@ class CodexAppServerAdapter:
         except (ValueError, TypeError) as error:
             return self._refusal(request, "INVALID_REQUEST", str(error), now)
         selected_agent = next(item for item in snapshot.agents if item.agent_id == request.agent_id)
+        developer_policy: DeveloperToolPolicy | None = None
         if selected_agent.role_id == "role.developer":
-            raise CodexRoleEnforcementUnavailableError(
-                selected_agent.role_id,
-                selected_agent.role_revision,
-                request.profile_id,
+            control = self._settings.developer_control
+            profile = next(
+                (item for item in snapshot.profiles if item.profile_id == request.profile_id), None
             )
+            developer_policy = (
+                selected_developer_policy(control, snapshot, selected_agent, profile)
+                if control is not None and profile is not None
+                else None
+            )
+            if (
+                developer_policy is None
+                or action_journal is None
+                or not callable(getattr(action_journal, "get_live_actions", None))
+            ):
+                raise CodexRoleEnforcementUnavailableError(
+                    selected_agent.role_id,
+                    selected_agent.role_revision,
+                    request.profile_id,
+                )
         if request.provider != IDENTITY:
             return self._refusal(
                 request,
@@ -430,7 +484,15 @@ class CodexAppServerAdapter:
             workspace = self._resolve_workspace(request.workspace_ref)
         except _Refused as refused:
             return self._finish(_Session(request), refused.outcome, _NOTHING_STARTED)
-        return await self._run(request, workspace, cancellation, authorizer, action_journal)
+        return await self._run(
+            request,
+            workspace,
+            cancellation,
+            authorizer,
+            action_journal,
+            snapshot=snapshot,
+            developer_policy=developer_policy,
+        )
 
     # ---- orchestration ------------------------------------------------------------------
 
@@ -441,9 +503,16 @@ class CodexAppServerAdapter:
         cancellation: asyncio.Event | None,
         authorizer: ActionAuthorizer | None,
         action_journal: ActionJournal | None,
+        *,
+        snapshot: ConfigurationSnapshot,
+        developer_policy: DeveloperToolPolicy | None,
     ) -> ProviderAdapterResult:
-        session = _Session(request)
+        session = _Session(request, developer_policy=developer_policy)
         session.journal = action_journal
+        if developer_policy is not None:
+            self._prepare_developer_tools(
+                session, snapshot, developer_policy, workspace, action_journal
+            )
         loop = asyncio.get_running_loop()
         deadline = loop.time() + request.timeout_seconds
         watcher = asyncio.ensure_future(self._watch(session, cancellation, deadline))
@@ -462,11 +531,57 @@ class CodexAppServerAdapter:
             if session.client is not None:
                 await session.client.close()
         finally:
-            # Only after teardown: the scope was stopped and its cgroup observed. A scope not
-            # proven empty still holds the inherited descriptor, so the profile stays busy
-            # until its last process exits and the next acquisition clears the unit.
-            if session.lock is not None:
-                session.lock.release()
+            try:
+                if session.developer_tools is not None:
+                    await session.developer_tools.close()
+            finally:
+                try:
+                    if session.developer_bindings is not None:
+                        session.developer_bindings.close()
+                finally:
+                    # Only after teardown: the scope was stopped and its cgroup observed. A scope
+                    # A scope not proven empty still holds the inherited descriptor; keep the
+                    # profile busy until its last process exits and the next acquisition clears it.
+                    if session.lock is not None:
+                        session.lock.release()
+
+    def _prepare_developer_tools(
+        self,
+        session: _Session,
+        snapshot: ConfigurationSnapshot,
+        policy: DeveloperToolPolicy,
+        workspace: Path,
+        action_journal: ActionJournal | None,
+    ) -> None:
+        control = self._settings.developer_control
+        if control is None or action_journal is None:
+            raise CodexRoleEnforcementUnavailableError(
+                "role.developer", DEVELOPER_REVISION, session.request.profile_id
+            )
+        bindings = None
+        try:
+            bindings = control.open_bindings()
+            command_runner = CommandSandbox(policy.commands) if policy.commands else None
+            session.developer_tools = DeveloperTools(
+                session.request,
+                snapshot,
+                workspace,
+                policy,
+                bindings,
+                control.catalog,
+                cast(Any, action_journal),
+                session.now,
+                session.stop,
+                command_runner=cast(Any, command_runner),
+            )
+            session.developer_bindings = bindings
+        except Exception:
+            if bindings is not None:
+                with contextlib.suppress(Exception):
+                    bindings.close()
+            raise CodexRoleEnforcementUnavailableError(
+                "role.developer", DEVELOPER_REVISION, session.request.profile_id
+            ) from None
 
     @staticmethod
     async def _shielded(cleanup: Awaitable[None]) -> None:
@@ -621,6 +736,7 @@ class CodexAppServerAdapter:
                 request.profile_id,
                 settings.codex_binary,
                 path=settings.path,
+                developer_mediated=session.developer_policy is not None,
             )
         except (CodexProfileHomeError, OSError) as error:
             raise self._profile_refusal(error) from None
@@ -638,9 +754,14 @@ class CodexAppServerAdapter:
         session.unit_full = scope.unit_full
         client = AppServerClient(
             self._launch_spec(launch, scope),
-            check_outgoing=method_policy.check_outgoing,
+            check_outgoing=(
+                method_policy.check_outgoing_developer_mediated
+                if session.developer_policy is not None
+                else method_policy.check_outgoing
+            ),
             server_request_handler=self._make_handler(session, authorizer),
             limits=settings.client_limits,
+            experimental_api=session.developer_policy is not None,
         )
         session.client = client
         initialized = await self._race(session, client.start())
@@ -791,7 +912,9 @@ class CodexAppServerAdapter:
         try:
             if body is None:
                 raise CodexConfigLayerError("config/read result is not an object")
-            validate_config_read_layers(body, launch.layout)
+            validate_config_read_layers(
+                body, launch.layout, developer_mediated=session.developer_policy is not None
+            )
         except CodexConfigLayerError:
             raise _Refused(
                 _Outcome(
@@ -809,13 +932,15 @@ class CodexAppServerAdapter:
         params: dict[str, Any] = {
             "allowProviderModelFallback": False,
             "cwd": str(workspace),
-            "sandbox": "workspace-write",
+            "sandbox": "read-only" if session.developer_policy is not None else "workspace-write",
             "approvalPolicy": "on-request",
             "approvalsReviewer": "user",
             "developerInstructions": request.instructions,
         }
         if request.model_selection is not None:
             params["model"] = request.model_selection
+        if session.developer_policy is not None:
+            params["dynamicTools"] = developer_tool_definitions()
         result = _as_dict(await self._call(session, client, "thread/start", params))
         thread = _as_dict(result.get("thread")) if result is not None else None
         thread_id = thread.get("id") if thread is not None else None
@@ -834,7 +959,9 @@ class CodexAppServerAdapter:
                 )
             )
         session.thread_id = thread_id
-        if not self._effective_settings_ok(result, workspace):
+        if not self._effective_settings_ok(
+            result, workspace, developer_mediated=session.developer_policy is not None
+        ):
             raise _Refused(
                 _Outcome(
                     "FAILED",
@@ -846,9 +973,25 @@ class CodexAppServerAdapter:
             )
 
     @staticmethod
-    def _effective_settings_ok(result: Mapping[str, Any], workspace: Path) -> bool:
+    def _effective_settings_ok(
+        result: Mapping[str, Any], workspace: Path, *, developer_mediated: bool = False
+    ) -> bool:
         sandbox = _as_dict(result.get("sandbox"))
         cwd = result.get("cwd")
+        if developer_mediated:
+            if (
+                result.get("approvalPolicy") != "on-request"
+                or result.get("approvalsReviewer") != "user"
+                or sandbox is None
+                or sandbox.get("type") != "readOnly"
+                or sandbox.get("networkAccess") is not False
+                or not isinstance(cwd, str)
+            ):
+                return False
+            try:
+                return os.path.realpath(cwd) == os.path.realpath(workspace)
+            except (OSError, ValueError):
+                return False
         if (
             result.get("approvalPolicy") != "on-request"
             or result.get("approvalsReviewer") != "user"
@@ -1099,6 +1242,12 @@ class CodexAppServerAdapter:
     def _effect_state(self, session: _Session) -> tuple[bool, bool]:
         """Return (any_effect_item, all_effect_items_terminal); declined items had no effect."""
         relevant = [status for status in session.items.values() if status != "declined"]
+        if any(
+            record.intent.operation.rsplit(".", 1)[-1] in {"harness_write_file", "harness_mkdir"}
+            and record.outcome == "SUCCEEDED"
+            for record in session.developer_actions
+        ):
+            relevant.append("completed")
         for entry in session.actions:
             if entry.state == "approved" and entry.item_id is not None:
                 if entry.item_id not in session.items:
@@ -1110,6 +1259,14 @@ class CodexAppServerAdapter:
     def _turn_outcome(self, session: _Session) -> _Outcome:
         turn = session.turn
         assert turn is not None
+        if session.developer_ambiguous:
+            return _Outcome(
+                "UNKNOWN",
+                "UNKNOWN_OUTCOME",
+                "a Developer tool action has an ambiguous outcome",
+                "codex.developer_tool_ambiguous",
+                "UNKNOWN",
+            )
         any_effect, all_terminal = self._effect_state(session)
         status = turn.get("status")
         if status == "completed":
@@ -1198,7 +1355,15 @@ class CodexAppServerAdapter:
         self, session: _Session, authorizer: ActionAuthorizer | None
     ) -> Callable[[JsonRpcRequest], Awaitable[Any]]:
         async def handler(request: JsonRpcRequest) -> Any:
-            return await self._handle_server_request(session, authorizer, request)
+            try:
+                if session.developer_policy is not None:
+                    async with session.mediated_request_lock:
+                        return await self._handle_server_request(session, authorizer, request)
+                return await self._handle_server_request(session, authorizer, request)
+            except asyncio.CancelledError:
+                if session.developer_policy is not None and request.method == "item/tool/call":
+                    session.developer_ambiguous = True
+                raise
 
         return handler
 
@@ -1210,6 +1375,8 @@ class CodexAppServerAdapter:
         self, session: _Session, authorizer: ActionAuthorizer | None, request: JsonRpcRequest
     ) -> Any:
         method = request.method
+        if method == "item/tool/call" and session.developer_policy is not None:
+            return await self._handle_developer_tool_call(session, request)
         operation = _APPROVAL_OPERATIONS.get(method)
         if operation is None:
             return None  # the client's own decline / error answer
@@ -1253,6 +1420,8 @@ class CodexAppServerAdapter:
             return self._decline(method)
         if not await self._journal_intent(session, intent):
             return self._decline(method)
+        if session.developer_policy is not None:
+            session.action_order.append(intent.action_id)
         entry = _ActionEntry(
             intent=intent,
             method=method,
@@ -1267,6 +1436,14 @@ class CodexAppServerAdapter:
             entry.state, entry.denial = "denied", "POLICY_MALFORMED"
             return await self._decided(
                 session, entry, "ADAPTER_DECLINED", "action arguments exceed the size bound"
+            )
+        if session.developer_policy is not None:
+            entry.state, entry.denial = "denied", "POLICY_DENIED"
+            return await self._decided(
+                session,
+                entry,
+                "ADAPTER_DECLINED",
+                "native Codex approvals are disabled for mediated Developer execution",
             )
         if self._never_approvable(method, params):
             entry.state, entry.denial = "denied", "POLICY_DENIED"
@@ -1301,6 +1478,55 @@ class CodexAppServerAdapter:
         entry.state, entry.denial = "approved", None
         entry.approved_at = session.now()
         return answer
+
+    async def _handle_developer_tool_call(
+        self, session: _Session, request: JsonRpcRequest
+    ) -> dict[str, Any]:
+        params = _as_dict(request.params)
+        if params is None or session.developer_tools is None:
+            return _tool_call_result(False, "Developer tool call is unavailable")
+        thread_id = params.get("threadId")
+        turn_id = params.get("turnId")
+        item_id = params.get("itemId")
+        call_id = params.get("callId")
+        tool_name = params.get("tool")
+        if (
+            session.thread_id is None
+            or session.turn_id is None
+            or thread_id != session.thread_id
+            or turn_id != session.turn_id
+            or not isinstance(item_id, str)
+            or not 1 <= len(item_id) <= 512
+            or not item_id.isprintable()
+            or not isinstance(call_id, str)
+            or not 1 <= len(call_id) <= 512
+            or not call_id.isprintable()
+            or not isinstance(tool_name, str)
+        ):
+            return _tool_call_result(False, "Developer tool call lineage is invalid")
+        try:
+            arguments = validate_developer_tool_arguments(tool_name, params.get("arguments"))
+        except DeveloperToolProtocolError:
+            return _tool_call_result(False, "Developer tool arguments are invalid")
+        stable_call_id = hashlib.sha256(
+            json.dumps(
+                [thread_id, turn_id, item_id, call_id], ensure_ascii=True, separators=(",", ":")
+            ).encode("ascii")
+        ).hexdigest()
+        result = await session.developer_tools.perform(
+            stable_call_id, tool_name, arguments.model_dump(mode="json")
+        )
+        if result.action is not None:
+            action_id = result.action.intent.action_id
+            if all(
+                existing.intent.action_id != action_id for existing in session.developer_actions
+            ):
+                session.developer_actions.append(result.action)
+                session.action_order.append(action_id)
+        if result.ambiguous:
+            session.developer_ambiguous = True
+        self._add_message(session, f"Developer tool {tool_name}: {result.text}")
+        return _tool_call_result(result.success, result.text)
 
     @staticmethod
     async def _journal_intent(session: _Session, intent: ActionIntent) -> bool:
@@ -1510,6 +1736,14 @@ class CodexAppServerAdapter:
         request = session.request
         group_gone = self._scope_empty(session, termination)
         outcome = draft
+        if session.developer_ambiguous:
+            outcome = _Outcome(
+                "UNKNOWN",
+                "UNKNOWN_OUTCOME",
+                "a Developer tool action has an ambiguous outcome",
+                "codex.developer_tool_ambiguous",
+                "UNKNOWN",
+            )
         if draft.forced and not group_gone and draft.outcome != "UNKNOWN":
             # The turn was never confirmed finished and teardown was not observed to
             # complete: neither the outcome nor the effects can be claimed.
@@ -1572,9 +1806,20 @@ class CodexAppServerAdapter:
             )
         )
         records, denials = self._action_records(session, observed)
+        all_records = (*records, *session.developer_actions)
+        records_by_id = {record.intent.action_id: record for record in all_records}
+        ordered_records = tuple(
+            records_by_id[action_id]
+            for action_id in session.action_order
+            if action_id in records_by_id
+        )
+        ordered_ids = set(session.action_order)
+        ordered_records += tuple(
+            record for record in all_records if record.intent.action_id not in ordered_ids
+        )
         return ProviderAdapterResult(
             exchange=ProviderEventBatch(request=request, events=tuple(events), result=result),
-            actions=records,
+            actions=ordered_records,
             policy_denials=denials,
         )
 

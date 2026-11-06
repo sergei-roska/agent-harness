@@ -16,8 +16,11 @@ from agent_harness.contracts import (
     GlobalInstructionBundle,
     RoleDefinition,
 )
+from agent_harness.core.command_sandbox import CommandSpec
+from agent_harness.core.developer_tools import DeveloperToolPolicy
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_snapshot import build_product_snapshot
+from agent_harness.core.workspace_files import WorkspaceFilePolicy
 from agent_harness.core.workspaces import (
     ProjectRepositorySettings,
     WorkspaceManager,
@@ -25,6 +28,7 @@ from agent_harness.core.workspaces import (
 )
 from agent_harness.providers.base import ActionPolicyDecision
 from agent_harness.providers.codex.client import ClientLimits
+from agent_harness.providers.codex.developer import DeveloperControlSettings
 from agent_harness.providers.codex.identity import PROVIDER_ID
 from agent_harness.providers.codex.launch import ScopeSettings
 from agent_harness.providers.codex.runner import CodexRunnerSettings, compose_codex_runner
@@ -73,6 +77,9 @@ def build_codex_env(
     role_name: str = "Codex developer",
     role_instructions: str = "",
     role_definition: RoleDefinition | None = None,
+    developer_control_enabled: bool = False,
+    developer_file_policy: WorkspaceFilePolicy | None = None,
+    developer_commands: tuple[CommandSpec, ...] = (),
 ) -> CodexRunnerEnv:
     base = tmp_path / "codex-product"
     base.mkdir()
@@ -163,6 +170,26 @@ def build_codex_env(
         encoding="utf-8",
     )
     binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+    developer_control = None
+    if developer_control_enabled:
+        bindings_root = state_root / "developer-bindings"
+        bindings_root.mkdir(mode=0o700)
+        developer_control = DeveloperControlSettings(
+            catalog=catalog,
+            binding_root=bindings_root,
+            policies=(
+                DeveloperToolPolicy(
+                    project_id=PROJECT,
+                    snapshot_id="snapshot.codex-runner",
+                    files=(
+                        developer_file_policy
+                        if developer_file_policy is not None
+                        else WorkspaceFilePolicy()
+                    ),
+                    commands=developer_commands,
+                ),
+            ),
+        )
     settings = CodexRunnerSettings(
         codex_binary=binary,
         profiles_root=profiles_root,
@@ -178,6 +205,7 @@ def build_codex_env(
             kill_wait=3,
             exit_drain=0.1,
         ),
+        developer_control=developer_control,
     )
     composition = compose_codex_runner(settings)
 

@@ -122,6 +122,7 @@ class Rig:
         handler: ServerRequestHandler | None = None,
         limits: ClientLimits = FAST,
         env: dict[str, str] | None = None,
+        experimental_api: bool = False,
     ) -> AppServerClient:
         client = AppServerClient(
             self.spec(*flags, env=env),
@@ -129,6 +130,7 @@ class Rig:
             server_request_handler=handler,
             limits=limits,
             client_version="9.9.9",
+            experimental_api=experimental_api,
         )
         self.clients.append(client)
         return client
@@ -245,6 +247,19 @@ async def test_handshake_order_and_payload(rig: Rig) -> None:
     assert third["method"] == "test/echo"
     # handshake traffic goes through the outgoing check like everything else
     assert rig.policy.seen == ["initialize", "initialized", "test/echo"]
+
+
+async def test_handshake_experimental_api_is_explicitly_opted_in(rig: Rig) -> None:
+    client = await rig.start(experimental_api=True)
+    first = rig.received()[0]
+    assert first["method"] == "initialize"
+    assert first["params"]["capabilities"] == {"experimentalApi": True}
+    assert await client.call("test/echo", {"mediated": True}) == {"mediated": True}
+
+
+def test_experimental_api_option_requires_a_real_bool(rig: Rig) -> None:
+    with pytest.raises(ValueError, match="experimental_api must be a bool"):
+        rig.build(experimental_api=1)  # type: ignore[arg-type]
 
 
 async def test_call_before_handshake_completes_is_refused_and_writes_nothing(rig: Rig) -> None:

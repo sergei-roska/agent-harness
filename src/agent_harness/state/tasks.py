@@ -483,6 +483,7 @@ class ProductRunViolation(ValueError):
 
 _KNOWN_ATTEMPT_OUTCOMES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
 _SETTLED_ACTION_OUTCOMES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
+_MEDIATED_TOOL_OPERATION_PREFIX = "harness.tool.v1."
 InvocationLookup = Callable[[RunScope, str], ProviderInvocationRecord | None]
 LiveEntriesLookup = Callable[[RunScope, str], tuple[LiveActionEntry, ...]]
 
@@ -492,9 +493,10 @@ def unknown_outcome_action_ids(
 ) -> frozenset[str]:
     """Authorized actions of an invocation whose outcome the retained receipt does not settle.
 
-    Counts every journaled live ALLOW decision and every planned action (a planned action was
-    authorized before dispatch), minus the actions the receipt records as SUCCEEDED, FAILED or
-    CANCELLED. Raises ValueError when the journal rows are invalid for the plan.
+    Counts every journaled live ALLOW decision, every mediated Harness tool intent (its local
+    authorization is stored separately), and every planned action, minus the actions the receipt
+    records as SUCCEEDED, FAILED or CANCELLED. A mediated intent remains potentially authorized
+    until a settled ActionRecord appears. Raises ValueError when journal rows are invalid.
     """
     plan = invocation.plan
     validate_response_actions(plan, (), entries)
@@ -503,6 +505,13 @@ def unknown_outcome_action_ids(
         item.intent.action_id
         for item in entries
         if item.kind == "DECISION" and item.decision is not None and item.decision.allowed
+    }
+    authorized |= {
+        item.intent.action_id
+        for item in entries
+        if item.kind == "INTENT"
+        and item.intent.operation.startswith(_MEDIATED_TOOL_OPERATION_PREFIX)
+        and item.intent.operation[len(_MEDIATED_TOOL_OPERATION_PREFIX) :]
     }
     receipt = invocation.receipt
     settled = (

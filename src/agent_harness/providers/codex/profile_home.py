@@ -72,6 +72,15 @@ CODEX_CONFIG_TOML = "".join(
     )
 ) + "".join(f"{name} = false\n" for name in DISABLED_FEATURES)
 
+_DEVELOPER_MEDIATED_FEATURES: tuple[str, ...] = (
+    "shell_tool",
+    "view_image",
+    "sleep_tool",
+)
+_DEVELOPER_MEDIATED_CONFIG_TOML = CODEX_CONFIG_TOML.replace(
+    'sandbox_mode = "workspace-write"', 'sandbox_mode = "read-only"', 1
+) + "".join(f"{name} = false\n" for name in _DEVELOPER_MEDIATED_FEATURES)
+
 CHILD_ENVIRONMENT_KEYS: tuple[str, ...] = (
     "CODEX_HOME",
     "HOME",
@@ -230,12 +239,19 @@ def prepare_profile_home(root: Path, profile_id: str) -> CodexProfileLayout:
     return layout
 
 
-def write_config(layout: CodexProfileLayout) -> None:
+def _config_for_mode(developer_mediated: bool) -> str:
+    if type(developer_mediated) is not bool:
+        raise TypeError("developer_mediated must be a bool")
+    return _DEVELOPER_MEDIATED_CONFIG_TOML if developer_mediated else CODEX_CONFIG_TOML
+
+
+def write_config(layout: CodexProfileLayout, *, developer_mediated: bool = False) -> None:
     """Atomically replace config.toml with the generated content (mode 0600).
 
     Existing content is never merged. A symlink or other entry at the destination is
     replaced by rename, never followed.
     """
+    content = _config_for_mode(developer_mediated).encode("ascii")
     root_fd = _open_root(layout.profile_dir.parent)
     try:
         profile_fd = _ensure_dir(root_fd, layout.profile_id)
@@ -255,7 +271,7 @@ def write_config(layout: CodexProfileLayout) -> None:
         )
         try:
             with os.fdopen(fd, "wb") as handle:
-                handle.write(CODEX_CONFIG_TOML.encode("ascii"))
+                handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
         except BaseException:
@@ -363,7 +379,9 @@ def verify_home_integrity(layout: CodexProfileLayout) -> None:
             )
 
 
-def validate_config_read_layers(result: Mapping[str, object], layout: CodexProfileLayout) -> None:
+def validate_config_read_layers(
+    result: Mapping[str, object], layout: CodexProfileLayout, *, developer_mediated: bool = False
+) -> None:
     """Validate the `layers` of a config/read result (requested with includeLayers).
 
     Accepts only the generated user layer (its file is this profile's config.toml and
@@ -374,7 +392,7 @@ def validate_config_read_layers(result: Mapping[str, object], layout: CodexProfi
     layers = result.get("layers")
     if not isinstance(layers, list):
         raise CodexConfigLayerError("config/read result has no layers list")
-    expected = tomllib.loads(CODEX_CONFIG_TOML)
+    expected = tomllib.loads(_config_for_mode(developer_mediated))
     seen_user = 0
     for layer in layers:
         name = layer.get("name") if isinstance(layer, Mapping) else None
@@ -398,12 +416,18 @@ def validate_config_read_layers(result: Mapping[str, object], layout: CodexProfi
 
 
 def prepare_launch(
-    root: Path, profile_id: str, codex_binary: Path, *, path: str
+    root: Path,
+    profile_id: str,
+    codex_binary: Path,
+    *,
+    path: str,
+    developer_mediated: bool = False,
 ) -> CodexLaunchSpec:
     """Prepare the layout, regenerate config.toml and return the launch specification."""
+    _config_for_mode(developer_mediated)
     argv = build_app_server_argv(codex_binary)
     layout = prepare_profile_home(root, profile_id)
     env = build_child_environment(layout, path=path)
     verify_home_integrity(layout)
-    write_config(layout)
+    write_config(layout, developer_mediated=developer_mediated)
     return CodexLaunchSpec(argv=argv, env=env, layout=layout)

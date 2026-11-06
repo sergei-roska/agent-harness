@@ -1,13 +1,15 @@
 # Role: Developer
 
-Status: Definition v1 approved by the user on 2026-11-04. The passive source definition is
-implemented and independently reviewed; enforcement and activation remain pending. Process: MASTER_PLAN
-section 6 (R0). Companion Role: Reviewer/Tester (separate document and approval).
+Status: Definition v1 approved by the user on 2026-11-04. The passive source definition and
+offline mediated command/file enforcement are independently reviewed. Catalog activation remains
+pending, and the Role is not active. Process: MASTER_PLAN section 6 (R0). Companion Role:
+Reviewer/Tester (separate document and approval).
 
 The source factory returns the immutable `RoleDefinition` contract and performs no registration,
 approval or activation. Its `capability_ids` and `permission_ids` are empty; these declaration fields
-grant no tools or permissions. M2-02 authorizer binding, catalog registration, profile bindings,
-acceptance of actual enforcement and activation remain separate gates.
+grant no tools or permissions. The accepted offline controls are bound by the execution adapter,
+not by these declaration fields. Catalog registration/activation, profile bindings, the Spending
+Guard and live billing evidence remain separate gates.
 
 ## Purpose
 
