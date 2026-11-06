@@ -1548,8 +1548,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 
 - `feat/product-runtime-owner-loop` adds a fake-only in-process `ProductRuntimeOwnerLoop` for an
   already READY `ProductRuntimeGeneration`. It creates one scheduler over the generation's exact
-  Project bindings and active-owner gate, begins command history at the first page on each loop
-  start, bounds command page work per poll, and permits at most one active scheduler visit.
+  Project bindings and active-owner gate. An atomic one-time generation claim rejects a second
+  loop without mutation. Each loop begins command history at the first page, bounds command page
+  work per poll, permits at most one active scheduler visit, and waits at least one configured
+  poll interval between completed visits to prevent busy polling.
 - Before another visit it scans to the observed command-history end. A currently pending STOP must
   match the exact Runtime and generation. The loop calls the shared generation STOP handoff,
   signals cancellation only after BEGIN_STOP, and waits for the active scheduler visit to settle
@@ -1562,9 +1564,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   UNKNOWN. No arbitrary exception text is persisted.
 - Deterministic fake-scheduler tests cover pending STOP before any visit, STOP during a visit with
   cancellation and full drain before confirmation, page failure recovery, bounded pagination and
-  cursor restart, cancellation drain, drain deadline lock retention, and verified terminal state.
+  cursor restart, cancellation drain, drain deadline lock retention, competing coordinators, idle
+  polling delay, and verified terminal state.
   The focused resource-factory, Product Runtime resource, scheduler, dispatch, local-owner and
-  SQLite control tests passed 175 cases. Ruff, format, strict mypy on touched Python files, diff,
+  SQLite control tests passed 177 cases. Ruff, format, strict mypy on touched Python files, diff,
   ASCII and documentation checks passed; the full suite was not run.
 - This slice is only an in-process fake-backed owner loop. Detached process ownership, process
   containment, abandoned-generation recovery, restart integration, live Codex execution and M2

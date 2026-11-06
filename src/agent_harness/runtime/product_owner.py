@@ -78,7 +78,10 @@ class ProductRuntimeOwnerLoop:
 
     async def run_until_stopped(self) -> ProductRuntimeOwnerResult:
         """Run at most one scheduler visit at a time until STOP or uncertainty."""
+        if not self._generation._claim_owner_loop():
+            raise ProductRuntimeOwnerLoopError("generation already has an owner loop")
         active: asyncio.Task[object] | None = None
+        next_visit_at = 0.0
         try:
             while True:
                 stop_id, caught_up = self._scan_commands()
@@ -97,8 +100,13 @@ class ProductRuntimeOwnerLoop:
                         return await self._uncertain(
                             "owner loop control or scheduler state is uncertain"
                         )
+                    next_visit_at = time.monotonic() + self._poll_interval
 
                 if caught_up and active is None:
+                    delay = next_visit_at - time.monotonic()
+                    if delay > 0:
+                        await asyncio.sleep(min(delay, self._poll_interval))
+                        continue
                     active = asyncio.create_task(
                         self._scheduler.run_one(
                             datetime.now(UTC), cancellation=self._generation.cancellation

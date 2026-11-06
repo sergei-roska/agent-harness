@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 from typing import Literal
 
@@ -64,6 +65,8 @@ class ProductRuntimeGeneration:
         self._recovery_recorded = False
         self._failure: str | None = None
         self._stop_committed = False
+        self._owner_loop_claim_lock = threading.Lock()
+        self._owner_loop_claimed = False
 
         self._validate_initial_state()
         self.handoff = GenerationDispatchHandoff(
@@ -105,6 +108,14 @@ class ProductRuntimeGeneration:
     def stop_committed(self) -> bool:
         """Whether BEGIN_STOP committed; this class never confirms STOPPED."""
         return self._stop_committed
+
+    def _claim_owner_loop(self) -> bool:
+        """Atomically permit exactly one in-process coordinator for this generation."""
+        with self._owner_loop_claim_lock:
+            if self._owner_loop_claimed:
+                return False
+            self._owner_loop_claimed = True
+            return True
 
     async def stop(self, command_id: str) -> None:
         """Durably apply BEGIN_STOP under the dispatch fence, then signal cancellation."""

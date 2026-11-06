@@ -1283,6 +1283,107 @@ async def test_owner_loop_cancels_and_drains_active_visit_before_confirm_stop(
     assert head.owner is not None and head.owner.state == "STOPPED"
 
 
+@pytest.mark.asyncio
+async def test_generation_rejects_a_competing_owner_loop_without_side_effects(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, resources, _, _, generation = running_generation
+    visit_started = asyncio.Event()
+    visit_drained = asyncio.Event()
+    run_calls = 0
+    confirm_calls = 0
+
+    class WaitingScheduler:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def run_one(
+            self, _now: datetime, *, cancellation: asyncio.Event | None = None
+        ) -> object:
+            nonlocal run_calls
+            run_calls += 1
+            assert cancellation is not None
+            visit_started.set()
+            await cancellation.wait()
+            visit_drained.set()
+            return type("Turn", (), {"status": "STOPPED"})()
+
+    monkeypatch.setattr(product_owner, "ProductRuntimeScheduler", WaitingScheduler)
+    original_apply = resources.control.apply
+
+    def count_confirm(request: RuntimeControlWriteRequest) -> RuntimeControlReceipt:
+        nonlocal confirm_calls
+        if request.operation.operation == "CONFIRM_STOP":
+            confirm_calls += 1
+        return original_apply(request)
+
+    monkeypatch.setattr(resources.control, "apply", count_confirm)
+    active_loop = product_owner.ProductRuntimeOwnerLoop(generation, poll_interval_seconds=0.01)
+    competing_loop = product_owner.ProductRuntimeOwnerLoop(generation, poll_interval_seconds=0.01)
+    active_task = asyncio.create_task(active_loop.run_until_stopped())
+    await asyncio.wait_for(visit_started.wait(), timeout=2)
+
+    with pytest.raises(product_owner.ProductRuntimeOwnerLoopError):
+        await competing_loop.run_until_stopped()
+    with pytest.raises(product_owner.ProductRuntimeOwnerLoopError):
+        await active_loop.run_until_stopped()
+    head = resources.control.get_head()
+    assert run_calls == 1
+    assert confirm_calls == 0
+    assert not generation.cancellation.is_set()
+    assert head.owner is not None and head.owner.state == "RUNNING"
+
+    _register_stop(resources.control)
+    result = await asyncio.wait_for(active_task, timeout=2)
+    assert result.status == "STOPPED"
+    assert visit_drained.is_set()
+    assert run_calls == 1
+    assert confirm_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_owner_loop_delays_between_fast_empty_visits(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, resources, _, _, generation = running_generation
+    run_calls = 0
+
+    class FastEmptyScheduler:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def run_one(self, *_args: object, **_kwargs: object) -> object:
+            nonlocal run_calls
+            run_calls += 1
+            return type("Turn", (), {"status": "IDLE"})()
+
+    monkeypatch.setattr(product_owner, "ProductRuntimeScheduler", FastEmptyScheduler)
+    owner_task = asyncio.create_task(
+        product_owner.ProductRuntimeOwnerLoop(
+            generation, poll_interval_seconds=0.05
+        ).run_until_stopped()
+    )
+    await asyncio.sleep(0.27)
+    _register_stop(resources.control)
+    result = await asyncio.wait_for(owner_task, timeout=2)
+    assert result.status == "STOPPED"
+    assert 4 <= run_calls <= 8
+
+
 def test_owner_loop_scans_bounded_pages_and_restarts_cursor_from_first_page(
     running_generation: tuple[
         Path,
