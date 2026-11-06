@@ -3,6 +3,8 @@
 Status: accepted design. It defines an offline, single-owner
 coordinator for already-persisted PRODUCT Tasks. It does not authorize live provider
 execution, change Runtime control formats, implement a submission UI, or claim M2 acceptance.
+The child-side shared generation dispatch/STOP fence is implemented; the process-owning controller,
+command loop, and scheduler drain lifecycle remain open (see Master Plan section 117).
 
 ## Purpose and boundary
 
@@ -192,6 +194,7 @@ Independent implementation acceptance must cover:
   owner process restart, with no live provider or paid action in default checks;
 - exact process/store composition and sanitized diagnostics from an installed-package entry point.
 
-No Runtime owner, scheduler, UI, live provider, paid action, account mutation, Role activation,
-or M2 acceptance follows from this proposed protocol. Remaining authorization, spending, billing,
-Role, UI, release, and user-review gates stay separate.
+The shared generation fence alone does not implement the Runtime owner, scheduler loop, UI, or
+process recovery, and does not claim M2 acceptance. Live provider, paid action, account mutation,
+Role activation, and remaining authorization, spending, billing, UI, release and user-review gates
+stay separate.
