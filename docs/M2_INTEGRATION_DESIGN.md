@@ -10,7 +10,8 @@ Task workspaces, the product catalog/projection/closure and the fake-backed runn
 independently accepted. Recovery and Codex composition are accepted library slices after
 combined offline verification; automatic live Task
 resume, owner integration and milestone acceptance remain open. See [MASTER_PLAN](MASTER_PLAN.md)
-sections 98-103. Design-baseline evidence: the context map of develop `fcbefb8` (file
+sections 98-103 and the unaccepted implementation checkpoint in section 106. Design-baseline
+evidence: the context map of develop `fcbefb8` (file
 references below), [Codex adapter](CODEX_ADAPTER.md), [Codex quota](CODEX_QUOTA.md),
 [Codex profile home](CODEX_PROFILE_HOME.md) and the live login and quota reads in
 [MASTER_PLAN](MASTER_PLAN.md) section 96.
@@ -180,12 +181,30 @@ draws credits. A pre-launch check alone never controls in-turn spending (Agent-H
   new thread whose prompt carries the Task text, the workspace state (git log and diff against the
   base) and the previous Attempt's final agent message when recorded. Session files are never copied
   between homes.
+- Whenever the runner supplies a retained session reference, its request must require
+  `session.resume`; the adapter must reject before process launch unless the pinned capability is
+  SUPPORTED. UNKNOWN is not permission to attempt resume. The unaccepted implementation now adds
+  the requirement in ProductRunner and checks it independently in the Codex adapter. Focused
+  offline tests cover the request requirement, direct adapter refusal and no process launch; the
+  full ProductRunner offload path remains unverified. See [MASTER_PLAN section 106](MASTER_PLAN.md#106-m2-07-and-m2-08-implementation-checkpoint-2026-11-05).
 - Quota wait: one observation at the reported reset time plus a small delay, not a polling timer; a
   reset time alone never proves availability; an unknown result backs off and shows as unknown.
 - Effects: with network off and the Developer authorizer denying push, deploy and out-of-workspace
   writes, effects are expected to stay in the workspace, which the next Attempt inspects instead of
   replaying actions. This holds only as far as the authorizer and the provider sandbox hold, which
   live verification checks for approved commands.
+
+### Amendment 2026-11-05: product invocation store format 3
+
+The accepted D3 format-2 statement remains the format of the live-action journal slice. The M2-07
+and M2-08 implementation adds format 3 for product invocation stores: a nullable
+`provider_session_ref` column is written in the same SQLite transaction as its receipt and read
+transactionally with that receipt. Format 1 remains fixture-only; format 2 remains live-action
+journal; format 3 adds the queryable thread reference. No version is migrated, and ProductRunner
+refuses stores older than format 3. This source-branch implementation has focused offline evidence
+only; it is unaccepted, has no live verification, and does not establish Runtime owner scheduling
+or M2 acceptance. The adapter's `session.resume` capability remains `UNKNOWN` until live
+verification. See [MASTER_PLAN section 106](MASTER_PLAN.md#106-m2-07-and-m2-08-implementation-checkpoint-2026-11-05).
 
 ## Slices
 

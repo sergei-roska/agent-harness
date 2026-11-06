@@ -41,6 +41,8 @@ from agent_harness.contracts.execution import (
     TaskRecord,
 )
 from agent_harness.contracts.providers import (
+    CapabilityDeclaration,
+    CapabilityEvidence,
     ProviderExecutionRequest,
     ProviderExecutionResult,
     ProviderProgressPayload,
@@ -415,8 +417,8 @@ def test_scope_settings_are_required_and_the_adapter_never_runs_unscoped(tmp_pat
         )
 
 
-def test_capabilities_declare_only_offline_documented_support(rig: Rig) -> None:
-    capabilities = rig.adapter().capabilities
+def test_capabilities_declare_only_offline_documented_support(tmp_path: Path) -> None:
+    capabilities = Rig(tmp_path).adapter().capabilities
     assert capabilities.provider == IDENTITY
     by_id = {item.capability_id: item for item in capabilities.capabilities}
     supported = {key for key, item in by_id.items() if item.status == "SUPPORTED"}
@@ -431,12 +433,13 @@ def test_capabilities_declare_only_offline_documented_support(rig: Rig) -> None:
         assert evidence.source == "DOCUMENTATION"
         assert evidence.test_only is False
         assert "offline" in evidence.reference
-    assert by_id["session.resume"].status == "UNSUPPORTED"
+    assert by_id["session.resume"].status == "UNKNOWN"
     for key in (
         "isolation.native_config",
         "execution.process_containment",
         "billing.metered_controls",
         "actions.external_write_control",
+        "session.resume",
     ):
         assert by_id[key].status == "UNKNOWN"
 
@@ -461,6 +464,128 @@ async def test_request_validation_refuses_before_any_process(rig: Rig) -> None:
         assert result.error is not None and result.error.kind == kind
         assert result.effects == "NONE" and result.provider_session_ref is None
     assert not rig.log.exists()  # no process was ever started
+
+
+@pytest.mark.asyncio
+async def test_resume_ref_requires_capability_even_if_request_omits_it(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+
+    outcome = await rig.run(request=make_request(), resume_session_ref="thread.retained")
+
+    result = result_of(outcome)
+    assert result.outcome == "FAILED"
+    assert result.error is not None and result.error.kind == "UNSUPPORTED_CAPABILITY"
+    assert "session.resume" in result.error.message
+    assert result.started_at is None
+    assert result.effects == "NONE"
+    assert not rig.log.exists()
+
+
+@pytest.mark.asyncio
+async def test_supported_resume_ref_requires_request_capability(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    adapter = rig.adapter()
+    enable_fake_resume_capability(adapter)
+
+    outcome = await rig.run(
+        adapter=adapter,
+        request=make_request(),
+        resume_session_ref="thread.retained",
+    )
+
+    result = result_of(outcome)
+    assert result.outcome == "FAILED"
+    assert result.error is not None and result.error.kind == "INVALID_REQUEST"
+    assert "session.resume" in result.error.message
+    assert result.started_at is None
+    assert not rig.log.exists()
+
+
+@pytest.mark.asyncio
+async def test_supported_resume_uses_thread_resume_and_never_starts_a_new_thread(
+    rig: Rig,
+) -> None:
+    rig.scenario(
+        turn=[{"op": "complete"}],
+        effective={"sandbox": {**FAKE_SANDBOX, "writableRoots": [str(rig.workspace)]}},
+    )
+    adapter = rig.adapter()
+    enable_fake_resume_capability(adapter)
+
+    outcome = await rig.run(
+        adapter=adapter,
+        request=make_request(required_capability_ids=("session.resume",)),
+        resume_session_ref="thread.retained",
+    )
+
+    result = result_of(outcome)
+    assert result.outcome == "SUCCEEDED"
+    assert result.provider_session_ref == "thread.retained"
+    assert "thread/resume" in rig.methods()
+    assert "thread/start" not in rig.methods()
+    assert rig.params_of("thread/resume")["threadId"] == "thread.retained"
+
+
+def enable_fake_resume_capability(adapter: CodexAppServerAdapter) -> None:
+    """Enable resume only to exercise the offline fake protocol in tests."""
+    evidence = CapabilityEvidence(
+        source="TEST",
+        reference="offline fake app-server resume path",
+        observed_at=datetime.now(UTC),
+        test_only=True,
+    )
+    declarations = tuple(
+        CapabilityDeclaration(
+            capability_id=item.capability_id,
+            status="SUPPORTED",
+            evidence=evidence,
+        )
+        if item.capability_id == "session.resume"
+        else item
+        for item in adapter.capabilities.capabilities
+    )
+    adapter._capabilities = adapter.capabilities.model_copy(update={"capabilities": declarations})
+
+
+@pytest.mark.asyncio
+async def test_resume_thread_uses_stored_id_and_checks_echoed_settings(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    adapter = rig.adapter()
+    request = make_request()
+    session = adapter_module._Session(request, "thread.retained")
+    workspace = rig.workspace.resolve()
+    response = {
+        "approvalPolicy": "on-request",
+        "approvalsReviewer": "user",
+        "cwd": str(workspace),
+        "sandbox": {**FAKE_SANDBOX, "writableRoots": [str(workspace)]},
+        "thread": {"id": "thread.retained"},
+    }
+
+    class ResumeClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            self.calls.append((method, params))
+            return response
+
+    client = ResumeClient()
+    await adapter._resume_thread(session, client, workspace, "thread.retained")  # type: ignore[arg-type]
+
+    assert client.calls[0][0] == "thread/resume"
+    assert client.calls[0][1] == {
+        "threadId": "thread.retained",
+        "cwd": str(workspace),
+        "sandbox": "workspace-write",
+        "approvalPolicy": "on-request",
+        "approvalsReviewer": "user",
+        "model": "opaque-model",
+    }
+    assert session.thread_id == "thread.retained"
+    response["approvalPolicy"] = "never"
+    with pytest.raises(adapter_module._Refused):
+        await adapter._resume_thread(session, client, workspace, "thread.retained")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

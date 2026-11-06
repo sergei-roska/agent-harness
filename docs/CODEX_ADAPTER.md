@@ -209,13 +209,17 @@ pre-turn timeout or cancellation result, and the lock is released.
 
 `SUPPORTED` with `DOCUMENTATION` evidence ("verified offline against the fake only"):
 `execution.codex_app_server_turn`, `actions.approval_routing`, `execution.cancellation`.
-`UNSUPPORTED`: `session.resume`. `UNKNOWN`: `isolation.native_config`,
-`execution.process_containment`, `billing.metered_controls`, `actions.external_write_control`.
+`UNKNOWN`: `session.resume`, `isolation.native_config`, `execution.process_containment`,
+`billing.metered_controls`, `actions.external_write_control`. An offline resume implementation uses
+a retained Harness session reference, calls `thread/resume` with the current Task workspace and
+required sandbox/approval settings, and refuses a response that does not echo the same thread ID and
+settings. The capability stays UNKNOWN until live verification.
 
 ## Contract addition
 
 `ProviderExecutionResult.provider_session_ref` (optional, `ProviderText`, default `None`): the
-Codex thread id once `thread/start` succeeded. See [CONTRACTS.md](CONTRACTS.md).
+Codex thread id once `thread/start` or a validated `thread/resume` succeeded. See
+[CONTRACTS.md](CONTRACTS.md).
 
 ## Limits and open items
 

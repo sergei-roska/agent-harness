@@ -249,6 +249,7 @@ def handle_codex_request(
     request_id: Any, method: str, params: dict[str, Any], scenario: dict[str, Any]
 ) -> bool:
     """Answer one Codex method; return False when the method is not a Codex method."""
+    global _THREAD_ID
     if method == "account/read":
         mode = scenario.get("account_read", "ok")
         if mode == "hang":
@@ -298,6 +299,20 @@ def handle_codex_request(
         else:
             _STATE["cwd"] = params.get("cwd") or os.getcwd()
             respond(request_id, thread_start_result(params, scenario))
+    elif method == "thread/resume":
+        mode = scenario.get("thread_resume", "ok")
+        if mode == "hang":
+            return True
+        if mode == "exit":
+            os._exit(3)
+        if mode == "error":
+            respond_error(request_id, -32000, "thread refused")
+        else:
+            _STATE["cwd"] = params.get("cwd") or os.getcwd()
+            _THREAD_ID = params.get("threadId", _THREAD_ID)
+            result = thread_start_result(params, scenario)
+            result["thread"]["id"] = _THREAD_ID
+            respond(request_id, result)
     elif method == "turn/start":
         mode = scenario.get("turn_start", "ok")
         if mode == "hang":

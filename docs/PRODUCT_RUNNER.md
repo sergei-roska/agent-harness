@@ -10,6 +10,19 @@ accepted [M2 runner design](M2_RUNNER_DESIGN.md) (revision 3) and decision D1, D
 [product catalog](PRODUCT_CATALOG.md) (d1), [PRODUCT projection and closure](PRODUCT_CLOSURE.md) (d2),
 [task workspaces](TASK_WORKSPACES.md) (M2-03c) and the [live action journal](PROVIDER_INVOCATIONS.md).
 
+M2-07/M2-08 implementation in progress: product invocation store format v3 keeps
+`provider_session_ref` in a queryable column alongside the receipt. A later Attempt in the same
+Step may resume the newest retained thread whose scoped record belongs to the selected profile;
+Attempts with no reference are skipped during the backward lookup. A different profile starts a
+new Step and thread; workspace state and the previous Attempt's final message remain the
+continuation input. Formats v1 and v2 do not expose session references. This implementation is
+offline-only and is not M2 acceptance.
+The runner refuses product invocation stores older than v3; there is no in-place migration.
+For every retained reference, the unaccepted implementation adds `session.resume` to the request's
+required capabilities. The Codex adapter also checks the capability directly and refuses before
+process launch while it is UNKNOWN. Focused offline tests pass for this gate; the full ProductRunner
+offload and catalog permission path remains unverified in this environment.
+
 It is a set of explicit calls for one PRODUCT Task: submit, run until the review, record the
 review, close. There is no daemon, UI or timer here; the Runtime owner will call `run` and
 `due_quota_waits`. The provider-neutral core uses injected ports; the separate [Codex composition](CODEX_RUNNER.md)

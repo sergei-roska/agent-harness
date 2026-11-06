@@ -206,7 +206,7 @@ def make_env(
     configuration_store.save_snapshot(config)
     execution_store = SQLiteExecutionStore(root / "execution.sqlite", configuration_store)
     invocation_store = SQLiteProviderInvocationStore(
-        root / "invocations.sqlite", execution_store, format_version=2
+        root / "invocations.sqlite", execution_store, format_version=3
     )
     content_store = SQLiteArtifactContentStore(root / "artifacts.sqlite")
     task_store = SQLiteTaskStore(

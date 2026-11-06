@@ -37,12 +37,13 @@ from agent_harness.state.invocations import (
 
 _FORMAT_ID = "agent-harness-provider-invocation-store"
 _FORMAT_VERSION = 1  # the fixture-run format; other modules preflight against it
-_FORMAT_VERSIONS = (1, 2)
+_FORMAT_VERSIONS = (1, 2, 3)
 _APPLICATION_ID = 1096111174
 _OPAQUE_ID = TypeAdapter(OpaqueId)
 _LIVE_TABLE = "invocation_live_actions"
 _TABLES = {"metadata", "invocations"}
 _LIVE_TABLES = {*_TABLES, _LIVE_TABLE}
+_SESSION_TABLES = {*_LIVE_TABLES}
 _TRIGGERS = {
     "invocation_live_actions_no_update": (
         "CREATE TRIGGER invocation_live_actions_no_update BEFORE UPDATE ON invocation_live_actions "
@@ -60,6 +61,12 @@ _DDL = {
         "run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, request_id TEXT NOT NULL, "
         "plan_json TEXT NOT NULL, record_json TEXT NOT NULL, receipt_digest TEXT, "
         "PRIMARY KEY(project_id, task_id, run_id, attempt_id))"
+    ),
+}
+_SESSION_DDL = {
+    **_DDL,
+    "invocations": _DDL["invocations"].replace(
+        "receipt_digest TEXT,", "receipt_digest TEXT, provider_session_ref TEXT,"
     ),
 }
 _LIVE_DDL = (
@@ -105,12 +112,17 @@ class SQLiteProviderInvocationStore(
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:
             raise ValueError("timeout must be finite and between 0 and 30 seconds")
         if type(format_version) is not int or format_version not in _FORMAT_VERSIONS:
-            raise ValueError("format_version must be 1 or 2")
+            raise ValueError("format_version must be 1, 2 or 3")
         self._format_version = format_version
         self._path = path.resolve()
         self._timeout = float(timeout)
         self._execution_store = execution_store
         self._initialize_or_validate()
+
+    @property
+    def supports_session_refs(self) -> bool:
+        """Whether this store has the queryable product session-reference column."""
+        return self._format_version >= 3
 
     def register_invocation(self, plan: ProviderInvocationPlan) -> ProviderInvocationRecord:
         if not isinstance(plan, ProviderInvocationPlan):
@@ -225,6 +237,17 @@ class SQLiteProviderInvocationStore(
                     "system clock moved backward; provider response was not stored"
                 ) from error
             self._save_record(connection, key, updated, receipt.fingerprint)
+            if self._format_version >= 3:
+                result = response.exchange.result
+                connection.execute(
+                    "UPDATE invocations SET provider_session_ref=? WHERE project_id=? "
+                    "AND task_id=? AND run_id=? AND attempt_id=?",
+                    (
+                        None if result is None else result.provider_session_ref,
+                        *self._scope_key(key),
+                        key.attempt_id,
+                    ),
+                )
             return receipt
 
     def get_invocation(self, key: ProviderInvocationKey) -> ProviderInvocationRecord | None:
@@ -271,6 +294,56 @@ class SQLiteProviderInvocationStore(
             connection.commit()
         self._validate_references(record.plan, stored=True)
         return record
+
+    def get_provider_session_ref_for_attempt(
+        self, scope: RunScope, attempt_id: str
+    ) -> tuple[str, str] | None:
+        """Read the receipt and indexed session ID from one consistent database snapshot."""
+        if not isinstance(scope, RunScope):
+            raise TypeError("scope must be a RunScope")
+        _validate_scope(scope)
+        try:
+            validated_attempt_id = _OPAQUE_ID.validate_python(attempt_id)
+        except (ValidationError, ValueError, TypeError) as error:
+            raise ValueError("attempt_id is invalid") from error
+        if self._format_version < 3:
+            return None
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            row = connection.execute(
+                "SELECT request_id, plan_json, record_json, receipt_digest, provider_session_ref "
+                "FROM invocations WHERE project_id=? AND task_id=? AND run_id=? AND attempt_id=?",
+                (*self._scope_key_for(scope), validated_attempt_id),
+            ).fetchone()
+            if row is None:
+                connection.commit()
+                return None
+            try:
+                request_id = _OPAQUE_ID.validate_python(row[0])
+                stored_key = ProviderInvocationKey(
+                    scope=scope,
+                    attempt_id=validated_attempt_id,
+                    request_id=request_id,
+                )
+            except (ValidationError, ValueError, TypeError) as error:
+                raise StorageCorruptionError(
+                    "stored provider invocation request ID is invalid"
+                ) from error
+            record = self._decode_row(row, stored_key)
+            self._verify_journal(connection, record)
+            expected = None
+            if record.receipt is not None:
+                result = record.receipt.response.exchange.result
+                expected = None if result is None else result.provider_session_ref
+            if row[4] != expected:
+                raise StorageCorruptionError(
+                    "provider session reference does not match its receipt"
+                )
+            connection.commit()
+        self._validate_references(record.plan, stored=True)
+        if row[4] is None:
+            return None
+        return row[4], record.plan.request.profile_id
 
     def record_live_intent(
         self, key: ProviderInvocationKey, intent: ActionIntent
@@ -615,8 +688,9 @@ class SQLiteProviderInvocationStore(
                     raise UnsupportedStorageFormat(
                         "database format identity or version is unsupported"
                     )
+                ddl = _SESSION_DDL if self._format_version >= 3 else _DDL
                 for table in ("metadata", "invocations"):
-                    connection.execute(_DDL[table])
+                    connection.execute(ddl[table])
                 if self._format_version >= 2:
                     connection.execute(_LIVE_DDL)
                     for trigger in _TRIGGERS.values():
@@ -648,9 +722,10 @@ class SQLiteProviderInvocationStore(
         version: int,
     ) -> None:
         live = version >= 2
-        expected_tables = _LIVE_TABLES if live else _TABLES
+        session_column = version >= 3
+        expected_tables = _SESSION_TABLES if live else _TABLES
         expected_sql: dict[tuple[str, str], str] = {
-            ("table", name): ddl for name, ddl in _DDL.items()
+            ("table", name): ddl for name, ddl in (_SESSION_DDL if session_column else _DDL).items()
         }
         if live:
             expected_sql[("table", _LIVE_TABLE)] = _LIVE_DDL

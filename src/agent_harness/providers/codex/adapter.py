@@ -274,8 +274,11 @@ class _ActionEntry:
 class _Session:
     """Mutable state of one execute() call."""
 
-    def __init__(self, request: ProviderExecutionRequest) -> None:
+    def __init__(
+        self, request: ProviderExecutionRequest, resume_session_ref: str | None = None
+    ) -> None:
         self.request = request
+        self.resume_session_ref = resume_session_ref
         self.stop = asyncio.Event()
         self.stop_reason: Literal["TIMEOUT", "CANCELLATION"] | None = None
         self.client: AppServerClient | None = None
@@ -360,7 +363,7 @@ class CodexAppServerAdapter:
                     status="SUPPORTED",
                     evidence=evidence,
                 ),
-                CapabilityDeclaration(capability_id="session.resume", status="UNSUPPORTED"),
+                CapabilityDeclaration(capability_id="session.resume", status="UNKNOWN"),
                 CapabilityDeclaration(capability_id="isolation.native_config", status="UNKNOWN"),
                 CapabilityDeclaration(
                     capability_id="execution.process_containment", status="UNKNOWN"
@@ -388,6 +391,7 @@ class CodexAppServerAdapter:
         authorizer: ActionAuthorizer | None = None,
         actions: tuple[ActionIntent, ...] = (),
         action_journal: ActionJournal | None = None,
+        resume_session_ref: str | None = None,
     ) -> ProviderAdapterResult:
         """Run one Codex turn. Caller task cancellation is propagated after teardown."""
         now = datetime.now(UTC)
@@ -411,8 +415,20 @@ class CodexAppServerAdapter:
             )
         try:
             validate_request_capabilities(request, self._capabilities)
+            if resume_session_ref is not None:
+                self._capabilities.require_supported(("session.resume",))
         except ValueError as error:
             return self._refusal(request, "UNSUPPORTED_CAPABILITY", str(error), now)
+        if (
+            resume_session_ref is not None
+            and "session.resume" not in request.required_capability_ids
+        ):
+            return self._refusal(
+                request,
+                "INVALID_REQUEST",
+                "a retained session reference requires session.resume in the request",
+                now,
+            )
         if actions:
             return self._refusal(
                 request,
@@ -430,7 +446,9 @@ class CodexAppServerAdapter:
             workspace = self._resolve_workspace(request.workspace_ref)
         except _Refused as refused:
             return self._finish(_Session(request), refused.outcome, _NOTHING_STARTED)
-        return await self._run(request, workspace, cancellation, authorizer, action_journal)
+        return await self._run(
+            request, workspace, cancellation, authorizer, action_journal, resume_session_ref
+        )
 
     # ---- orchestration ------------------------------------------------------------------
 
@@ -441,8 +459,9 @@ class CodexAppServerAdapter:
         cancellation: asyncio.Event | None,
         authorizer: ActionAuthorizer | None,
         action_journal: ActionJournal | None,
+        resume_session_ref: str | None,
     ) -> ProviderAdapterResult:
-        session = _Session(request)
+        session = _Session(request, resume_session_ref)
         session.journal = action_journal
         loop = asyncio.get_running_loop()
         deadline = loop.time() + request.timeout_seconds
@@ -647,7 +666,10 @@ class CodexAppServerAdapter:
         self._check_cli_version(initialized)
         await self._check_account(session, client)
         await self._check_config(session, client, launch, workspace)
-        await self._start_thread(session, client, workspace)
+        if session.resume_session_ref is None:
+            await self._start_thread(session, client, workspace)
+        else:
+            await self._resume_thread(session, client, workspace, session.resume_session_ref)
         await self._start_turn(session, client)
         await self._turn_loop(session, client)
         return self._turn_outcome(session)
@@ -844,6 +866,54 @@ class CodexAppServerAdapter:
                     "codex.effective_settings_mismatch",
                 )
             )
+
+    async def _resume_thread(
+        self,
+        session: _Session,
+        client: AppServerClient,
+        workspace: Path,
+        thread_id: str,
+    ) -> None:
+        if (
+            not isinstance(thread_id, str)
+            or not 1 <= len(thread_id) <= 512
+            or not thread_id.isprintable()
+        ):
+            raise _Refused(
+                _Outcome(
+                    "FAILED",
+                    "INVALID_REQUEST",
+                    "stored Codex thread ID is invalid",
+                    "codex.thread_ref_invalid",
+                )
+            )
+        request = session.request
+        params: dict[str, Any] = {
+            "threadId": thread_id,
+            "cwd": str(workspace),
+            "sandbox": "workspace-write",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+        }
+        if request.model_selection is not None:
+            params["model"] = request.model_selection
+        result = _as_dict(await self._call(session, client, "thread/resume", params))
+        thread = _as_dict(result.get("thread")) if result is not None else None
+        echoed_id = thread.get("id") if thread is not None else None
+        if (
+            result is None
+            or echoed_id != thread_id
+            or not self._effective_settings_ok(result, workspace)
+        ):
+            raise _Refused(
+                _Outcome(
+                    "FAILED",
+                    "PROVIDER_FAILURE",
+                    "thread/resume did not confirm the stored thread and requested settings",
+                    "codex.resume_settings_mismatch",
+                )
+            )
+        session.thread_id = thread_id
 
     @staticmethod
     def _effective_settings_ok(result: Mapping[str, Any], workspace: Path) -> bool:

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from codex_runner_support import (
@@ -14,10 +16,18 @@ from codex_runner_support import (
 from product_runner_support import reading
 from scope_support import USER_MANAGER_AVAILABLE, stop_units
 
-from agent_harness.contracts import RunScope
+from agent_harness.contracts import (
+    ProviderError,
+    ProviderEventBatch,
+    ProviderExecutionResult,
+    RunScope,
+)
+from agent_harness.core import product_runner as product_runner_module
+from agent_harness.core import product_runner_select
 from agent_harness.core.product_runner_types import QuotaReading
 from agent_harness.core.product_snapshot import SnapshotTestOnlyRefused
 from agent_harness.core.workspaces import workspace_ref
+from agent_harness.providers import ProviderAdapterResult
 from agent_harness.providers.codex.adapter import CodexRoleEnforcementUnavailableError
 from agent_harness.providers.codex.launch import ScopeSettings, list_profile_units, try_lock_profile
 from agent_harness.roles import developer_role
@@ -69,6 +79,115 @@ async def test_product_runner_accepts_real_adapter_path_with_fake_server(tmp_pat
         lock.release()
     finally:
         stop_units(env.profile_id)
+
+
+@pytest.mark.asyncio
+async def test_product_runner_gates_retained_codex_thread_before_process_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = build_codex_env(tmp_path)
+    original_factory = env.runner._adapter_factory
+    observed_resumes: list[tuple[Any, str | None]] = []
+    factory_calls = 0
+
+    async def available(_profile_id: str) -> QuotaReading:
+        return reading()
+
+    class RetainedFailureAdapter:
+        def __init__(self, capabilities: Any) -> None:
+            self.capabilities = capabilities
+
+        async def execute(
+            self, request: Any, _snapshot: Any, _attempt: Any, **_kwargs: Any
+        ) -> ProviderAdapterResult:
+            assert "session.resume" not in request.required_capability_ids
+            observed_at = datetime.now(UTC)
+            result = ProviderExecutionResult(
+                request_id=request.request_id,
+                scope=request.scope,
+                attempt_id=request.attempt_id,
+                outcome="FAILED",
+                started_at=observed_at,
+                finished_at=observed_at,
+                observed_at=observed_at,
+                process_terminated=True,
+                effects="NONE",
+                error=ProviderError(
+                    kind="TRANSIENT_FAILURE",
+                    message="Seed a retained session for the retry.",
+                    observed_at=observed_at,
+                ),
+                provider_session_ref="thread.retained",
+            )
+            return ProviderAdapterResult(
+                exchange=ProviderEventBatch(request=request, result=result)
+            )
+
+    class CapturingAdapter:
+        def __init__(self, adapter: Any) -> None:
+            self._adapter = adapter
+            self.capabilities = adapter.capabilities
+
+        async def execute(
+            self,
+            request: Any,
+            snapshot: Any,
+            attempt: Any,
+            *,
+            resume_session_ref: str | None = None,
+            **kwargs: Any,
+        ) -> ProviderAdapterResult:
+            observed_resumes.append((request, resume_session_ref))
+            result: ProviderAdapterResult = await self._adapter.execute(
+                request,
+                snapshot,
+                attempt,
+                resume_session_ref=resume_session_ref,
+                **kwargs,
+            )
+            return result
+
+    def adapter_factory(context: Any) -> Any:
+        nonlocal factory_calls
+        adapter = original_factory(context)
+        factory_calls += 1
+        if factory_calls == 1:
+            return RetainedFailureAdapter(adapter.capabilities)
+        return CapturingAdapter(adapter)
+
+    monkeypatch.setattr(env.runner, "_adapter_factory", adapter_factory)
+    monkeypatch.setattr(env.runner, "_observer", available)
+
+    async def direct_call(function: Any, /, *args: Any, **kwargs: Any) -> Any:
+        return function(*args, **kwargs)
+
+    async def permits_attempt(*_args: Any, **_kwargs: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(env.runner, "_call", direct_call)
+    monkeypatch.setattr(product_runner_select, "agent_permits", permits_attempt)
+    monkeypatch.setattr(product_runner_module, "agent_permits", permits_attempt)
+    key = await env.runner.submit(
+        task_id="task.resume-gate",
+        goal="Refuse a resume whose capability is unknown.",
+        acceptance_criteria=("No Codex process starts for the retained thread.",),
+        snapshot_id="snapshot.codex-runner",
+    )
+    await env.runner.run(key)
+
+    assert observed_resumes
+    assert all(
+        "session.resume" in request.required_capability_ids for request, _ in observed_resumes
+    )
+    assert all(ref == "thread.retained" for _, ref in observed_resumes)
+    scope = RunScope(project_id=PROJECT, task_id=key.task_id, run_id="run.1")
+    second = env.invocation_store.get_invocation_for_attempt(scope, "attempt.1.2")
+    assert second is not None and second.receipt is not None
+    result = second.receipt.response.exchange.result
+    assert result is not None and result.error is not None
+    assert result.error.kind == "UNSUPPORTED_CAPABILITY"
+    assert "session.resume" in result.error.message
+    assert not env.received_log.exists()
 
 
 @pytest.mark.asyncio

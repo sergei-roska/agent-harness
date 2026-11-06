@@ -1186,10 +1186,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The library recovery/quota ports do not implement a Runtime owner, timer or UI: wire scheduling,
   command/cancellation handling and operator visibility as separate reviewed slices. Lost or
   legacy quota-wait index files are not discoverable without a Task enumeration mechanism.
-- Same-profile thread/resume (M2-07), complete automatic live account switching/wait scheduling
-  (M2-08), the individually agreed Reviewer/Tester Role and workflow (M2-09), and the profile UI
-  (M2-10) still require their accepted implementation and evidence. M1 remains fixture-only;
-  full M2 and release-candidate acceptance remain open. No main promotion or remote write.
+- M2-07/08 now have an unaccepted offline implementation checkpoint; see section 106. The
+  individually agreed Reviewer/Tester Role and workflow (M2-09), and the profile UI (M2-10) still
+  require implementation and evidence. M1 remains fixture-only; full M2 and release-candidate
+  acceptance remain open. No main promotion or remote write.
 
 ## 105. Developer execution admission boundary (2026-11-05)
 
@@ -1221,3 +1221,52 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   passed. No full-suite rerun is claimed. Later documentation edits preserve the exact reviewed
   source, tests, lock and toolchain. M2-02a admission protection is accepted; full M2-02 permission
   enforcement and activation remain open.
+
+## 106. M2-07 and M2-08 implementation checkpoint (2026-11-05)
+
+- An unaccepted implementation on `feat/m2-resume-switch` adds same-profile Codex `thread/resume`,
+  scoped queryable session references in product invocation-store format 3, and runner checks that
+  the prior Attempt is in the same Step and its persisted profile matches the selected profile.
+  Selection searches backward past Attempts without a retained reference. Profile switches
+  continue through a new Step and thread. METERED and UNKNOWN billing remain ineligible; M2-08b
+  is not implemented here.
+- Focused offline persistence, adapter, and runner-selection checks passed: 30 tests. Ruff lint and format checks,
+  mypy over 201 source files, and `git diff --check` passed using the available environment.
+  `uv sync --locked` could not sync because restricted DNS prevented fetching `langchain-core`.
+- ProductRunner end-to-end checks did not finish in this environment on this branch; the same
+  targeted runner check also did not finish on base `develop`. No cause is established by that
+  comparison. There is no live verification, real provider/account action, model turn, or M2
+  acceptance claim. Runtime owner scheduling and milestone acceptance remain open.
+- The adapter declares `session.resume` as UNKNOWN until live verification; passing offline protocol
+  tests does not change that capability status.
+- Independent review found a P1: ProductRunner can pass a retained session reference without adding
+  `session.resume` to `required_capability_ids`. The Codex adapter validates only listed
+  requirements, so this path does not currently fail closed on UNKNOWN. Add the capability
+  requirement whenever a reference is supplied, then verify the adapter refuses before process
+  launch while the capability remains UNKNOWN. This finding blocks use and acceptance of this slice.
+- A subsequent isolated recheck of four tests passed (same-Step/profile reference selection,
+  cross-profile/Step refusal, stored receipt/index consistency, and direct adapter resume-setting
+  checks). They do not cover capability propagation. The broader three-file run produced no result
+  after 105 seconds and was interrupted; no suite result is claimed from that run. The source
+  worktree's own virtual environment lacks pytest; the isolated checks used an existing sibling
+  environment with `PYTHONPATH` pointing at this worktree and temporary output under `/tmp`.
+- The accepted D3 invocation format-2 statement still describes the live-action journal. The
+  dated amendment in [M2 integration design](M2_INTEGRATION_DESIGN.md) records format 3 as the
+  additive session-reference format for this unaccepted M2-07/08 implementation. No migration is
+  provided.
+- Follow-up 2026-11-06: the P1 is fixed in this worktree. ProductRunner adds `session.resume` to
+  every request that carries a retained reference; CodexAppServerAdapter also requires the pinned
+  capability directly and returns `UNSUPPORTED_CAPABILITY` before process launch while it remains
+  UNKNOWN. The focused ProductRunner gate, direct adapter refusal, resume request/echo checks,
+  required request capability, profile/Step selection, format-3 persistence and capability
+  declaration checks passed (9 passed, 1 skipped). The fake-server positive resume test was
+  skipped because this environment has no disposable systemd user manager.
+- Ruff lint/format and strict mypy over 201 source files passed after the fix. A two-file adapter
+  and ProductRunner run did not finish after 90 seconds and was interrupted; it produced no suite
+  result. During diagnosis, an awaited catalog `asyncio.to_thread` permission check completed its
+  Future without resuming the ProductRunner task. The focused gate test injects direct store calls
+  and a test permission port, so it does not verify the normal offload/permission path. The cause
+  is not established, and this source change has not been independently reviewed.
+- The capability remains UNKNOWN; no live resume or isolation verification, real provider/account
+  action, model turn, or M2 acceptance is claimed. Runtime owner scheduling, M2-08b, M2-09, M2-10,
+  and M2 acceptance remain open.

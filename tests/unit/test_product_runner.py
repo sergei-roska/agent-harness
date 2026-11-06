@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from product_runner_support import (
+    NOW,
     PROJECT,
     NotStartedError,
     RunnerEnv,
@@ -17,6 +18,8 @@ from product_runner_support import (
     submit,
 )
 
+from agent_harness.contracts import RunScope, TaskRecord
+from agent_harness.core.product_runner_bundle import initial_bundle, with_attempt, with_step
 from agent_harness.core.product_runner_types import RunnerBusy, RunnerRefused
 
 pytestmark = pytest.mark.filterwarnings("ignore")
@@ -154,6 +157,104 @@ async def test_a_quota_failure_switches_to_the_second_agent(tmp_path: Path) -> N
     assert "Global rules." in text and "Role rules." in text
     closed = await env.runner.record_review(env.key(), decision="APPROVED", actor_id="user.owner")
     assert closed.task_state == "COMPLETED"
+
+
+async def test_resume_selection_uses_latest_same_profile_ref_in_the_same_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+
+    async def direct_call(function: Any, *args: Any, **kwargs: Any) -> Any:
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(env.runner, "_call", direct_call)
+    task = TaskRecord(
+        task_id="task.one",
+        project_id=PROJECT,
+        snapshot_id=env.snapshot.snapshot_id,
+        goal="Resume the latest same-profile session.",
+        acceptance_criteria=("The prior thread is selected.",),
+        created_at=NOW,
+        updated_at=NOW,
+        runner_kind="PRODUCT",
+    )
+    bundle = initial_bundle(
+        env.snapshot,
+        task,
+        RunScope(project_id=PROJECT, task_id=task.task_id, run_id="run.1"),
+        NOW,
+    )
+    bundle = with_step(
+        bundle,
+        step_id="step.1",
+        agent_id="agent.alpha",
+        description="alpha step",
+        now=NOW,
+    )
+    bundle = with_attempt(bundle, step_id="step.1", attempt_id="attempt.1.1", number=1, now=NOW)
+    bundle = with_attempt(bundle, step_id="step.1", attempt_id="attempt.1.2", number=2, now=NOW)
+    refs = {
+        "attempt.1.1": ("thread.alpha", "profile.alpha"),
+        "attempt.1.2": None,
+    }
+    monkeypatch.setattr(
+        env.invocation_store,
+        "get_provider_session_ref_for_attempt",
+        lambda _scope, attempt_id: refs[attempt_id],
+    )
+    assert await env.runner._resume_session_ref(bundle, "step.1", "profile.alpha") == (
+        "thread.alpha"
+    )
+
+
+async def test_resume_selection_does_not_cross_profiles_or_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+
+    async def direct_call(function: Any, *args: Any, **kwargs: Any) -> Any:
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(env.runner, "_call", direct_call)
+    task = TaskRecord(
+        task_id="task.one",
+        project_id=PROJECT,
+        snapshot_id=env.snapshot.snapshot_id,
+        goal="Do not resume another profile's session.",
+        acceptance_criteria=("A fresh thread is selected.",),
+        created_at=NOW,
+        updated_at=NOW,
+        runner_kind="PRODUCT",
+    )
+    bundle = initial_bundle(
+        env.snapshot,
+        task,
+        RunScope(project_id=PROJECT, task_id=task.task_id, run_id="run.1"),
+        NOW,
+    )
+    bundle = with_step(
+        bundle,
+        step_id="step.1",
+        agent_id="agent.alpha",
+        description="alpha step",
+        now=NOW,
+    )
+    bundle = with_attempt(bundle, step_id="step.1", attempt_id="attempt.1.1", number=1, now=NOW)
+    bundle = with_step(
+        bundle,
+        step_id="step.2",
+        agent_id="agent.beta",
+        description="beta step",
+        now=NOW,
+    )
+    monkeypatch.setattr(
+        env.invocation_store,
+        "get_provider_session_ref_for_attempt",
+        lambda _scope, _attempt_id: ("thread.alpha", "profile.alpha"),
+    )
+
+    assert await env.runner._resume_session_ref(bundle, "step.1", "profile.beta") is None
+    assert await env.runner._resume_session_ref(bundle, "step.2", "profile.alpha") is None
 
 
 async def test_all_profiles_exhausted_waits_for_quota_with_the_earliest_hint(

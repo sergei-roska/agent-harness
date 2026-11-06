@@ -4,9 +4,14 @@ M1-04g separately adds the optional `agent_harness.state.invocations.ProviderInv
 
 `ProviderInvocationStore` is a standalone synchronous persistence boundary for a
 single provider request. `SQLiteProviderInvocationStore` owns a separate,
-explicitly selected schema-v1 SQLite database and receives an `ExecutionStore`
+explicitly selected SQLite database and receives an `ExecutionStore`
 for lineage checks. It does not extend or migrate configuration or execution
 databases.
+
+Format v1 is used by fixture invocations, and v2 adds the product live-action journal. Product
+runner format v3 adds the nullable `provider_session_ref` column. It is written in the same
+transaction as the receipt and can be queried by exact Project/Task/Run/Attempt; the receipt is
+checked against the indexed value before it is returned. No format is migrated.
 
 ## Records and ordering
 

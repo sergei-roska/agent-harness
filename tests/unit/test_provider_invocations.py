@@ -52,6 +52,8 @@ NOW = datetime(2026, 10, 23, 12, tzinfo=UTC)
 
 def setup(
     tmp_path: Path,
+    *,
+    format_version: int = 1,
 ) -> tuple[
     ConfigurationSnapshot, ExecutionBundle, ProviderInvocationPlan, SQLiteProviderInvocationStore
 ]:
@@ -164,7 +166,9 @@ def setup(
     config.save_snapshot(snapshot)
     execution = SQLiteExecutionStore(tmp_path / "execution.sqlite", config)
     execution.write_run_bundle(ExecutionWriteRequest(write_id="write.test", bundle=bundle))
-    store = SQLiteProviderInvocationStore(tmp_path / "invocations.sqlite", execution)
+    store = SQLiteProviderInvocationStore(
+        tmp_path / "invocations.sqlite", execution, format_version=format_version
+    )
     return snapshot, bundle, plan, store
 
 
@@ -221,6 +225,59 @@ def test_register_dispatch_receipt_replay_and_monotonic_state(tmp_path: Path) ->
     assert received is not None and received.phase == "RECEIVED"
     assert store.mark_dispatched(plan.key) == received
     assert ProviderInvocationReceipt.model_validate_json(receipt.model_dump_json()) == receipt
+
+
+def test_product_store_indexes_session_ref_by_exact_attempt_and_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, plan, store = setup(tmp_path, format_version=3)
+    store.register_invocation(plan)
+    store.mark_dispatched(plan.key)
+    result = ProviderExecutionResult(
+        request_id=plan.request.request_id,
+        scope=plan.request.scope,
+        attempt_id=plan.request.attempt_id,
+        outcome="FAILED",
+        finished_at=NOW,
+        observed_at=NOW,
+        effects="NONE",
+        provider_session_ref="thread.retained",
+    )
+    response = ProviderAdapterResult(
+        exchange=ProviderEventBatch(request=plan.request, result=result)
+    )
+    store.record_response(plan.key, response)
+
+    assert store.get_provider_session_ref_for_attempt(plan.request.scope, "attempt.test") == (
+        "thread.retained",
+        "profile.test",
+    )
+    monkeypatch.setattr(
+        store,
+        "get_invocation_for_attempt",
+        lambda *_args: pytest.fail("session lookup must read receipt and index together"),
+    )
+    other_scope = plan.request.scope.model_copy(update={"task_id": "task.other"})
+    assert store.get_provider_session_ref_for_attempt(other_scope, "attempt.test") is None
+    with sqlite3.connect(store._path) as connection:
+        assert connection.execute(
+            "SELECT provider_session_ref FROM invocations WHERE attempt_id=?",
+            ("attempt.test",),
+        ).fetchone() == ("thread.retained",)
+        connection.execute(
+            "UPDATE invocations SET provider_session_ref=? WHERE attempt_id=?",
+            ("thread.stale", "attempt.test"),
+        )
+    with pytest.raises(StorageCorruptionError, match="does not match its receipt"):
+        store.get_provider_session_ref_for_attempt(plan.request.scope, "attempt.test")
+
+
+def test_invocation_store_version_error_lists_supported_versions(tmp_path: Path) -> None:
+    _, _, _, store = setup(tmp_path)
+    with pytest.raises(ValueError, match="format_version must be 1, 2 or 3"):
+        SQLiteProviderInvocationStore(
+            tmp_path / "unsupported.sqlite", store._execution_store, format_version=4
+        )
 
 
 def test_backward_clock_fails_closed_without_breaking_response_replay(tmp_path: Path) -> None:

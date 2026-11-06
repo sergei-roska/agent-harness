@@ -196,6 +196,8 @@ class ProductRunner:
         self._config = configuration_store
         self._execution = execution_store
         self._invocations = invocation_store
+        if not invocation_store.supports_session_refs:
+            raise RunnerRefused("PRODUCT Tasks require invocation store format 3 or newer")
         self._content = content_store
         self._tasks = task_store
         self._catalog = catalog
@@ -848,8 +850,20 @@ class ProductRunner:
         await self._write_bundle(scope, await self._revision(scope), target)
         attempt = next(item for item in target.attempts if item.attempt_id == attempt_id)
         previous = bundle.attempts[-1].attempt_id if bundle.attempts else None
+        resume_session_ref = None
+        if "resume_session_ref" in inspect.signature(adapter.execute).parameters:
+            resume_session_ref = await self._resume_session_ref(
+                bundle, step_id, selection.agent.profile_id
+            )
         request = await self._build_request(
-            key, target, attempt, request_id, provider, previous, step_ordinal
+            key,
+            target,
+            attempt,
+            request_id,
+            provider,
+            previous,
+            step_ordinal,
+            require_session_resume=resume_session_ref is not None,
         )
         plan = ProviderInvocationPlan(request=request, live_actions="PROVIDER_REQUESTED")
         await self._call(self._invocations.register_invocation, plan)
@@ -859,6 +873,8 @@ class ProductRunner:
             "authorizer": self._authorizer,
             "actions": plan.actions,
         }
+        if resume_session_ref is not None:
+            keywords["resume_session_ref"] = resume_session_ref
         if "action_journal" in inspect.signature(adapter.execute).parameters:
             keywords["action_journal"] = InvocationActionJournal(self._invocations, plan.key)
         try:
@@ -880,6 +896,22 @@ class ProductRunner:
         await self._call(self._invocations.record_response, plan.key, response)
         return await self._finish_attempt(key, head, scope, attempt_id)
 
+    async def _resume_session_ref(
+        self, bundle: ExecutionBundle, step_id: str, profile_id: str
+    ) -> str | None:
+        """Choose the newest retained session of this Step and exact selected profile."""
+        for prior in reversed(bundle.attempts):
+            if prior.step_id != step_id:
+                continue
+            retained = await self._call(
+                self._invocations.get_provider_session_ref_for_attempt,
+                bundle.run.scope,
+                prior.attempt_id,
+            )
+            if retained is not None and retained[1] == profile_id:
+                return retained[0]
+        return None
+
     async def _build_request(
         self,
         key: TaskKey,
@@ -889,12 +921,17 @@ class ProductRunner:
         provider: Any,
         previous_attempt_id: str | None,
         step_ordinal: int,
+        *,
+        require_session_resume: bool = False,
     ) -> ProviderExecutionRequest:
         """The provider request of one Attempt (`bundle` already holds the Attempt)."""
         snapshot = bundle.snapshot
         continuation = await self._continuation(
             key, bundle.run.scope, step_ordinal, attempt.attempt_number, previous_attempt_id
         )
+        required_capability_ids = self._settings.required_capability_ids
+        if require_session_resume and "session.resume" not in required_capability_ids:
+            required_capability_ids = (*required_capability_ids, "session.resume")
         return ProviderExecutionRequest(
             request_id=request_id,
             snapshot_id=snapshot.snapshot_id,
@@ -912,7 +949,7 @@ class ProductRunner:
             ),
             workspace_ref=snapshot.project.workspace_ref,
             timeout_seconds=self._settings.attempt_timeout_seconds,
-            required_capability_ids=self._settings.required_capability_ids,
+            required_capability_ids=required_capability_ids,
         )
 
     async def _finish_attempt(

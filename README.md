@@ -6,6 +6,22 @@ A provider-neutral system for running engineering tasks across independently con
 
 The M1 fake-provider end-to-end milestone is accepted. M2 is in progress: one real provider, individually approved Developer and Reviewer/Tester Roles, automatic resume and account switching. The accepted library foundations include the Codex app-server adapter, scoped profile locking and quota observation, live action persistence, per-Task git workspaces, the product catalog, product projection/closure and the product runner core with fake-provider tests. Restart recovery, quota-wait scheduling and Codex runner composition are independently accepted after combined offline verification (3140 passed, 12 skipped). See [MASTER_PLAN section 103](docs/MASTER_PLAN.md#103-m2-recovery-review-and-codex-composition-resumed-2026-11-04).
 
+An unaccepted M2-07/M2-08 implementation is in progress on `feat/m2-resume-switch`. It adds
+same-profile Codex thread resume and a product invocation-store v3 session-reference column. The
+`session.resume` capability remains UNKNOWN because no live verification has run. A fixed P1 gate
+now adds that capability to every request carrying a retained session reference, and the Codex
+adapter refuses the reference before process launch while the capability is UNKNOWN. Focused
+offline checks cover this gate, reference selection, persistence and resume settings. The
+fake-server positive resume test was skipped because this environment has no disposable systemd
+user manager.
+
+The broader adapter and ProductRunner test files did not complete in this environment and were
+interrupted after 90 seconds. A ProductRunner integration diagnostic also stalled while awaiting
+the current `asyncio.to_thread` offload/permission path; the isolated gate test uses direct store
+calls and a stubbed permission port, so it does not verify that full path. Ruff lint/format and
+mypy over 201 source files pass. A prior `uv sync --locked` attempt could not fetch
+`langchain-core` because DNS is restricted. See [MASTER_PLAN section 106](docs/MASTER_PLAN.md#106-m2-07-and-m2-08-implementation-checkpoint-2026-11-05).
+
 The library product Task path is composed with Codex and tested against a fake app-server; Runtime owner and UI integration remain open. Two accounts are logged into Harness-owned homes; bounded Codex Home verification used all 10 authorized short threads, separately from read-only quota observations. The [live verification report](docs/research/CODEX_LIVE_VERIFICATION.md) records observed behavior and remaining gaps. The user approved the [Developer definition v1](docs/roles/developer.md) on 2026-11-04; its passive source definition passed independent review; authorizer enforcement, catalog registration and activation remain open. Product Runtime, live Task acceptance, the account UI and the release candidate remain open. The [M2 integration design](docs/M2_INTEGRATION_DESIGN.md) and [runner design](docs/M2_RUNNER_DESIGN.md) define the accepted sequence; older status paragraphs below are historical slice records.
 
 The independently accepted [M2-02a Developer admission gate](docs/DEVELOPER_EXECUTION_GATE.md) refuses
