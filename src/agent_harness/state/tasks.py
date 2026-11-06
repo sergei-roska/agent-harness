@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Protocol
 
@@ -32,6 +33,9 @@ from agent_harness.state.invocations import (
 )
 
 _DIGEST = Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
+_MIN_SIGNED_64 = -(2**63)
+_MAX_SIGNED_64 = 2**63 - 1
+_MAX_TASK_PAGE_SIZE = 128
 
 
 def _nonblank_reason(value: str) -> str:
@@ -192,6 +196,57 @@ class TaskWriteReceipt(ContractModel):
     committed_at: AwareUtcTimestamp
 
 
+class TaskPageCursor(ContractModel):
+    """Project-scoped keyset position for bounded current-Task discovery."""
+
+    project_id: OpaqueId
+    created_at_us: int = Field(strict=True, ge=_MIN_SIGNED_64, le=_MAX_SIGNED_64)
+    task_id: OpaqueId
+
+
+class TaskPage(ContractModel):
+    """One internally consistent page of current Task heads."""
+
+    items: tuple[StoredTaskRecord, ...] = Field(max_length=_MAX_TASK_PAGE_SIZE)
+    next_cursor: TaskPageCursor | None = None
+
+    @model_validator(mode="after")
+    def validate_page(self) -> TaskPage:
+        if not self.items:
+            if self.next_cursor is not None:
+                raise ValueError("an empty Task page cannot have a cursor")
+            return self
+        project_ids = {item.task.project_id for item in self.items}
+        if len(project_ids) != 1:
+            raise ValueError("Task page items must belong to one Project")
+        task_ids = tuple(item.task.task_id for item in self.items)
+        if len(task_ids) != len(set(task_ids)):
+            raise ValueError("Task page items must not contain duplicate Tasks")
+        keys = tuple(
+            (_task_created_at_us(item.task.created_at), item.task.task_id) for item in self.items
+        )
+        if keys != tuple(sorted(set(keys))):
+            raise ValueError("Task page items must be strictly ordered")
+        if self.next_cursor is not None:
+            last_created_at, last_task_id = keys[-1]
+            if (
+                self.next_cursor.project_id != next(iter(project_ids))
+                or self.next_cursor.created_at_us != last_created_at
+                or self.next_cursor.task_id != last_task_id
+            ):
+                raise ValueError("Task page cursor must match its last item")
+        return self
+
+
+class TaskStoreMigrationReceipt(ContractModel):
+    """Bounded result summary for an explicit TaskStore format migration."""
+
+    source_version: Literal[1]
+    target_version: Literal[2]
+    migrated_task_count: int = Field(strict=True, ge=0, le=_MAX_SIGNED_64)
+    migrated_write_receipt_count: int = Field(strict=True, ge=0, le=_MAX_SIGNED_64)
+
+
 class TaskStoreConflict(StorageError):
     """A Task identity, compare-and-swap value, or lifecycle transition conflicts."""
 
@@ -211,7 +266,24 @@ class TaskStore(Protocol):
 
     def get_task_revision(self, key: TaskKey, revision: int) -> TaskWriteReceipt | None: ...
 
+    def list_project_tasks(
+        self,
+        project_id: str,
+        *,
+        after: TaskPageCursor | None,
+        page_size: int,
+    ) -> TaskPage: ...
+
     def write_task(self, request: TaskWriteRequest) -> TaskWriteReceipt: ...
+
+
+def _task_created_at_us(value: datetime) -> int:
+    """Convert an aware timestamp to exact signed UTC epoch microseconds."""
+    delta = value.astimezone(UTC) - datetime(1970, 1, 1, tzinfo=UTC)
+    created_at_us = delta.days * 86_400_000_000 + delta.seconds * 1_000_000 + delta.microseconds
+    if not _MIN_SIGNED_64 <= created_at_us <= _MAX_SIGNED_64:
+        raise ValueError("Task creation timestamp is outside the signed 64-bit range")
+    return created_at_us
 
 
 def validate_task_write_receipt(request: TaskWriteRequest, receipt: TaskWriteReceipt) -> None:
@@ -686,9 +758,12 @@ __all__ = [
     "TaskClosureEvidence",
     "TaskClosurePortsMissing",
     "TaskKey",
+    "TaskPage",
+    "TaskPageCursor",
     "TaskReferenceError",
     "TaskStore",
     "TaskStoreConflict",
+    "TaskStoreMigrationReceipt",
     "TaskWriteReceipt",
     "TaskWriteRequest",
     "immutable_task_inputs",

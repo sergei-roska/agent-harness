@@ -42,6 +42,7 @@ _MODULES = {
     "SQLiteRuntimeControlStore": "sqlite_runtime_control",
     "SQLiteFixtureSubmissionStore": "sqlite_submissions",
     "SQLiteTaskStore": "sqlite_tasks",
+    "migrate_task_store_v1_to_v2": "sqlite_tasks",
     "SaveResult": "interfaces",
     "SnapshotConflict": "interfaces",
     "FixtureSubmissionCursor": "submissions",
@@ -62,9 +63,12 @@ _MODULES = {
     "TaskClosureEvidence": "tasks",
     "TaskClosurePortsMissing": "tasks",
     "TaskKey": "tasks",
+    "TaskPage": "tasks",
+    "TaskPageCursor": "tasks",
     "TaskReferenceError": "tasks",
     "TaskStore": "tasks",
     "TaskStoreConflict": "tasks",
+    "TaskStoreMigrationReceipt": "tasks",
     "TaskWriteReceipt": "tasks",
     "TaskWriteRequest": "tasks",
     "UnsupportedStorageFormat": "interfaces",
@@ -99,6 +103,7 @@ __all__ = [
     "SQLiteExecutionStore",
     "SQLiteProviderInvocationStore",
     "SQLiteTaskStore",
+    "migrate_task_store_v1_to_v2",
     "SQLiteRuntimeControlStore",
     "SQLiteFixtureSubmissionStore",
     "FixtureSubmissionCursor",
@@ -124,9 +129,12 @@ __all__ = [
     "TaskClosureEvidence",
     "TaskClosurePortsMissing",
     "TaskKey",
+    "TaskPage",
+    "TaskPageCursor",
     "TaskReferenceError",
     "TaskStore",
     "TaskStoreConflict",
+    "TaskStoreMigrationReceipt",
     "TaskWriteReceipt",
     "TaskWriteRequest",
     "ProviderInvocationKey",
@@ -212,7 +220,10 @@ if TYPE_CHECKING:
     from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore  # noqa: F401
     from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore  # noqa: F401
     from agent_harness.state.sqlite_submissions import SQLiteFixtureSubmissionStore  # noqa: F401
-    from agent_harness.state.sqlite_tasks import SQLiteTaskStore  # noqa: F401
+    from agent_harness.state.sqlite_tasks import (  # noqa: F401
+        SQLiteTaskStore,
+        migrate_task_store_v1_to_v2,
+    )
     from agent_harness.state.submissions import (  # noqa: F401
         FixtureSubmissionCursor,
         FixtureSubmissionPage,
@@ -230,9 +241,12 @@ if TYPE_CHECKING:
         TaskClosureEvidence,
         TaskClosurePortsMissing,
         TaskKey,
+        TaskPage,
+        TaskPageCursor,
         TaskReferenceError,
         TaskStore,
         TaskStoreConflict,
+        TaskStoreMigrationReceipt,
         TaskWriteReceipt,
         TaskWriteRequest,
         validate_task_write_receipt,

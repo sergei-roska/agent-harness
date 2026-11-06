@@ -1187,11 +1187,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   written. The accepted Role definition remains separate from catalog activation.
 - Before a real Task, complete live billing and process-boundary verification under fresh,
   separately scoped user authorization. The previously bounded 10-thread allowance is exhausted.
-- Runtime owner scheduling and operator visibility remain open. The proposed
-  [TaskStore v2 migration and pagination protocol](TASK_STORE_PAGINATION_PROTOCOL.md) passed
-  independent review for implementation readiness as a standalone prerequisite. Implement its
-  migration and bounded enumeration, then add quota-wait index reconciliation; do not duplicate
-  ProductRunner recovery logic.
+- Runtime owner scheduling and operator visibility remain open. The accepted
+  [TaskStore v2 migration and pagination slice](TASK_STORE_PAGINATION_PROTOCOL.md) is recorded in
+  section 107. Next, define and independently review a bounded quota-wait index-reconciliation
+  protocol over TaskStore pages, then implement it; do not duplicate ProductRunner recovery logic.
 - M2-07/08 offline resume and switching code remains separate from accepted normal owner
   integration and live evidence. M2-09 still needs an individually agreed Reviewer/Tester Role and
   fixed workflow. M2-10 account login/quota/removal UI, M2-05 release workflows and M2-06 user
@@ -1259,3 +1258,27 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Runtime owner scheduling, Task enumeration, integrated M2-07/08 evidence, Reviewer/Tester
   collaboration and workflow, M2-10 UI, M2-05 release workflows, M2-06 user review and the full M2
   exit remain open. M3 stays gated on M2 exit. No main promotion or remote write.
+
+## 107. M2 TaskStore v2 migration and pagination accepted (2026-11-06)
+
+- Source commit `4fcab8f` on `feat/m2-taskstore-v2` adds strict v2 format validation, direct v2
+  initialization, an explicit canonical-path v1 migrator, immutable created-time keying and
+  bounded Project-scoped Task pages. Migration validates every scoped chain under `BEGIN
+  IMMEDIATE`, preserves request/receipt JSON bytes, and rolls back the complete v1 database on
+  failure. Ordinary construction never migrates v1 implicitly.
+- Page reads use `(created_at_us, task_id)` keyset ordering through the composite index. Each page
+  validates every returned Task's complete receipt chain and recomputed index key in one read
+  transaction. The cursor is traversal state only; full recovery passes restart at the beginning.
+- Independent review accepted the implementation. Locked sync, Ruff lint/format, strict mypy
+  (`219 source files`), 188 affected tests, the full offline suite (`3279 passed, 13 skipped`),
+  wheel/sdist build, and source-external installed-wheel pagination smoke passed. Both first-page
+  and keyset query plans use the composite index without a temporary sort.
+- No Task database was operationally migrated. The migration was exercised only against temporary
+  test databases. No Runtime owner, quota-wait reconciliation, scheduler, dispatch, live provider,
+  account mutation, or paid operation is included.
+- Next: define and independently review the bounded quota-wait index-reconciliation protocol,
+  implement it over paginated TaskStore authority, then integrate the offline Runtime owner/
+  scheduler. M2 remains open for in-turn Spending Guard and billing evidence, owner/operator
+  integration, M2-07/08 integration, the
+  agreed Reviewer/Tester Role/workflow, account UI, release workflows and user review. M3 remains
+  gated on M2 exit. No main promotion or remote write.
