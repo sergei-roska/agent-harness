@@ -343,9 +343,11 @@ class _Session:
         self.seen_server_ids: set[str] = set()
         self.error_info: Any = None
         self.rate_limit_reached = False
+        self.bucket_rate_limit_reached = False
         self.account: Mapping[str, Any] | None = None
         self.guard_stop = False
         self.guard_confirmation_done = False
+        self.guard_confirmation: Literal["SAFE", "UNSAFE", "UNAVAILABLE"] | None = None
         self.journal: ActionJournal | None = None
         self.dispatch_handoff: DispatchSubmit | None = None
         self.last_time = datetime.now(UTC)
@@ -1181,11 +1183,20 @@ class CodexAppServerAdapter:
             if session.guard_stop and not session.guard_confirmation_done:
                 session.guard_confirmation_done = True
                 remaining = max(0.0, deadline - asyncio.get_running_loop().time())
-                with contextlib.suppress(AppServerError, JsonRpcError, TimeoutError):
-                    await client.call(
+                try:
+                    confirmation = await client.call(
                         "account/rateLimits/read",
                         {"supportsLunaReserve": False, "excludeResetCreditDetails": True},
                         timeout=remaining,
+                    )
+                except (AppServerError, JsonRpcError, TimeoutError):
+                    session.guard_confirmation = "UNAVAILABLE"
+                else:
+                    session.guard_confirmation = (
+                        "SAFE"
+                        if session.account is not None
+                        and subscription_guard_safe(session.account, confirmation)
+                        else "UNSAFE"
                     )
             while session.turn is None:
                 remaining = deadline - asyncio.get_running_loop().time()
@@ -1199,12 +1210,14 @@ class CodexAppServerAdapter:
 
     def _forced_outcome(self, session: _Session) -> _Outcome:
         if session.guard_stop:
+            message = self._guard_stop_text(session)
             return _Outcome(
                 "FAILED",
-                "PROVIDER_FAILURE",
-                "subscription spending guard stopped the turn; completion was not confirmed",
+                "VERIFIED_QUOTA" if session.rate_limit_reached else "PROVIDER_FAILURE",
+                message,
                 "codex.subscription_guard_stop",
                 "UNKNOWN",
+                quota_signal=session.rate_limit_reached,
                 forced=True,
             )
         timeout = session.stop_reason != "CANCELLATION"
@@ -1222,6 +1235,31 @@ class CodexAppServerAdapter:
 
     # ---- notifications ------------------------------------------------------------------
 
+    @staticmethod
+    def _guard_confirmation_text(session: _Session) -> str:
+        if session.guard_confirmation == "SAFE":
+            return "confirmation reported a safe subscription window"
+        if session.guard_confirmation == "UNSAFE":
+            return "confirmation reported unsafe quota or billing data"
+        if session.guard_confirmation == "UNAVAILABLE":
+            return "confirmation was unavailable"
+        return "confirmation was not obtained"
+
+    @classmethod
+    def _guard_stop_text(cls, session: _Session) -> str:
+        if session.rate_limit_reached and session.bucket_rate_limit_reached:
+            evidence = "the primary quota and a secondary limit reported reached"
+        elif session.rate_limit_reached:
+            evidence = "the primary quota reported reached"
+        elif session.bucket_rate_limit_reached:
+            evidence = "a secondary limit reported reached"
+        else:
+            evidence = "quota or billing data became unsafe"
+        return (
+            f"subscription spending guard stopped the turn; {evidence}; "
+            f"{cls._guard_confirmation_text(session)}"
+        )
+
     def _on_notification(self, session: _Session, note: JsonRpcNotification) -> None:
         params = _as_dict(note.params)
         if note.method == "account/rateLimits/updated":
@@ -1233,8 +1271,24 @@ class CodexAppServerAdapter:
             if not safe and not session.stop.is_set():
                 session.guard_stop = True
                 limits = _as_dict(params.get("rateLimits")) if params is not None else None
-                session.rate_limit_reached = bool(
-                    limits is not None and limits.get("rateLimitReachedType") is not None
+                buckets = (
+                    _as_dict(params.get("rateLimitsByLimitId")) if params is not None else None
+                )
+                primary_reached = limits.get("rateLimitReachedType") if limits is not None else None
+                bucket_reached = (
+                    [
+                        bucket.get("rateLimitReachedType")
+                        for value in buckets.values()
+                        if (bucket := _as_dict(value)) is not None
+                    ]
+                    if buckets is not None
+                    else []
+                )
+                session.rate_limit_reached = isinstance(primary_reached, str) and bool(
+                    primary_reached
+                )
+                session.bucket_rate_limit_reached = any(
+                    isinstance(value, str) and bool(value) for value in bucket_reached
                 )
                 session.stop.set()
             return
@@ -1387,10 +1441,11 @@ class CodexAppServerAdapter:
             guard_effects: Literal["NONE", "PARTIAL", "UNKNOWN"] = (
                 "NONE" if not any_effect else "PARTIAL" if all_terminal else "UNKNOWN"
             )
+            message = self._guard_stop_text(session)
             return _Outcome(
                 "FAILED",
                 "VERIFIED_QUOTA" if session.rate_limit_reached else "PROVIDER_FAILURE",
-                "subscription spending guard stopped the turn",
+                message,
                 "codex.subscription_guard_stop",
                 guard_effects,
                 quota_signal=session.rate_limit_reached,

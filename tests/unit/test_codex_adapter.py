@@ -744,6 +744,8 @@ async def test_subscription_guard_latch_survives_later_healthy_notification(rig:
     result = result_of(await rig.run())
     assert result.outcome == "FAILED"
     assert result.error is not None and result.error.native_code == "codex.subscription_guard_stop"
+    assert "confirmation reported a safe subscription window" in result.error.message
+    assert "fake-account" not in result.error.message
 
 
 @pytest.mark.parametrize(
@@ -832,6 +834,86 @@ async def test_subscription_guard_allows_sparse_safe_notification_without_ordina
     assert "turn/interrupt" not in rig.methods()
 
 
+async def test_subscription_guard_does_not_fill_notification_plan_from_account(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": {
+                    "rateLimits": {
+                        "primary": {"usedPercent": 10},
+                        "credits": {"hasCredits": False, "unlimited": False},
+                        "rateLimitReachedType": None,
+                    }
+                },
+            }
+        ]
+    )
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED"
+    assert result.error is not None
+    assert result.error.native_code == "codex.subscription_guard_stop"
+
+
+async def test_bucket_reached_notification_preserves_non_primary_classification(
+    rig: Rig,
+) -> None:
+    rig.scenario(
+        turn=[
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": {
+                    "rateLimits": {
+                        "planType": "plus",
+                        "primary": {"usedPercent": 20},
+                        "credits": {"hasCredits": False, "unlimited": False},
+                        "rateLimitReachedType": None,
+                    },
+                    "rateLimitsByLimitId": {
+                        "extra": {
+                            "planType": "plus",
+                            "primary": {"usedPercent": 20},
+                            "credits": {"hasCredits": False, "unlimited": False},
+                            "rateLimitReachedType": "rate_limit_reached",
+                        }
+                    },
+                },
+            }
+        ]
+    )
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED"
+    assert result.error is not None and result.error.kind == "PROVIDER_FAILURE"
+    assert result.error.native_code == "codex.subscription_guard_stop"
+    assert result.quota is None
+    assert "a secondary limit reported reached" in result.error.message
+
+
+async def test_malformed_reached_notification_is_not_verified_quota(rig: Rig) -> None:
+    rig.scenario(
+        turn=[
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": {
+                    "rateLimits": {
+                        "planType": "plus",
+                        "primary": {"usedPercent": 20},
+                        "credits": {"hasCredits": False, "unlimited": False},
+                        "rateLimitReachedType": True,
+                    }
+                },
+            }
+        ]
+    )
+    result = result_of(await rig.run())
+    assert result.outcome == "FAILED"
+    assert result.error is not None and result.error.kind == "PROVIDER_FAILURE"
+    assert result.quota is None
+
+
 @pytest.mark.parametrize("confirmation_mode", ["error", "hang"])
 async def test_subscription_guard_confirmation_failure_does_not_reopen_turn(
     rig: Rig, confirmation_mode: str
@@ -856,6 +938,7 @@ async def test_subscription_guard_confirmation_failure_does_not_reopen_turn(
     assert result.outcome == "FAILED"
     assert result.error is not None
     assert result.error.native_code == "codex.subscription_guard_stop"
+    assert "confirmation was unavailable" in result.error.message
     assert rig.methods().count("account/rateLimits/read") == 2
 
 
