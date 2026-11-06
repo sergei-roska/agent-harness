@@ -664,6 +664,30 @@ def test_generation_rejects_owner_record_for_another_process(tmp_path: Path) -> 
         lease.close()
 
 
+def test_generation_rejects_owner_lock_from_another_root(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    tmp_path: Path,
+) -> None:
+    root, resources, held_lease, identity, _ = running_generation
+    held_lease.close()
+    other_root = tmp_path / "other-state"
+    other_root.mkdir(mode=0o700)
+    other_lease = LocalOwnerLock(other_root).acquire()
+    actual_lease = LocalOwnerLock(root).acquire()
+    try:
+        with pytest.raises(ProductRuntimeGenerationError):
+            ProductRuntimeGeneration(resources, other_lease, identity)
+    finally:
+        actual_lease.close()
+        other_lease.close()
+
+
 @pytest.mark.asyncio
 async def test_begin_stop_serializes_with_handoff_and_fences_later_send(
     running_generation: tuple[

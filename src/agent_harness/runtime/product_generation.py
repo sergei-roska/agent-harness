@@ -112,7 +112,7 @@ class ProductRuntimeGeneration:
 
         async def commit() -> None:
             for _attempt in range(3):
-                self.owner_lock.validate()
+                self._validate_owner_lock()
                 self.resources.validate_storage()
                 try:
                     self.resources.revalidate_manifest()
@@ -131,7 +131,7 @@ class ProductRuntimeGeneration:
                     raise ProductRuntimeGenerationError(
                         "STOP command is not pending for this generation"
                     )
-                self.owner_lock.validate()
+                self._validate_owner_lock()
                 self.resources.validate_storage()
                 request = RuntimeControlWriteRequest(
                     write_id=_write_id("stop"),
@@ -147,7 +147,7 @@ class ProductRuntimeGeneration:
                 except RuntimeControlStoreConflict:
                     continue
                 self._stop_committed = True
-                self.owner_lock.validate()
+                self._validate_owner_lock()
                 self.resources.validate_storage()
                 stopped = self.resources.control.get_head()
                 if (
@@ -172,7 +172,7 @@ class ProductRuntimeGeneration:
 
     def _validate_initial_state(self) -> None:
         try:
-            self.owner_lock.validate()
+            self._validate_owner_lock()
             self.resources.validate()
             head = self.resources.control.get_head()
             self._require_running_head(head)
@@ -188,7 +188,7 @@ class ProductRuntimeGeneration:
         if self._failure is not None or self._recovery_recorded:
             return False
         try:
-            self.owner_lock.validate()
+            self._validate_owner_lock()
             self.resources.validate_storage()
         except Exception:
             self._record_failure("owner lock or Product storage identity is uncertain")
@@ -204,7 +204,7 @@ class ProductRuntimeGeneration:
             return False
 
         try:
-            self.owner_lock.validate()
+            self._validate_owner_lock()
             self.resources.validate_storage()
             head = self.resources.control.get_head()
             if not self._is_running_head(head):
@@ -218,7 +218,7 @@ class ProductRuntimeGeneration:
     async def _require_recovery(self) -> None:
         try:
             for _attempt in range(3):
-                self.owner_lock.validate()
+                self._validate_owner_lock()
                 self.resources.validate_storage()
                 head = self.resources.control.get_head()
                 if head.owner is None or head.owner.identity != self.owner_identity:
@@ -236,7 +236,7 @@ class ProductRuntimeGeneration:
                     self.resources.control.apply(request)
                 except RuntimeControlStoreConflict:
                     continue
-                self.owner_lock.validate()
+                self._validate_owner_lock()
                 self.resources.validate_storage()
                 recovered = self.resources.control.get_head()
                 if (
@@ -263,6 +263,12 @@ class ProductRuntimeGeneration:
             and getattr(getattr(head, "owner", None), "state", None) == "RUNNING"
             and getattr(getattr(head, "owner", None), "process", None)
             == read_current_process_identity()
+        )
+
+    def _validate_owner_lock(self) -> None:
+        self.owner_lock.validate_for_root(
+            self.resources.paths.state_root,
+            (self.resources.root_device, self.resources.root_inode),
         )
 
     def _require_running_head(self, head: object) -> None:

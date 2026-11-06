@@ -226,6 +226,20 @@ class LocalOwnerLock:
             raise LocalOwnerUnavailable("owner lock validation failed") from error
         self._assert_paths()
 
+    def validate_for_root(self, expected_root: Path, expected_identity: tuple[int, int]) -> None:
+        """Validate this held lease belongs to the expected root path and inode."""
+        if not isinstance(expected_root, Path) or not expected_root.is_absolute():
+            raise LocalOwnerPathError("expected state root must be an absolute path")
+        if (
+            not isinstance(expected_identity, tuple)
+            or len(expected_identity) != 2
+            or any(type(value) is not int or value < 0 for value in expected_identity)
+        ):
+            raise LocalOwnerPathError("expected state root identity is invalid")
+        self.validate()
+        if self._state_root != expected_root or self._root_identity != expected_identity:
+            raise LocalOwnerPathError("owner lock lease does not match the expected state root")
+
     def close(self) -> None:
         """Close lease descriptors without changing or unlinking the lock file."""
         lock_fd, root_fd = self._lock_fd, self._root_fd
