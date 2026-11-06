@@ -1,6 +1,6 @@
 # Product Runtime abandoned-generation recovery protocol
 
-Status: accepted design. Fixed-resource digest calculation, parent/child comparison and Product owner persistence are implemented in Master Plan section 125. Task-specific workspace identity, abandoned-generation recovery and automatic restart are not implemented. This protocol extends the accepted Product Runtime owner, resource, control, and process-controller protocols. It remains offline/fake-only and does not complete M2.
+Status: accepted design. Fixed-resource digest calculation, parent/child comparison and Product owner persistence, Task-specific workspace identity, and the bounded recovery-only scan are implemented (Master Plan sections 125, 126, and 128). The fixed child still supplies no ProcessBoundary, so unresolved dispatched Attempts leave START fenced. Full process-boundary wiring, restart acceptance, and M2 remain open. This protocol extends the accepted Product Runtime owner, resource, control, and process-controller protocols and remains offline/fake-only.
 
 ## Purpose and boundary
 

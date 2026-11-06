@@ -7,8 +7,9 @@ safe metadata reads without opening the other six stores; the child compares it 
 resources before CLAIM_START. Product Runtime reconstruction requires all fixed directories to
 exist and never repairs or creates them. The control-only command service, child START handshake,
 fake-only owner loop, process entrypoint and parent controller are implemented. Product Task
-workspace identity is implemented, including a recovery READY gate. Abandoned-generation recovery
-remains open. This protocol does not complete M2.
+workspace identity and the bounded abandoned-generation recovery scan are implemented. The fixed
+child has no ProcessBoundary, so unresolved dispatched Attempts remain fenced; restart acceptance and
+M2 remain open. This protocol does not complete M2.
 
 ## Goals and boundaries
 

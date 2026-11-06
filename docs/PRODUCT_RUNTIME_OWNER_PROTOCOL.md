@@ -8,8 +8,9 @@ generation, scans bounded command pages, and runs at most one scheduler visit at
 minimum configured delay between completed visits. It uses the shared generation fence for
 matching STOP and confirms STOPPED only after the active visit drains and durable state and receipt
 validate. The generation retains its owner lock through child exit. This does not provide parent
-process control, process containment, abandoned-generation recovery, live provider execution,
-submission UI, or M2 acceptance (see Master Plan section 121).
+process control, process containment, live provider execution, submission UI, or M2 acceptance.
+The separate recovery-only scan is implemented; full process-boundary and restart acceptance remain
+open (see Master Plan section 128).
 
 ## Purpose and boundary
 

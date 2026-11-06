@@ -1701,9 +1701,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   after reproducing and fixing a separate-Git-directory source locator bypass; five targeted tests
   and a 20-case real-Git mutation/access probe passed. Ruff check/format, strict mypy on touched
   source, ASCII/local-link checks and diff checks passed.
-- This accepts Task-specific workspace identity only. The full abandoned-generation scan before
-  ClaimStart, recovery completion marker/retry scan, process-boundary integration, restart, live
-  execution and full M2 acceptance remain open.
+- This accepted Task-specific workspace identity only. At that point, the full abandoned-generation
+  scan, completion marker/retry scan, process-boundary integration, restart, live execution and full M2
+  acceptance remained open. The subsequent recovery implementation is recorded in section 128.
 
 ## 127. M2 offline Codex subscription turn guard implemented and accepted (2026-11-07)
 
@@ -1722,3 +1722,30 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   targeted strict mypy, ASCII/link checks and diff checks passed.
 - This is offline implementation evidence only. No live provider turn or account operation occurred;
   actual billing behavior, full action mediation, live acceptance and full M2 exit remain open.
+
+## 128. M2 Product Runtime abandoned-generation recovery scan implemented and accepted (2026-11-07)
+
+- `feat/product-abandoned-recovery` adds a recovery-only coordinator before Product `CLAIM_START`.
+  It validates the exact resource digest and prior owner identity, observes the old process, and
+  proceeds only for ABSENT or DIFFERENT_IDENTITY. It persists the `RECOVERY_REQUIRED` fence before
+  the Task scan and keeps START pending on uncertainty.
+- The coordinator scans every configured Project from its first bounded page through the end and
+  calls only `ProductRunner.recover()` for nonterminal PRODUCT Tasks. It does not invoke the normal
+  scheduler, `run()`, quota-wait visits, quota observation, or provider adapters. Per-Task recovery
+  retains the workspace-identity validation, including READY results. Typed process-boundary evidence
+  permits a safely parked Task only after an empty boundary was proven; missing evidence is globally
+  unsafe.
+- After a complete safe scan, the old owner is sealed as FAILED while `recovery_only` and its digest
+  remain. A child retry after the marker re-observes the old process and repeats the full scan before
+  claim. Resource digest and control state are revalidated before `CLAIM_START`. An injected
+  ProcessBoundary is retained by the claimed generation; the fixed child entrypoint currently supplies
+  none, so unresolved dispatched Attempts remain fenced and the exact START stays pending. No process
+  is signaled, adopted, or claimed contained.
+- Independent review approved the change. The focused author suite passed 184 tests; independent review
+  passed 185 focused tests and a real-store probe confirming that Task-page failure preserves the
+  recovery fence, pending START and generation, while retry scans every Project before claim. Ruff
+  check/format, targeted strict mypy, ASCII/link and diff checks passed. The full repository suite was
+  not run.
+- This accepts only the offline recovery scan. Process-boundary provision for the fixed child,
+  end-to-end restart acceptance, live provider execution, billing, account UI, release workflows and
+  full M2 exit remain open.
