@@ -25,6 +25,14 @@ The controller keeps only Popen handles for candidates it launched itself. It ma
 never calls `terminate`, `kill`, `send_signal`, or `os.kill`. Parent exit leaves an already-started
 child independent. `start_new_session` is process detachment, not process-tree containment.
 
+Before START, the control-only parent pins the exact state-root device/inode, manifest device/inode
+and SHA-256 digest, and control database device/inode. It passes these fixed expected values to the
+child as bounded typed arguments. The child compares them with the root and files it opens before
+`CLAIM_START`; mismatch refuses startup without allocating a generation. The binding is only a
+parent-to-child consistency check against replacement races, not a secret, permission grant or
+proof that the caller is trusted. The child still validates every store, Role binding, process
+identity and live restriction through its own accepted startup path.
+
 ## Command ordering and idempotency
 
 1. Validate the exact command and pin the current root, manifest, Runtime ID, control file identity
@@ -63,7 +71,11 @@ The only launch is:
 
 ```text
 [sys.executable, "-I", "-m", "agent_harness.runtime.product_owner_process",
- "--state-root", root, "--runtime-id", runtime_id, "--start-command-id", command_id]
+ "--state-root", root, "--runtime-id", runtime_id, "--start-command-id", command_id,
+ "--root-device", root_device, "--root-inode", root_inode,
+ "--manifest-device", manifest_device, "--manifest-inode", manifest_inode,
+ "--manifest-sha256", manifest_digest,
+ "--control-device", control_device, "--control-inode", control_inode]
 ```
 
 Use `shell=False`, `close_fds=True`, `start_new_session=True`, `cwd=state_root`, an empty
@@ -101,6 +113,9 @@ or its effects are reconciled.
 - Actual installed-package launch in Python isolated mode with an empty environment, explicit
   state-root cwd, closed inherited descriptors, and no current-directory/PYTHONPATH/user-site
   dependency.
+- Deterministically replace the root, manifest, or control database after parent preflight and
+  before child open. The child must refuse before `CLAIM_START`, `READY`, Task discovery, or any
+  dispatch; the command and generation remain unchanged.
 - START and STOP through the actual parent API, with duplicate/replayed commands, changed-ID
   reuse, an already-bound START, simultaneous same-command parents, and a losing child candidate.
 - READY requires the exact successful START record, matching Runtime/generation/process identity,

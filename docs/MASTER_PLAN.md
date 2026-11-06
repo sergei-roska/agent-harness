@@ -1605,7 +1605,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The child entrypoint is now independently accepted, but no parent currently launches or observes
   it. The proposed [parent controller protocol](PRODUCT_RUNTIME_PROCESS_CONTROLLER_PROTOCOL.md)
   defines control-only START/STOP registration and readback, fixed isolated Python launch, bounded
-  process observation, honest timeout results, and no PID signaling or automatic retry.
+  process observation, a parent-to-child root/manifest/control identity binding before
+  `CLAIM_START`, honest timeout results, and no PID signaling or automatic retry.
 - The controller would retain only Popen handles it created. Child START/STOP transitions remain
   authoritative in the existing journal; the parent cannot claim readiness or clean STOPPED from
   command intent, process exit, terminal history, or a free lock alone. Same-command concurrent
