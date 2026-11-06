@@ -36,6 +36,7 @@ _BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 _IDENTITY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._@+-]*$")
 _COMMIT_ID = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _MAX_ID_LENGTH = 64
+_MAX_FILESYSTEM_IDENTITY = 2**64 - 1
 _MAX_MESSAGE_BYTES = 4096
 _MAX_GITFILE_BYTES = 4096
 _MAX_RECORD_BYTES = 65536
@@ -55,6 +56,14 @@ _RECORD_KEYS = frozenset(
         "branch",
         "base_branch",
         "base_commit",
+    }
+)
+_PRODUCT_IDENTITY_KEYS = frozenset(
+    {
+        "workspace_identity",
+        "git_dir_identity",
+        "repository_identity",
+        "repository_git_dir_identity",
     }
 )
 
@@ -156,6 +165,10 @@ class WorkspaceRecord:
     branch: str
     base_branch: str
     base_commit: str
+    workspace_identity: tuple[int, int] | None = None
+    git_dir_identity: tuple[int, int] | None = None
+    repository_identity: tuple[int, int] | None = None
+    repository_git_dir_identity: tuple[int, int] | None = None
     state: str = "ACTIVE"
 
 
@@ -343,7 +356,15 @@ class WorkspaceManager:
             branch = self._branch_name(task_id)
             if os.path.lexists(workspace):
                 raise WorkspaceConflict("workspace directory exists without a record")
+            repository_identity = (
+                _directory_identity(self._project.repository_path)
+                if self._project_namespace is not None
+                else None
+            )
             repository_git_dir = self._repository_git_dir()
+            repository_git_dir_identity = None
+            if self._project_namespace is not None:
+                repository_git_dir_identity = _directory_identity(repository_git_dir)
             self._check_config(repository_git_dir)
             if self._git_ok(
                 ["--git-dir", str(repository_git_dir)],
@@ -372,6 +393,18 @@ class WorkspaceManager:
                     raise WorkspaceIntegrityError(
                         "git created an unexpected worktree git directory"
                     )
+                workspace_identity = None
+                git_dir_identity = None
+                if self._project_namespace is not None:
+                    workspace_identity = _directory_identity(workspace)
+                    git_dir_identity = _directory_identity(git_dir)
+                    if (
+                        _directory_identity(self._project.repository_path) != repository_identity
+                        or _directory_identity(repository_git_dir) != repository_git_dir_identity
+                    ):
+                        raise WorkspaceIntegrityError(
+                            "source repository identity changed while creating the workspace"
+                        )
                 record = WorkspaceRecord(
                     task_id=task_id,
                     project_id=self._project.project_id,
@@ -382,6 +415,10 @@ class WorkspaceManager:
                     branch=branch,
                     base_branch=self._project.base_branch,
                     base_commit=base_commit,
+                    workspace_identity=workspace_identity,
+                    git_dir_identity=git_dir_identity,
+                    repository_identity=repository_identity,
+                    repository_git_dir_identity=repository_git_dir_identity,
                 )
                 self._write_record(record)
             except BaseException:
@@ -435,6 +472,18 @@ class WorkspaceManager:
             raise WorkspaceInvalidInput("not a task workspace reference")
         task_id = workspace_ref_value[len(WORKSPACE_REF_PREFIX) :]
         return self._active(task_id).workspace_path
+
+    def validate_binding(self, task_id: str) -> WorkspaceRecord:
+        """Read and validate a Product workspace binding without mutating it."""
+        if self._project_namespace is None:
+            raise WorkspaceInvalidInput("workspace binding validation requires a Product Project")
+        with self._locked():
+            return self._active(task_id)
+
+    @property
+    def has_product_identity_bindings(self) -> bool:
+        """Whether records use the Product-only physical identity contract."""
+        return self._project_namespace is not None
 
     def checkpoint(self, task_id: str, message: str) -> str:
         """Stage everything not ignored and commit it; return the commit id or "no change"."""
@@ -563,6 +612,25 @@ class WorkspaceManager:
 
     def _verify(self, record: WorkspaceRecord) -> None:
         """Integrity check run before every operation."""
+        if self._project_namespace is not None:
+            identities = (
+                record.repository_identity,
+                record.repository_git_dir_identity,
+                record.workspace_identity,
+                record.git_dir_identity,
+            )
+            if any(identity is None for identity in identities):
+                raise WorkspaceIntegrityError("Product workspace has no retained identity binding")
+            paths = (
+                record.repository_path,
+                record.repository_git_dir,
+                record.workspace_path,
+                record.git_dir,
+            )
+            for path, expected in zip(paths, identities, strict=True):
+                if _directory_identity(path) != expected:
+                    raise WorkspaceIntegrityError("Product workspace directory identity changed")
+            self._verify_source_repository_locator(record)
         try:
             info = os.lstat(record.workspace_path)
         except OSError as error:
@@ -574,6 +642,34 @@ class WorkspaceManager:
         if self._read_gitfile(record.workspace_path) != record.git_dir:
             raise WorkspaceIntegrityError("workspace .git file no longer names the recorded gitdir")
         self._check_config(record.git_dir)
+
+    def _verify_source_repository_locator(self, record: WorkspaceRecord) -> None:
+        """Require a working tree's current .git locator to resolve to its recorded git dir."""
+        locator = record.repository_path / ".git"
+        try:
+            info = os.lstat(locator)
+        except FileNotFoundError:
+            # A bare repository has its Git directory at the repository root and no .git entry.
+            if record.repository_git_dir != record.repository_path:
+                raise WorkspaceIntegrityError("source repository Git locator is missing")
+        except OSError as error:
+            raise WorkspaceIntegrityError("source repository Git locator is unavailable") from error
+        else:
+            if stat.S_ISLNK(info.st_mode):
+                raise WorkspaceIntegrityError("source repository Git locator is a symlink")
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                raise WorkspaceIntegrityError(
+                    "source repository Git locator is not a directory or file"
+                )
+            if stat.S_ISDIR(info.st_mode):
+                _directory_identity(locator)
+
+        try:
+            current_git_dir = self._repository_git_dir()
+        except WorkspaceError as error:
+            raise WorkspaceIntegrityError("source repository Git locator is invalid") from error
+        if current_git_dir != record.repository_git_dir:
+            raise WorkspaceIntegrityError("source repository Git locator changed")
 
     def _read_gitfile(self, workspace: Path) -> Path:
         try:
@@ -777,6 +873,22 @@ class WorkspaceManager:
             "base_branch": record.base_branch,
             "base_commit": record.base_commit,
         }
+        if self._project_namespace is not None:
+            identities = {
+                "workspace_identity": record.workspace_identity,
+                "git_dir_identity": record.git_dir_identity,
+                "repository_identity": record.repository_identity,
+                "repository_git_dir_identity": record.repository_git_dir_identity,
+            }
+            if any(identity is None for identity in identities.values()):
+                raise WorkspaceIntegrityError("Product workspace identity binding is incomplete")
+            payload.update(
+                {
+                    name: _identity_payload(identity)
+                    for name, identity in identities.items()
+                    if identity is not None
+                }
+            )
         data = json.dumps(payload, sort_keys=True).encode("ascii")
         target = self._record_path(record.task_id)
         temporary = self._records / f".{record.task_id}.tmp"
@@ -813,7 +925,12 @@ class WorkspaceManager:
             if len(data) > _MAX_RECORD_BYTES:
                 raise ValueError("record too large")
             payload = json.loads(data)
-            if not isinstance(payload, dict) or set(payload) != _RECORD_KEYS:
+            expected_keys = (
+                _RECORD_KEYS | _PRODUCT_IDENTITY_KEYS
+                if self._project_namespace is not None
+                else _RECORD_KEYS
+            )
+            if not isinstance(payload, dict) or set(payload) != expected_keys:
                 raise ValueError("unexpected record keys")
             if payload["schema_version"] != 1 or payload["state"] not in {"ACTIVE", "REMOVED"}:
                 raise ValueError("unsupported record")
@@ -829,6 +946,26 @@ class WorkspaceManager:
                 branch=payload["branch"],
                 base_branch=payload["base_branch"],
                 base_commit=payload["base_commit"],
+                workspace_identity=(
+                    _identity_from_payload(payload["workspace_identity"])
+                    if self._project_namespace is not None
+                    else None
+                ),
+                git_dir_identity=(
+                    _identity_from_payload(payload["git_dir_identity"])
+                    if self._project_namespace is not None
+                    else None
+                ),
+                repository_identity=(
+                    _identity_from_payload(payload["repository_identity"])
+                    if self._project_namespace is not None
+                    else None
+                ),
+                repository_git_dir_identity=(
+                    _identity_from_payload(payload["repository_git_dir_identity"])
+                    if self._project_namespace is not None
+                    else None
+                ),
                 state=payload["state"],
             )
             _require_id(record.task_id, "task_id")
@@ -870,6 +1007,61 @@ def _find_nested_git(workspace: Path) -> str | None:
         except OSError:
             return "<unreadable directory>"
     return None
+
+
+def _directory_identity(path: Path) -> tuple[int, int]:
+    """Return bounded device/inode identity after no-follow validation of every path part."""
+    if not isinstance(path, Path) or not path.is_absolute() or ".." in path.parts:
+        raise WorkspaceIntegrityError("workspace directory path is not canonical")
+    current = Path(path.anchor)
+    identity: tuple[int, int] | None = None
+    for part in path.parts[1:]:
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except OSError as error:
+            raise WorkspaceIntegrityError("a bound workspace directory is unavailable") from error
+        if not stat.S_ISDIR(info.st_mode):
+            raise WorkspaceIntegrityError("a bound workspace path is not a real directory")
+        if not (
+            0 <= info.st_dev <= _MAX_FILESYSTEM_IDENTITY
+            and 0 <= info.st_ino <= _MAX_FILESYSTEM_IDENTITY
+        ):
+            raise WorkspaceIntegrityError("workspace filesystem identity is outside its bound")
+        identity = (info.st_dev, info.st_ino)
+    if identity is None:
+        try:
+            info = os.lstat(current)
+        except OSError as error:
+            raise WorkspaceIntegrityError("a bound workspace directory is unavailable") from error
+        if not stat.S_ISDIR(info.st_mode):
+            raise WorkspaceIntegrityError("a bound workspace path is not a real directory")
+        if not (
+            0 <= info.st_dev <= _MAX_FILESYSTEM_IDENTITY
+            and 0 <= info.st_ino <= _MAX_FILESYSTEM_IDENTITY
+        ):
+            raise WorkspaceIntegrityError("workspace filesystem identity is outside its bound")
+        identity = (info.st_dev, info.st_ino)
+    return identity
+
+
+def _identity_payload(identity: tuple[int, int]) -> dict[str, int]:
+    return {"device": identity[0], "inode": identity[1]}
+
+
+def _identity_from_payload(value: object) -> tuple[int, int]:
+    if not isinstance(value, dict) or set(value) != {"device", "inode"}:
+        raise ValueError("workspace filesystem identity has an invalid shape")
+    device = value["device"]
+    inode = value["inode"]
+    if (
+        type(device) is not int
+        or type(inode) is not int
+        or not 0 <= device <= _MAX_FILESYSTEM_IDENTITY
+        or not 0 <= inode <= _MAX_FILESYSTEM_IDENTITY
+    ):
+        raise ValueError("workspace filesystem identity is outside its bound")
+    return device, inode
 
 
 def _ensure_private_dir(path: Path) -> None:

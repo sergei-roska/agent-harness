@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -97,6 +98,40 @@ def make_manager(
     )
 
 
+def make_product_manager(
+    state_root: Path,
+    repository: Path,
+    *,
+    project_id: str = "project.alpha",
+) -> WorkspaceManager:
+    return WorkspaceManager(
+        state_root,
+        ProjectRepositorySettings(project_id, repository, "main"),
+        WorkspaceSettings(path=PATH),
+        project_namespace=project_id,
+    )
+
+
+def make_separate_git_repository(root: Path) -> tuple[Path, Path]:
+    repository = root / "separate-repository"
+    git_dir = root / "separate-repository-metadata"
+    repository.mkdir()
+    raw_git(
+        root,
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--separate-git-dir",
+        str(git_dir),
+        str(repository),
+    )
+    (repository / "README.md").write_text("separate metadata\n")
+    raw_git(repository, "add", "README.md")
+    raw_git(repository, "commit", "-q", "-m", "initial")
+    return repository, git_dir
+
+
 @pytest.fixture
 def manager(state_root: Path, repository: Path) -> WorkspaceManager:
     return make_manager(state_root, repository)
@@ -183,6 +218,191 @@ def test_product_namespace_must_match_project_and_defaults_keep_legacy_layout(
     assert record.branch == "harness/task.same"
     assert (state_root / "workspace-records" / "task.same.json").is_file()
     assert (state_root / "git-home").is_dir()
+
+
+def test_product_workspace_records_bind_all_four_directories(
+    state_root: Path, repository: Path
+) -> None:
+    manager = make_product_manager(state_root, repository)
+    record = manager.create("task.identity")
+    paths = (
+        ("workspace_identity", record.workspace_path),
+        ("git_dir_identity", record.git_dir),
+        ("repository_identity", record.repository_path),
+        ("repository_git_dir_identity", record.repository_git_dir),
+    )
+    for field, path in paths:
+        info = os.lstat(path)
+        assert getattr(record, field) == (info.st_dev, info.st_ino)
+    payload = json.loads(
+        (
+            state_root
+            / "projects"
+            / hashlib.sha256(b"project.alpha").hexdigest()
+            / "workspace-records"
+            / "task.identity.json"
+        ).read_text()
+    )
+    for field, path in paths:
+        info = os.lstat(path)
+        assert payload[field] == {"device": info.st_dev, "inode": info.st_ino}
+    before = json.dumps(payload, sort_keys=True).encode("ascii")
+    assert manager.validate_binding("task.identity") == record
+    after = json.dumps(
+        json.loads(
+            (
+                state_root
+                / "projects"
+                / hashlib.sha256(b"project.alpha").hexdigest()
+                / "workspace-records"
+                / "task.identity.json"
+            ).read_text()
+        ),
+        sort_keys=True,
+    ).encode("ascii")
+    assert after == before
+
+
+def test_legacy_product_workspace_without_identity_fails_closed(
+    state_root: Path, repository: Path
+) -> None:
+    manager = make_product_manager(state_root, repository)
+    manager.create("task.legacy")
+    path = (
+        state_root
+        / "projects"
+        / hashlib.sha256(b"project.alpha").hexdigest()
+        / "workspace-records"
+        / "task.legacy.json"
+    )
+    payload = json.loads(path.read_text())
+    for field in (
+        "workspace_identity",
+        "git_dir_identity",
+        "repository_identity",
+        "repository_git_dir_identity",
+    ):
+        payload.pop(field)
+    path.write_text(json.dumps(payload, sort_keys=True))
+    with pytest.raises(WorkspaceIntegrityError, match="unexpected record keys"):
+        manager.validate_binding("task.legacy")
+
+
+def test_non_product_workspace_record_bytes_keep_the_legacy_shape(
+    manager: WorkspaceManager, state_root: Path, repository: Path
+) -> None:
+    record = manager.create("task.legacy-format")
+    expected = json.dumps(
+        {
+            "schema_version": 1,
+            "state": "ACTIVE",
+            "task_id": record.task_id,
+            "project_id": record.project_id,
+            "repository_path": str(record.repository_path),
+            "repository_git_dir": str(record.repository_git_dir),
+            "git_dir": str(record.git_dir),
+            "workspace_path": str(record.workspace_path),
+            "branch": record.branch,
+            "base_branch": record.base_branch,
+            "base_commit": record.base_commit,
+        },
+        sort_keys=True,
+    ).encode("ascii")
+    assert (state_root / "workspace-records" / "task.legacy-format.json").read_bytes() == expected
+    assert make_manager(state_root, repository).create("task.legacy-format") == record
+
+
+@pytest.mark.parametrize("operation", ["validate", "resolve", "checkpoint", "inspect"])
+def test_product_workspace_replacement_blocks_all_access_paths(
+    state_root: Path, repository: Path, operation: str
+) -> None:
+    manager = make_product_manager(state_root, repository)
+    record = manager.create("task.replaced")
+    moved = record.workspace_path.with_name("workspace.original")
+    record.workspace_path.rename(moved)
+    record.workspace_path.mkdir(mode=0o700)
+    with pytest.raises(WorkspaceIntegrityError):
+        if operation == "validate":
+            manager.validate_binding("task.replaced")
+        elif operation == "resolve":
+            manager.resolve(workspace_ref("task.replaced"))
+        elif operation == "checkpoint":
+            manager.checkpoint("task.replaced", "must not run git")
+        else:
+            manager.inspect("task.replaced")
+
+
+@pytest.mark.parametrize("component", ["git_dir", "repository", "repository_git_dir", "gitfile"])
+def test_product_workspace_metadata_replacements_are_refused_before_git(
+    state_root: Path, repository: Path, component: str
+) -> None:
+    manager = make_product_manager(state_root, repository)
+    record = manager.create("task.metadata")
+    if component == "gitfile":
+        (record.workspace_path / ".git").write_text(f"gitdir: {record.repository_git_dir}\n")
+    else:
+        path = {
+            "git_dir": record.git_dir,
+            "repository": record.repository_path,
+            "repository_git_dir": record.repository_git_dir,
+        }[component]
+        backup = path.with_name(path.name + ".original")
+        replacement = path.with_name(path.name + ".replacement")
+        path.rename(backup)
+        shutil.copytree(backup, replacement)
+        replacement.rename(path)
+    with pytest.raises(WorkspaceIntegrityError):
+        manager.validate_binding("task.metadata")
+
+
+def test_product_workspace_symlink_replacement_is_refused(
+    state_root: Path, repository: Path
+) -> None:
+    manager = make_product_manager(state_root, repository)
+    record = manager.create("task.symlink")
+    moved = record.workspace_path.with_name("workspace.original")
+    record.workspace_path.rename(moved)
+    record.workspace_path.symlink_to(moved, target_is_directory=True)
+    with pytest.raises(WorkspaceIntegrityError):
+        manager.validate_binding("task.symlink")
+
+
+@pytest.mark.parametrize("change", ["retarget", "remove", "symlink"])
+def test_product_source_git_locator_changes_are_refused(
+    state_root: Path, base: Path, change: str
+) -> None:
+    repository, git_dir = make_separate_git_repository(base)
+    manager = make_product_manager(state_root, repository)
+    record = manager.create("task.source-locator")
+    locator = repository / ".git"
+    assert record.repository_git_dir == git_dir
+
+    if change == "retarget":
+        other_git_dir = base / "other-git-metadata"
+        raw_git(base, "init", "-q", "--bare", str(other_git_dir))
+        locator.write_text(f"gitdir: {other_git_dir}\n")
+    elif change == "remove":
+        locator.unlink()
+    else:
+        original = base / "original-source-gitfile"
+        locator.rename(original)
+        locator.symlink_to(original)
+
+    with pytest.raises(WorkspaceIntegrityError):
+        manager.validate_binding("task.source-locator")
+
+
+def test_product_bare_source_repository_without_git_locator_remains_supported(
+    state_root: Path, base: Path, repository: Path
+) -> None:
+    bare_repository = base / "bare-repository"
+    raw_git(base, "clone", "-q", "--bare", str(repository), str(bare_repository))
+    manager = make_product_manager(state_root, bare_repository)
+    record = manager.create("task.bare-source")
+
+    assert record.repository_git_dir == bare_repository
+    assert not (bare_repository / ".git").exists()
+    assert manager.validate_binding("task.bare-source") == record
 
 
 def test_create_is_idempotent_and_survives_restart(

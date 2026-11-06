@@ -341,6 +341,8 @@ class ProductRunner:
         RECOVERING. This method never constructs or calls a provider adapter.
         """
         with self._lock(key):
+            if self._workspaces.has_product_identity_bindings:
+                await self._call(self._workspaces.validate_binding, key.task_id)
             return await self._recover_only_locked(key)
 
     async def record_review(

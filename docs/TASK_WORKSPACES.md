@@ -1,8 +1,8 @@
 # Task workspaces (M2-03c)
 
-Status: implemented in `src/agent_harness/core/workspaces.py` as a standalone module. It is not
-wired into a runner, a Control Plane or the Codex adapter yet; project repository settings are a
-module-local model and are not persisted. Design authority: decision D4 of
+Status: implemented in `src/agent_harness/core/workspaces.py` and gated before Product runner
+recovery can return READY. Project repository settings remain an explicit module-local model and
+are not persisted. Design authority: decision D4 of
 [M2_INTEGRATION_DESIGN.md](M2_INTEGRATION_DESIGN.md) and the review note in
 [MASTER_PLAN.md](MASTER_PLAN.md) about filter and diff drivers.
 
@@ -56,10 +56,18 @@ the user's repository files, and it never pushes or merges. The state record is 
 `<state_root>/workspace-records/<task_id>.json` (0600, atomic replace, fsync) holds the project id,
 repository path, repository git directory, the recorded worktree git directory
 (`<repository git dir>/worktrees/<name>`), workspace path, branch, base branch, base commit and a
-state (`ACTIVE` or `REMOVED`). It is written only after git created the worktree and read back with
-strict key and consistency checks. The record lives outside the workspace; the workspace `.git`
-file is never trusted. Mutating operations serialize on a `flock` of
-`workspace-records/.lock`.
+state (`ACTIVE` or `REMOVED`). Product records also retain bounded device/inode identities for the
+workspace, worktree git directory, source repository and source repository git directory. Every
+Product operation validates these identities using no-follow path checks, verifies that the
+source repository's current `.git` directory or gitfile resolves to the recorded source git
+directory, and checks the exact workspace `.git` target. A bare source repository remains valid
+when its root is the recorded Git directory and it has no `.git` entry. Legacy Product records
+without all four identities fail closed; the non-Product record payload remains byte-compatible.
+ProductRunner recovery calls the read-only
+`validate_binding(task_id)` gate even on a path that would otherwise return READY. The record is
+written only after git created the worktree and is read back with strict key and consistency checks.
+It lives outside the workspace; the workspace `.git` file is never trusted. Mutating operations
+serialize on a `flock` of `workspace-records/.lock`.
 
 ## Hardening of every git invocation
 
