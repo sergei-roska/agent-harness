@@ -177,7 +177,9 @@ draws credits. A pre-launch check alone never controls in-turn spending (Agent-H
   closed with UNKNOWN effects; live actions without an outcome stay UNKNOWN; the workspace is
   checkpointed before anything continues.
 - Same profile: the adapter gains `thread/resume` by stored thread id (M2-07 slice, with the same
-  echoed-settings checks as a new thread and a live check), then a continue turn. Other profile: a
+  echoed-settings checks as a new thread and a live check), then a continue turn. Require an exact
+  echo for a requested model before either a new or resumed thread starts a turn. Resume sets
+  `excludeTurns: true` so the deprecated full-history hydration is not used. Other profile: a
   new thread whose prompt carries the Task text, the workspace state (git log and diff against the
   base) and the previous Attempt's final agent message when recorded. Session files are never copied
   between homes.

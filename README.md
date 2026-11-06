@@ -13,7 +13,13 @@ now adds that capability to every request carrying a retained session reference,
 adapter refuses the reference before process launch while the capability is UNKNOWN. Focused
 offline checks cover this gate, reference selection, persistence and resume settings. The
 fake-server positive resume test was skipped because this environment has no disposable systemd
-user manager.
+user manager. Independent review on 2026-11-06 rejected acceptance because resume omitted
+`excludeTurns: true` and start/resume did not verify an echoed requested model. Both fixes and
+missing/mismatch regressions are now in the unaccepted branch. Focused adapter and method-policy
+checks pass (192 passed, 1 skipped); the skipped case is the positive child-process resume test.
+Ruff lint/format and strict mypy over 201 source files pass. Independent review approved this
+offline fix but did not cover integrated or live acceptance. See
+[MASTER_PLAN section 106](docs/MASTER_PLAN.md#106-m2-07-and-m2-08-implementation-checkpoint-2026-11-05).
 
 The broader adapter and ProductRunner test files did not complete in this environment and were
 interrupted after 90 seconds. A ProductRunner integration diagnostic also stalled while awaiting

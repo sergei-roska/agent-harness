@@ -1270,3 +1270,19 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The capability remains UNKNOWN; no live resume or isolation verification, real provider/account
   action, model turn, or M2 acceptance is claimed. Runtime owner scheduling, M2-08b, M2-09, M2-10,
   and M2 acceptance remain open.
+- Independent review on 2026-11-06 rejected this implementation pending two fixes: send
+  `excludeTurns: true` on `thread/resume`, and require an exact response echo of a requested model
+  on both `thread/start` and `thread/resume`. Add regression cases for a missing and mismatched
+  echo. The vendored schema allows `excludeTurns` as a boolean; `allowProviderModelFallback` is not
+  a `thread/resume` parameter and must not be sent there. No live model or provider check was run
+  for this checkpoint, so `session.resume` remains UNKNOWN.
+- Follow-up 2026-11-06: the unaccepted source now sends `excludeTurns: true` and checks the exact
+  requested-model echo on both thread methods. Regression cases cover a missing and mismatched
+  echo for both paths. Focused adapter and method-policy checks passed (192 passed, 1 skipped); the
+  skipped positive fake-server resume case requires a disposable systemd user manager. Ruff lint
+  and format checks passed for changed Python files, and strict mypy over `src tests` passed for
+  201 source files. The checks used the existing Python 3.13.12 environment in the develop checkout
+  with `PYTHONPATH` pointed at this branch because this worktree has no pytest installation.
+  Earlier broad adapter/ProductRunner checks still have no result. Independent review approved
+  this offline fix but did not cover integration or live verification; `session.resume` remains
+  UNKNOWN. M2 and its M3 dependency gate remain open.

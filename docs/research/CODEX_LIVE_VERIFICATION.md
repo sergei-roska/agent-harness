@@ -248,5 +248,7 @@ Config hardening from F1, F2 and F4. No account, no thread, no model turn: hands
   rendered prompt are empty of skills, the key is validated by `--strict-config`. The
   model-turn check (thread 10 style) was not repeated.
 - F4: the method policy allows `excludeTurns` (boolean only) on `thread/resume`; the key and
-  its boolean type exist in the vendored 0.166.0 schema. Bounding the response and paging with
-  `thread/turns/list` remain for M2-07.
+  its boolean type exist in the vendored 0.166.0 schema. Follow-up 2026-11-06: the unaccepted
+  M2-07 adapter now sends `excludeTurns: true`, with offline fake coverage for the outgoing
+  request. The earlier live resume used the default full-history response; no live check with this
+  flag has run. The adapter does not consume prior turns, and paging is not implemented.

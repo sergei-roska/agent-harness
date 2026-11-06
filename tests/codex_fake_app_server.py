@@ -144,7 +144,7 @@ def thread_start_result(params: dict[str, Any], scenario: dict[str, Any]) -> dic
         "approvalPolicy": effective.get("approvalPolicy", params.get("approvalPolicy")),
         "approvalsReviewer": effective.get("approvalsReviewer", params.get("approvalsReviewer")),
         "cwd": effective.get("cwd", cwd),
-        "model": params.get("model") or "fake-model",
+        "model": effective.get("model", params.get("model") or "fake-model"),
         "modelProvider": "openai",
         "sandbox": effective.get(
             "sandbox", {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [cwd]}

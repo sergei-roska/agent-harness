@@ -213,7 +213,10 @@ pre-turn timeout or cancellation result, and the lock is released.
 `billing.metered_controls`, `actions.external_write_control`. An offline resume implementation uses
 a retained Harness session reference, calls `thread/resume` with the current Task workspace and
 required sandbox/approval settings, and refuses a response that does not echo the same thread ID and
-settings. The capability stays UNKNOWN until live verification.
+settings. Resume sends `excludeTurns: true` to avoid deprecated full-history hydration. When the
+request pins a model, both `thread/start` and `thread/resume` must echo that exact model before a
+turn starts. Independent review approved the offline fix but did not cover integration or live
+verification; the capability stays UNKNOWN.
 
 ## Contract addition
 

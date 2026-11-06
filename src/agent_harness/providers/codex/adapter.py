@@ -856,12 +856,12 @@ class CodexAppServerAdapter:
                 )
             )
         session.thread_id = thread_id
-        if not self._effective_settings_ok(result, workspace):
+        if not self._effective_settings_ok(result, workspace, request.model_selection):
             raise _Refused(
                 _Outcome(
                     "FAILED",
                     "PROVIDER_FAILURE",
-                    "the thread's effective sandbox, approval or workspace settings differ "
+                    "the thread's effective sandbox, approval, model or workspace settings differ "
                     "from the requested ones",
                     "codex.effective_settings_mismatch",
                 )
@@ -894,6 +894,7 @@ class CodexAppServerAdapter:
             "sandbox": "workspace-write",
             "approvalPolicy": "on-request",
             "approvalsReviewer": "user",
+            "excludeTurns": True,
         }
         if request.model_selection is not None:
             params["model"] = request.model_selection
@@ -903,7 +904,7 @@ class CodexAppServerAdapter:
         if (
             result is None
             or echoed_id != thread_id
-            or not self._effective_settings_ok(result, workspace)
+            or not self._effective_settings_ok(result, workspace, request.model_selection)
         ):
             raise _Refused(
                 _Outcome(
@@ -916,11 +917,14 @@ class CodexAppServerAdapter:
         session.thread_id = thread_id
 
     @staticmethod
-    def _effective_settings_ok(result: Mapping[str, Any], workspace: Path) -> bool:
+    def _effective_settings_ok(
+        result: Mapping[str, Any], workspace: Path, expected_model: str | None = None
+    ) -> bool:
         sandbox = _as_dict(result.get("sandbox"))
         cwd = result.get("cwd")
         if (
-            result.get("approvalPolicy") != "on-request"
+            (expected_model is not None and result.get("model") != expected_model)
+            or result.get("approvalPolicy") != "on-request"
             or result.get("approvalsReviewer") != "user"
             or sandbox is None
             or sandbox.get("type") != "workspaceWrite"

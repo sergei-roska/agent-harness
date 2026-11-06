@@ -558,6 +558,7 @@ async def test_resume_thread_uses_stored_id_and_checks_echoed_settings(tmp_path:
         "approvalPolicy": "on-request",
         "approvalsReviewer": "user",
         "cwd": str(workspace),
+        "model": "opaque-model",
         "sandbox": {**FAKE_SANDBOX, "writableRoots": [str(workspace)]},
         "thread": {"id": "thread.retained"},
     }
@@ -580,12 +581,50 @@ async def test_resume_thread_uses_stored_id_and_checks_echoed_settings(tmp_path:
         "sandbox": "workspace-write",
         "approvalPolicy": "on-request",
         "approvalsReviewer": "user",
+        "excludeTurns": True,
         "model": "opaque-model",
     }
     assert session.thread_id == "thread.retained"
     response["approvalPolicy"] = "never"
     with pytest.raises(adapter_module._Refused):
         await adapter._resume_thread(session, client, workspace, "thread.retained")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["start", "resume"])
+@pytest.mark.parametrize("echoed_model", [None, "different-model"], ids=["missing", "mismatch"])
+async def test_selected_model_must_be_echoed_before_thread_use(
+    tmp_path: Path, resume: bool, echoed_model: str | None
+) -> None:
+    rig = Rig(tmp_path)
+    adapter = rig.adapter()
+    request = make_request(model_selection="opaque-model")
+    session = adapter_module._Session(request, "thread.retained" if resume else None)
+    workspace = rig.workspace.resolve()
+    response: dict[str, Any] = {
+        "approvalPolicy": "on-request",
+        "approvalsReviewer": "user",
+        "cwd": str(workspace),
+        "sandbox": {**FAKE_SANDBOX, "writableRoots": [str(workspace)]},
+        "thread": {"id": "thread.retained" if resume else "thread.started"},
+    }
+    if echoed_model is not None:
+        response["model"] = echoed_model
+
+    class ModelEchoClient:
+        async def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            return response
+
+    client: Any = ModelEchoClient()
+    with pytest.raises(adapter_module._Refused):
+        if resume:
+            await adapter._resume_thread(
+                session,
+                client,
+                workspace,
+                "thread.retained",
+            )
+        else:
+            await adapter._start_thread(session, client, workspace)
 
 
 @pytest.mark.parametrize(
