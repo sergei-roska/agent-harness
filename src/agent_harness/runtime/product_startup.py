@@ -19,6 +19,7 @@ from agent_harness.runtime.product_launch_binding import ProductRuntimeLaunchBin
 from agent_harness.runtime.product_resources import (
     ProductRuntimeResourceFactory,
     ProductRuntimeResources,
+    _preflight_owner_lock,
 )
 from agent_harness.state.runtime_control import (
     ClaimStart,
@@ -50,7 +51,7 @@ def start_product_runtime(
     try:
         owner_lock.acquire()
         resources = ProductRuntimeResourceFactory(state_root, runtime_id).open_existing()
-        _require_launch_binding(resources, expected_launch_binding)
+        _require_launch_binding(resources, owner_lock, expected_launch_binding)
         _validate_pending_start(resources, runtime_id, start_command_id)
         head = resources.control.get_head()
         owner_identity = RuntimeOwnerIdentity(
@@ -59,8 +60,22 @@ def start_product_runtime(
             owner_token=uuid.uuid4().hex + uuid.uuid4().hex,
         )
         process_identity = read_current_process_identity()
-        _apply_claim(resources, owner_lock, owner_identity, process_identity, start_command_id)
-        _apply_ready(resources, owner_lock, owner_identity, process_identity, start_command_id)
+        _apply_claim(
+            resources,
+            owner_lock,
+            owner_identity,
+            process_identity,
+            start_command_id,
+            expected_launch_binding,
+        )
+        _apply_ready(
+            resources,
+            owner_lock,
+            owner_identity,
+            process_identity,
+            start_command_id,
+            expected_launch_binding,
+        )
         generation = ProductRuntimeGeneration(resources, owner_lock, owner_identity)
         returned = True
         return generation
@@ -105,9 +120,16 @@ def _apply_claim(
     owner_identity: RuntimeOwnerIdentity,
     process_identity: LocalProcessIdentity,
     command_id: str,
+    expected_launch_binding: ProductRuntimeLaunchBinding,
 ) -> None:
     for _attempt in range(_MAX_CAS_ATTEMPTS):
-        _validate_owner_prerequisites(resources, owner_lock, owner_identity, process_identity)
+        _validate_owner_prerequisites(
+            resources,
+            owner_lock,
+            owner_identity,
+            process_identity,
+            expected_launch_binding,
+        )
         head = resources.control.get_head()
         try:
             resources.control.apply(
@@ -119,6 +141,7 @@ def _apply_claim(
                         command_id=command_id,
                         owner_identity=owner_identity,
                         process_identity=process_identity,
+                        resource_digest=expected_launch_binding.resource_digest,
                     ),
                 )
             )
@@ -135,9 +158,16 @@ def _apply_ready(
     owner_identity: RuntimeOwnerIdentity,
     process_identity: LocalProcessIdentity,
     command_id: str,
+    expected_launch_binding: ProductRuntimeLaunchBinding,
 ) -> None:
     for _attempt in range(_MAX_CAS_ATTEMPTS):
-        _validate_owner_prerequisites(resources, owner_lock, owner_identity, process_identity)
+        _validate_owner_prerequisites(
+            resources,
+            owner_lock,
+            owner_identity,
+            process_identity,
+            expected_launch_binding,
+        )
         head = resources.control.get_head()
         if (
             head.owner is None
@@ -166,12 +196,14 @@ def _validate_owner_prerequisites(
     owner_lock: LocalOwnerLock,
     owner_identity: RuntimeOwnerIdentity,
     process_identity: LocalProcessIdentity,
+    expected_launch_binding: ProductRuntimeLaunchBinding,
 ) -> None:
     owner_lock.validate_for_root(
         resources.paths.state_root,
         (resources.root_device, resources.root_inode),
     )
     resources.validate()
+    _require_launch_binding(resources, owner_lock, expected_launch_binding)
     if read_current_process_identity() != process_identity:
         raise ProductRuntimeStartupError("current process identity changed during START")
 
@@ -190,7 +222,7 @@ def _record_recovery(
             )
             resources.validate_storage()
             resources.revalidate_manifest()
-            _require_launch_binding(resources, expected_launch_binding)
+            _require_launch_binding(resources, owner_lock, expected_launch_binding)
             head = resources.control.get_head()
             if head.owner is None or head.owner.identity != owner_identity:
                 return
@@ -220,11 +252,17 @@ def _record_recovery(
 
 def _require_launch_binding(
     resources: ProductRuntimeResources,
+    owner_lock: LocalOwnerLock,
     expected: ProductRuntimeLaunchBinding,
 ) -> None:
     if not isinstance(expected, ProductRuntimeLaunchBinding):
         raise ProductRuntimeStartupError("parent launch binding is invalid")
     resources.validate()
+    owner_lock.validate_for_root(
+        resources.paths.state_root,
+        (resources.root_device, resources.root_inode),
+    )
+    owner_lock_identity = _preflight_owner_lock(resources.paths.state_root / "runtime-owner.lock")
     control_identity = next(
         (
             (device, inode)
@@ -243,6 +281,7 @@ def _require_launch_binding(
         manifest_sha256=resources.manifest_observation.digest,
         control_device=control_identity[0],
         control_inode=control_identity[1],
+        resource_digest=resources.fixed_resource_digest(owner_lock_identity),
     )
     if actual != expected:
         raise ProductRuntimeStartupError("parent launch binding does not match opened resources")

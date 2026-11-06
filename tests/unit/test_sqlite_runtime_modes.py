@@ -12,7 +12,11 @@ from typing import Any
 
 import pytest
 
-from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.contracts.runtime import (
+    LocalProcessIdentity,
+    RuntimeCommand,
+    RuntimeOwnerIdentity,
+)
 from agent_harness.runtime import EmptyOwnerController, EmptyOwnerStorageError
 from agent_harness.state import (
     RuntimeControlWriteRequest,
@@ -20,7 +24,7 @@ from agent_harness.state import (
     StorageUnavailable,
     UnsupportedStorageFormat,
 )
-from agent_harness.state.runtime_control import RegisterCommand
+from agent_harness.state.runtime_control import ClaimStart, RegisterCommand
 
 
 def _command() -> RuntimeCommand:
@@ -353,6 +357,58 @@ def test_cross_mode_constructor_refusal_preserves_database(tmp_path: Path, mode:
         SQLiteRuntimeControlStore(path, "runtime.test", mode=selected)
 
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("mode", ["EMPTY_OWNER_ONLY", "FIXTURE_DISPATCH"])
+def test_absent_product_digest_preserves_exact_request_and_owner_payloads(
+    tmp_path: Path, mode: str
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    path = tmp_path / f"runtime-{mode}.sqlite"
+    store = SQLiteRuntimeControlStore(path, "runtime.test", mode=mode, clock=lambda: now)
+    start = _command()
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=start),
+        )
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="a" * 64)
+    claim = RuntimeControlWriteRequest(
+        write_id="write.claim",
+        runtime_id="runtime.test",
+        expected_revision=1,
+        operation=ClaimStart(
+            command_id=start.command_id,
+            owner_identity=identity,
+            process_identity=LocalProcessIdentity(
+                boot_id="01234567-89ab-cdef-0123-456789abcdef",
+                pid=8,
+                start_time_ticks=1,
+            ),
+        ),
+    )
+    store.apply(claim)
+    with sqlite3.connect(path) as db:
+        request_payload = db.execute(
+            "SELECT request_json FROM write_receipts WHERE write_id='write.claim'"
+        ).fetchone()[0]
+        owner_payload = db.execute(
+            "SELECT payload FROM owner_revisions WHERE generation=1 AND entity_revision=1"
+        ).fetchone()[0]
+
+    assert request_payload == store._canonical(claim)
+    assert owner_payload == (
+        '{"schema_version":1,"identity":{"schema_version":1,"runtime_id":"runtime.test",'
+        '"generation":1,"owner_token":"' + "a" * 64 + '"},"process":{"schema_version":1,'
+        '"boot_id":"01234567-89ab-cdef-0123-456789abcdef","pid":8,"start_time_ticks":1},'
+        '"state":"STARTING","created_at":"2026-10-25T00:00:00Z",'
+        '"updated_at":"2026-10-25T00:00:00Z","finished_at":null,"reason":null}'
+    )
+    assert "resource_digest" not in request_payload
+    assert "resource_digest" not in owner_payload
 
 
 def test_empty_owner_controller_refuses_fixture_journal_before_mutation_or_spawn(

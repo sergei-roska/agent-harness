@@ -1663,3 +1663,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Status: accepted design after independent decision review. The current process controller remains
   fake-only and does not recover abandoned generations. No recovery or restart integration is
   implemented, and M2 remains open.
+
+## 125. M2 Product Runtime fixed-resource provenance implemented (2026-11-06)
+
+- `feat/product-runtime-resource-provenance` implements the first fixed-resource dependency of
+  the accepted recovery protocol. A versioned canonical digest binds the state root, exact
+  manifest, all seven SQLite stores, owner lock, pre-provisioned fixed directories, Runtime ID,
+  Project set and PRODUCT_DISPATCH mode.
+- The parent computes the digest through safe metadata reads only and continues to open just the
+  control journal. The child compares the parent-pinned digest with the resource set it opened
+  before owner mutation or CLAIM_START. The control journal atomically stores it with a Product
+  owner and retains it through owner revisions. Product recovery operations require equality.
+- Product Runtime resource reconstruction refuses missing fixed directories without creating or
+  repairing them. Generic WorkspaceManager, ProductRunner and QuotaWaitRegistry callers retain
+  their default directory-creation behavior. EMPTY_OWNER_ONLY and FIXTURE_DISPATCH omit absent
+  optional digest fields and preserve their request and owner-history bytes.
+- Focused tests cover digest changes, fixed-resource no-create behavior, parent-child replacement
+  races, Product digest retention/recovery checks, and exact existing-mode payload compatibility.
+  This slice does not implement Task-specific workspace identity, abandoned-generation recovery,
+  restart integration, process containment, live providers or M2 exit.

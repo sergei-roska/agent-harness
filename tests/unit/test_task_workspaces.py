@@ -806,6 +806,53 @@ def test_settings_validation(state_root: Path, repository: Path, tmp_path: Path)
         WorkspaceManager(state_root, project, WorkspaceSettings(path="/nonexistent-bin"))
 
 
+def test_existing_only_project_directories_are_never_created_or_repaired(
+    state_root: Path, repository: Path
+) -> None:
+    project = ProjectRepositorySettings("proj", repository, "main")
+    settings = WorkspaceSettings(path=PATH)
+    project_root = state_root / "projects" / hashlib.sha256(b"proj").hexdigest()
+    with pytest.raises(WorkspaceInvalidInput, match="required Harness workspace directory"):
+        WorkspaceManager(
+            state_root,
+            project,
+            settings,
+            project_namespace="proj",
+            existing_only_directories=True,
+        )
+    assert not (state_root / "projects").exists()
+
+    required = (
+        state_root / "projects",
+        project_root,
+        project_root / "workspaces",
+        project_root / "workspace-records",
+        project_root / "git-home",
+    )
+    for directory in required:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory.chmod(0o700)
+    WorkspaceManager(
+        state_root,
+        project,
+        settings,
+        project_namespace="proj",
+        existing_only_directories=True,
+    )
+
+    git_home = project_root / "git-home"
+    git_home.rmdir()
+    with pytest.raises(WorkspaceInvalidInput, match="required Harness workspace directory"):
+        WorkspaceManager(
+            state_root,
+            project,
+            settings,
+            project_namespace="proj",
+            existing_only_directories=True,
+        )
+    assert not git_home.exists()
+
+
 # ---- create rollback, relative paths ----------------------------------------------------
 
 

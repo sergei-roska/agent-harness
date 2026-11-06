@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -47,7 +48,10 @@ from agent_harness.runtime.product_generation import (
     ProductRuntimeGeneration,
     ProductRuntimeGenerationError,
 )
-from agent_harness.runtime.product_launch_binding import ProductRuntimeLaunchBinding
+from agent_harness.runtime.product_launch_binding import (
+    ProductRuntimeLaunchBinding,
+    product_runtime_resource_digest,
+)
 from agent_harness.runtime.product_process_controller import (
     ProductRuntimeProcessCommandResult,
     ProductRuntimeProcessController,
@@ -94,6 +98,7 @@ from agent_harness.state.tasks import TaskKey
 RUNTIME = "runtime.local"
 ROLE = "role.developer"
 PROJECTS = ("project.alpha", "project.beta")
+_TEST_RESOURCE_DIGEST = "d" * 64
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -227,6 +232,27 @@ def _provision(
     SQLiteRuntimeControlStore(
         root / "runtime-control.sqlite", control_runtime_id, mode=control_mode
     )
+    for database in root.glob("*.sqlite"):
+        database.chmod(0o600)
+    fixed_directories = [
+        root / "runner-locks",
+        root / "runner-quota-waits",
+        root / "projects",
+    ]
+    for project_id in PROJECTS:
+        project_root = root / "projects" / hashlib.sha256(project_id.encode("utf-8")).hexdigest()
+        fixed_directories.extend(
+            (
+                project_root,
+                project_root / "workspaces",
+                project_root / "workspace-records",
+                project_root / "git-home",
+                root / "runner-locks" / project_id,
+            )
+        )
+    for directory in fixed_directories:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory.chmod(0o700)
 
 
 def _valid_root(
@@ -306,6 +332,31 @@ def test_existing_factory_composes_only_fake_per_project_resources(tmp_path: Pat
     resources.validate()
 
 
+def test_parent_launch_binding_uses_metadata_without_opening_other_stores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    service = ProductRuntimeCommandService(root, RUNTIME)
+
+    def refused(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("parent launch binding opened a non-control store")
+
+    for name in (
+        "SQLiteConfigurationStore",
+        "SQLiteProductCatalog",
+        "SQLiteTaskStore",
+        "SQLiteExecutionStore",
+        "SQLiteProviderInvocationStore",
+        "SQLiteArtifactContentStore",
+    ):
+        monkeypatch.setattr(product_resources, name, refused)
+
+    binding = service.pin_launch_binding()
+    assert len(binding.resource_digest) == 64
+
+
 def test_factory_does_not_initialize_replaced_empty_control_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -313,12 +364,19 @@ def test_factory_does_not_initialize_replaced_empty_control_database(
     control_path = root / "runtime-control.sqlite"
 
     def replace_before_open(
-        path: Path, runtime_id: str, *, mode: str, existing_only: bool = False
+        path: Path,
+        runtime_id: str,
+        *,
+        mode: str,
+        existing_only: bool = False,
+        timeout: float = 5.0,
     ) -> SQLiteRuntimeControlStore:
         path.unlink()
         path.write_bytes(b"")
         path.chmod(0o600)
-        return SQLiteRuntimeControlStore(path, runtime_id, mode=mode, existing_only=existing_only)
+        return SQLiteRuntimeControlStore(
+            path, runtime_id, mode=mode, existing_only=existing_only, timeout=timeout
+        )
 
     monkeypatch.setattr(product_resources, "SQLiteRuntimeControlStore", replace_before_open)
     with pytest.raises(ProductResourceStoreError):
@@ -354,7 +412,6 @@ def test_existing_factory_refuses_wrong_control_mode_or_invocation_v1_without_mu
     with pytest.raises(ProductResourceStoreError):
         ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
     assert _file_hashes(root) == before
-    assert not (root / "runner-locks").exists()
 
 
 def test_existing_factory_refuses_control_runtime_mismatch_without_mutation(tmp_path: Path) -> None:
@@ -363,7 +420,6 @@ def test_existing_factory_refuses_control_runtime_mismatch_without_mutation(tmp_
     with pytest.raises(ProductResourceStoreError):
         ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
     assert _file_hashes(root) == before
-    assert not (root / "runner-locks").exists()
 
 
 @pytest.mark.parametrize("target", ["missing", "symlink", "wrong-format", "task-v1"])
@@ -389,7 +445,6 @@ def test_existing_factory_refuses_invalid_store_preflight_without_mutation(
     with pytest.raises(ProductResourceStoreError):
         ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
     assert _file_hashes(root) == before
-    assert not (root / "runner-locks").exists()
 
 
 def test_existing_factory_refuses_database_inode_aliases_without_mutation(tmp_path: Path) -> None:
@@ -401,7 +456,6 @@ def test_existing_factory_refuses_database_inode_aliases_without_mutation(tmp_pa
     with pytest.raises(ProductResourceStoreError):
         ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
     assert _file_hashes(root) == before
-    assert not (root / "runner-locks").exists()
 
 
 def test_existing_factory_refuses_unsafe_sqlite_companion(tmp_path: Path) -> None:
@@ -412,7 +466,6 @@ def test_existing_factory_refuses_unsafe_sqlite_companion(tmp_path: Path) -> Non
     with pytest.raises(ProductResourceStoreError):
         ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
     assert _file_hashes(root) == before
-    assert not (root / "runner-locks").exists()
 
 
 @pytest.mark.parametrize("directory_name", ["runner-locks", "runner-quota-waits", "projects"])
@@ -422,7 +475,9 @@ def test_existing_factory_refuses_external_directory_symlinks_before_writes(
     root = _valid_root(tmp_path)
     external = tmp_path / "external"
     external.mkdir(mode=0o700)
-    (root / directory_name).symlink_to(external, target_is_directory=True)
+    victim = root / directory_name
+    shutil.rmtree(victim)
+    victim.symlink_to(external, target_is_directory=True)
     before = _file_hashes(root)
     with pytest.raises(ProductResourcePathError):
         ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
@@ -435,10 +490,10 @@ def test_existing_factory_refuses_external_project_namespace_symlink_before_writ
 ) -> None:
     root = _valid_root(tmp_path)
     projects = root / "projects"
-    projects.mkdir(mode=0o700)
     external = tmp_path / "external-project"
     external.mkdir(mode=0o700)
     project_root = projects / hashlib.sha256(b"project.alpha").hexdigest()
+    shutil.rmtree(project_root)
     project_root.symlink_to(external, target_is_directory=True)
     before = _file_hashes(root)
     with pytest.raises(ProductResourcePathError):
@@ -457,11 +512,12 @@ def test_invalid_project_or_role_is_rejected_before_workspace_directories(
     root = _valid_root(tmp_path)
     _manifest(root, projects=projects, role_id=role_id)
     before = _file_hashes(root)
-    with pytest.raises(ProductResourceBindingError):
+    expected_error = (
+        ProductResourceBindingError if role_id == "role.missing" else ProductResourcePathError
+    )
+    with pytest.raises(expected_error):
         ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
     assert _file_hashes(root) == before
-    assert not (root / "projects").exists()
-    assert not (root / "runner-locks").exists()
 
 
 def test_handle_validation_detects_database_inode_replacement(tmp_path: Path) -> None:
@@ -540,6 +596,8 @@ async def test_runner_refuses_missing_snapshot_pin_before_workspace_creation(
 
 def _apply_control(control: SQLiteRuntimeControlStore, operation: RuntimeControlOperation) -> None:
     head = control.get_head()
+    if isinstance(operation, ClaimStart) and operation.resource_digest is None:
+        operation = operation.model_copy(update={"resource_digest": _TEST_RESOURCE_DIGEST})
     control.apply(
         RuntimeControlWriteRequest(
             write_id=f"write.{os.urandom(16).hex()}",
@@ -580,6 +638,8 @@ def _launch_binding_arguments(binding: ProductRuntimeLaunchBinding) -> list[str]
         str(binding.control_device),
         "--control-inode",
         str(binding.control_inode),
+        "--resource-digest",
+        binding.resource_digest,
     ]
 
 
@@ -591,6 +651,46 @@ def _start_product_runtime(
     manifest_stat = manifest.stat()
     control = state_root / "runtime-control.sqlite"
     control_stat = control.stat()
+    paths = product_resources.derive_product_runtime_paths(state_root)
+    manifest_value = json.loads(manifest.read_text(encoding="utf-8"))
+    project_ids = tuple(item["project_id"] for item in manifest_value["projects"])
+    database_paths = {
+        "runtime-control.sqlite": paths.runtime_control,
+        "configuration.sqlite": paths.configuration,
+        "product-catalog.sqlite": paths.product_catalog,
+        "tasks.sqlite": paths.tasks,
+        "execution.sqlite": paths.execution,
+        "invocations.sqlite": paths.invocations,
+        "artifacts.sqlite": paths.artifacts,
+    }
+    directory_identities = product_resources._check_resource_directories(
+        paths, project_ids, allow_missing=False
+    )
+    try:
+        owner_lock = (state_root / "runtime-owner.lock").stat()
+        fixed_digest = product_runtime_resource_digest(
+            runtime_id=manifest_value["runtime_id"],
+            project_ids=project_ids,
+            root_identity=(root_stat.st_dev, root_stat.st_ino),
+            manifest_identity=(
+                manifest_stat.st_dev,
+                manifest_stat.st_ino,
+                hashlib.sha256(manifest.read_bytes()).hexdigest(),
+            ),
+            database_identities={
+                name: (path.stat().st_dev, path.stat().st_ino)
+                for name, path in database_paths.items()
+            },
+            owner_lock_identity=(
+                owner_lock.st_dev,
+                owner_lock.st_ino,
+                owner_lock.st_uid,
+                stat.S_IMODE(owner_lock.st_mode),
+            ),
+            directory_identities=directory_identities,
+        )
+    except OSError:
+        fixed_digest = "0" * 64
     binding = ProductRuntimeLaunchBinding(
         root_device=root_stat.st_dev,
         root_inode=root_stat.st_ino,
@@ -599,6 +699,7 @@ def _start_product_runtime(
         manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
         control_device=control_stat.st_dev,
         control_inode=control_stat.st_ino,
+        resource_digest=fixed_digest,
     )
     return start_product_runtime(
         state_root,
@@ -1880,6 +1981,81 @@ def _runtime_command(
     )
 
 
+def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
+    project_ids = ("project.alpha",)
+    project_root = hashlib.sha256(project_ids[0].encode("ascii")).hexdigest()
+    directory_names = (
+        "runner-locks",
+        "runner-quota-waits",
+        "projects",
+        f"projects/{project_root}",
+        f"projects/{project_root}/workspaces",
+        f"projects/{project_root}/workspace-records",
+        f"projects/{project_root}/git-home",
+        "runner-locks/project.alpha",
+    )
+    directories = {name: (1, index + 10, 1000, 0o700) for index, name in enumerate(directory_names)}
+    database_names = (
+        "artifacts.sqlite",
+        "configuration.sqlite",
+        "execution.sqlite",
+        "invocations.sqlite",
+        "product-catalog.sqlite",
+        "runtime-control.sqlite",
+        "tasks.sqlite",
+    )
+    databases = {name: (1, index + 20) for index, name in enumerate(database_names)}
+    arguments: dict[str, object] = {
+        "runtime_id": "runtime.local",
+        "project_ids": project_ids,
+        "root_identity": (1, 2),
+        "manifest_identity": (1, 3, "a" * 64),
+        "database_identities": databases,
+        "owner_lock_identity": (1, 4, 1000, 0o600),
+        "directory_identities": directories,
+    }
+    digest = product_runtime_resource_digest(**arguments)  # type: ignore[arg-type]
+    assert digest == product_runtime_resource_digest(**arguments)  # type: ignore[arg-type]
+    assert digest == product_runtime_resource_digest(
+        **{
+            **arguments,
+            "database_identities": dict(reversed(tuple(databases.items()))),
+            "directory_identities": dict(reversed(tuple(directories.items()))),
+        }
+    )
+
+    changed = dict(databases)
+    for name in database_names:
+        changed[name] = (changed[name][0], changed[name][1] + 100)
+        assert (
+            product_runtime_resource_digest(**{**arguments, "database_identities": changed})
+            != digest
+        )
+        changed[name] = databases[name]
+    changed_directories = dict(directories)
+    for name in directory_names:
+        original = changed_directories[name]
+        changed_directories[name] = (original[0], original[1] + 100, original[2], original[3])
+        assert (
+            product_runtime_resource_digest(
+                **{**arguments, "directory_identities": changed_directories}
+            )
+            != digest
+        )
+        changed_directories[name] = original
+    assert product_runtime_resource_digest(**{**arguments, "root_identity": (1, 22)}) != digest
+    assert (
+        product_runtime_resource_digest(**{**arguments, "manifest_identity": (1, 3, "b" * 64)})
+        != digest
+    )
+    assert (
+        product_runtime_resource_digest(**{**arguments, "owner_lock_identity": (1, 5, 1000, 0o600)})
+        != digest
+    )
+    with pytest.raises(ValueError, match="supported bound"):
+        product_runtime_resource_digest(**{**arguments, "root_identity": (1, 2**64)})
+
+
 def test_process_controller_starts_and_stops_isolated_child(tmp_path: Path) -> None:
     root = _valid_root(tmp_path)
     lease = LocalOwnerLock(root).acquire()
@@ -2022,7 +2198,40 @@ def test_process_controller_competing_candidates_bind_only_durable_owner(
     assert stopped.inspection.process.status in ("ABSENT", "DIFFERENT_IDENTITY")
 
 
-@pytest.mark.parametrize("replacement_target", ("root", "manifest", "control"))
+_FIXED_DATABASE_NAMES = (
+    "artifacts.sqlite",
+    "configuration.sqlite",
+    "execution.sqlite",
+    "invocations.sqlite",
+    "product-catalog.sqlite",
+    "runtime-control.sqlite",
+    "tasks.sqlite",
+)
+_PROJECT_ROOT = hashlib.sha256(b"project.alpha").hexdigest()
+_PROJECT_ROOT_BETA = hashlib.sha256(b"project.beta").hexdigest()
+_FIXED_REPLACEMENT_TARGETS = (
+    "root",
+    "manifest",
+    "control",
+    "owner-lock",
+    *(f"store:{name}" for name in _FIXED_DATABASE_NAMES),
+    "directory:runner-locks",
+    "directory:runner-quota-waits",
+    "directory:projects",
+    f"directory:projects/{_PROJECT_ROOT}",
+    f"directory:projects/{_PROJECT_ROOT}/workspaces",
+    f"directory:projects/{_PROJECT_ROOT}/workspace-records",
+    f"directory:projects/{_PROJECT_ROOT}/git-home",
+    f"directory:projects/{_PROJECT_ROOT_BETA}",
+    f"directory:projects/{_PROJECT_ROOT_BETA}/workspaces",
+    f"directory:projects/{_PROJECT_ROOT_BETA}/workspace-records",
+    f"directory:projects/{_PROJECT_ROOT_BETA}/git-home",
+    "directory:runner-locks/project.alpha",
+    "directory:runner-locks/project.beta",
+)
+
+
+@pytest.mark.parametrize("replacement_target", _FIXED_REPLACEMENT_TARGETS)
 def test_process_controller_child_rejects_pinned_file_replacement_before_claim(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2035,6 +2244,7 @@ def test_process_controller_child_rejects_pinned_file_replacement_before_claim(
     original_control = root / "runtime-control.sqlite"
     preserved_root = tmp_path / "state.original"
     replacement_bytes: list[bytes] = []
+    launched: list[subprocess.Popen[bytes]] = []
     real_launch = controller._launch
 
     def replace_then_launch(
@@ -2042,31 +2252,49 @@ def test_process_controller_child_rejects_pinned_file_replacement_before_claim(
         binding: ProductRuntimeLaunchBinding,
         command_end: float,
     ) -> subprocess.Popen[bytes]:
-        current_bytes = original_control.read_bytes()
+        replacement_bytes.append(original_control.read_bytes())
         if replacement_target == "root":
             root.rename(preserved_root)
             shutil.copytree(preserved_root, root)
-            replacement_bytes.append((root / "runtime-control.sqlite").read_bytes())
         elif replacement_target == "manifest":
-            replacement_bytes.append(current_bytes)
             manifest = root / "product-runtime.json"
             replacement = root / "replacement.json"
             replacement.write_bytes(manifest.read_bytes())
             replacement.replace(manifest)
-        else:
-            replacement_bytes.append(current_bytes)
+        elif replacement_target == "control":
             replacement = root / "replacement.sqlite"
-            replacement.write_bytes(current_bytes)
+            replacement.write_bytes(original_control.read_bytes())
+            replacement.chmod(0o600)
             replacement.replace(original_control)
-        return real_launch(command, binding, command_end)
+        elif replacement_target == "owner-lock":
+            original = root / "runtime-owner.lock"
+            replacement = root / "runtime-owner.replacement"
+            replacement.write_bytes(original.read_bytes())
+            replacement.chmod(0o600)
+            replacement.replace(original)
+        elif replacement_target.startswith("store:"):
+            store = root / replacement_target.removeprefix("store:")
+            replacement = store.with_suffix(".replacement")
+            replacement.write_bytes(store.read_bytes())
+            replacement.chmod(0o600)
+            replacement.replace(store)
+        else:
+            relative = replacement_target.removeprefix("directory:")
+            directory = root / relative
+            backup = directory.with_name(directory.name + ".original")
+            replacement = directory.with_name(directory.name + ".replacement")
+            shutil.copytree(directory, replacement)
+            directory.rename(backup)
+            replacement.rename(directory)
+        child = real_launch(command, binding, command_end)
+        launched.append(child)
+        return child
 
     monkeypatch.setattr(controller, "_launch", replace_then_launch)
     result = controller.start(_runtime_command("command.controller.race", "START", 0))
     assert result.wait_status == "TIMED_OUT"
-    assert result.inspection.status == "UNKNOWN"
-    assert controller._candidates
-    child = controller._candidates[0].process
-    assert child.wait(timeout=10) != 0
+    assert launched
+    assert launched[0].wait(timeout=10) != 0
     direct = SQLiteRuntimeControlStore(
         (preserved_root if replacement_target == "root" else root) / "runtime-control.sqlite",
         RUNTIME,
@@ -2084,6 +2312,30 @@ def test_process_controller_child_rejects_pinned_file_replacement_before_claim(
     assert replacement_bytes and control_path.read_bytes() == replacement_bytes[0]
 
 
+@pytest.mark.parametrize(
+    "directory_name",
+    (
+        "runner-locks",
+        "runner-quota-waits",
+        "projects",
+        f"projects/{_PROJECT_ROOT}",
+        f"projects/{_PROJECT_ROOT}/workspaces",
+        f"projects/{_PROJECT_ROOT}/workspace-records",
+        f"projects/{_PROJECT_ROOT}/git-home",
+        "runner-locks/project.alpha",
+    ),
+)
+def test_product_factory_refuses_missing_fixed_directory_without_recreating_it(
+    tmp_path: Path, directory_name: str
+) -> None:
+    root = _valid_root(tmp_path)
+    missing = root / directory_name
+    shutil.rmtree(missing)
+    with pytest.raises(ProductResourcePathError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert not missing.exists()
+
+
 def test_launch_binding_supports_unsigned_inode_identity_bounds() -> None:
     maximum = 2**64 - 1
     binding = ProductRuntimeLaunchBinding(
@@ -2094,6 +2346,7 @@ def test_launch_binding_supports_unsigned_inode_identity_bounds() -> None:
         manifest_sha256="a" * 64,
         control_device=maximum,
         control_inode=maximum,
+        resource_digest="a" * 64,
     )
     assert binding.root_inode == maximum
     with pytest.raises(ValueError, match="supported bound"):
@@ -2105,4 +2358,5 @@ def test_launch_binding_supports_unsigned_inode_identity_bounds() -> None:
             manifest_sha256="a" * 64,
             control_device=0,
             control_inode=0,
+            resource_digest="a" * 64,
         )

@@ -992,6 +992,25 @@ async def test_wait_files_and_runner_locks_are_project_qualified(tmp_path: Path)
             pass
 
 
+def test_quota_wait_registry_existing_only_does_not_create_or_repair_directory(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.core.product_runner_waits import QuotaWaitRegistry
+
+    directory = tmp_path / "runner-quota-waits"
+    with pytest.raises(ValueError, match="required Product Runtime directory"):
+        QuotaWaitRegistry(directory, existing_only=True)
+    assert not directory.exists()
+
+    directory.mkdir(mode=0o700)
+    directory.chmod(0o700)
+    QuotaWaitRegistry(directory, existing_only=True)
+    directory.rmdir()
+    with pytest.raises(ValueError, match="required Product Runtime directory"):
+        QuotaWaitRegistry(directory, existing_only=True)
+    assert not directory.exists()
+
+
 def test_wrong_project_legacy_wait_is_a_miss_and_is_never_cleaned(tmp_path: Path) -> None:
     import os
 

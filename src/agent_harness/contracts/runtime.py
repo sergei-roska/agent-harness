@@ -4,9 +4,17 @@ from __future__ import annotations
 
 import uuid
 from datetime import timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
-from pydantic import AfterValidator, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    Field,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+    model_validator,
+)
 
 from agent_harness.contracts.common import (
     AwareUtcTimestamp,
@@ -54,6 +62,10 @@ RuntimeReason = Annotated[
     StringConstraints(strict=True, min_length=1, max_length=1024),
     AfterValidator(_require_reason),
 ]
+ProductResourceDigest = Annotated[
+    str,
+    StringConstraints(strict=True, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"),
+]
 
 _PositiveRuntimeGeneration = Annotated[int, Field(strict=True, ge=1, le=MAX_RUNTIME_GENERATION)]
 _ProcessId = Annotated[int, Field(strict=True, ge=1, le=2**31 - 1)]
@@ -91,6 +103,18 @@ class RuntimeOwnerRecord(ContractModel):
     updated_at: AwareUtcTimestamp
     finished_at: AwareUtcTimestamp | None = None
     reason: RuntimeReason | None = None
+    resource_digest: ProductResourceDigest | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent_resource_digest(
+        self,
+        handler: SerializerFunctionWrapHandler,
+        _info: SerializationInfo,
+    ) -> dict[str, object]:
+        value = cast(dict[str, object], handler(self))
+        if self.resource_digest is None:
+            value.pop("resource_digest", None)
+        return value
 
     @model_validator(mode="after")
     def validate_lifecycle(self) -> RuntimeOwnerRecord:
@@ -200,6 +224,7 @@ __all__ = [
     "RuntimeGeneration",
     "RuntimeOwnerIdentity",
     "RuntimeOwnerRecord",
+    "ProductResourceDigest",
     "RuntimeOwnerToken",
     "RuntimeState",
 ]

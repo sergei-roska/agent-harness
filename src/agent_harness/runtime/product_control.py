@@ -9,16 +9,23 @@ from pydantic import TypeAdapter, ValidationError
 
 from agent_harness.contracts.common import OpaqueId
 from agent_harness.contracts.runtime import RuntimeCommand, RuntimeCommandRecord
-from agent_harness.runtime.product_launch_binding import ProductRuntimeLaunchBinding
+from agent_harness.runtime.product_launch_binding import (
+    ProductRuntimeLaunchBinding,
+    product_runtime_resource_digest,
+)
 from agent_harness.runtime.product_resources import (
     ProductManifestObservation,
     ProductResourcePathError,
     ProductResourceStoreError,
     ProductRuntimeManifestLoader,
+    _check_resource_directories,
     _preflight_file,
+    _preflight_owner_lock,
     _preflight_sqlite,
+    _resource_directory_paths,
     _safe_root,
     _StoreFormat,
+    derive_product_runtime_paths,
 )
 from agent_harness.state.runtime_control import (
     RegisterCommand,
@@ -150,6 +157,39 @@ class ProductRuntimeCommandService:
             self._revalidate()
             root_device, root_inode = self._root_identity
             control_device, control_inode = self._control_identity
+            paths = derive_product_runtime_paths(self._state_root)
+            project_ids = tuple(project.project_id for project in self._manifest.manifest.projects)
+            database_paths = {
+                "runtime-control.sqlite": paths.runtime_control,
+                "configuration.sqlite": paths.configuration,
+                "product-catalog.sqlite": paths.product_catalog,
+                "tasks.sqlite": paths.tasks,
+                "execution.sqlite": paths.execution,
+                "invocations.sqlite": paths.invocations,
+                "artifacts.sqlite": paths.artifacts,
+            }
+            database_identities = {
+                name: _preflight_file(path) for name, path in database_paths.items()
+            }
+            directory_identities = _check_resource_directories(
+                paths, project_ids, allow_missing=False
+            )
+            if set(_resource_directory_paths(paths, project_ids)) != set(directory_identities):
+                raise ProductResourcePathError("fixed Product Runtime directory set changed")
+            owner_lock_identity = _preflight_owner_lock(self._state_root / "runtime-owner.lock")
+            resource_digest = product_runtime_resource_digest(
+                runtime_id=self._runtime_id,
+                project_ids=project_ids,
+                root_identity=self._root_identity,
+                manifest_identity=(
+                    self._manifest.device,
+                    self._manifest.inode,
+                    self._manifest.digest,
+                ),
+                database_identities=database_identities,
+                owner_lock_identity=owner_lock_identity,
+                directory_identities=directory_identities,
+            )
             return ProductRuntimeLaunchBinding(
                 root_device=root_device,
                 root_inode=root_inode,
@@ -158,6 +198,7 @@ class ProductRuntimeCommandService:
                 manifest_sha256=self._manifest.digest,
                 control_device=control_device,
                 control_inode=control_inode,
+                resource_digest=resource_digest,
             )
         except Exception as error:
             raise ProductRuntimeCommandError(

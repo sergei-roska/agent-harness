@@ -35,6 +35,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--manifest-sha256", action="append", required=True)
     parser.add_argument("--control-device", action="append", type=_identity_value, required=True)
     parser.add_argument("--control-inode", action="append", type=_identity_value, required=True)
+    parser.add_argument("--resource-digest", action="append", type=_digest_value, required=True)
     return parser
 
 
@@ -51,6 +52,16 @@ def _identity_value(value: str) -> int:
     if parsed > 2**64 - 1:
         raise argparse.ArgumentTypeError("filesystem identity is invalid")
     return parsed
+
+
+def _digest_value(value: str) -> str:
+    if (
+        not value.isascii()
+        or len(value) != 64
+        or any(character not in "0123456789abcdef" for character in value)
+    ):
+        raise argparse.ArgumentTypeError("fixed resource digest is invalid")
+    return value
 
 
 def _canonical_state_root(value: str) -> Path:
@@ -85,6 +96,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.manifest_sha256,
         args.control_device,
         args.control_inode,
+        args.resource_digest,
     )
     if any(len(values) != 1 for values in argument_lists):
         parser.error("each required option must be supplied exactly once")
@@ -100,6 +112,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             manifest_sha256=args.manifest_sha256[0],
             control_device=args.control_device[0],
             control_inode=args.control_inode[0],
+            resource_digest=args.resource_digest[0],
         )
     except (OSError, RuntimeError, ValueError, TypeError, ValidationError):
         return _emit_failure()

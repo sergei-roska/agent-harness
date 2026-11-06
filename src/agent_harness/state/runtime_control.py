@@ -4,11 +4,19 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Protocol, cast
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import (
+    Field,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    TypeAdapter,
+    model_serializer,
+    model_validator,
+)
 
 from agent_harness.contracts.common import AwareUtcTimestamp, ContractModel, OpaqueId
 from agent_harness.contracts.runtime import (
     LocalProcessIdentity,
+    ProductResourceDigest,
     RuntimeCommand,
     RuntimeCommandRecord,
     RuntimeOwnerIdentity,
@@ -31,6 +39,18 @@ class ClaimStart(ContractModel):
     command_id: OpaqueId
     owner_identity: RuntimeOwnerIdentity
     process_identity: LocalProcessIdentity
+    resource_digest: ProductResourceDigest | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent_resource_digest(
+        self,
+        handler: SerializerFunctionWrapHandler,
+        _info: SerializationInfo,
+    ) -> dict[str, object]:
+        value = cast(dict[str, object], handler(self))
+        if self.resource_digest is None:
+            value.pop("resource_digest", None)
+        return value
 
 
 class Ready(ContractModel):
@@ -82,6 +102,18 @@ class RecoverAbandoned(ContractModel):
     observer_process: LocalProcessIdentity
     state: Literal["RECOVERY_REQUIRED", "STOPPED", "FAILED"]
     reason: str = Field(strict=True, min_length=1, max_length=1024)
+    resource_digest: ProductResourceDigest | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent_resource_digest(
+        self,
+        handler: SerializerFunctionWrapHandler,
+        _info: SerializationInfo,
+    ) -> dict[str, object]:
+        value = cast(dict[str, object], handler(self))
+        if self.resource_digest is None:
+            value.pop("resource_digest", None)
+        return value
 
 
 RuntimeControlOperation = Annotated[

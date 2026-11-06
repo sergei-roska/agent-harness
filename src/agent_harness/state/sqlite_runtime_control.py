@@ -841,6 +841,15 @@ class SQLiteRuntimeControlStore:
                             reason="command deadline expired before registration",
                         )
             elif op.operation == "CLAIM_START":
+                if self._mode == "PRODUCT_DISPATCH":
+                    if op.resource_digest is None:
+                        raise RuntimeControlStoreConflict(
+                            "Product START requires a fixed resource digest"
+                        )
+                elif op.resource_digest is not None:
+                    raise RuntimeControlStoreConflict(
+                        "fixed resource digest is reserved for Product Runtime"
+                    )
                 command_record = self._required_command(db, op.command_id)
                 owner_record = self._load_owner(owner_json)
                 self._require_pending(command_record, "START", now)
@@ -866,6 +875,15 @@ class SQLiteRuntimeControlStore:
                     raise RuntimeControlStoreConflict(
                         "recovery fence requires terminal reconciliation"
                     )
+                if recovery_only and self._mode == "PRODUCT_DISPATCH":
+                    if (
+                        owner_record is None
+                        or owner_record.resource_digest is None
+                        or owner_record.resource_digest != op.resource_digest
+                    ):
+                        raise RuntimeControlStoreConflict(
+                            "fixed resource digest does not match the recovery fence"
+                        )
                 if op.owner_identity.generation > 2**63 - 1:
                     raise StorageUnavailable("Runtime generation capacity is exhausted")
                 reused_token = db.execute(
@@ -883,6 +901,7 @@ class SQLiteRuntimeControlStore:
                     state="STARTING",
                     created_at=now,
                     updated_at=now,
+                    resource_digest=op.resource_digest,
                 )
                 owner_json = owner_record.model_dump_json()
                 start_id = op.command_id
@@ -1066,6 +1085,20 @@ class SQLiteRuntimeControlStore:
                     )
             elif op.operation == "RECOVER_ABANDONED":
                 owner_record = self._load_owner(owner_json)
+                if self._mode == "PRODUCT_DISPATCH":
+                    if (
+                        op.resource_digest is None
+                        or owner_record is None
+                        or owner_record.resource_digest is None
+                        or owner_record.resource_digest != op.resource_digest
+                    ):
+                        raise RuntimeControlStoreConflict(
+                            "fixed resource digest does not match the abandoned owner"
+                        )
+                elif op.resource_digest is not None:
+                    raise RuntimeControlStoreConflict(
+                        "fixed resource digest is reserved for Product Runtime"
+                    )
                 if owner_record is None or owner_record.identity != op.expected_owner_identity:
                     raise RuntimeControlStoreConflict("abandoned owner identity is stale")
                 if owner_record.process == op.observer_process:
@@ -1610,6 +1643,7 @@ class SQLiteRuntimeControlStore:
                 state="STARTING",
                 created_at=now,
                 updated_at=now,
+                resource_digest=operation.resource_digest,
             )
         identity = prior.identity
         if identity.generation != generation:

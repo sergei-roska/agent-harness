@@ -1,15 +1,14 @@
 # Product Runtime resource and binding protocol
 
 Status: accepted design. The strict manifest loader, fixed path derivation, Product-only Project
-workspace namespace, existing-store factory and fake-only Project/Role runner construction are
-implemented and independently accepted. The full factory opens the existing Product control store
-without initializing a replacement database; the separate control-only command service and
-fake-only child START handshake are implemented. The startup handshake acquires an existing owner
-lock and returns a READY generation only after resource preflight; it does not own or launch a
-parent process. A parent owner/controller, scheduler loop, STOP/drain, abandoned recovery, live
-provider configuration and Codex execution remain outside the implementation. The shared
-generation handoff and STOP fence are recorded in Master Plan section 117. This protocol does not
-complete M2.
+workspace namespace, existing-store factory, fake-only Project/Role runner construction, and
+generation-persisted fixed-resource digest are implemented. The parent computes the digest from
+safe metadata reads without opening the other six stores; the child compares it with opened
+resources before CLAIM_START. Product Runtime reconstruction requires all fixed directories to
+exist and never repairs or creates them. The control-only command service, child START handshake,
+fake-only owner loop, process entrypoint and parent controller are implemented. Task-specific
+workspace identity and abandoned-generation recovery remain open. This protocol does not complete
+M2.
 
 ## Goals and boundaries
 
@@ -92,6 +91,31 @@ for the owner's entire active generation.
 One dedicated state root is one Runtime identity. The configured Runtime ID must exactly match
 both the manifest and the immutable Runtime control store identity. Resource files are not
 auto-created by the owner process; an incomplete root is reported as a sanitized startup failure.
+
+## Fixed resource provenance
+
+The parent pins a versioned SHA-256 digest for each new Product generation. The canonical compact,
+sorted ASCII JSON payload binds the state-root device/inode; exact manifest device/inode/byte digest;
+all seven fixed database device/inodes; owner-lock device/inode/owner/mode; all pre-provisioned
+fixed directory device/inode/owner/mode values; Runtime ID; sorted explicit Project IDs;
+`PRODUCT_DISPATCH`; and binding format version 1. Filesystem identity values are bounded unsigned
+64-bit integers. The digest format is `agent-harness-product-fixed-resource-v1`.
+
+The parent gathers those identities with metadata-only path checks. It does not open configuration,
+catalog, Task, Run, invocation or artifact stores. The child computes the same digest from the exact
+resources it opened and checks it, along with the existing root/manifest/control launch binding,
+before any owner mutation, Task discovery or CLAIM_START. A mismatch refuses startup without a
+generation. CLAIM_START stores the digest atomically in the immutable owner record; every owner
+revision retains it. Recovery operations and clearing a Product recovery fence require the exact
+retained digest. A legacy owner without a digest cannot authorize recovery.
+
+EMPTY_OWNER_ONLY and FIXTURE_DISPATCH reject this Product-only field. When absent, request and owner
+serialization omit it, preserving those modes' existing request, history and database bytes.
+
+This digest covers only fixed startup resources. Dynamic Task workspaces, worktree Git directories,
+source repositories and per-Task lock files need their own durable identity checks before recovery;
+that Task-specific workspace identity slice remains open. A fixed-resource digest is not evidence
+that Task workspaces or abandoned generations were recovered.
 
 ## Project workspace isolation
 

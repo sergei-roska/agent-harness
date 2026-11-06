@@ -16,7 +16,8 @@ The synchronous public surface is `ProductRuntimeProcessController(state_root, r
 `start(command)`, `stop(command)`, and read-only `inspect(command_id=None)`. Commands must match the
 selected Runtime and requested operation. The controller accepts no executable, module, provider,
 profile, environment mapping, process ID, signal, Task, or Project input. It pins the canonical
-state root, manifest and existing control store. The control-only service may add revalidated
+state root, manifest and existing control store plus the complete fixed-resource digest. The
+control-only service may add revalidated
 `get_head()` and `get_command(command_id)` reads; each read is bounded and cannot initialize or
 repair a store.
 
@@ -29,9 +30,11 @@ or `os.kill`. Parent exit leaves an already-started child independent. `start_ne
 process detachment, not process-tree containment.
 
 Before START, the control-only parent pins the exact state-root device/inode, manifest device/inode
-and SHA-256 digest, and control database device/inode. It passes these fixed expected values to the
-child as bounded typed arguments. The child compares them with the root and files it opens before
-`CLAIM_START`; mismatch refuses startup without allocating a generation. The binding is only a
+and SHA-256 digest, control database device/inode, and the canonical digest of all fixed resources.
+It obtains the six non-control database identities and fixed directory identities through safe
+metadata reads only; it never opens those stores. It passes the bounded values to the child. The
+child compares the full digest with the resources it actually opened before `CLAIM_START`; mismatch
+refuses startup without allocating a generation. The binding is only a
 parent-to-child consistency check against replacement races, not a secret, permission grant or
 proof that the caller is trusted. The child still validates every store, Role binding, process
 identity and live restriction through its own accepted startup path.
@@ -78,7 +81,8 @@ The only launch is:
  "--root-device", root_device, "--root-inode", root_inode,
  "--manifest-device", manifest_device, "--manifest-inode", manifest_inode,
  "--manifest-sha256", manifest_digest,
- "--control-device", control_device, "--control-inode", control_inode]
+ "--control-device", control_device, "--control-inode", control_inode,
+ "--resource-digest", resource_digest]
 ```
 
 Use `shell=False`, `close_fds=True`, `start_new_session=True`, `cwd=state_root`, an empty

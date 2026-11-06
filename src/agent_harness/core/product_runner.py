@@ -203,11 +203,14 @@ class ProductRunner:
         process_boundary: ProcessBoundary | None = None,
         dispatch_handoff: DispatchHandoffPort | None = None,
         dispatch_generation: str | None = None,
+        existing_only_directories: bool = False,
     ) -> None:
         if not isinstance(state_root, Path) or not state_root.is_absolute():
             raise RunnerRefused("state_root must be an absolute Path")
         if not state_root.is_dir():
             raise RunnerRefused("state_root must be an existing directory")
+        if type(existing_only_directories) is not bool:
+            raise RunnerRefused("existing_only_directories must be a bool")
         self._project_id = project_id
         self._role_id = role_id
         self._config = configuration_store
@@ -231,9 +234,16 @@ class ProductRunner:
             raise RunnerRefused("dispatch_generation must be non-empty")
         self._dispatch_handoff = dispatch_handoff
         self._dispatch_generation = dispatch_generation
+        self._existing_only_directories = existing_only_directories
         self._lock_dir = state_root / "runner-locks"
-        self._lock_dir.mkdir(mode=0o700, exist_ok=True)
-        self._waits = QuotaWaitRegistry(state_root / "runner-quota-waits")
+        if existing_only_directories:
+            _require_existing_private_directory(self._lock_dir)
+        else:
+            self._lock_dir.mkdir(mode=0o700, exist_ok=True)
+        self._waits = QuotaWaitRegistry(
+            state_root / "runner-quota-waits",
+            existing_only=existing_only_directories,
+        )
 
     # ---- public API ---------------------------------------------------------------------
 
@@ -1820,7 +1830,10 @@ class ProductRunner:
         """Non-blocking kernel lock: the single writer of one Project/Task runner state."""
         key = self._validated_key(key)
         project_dir = self._lock_dir / key.project_id
-        project_dir.mkdir(mode=0o700, exist_ok=True)
+        if self._existing_only_directories:
+            _require_existing_private_directory(project_dir)
+        else:
+            project_dir.mkdir(mode=0o700, exist_ok=True)
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
         try:
             descriptor = os.open(project_dir / f"{key.task_id}.lock", flags, 0o600)
@@ -1840,6 +1853,19 @@ class ProductRunner:
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
             finally:
                 os.close(descriptor)
+
+
+def _require_existing_private_directory(path: Path) -> None:
+    try:
+        info = os.lstat(path)
+    except OSError as error:
+        raise RunnerRefused("a required Product Runtime directory is unavailable") from error
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        raise RunnerRefused("a required Product Runtime directory is unsafe")
 
 
 async def _drain_offload(worker: asyncio.Task[Any]) -> None:

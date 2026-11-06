@@ -23,6 +23,7 @@ from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import QuotaReading
 from agent_harness.core.workspaces import WorkspaceManager, WorkspaceSettings
 from agent_harness.providers import FakeProviderAdapter
+from agent_harness.runtime.product_launch_binding import product_runtime_resource_digest
 from agent_harness.runtime.product_scheduler import ProductProjectBinding
 from agent_harness.state.product_catalog import ProjectRepositoryRecord
 from agent_harness.state.sqlite_artifacts import (
@@ -372,11 +373,26 @@ def _preflight_file(path: Path) -> tuple[int, int]:
     if (
         not stat.S_ISREG(info.st_mode)
         or info.st_uid != os.getuid()
-        or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        or stat.S_IMODE(info.st_mode) != 0o600
         or info.st_nlink != 1
     ):
         raise ProductResourceStoreError("database metadata is unsafe")
     return info.st_dev, info.st_ino
+
+
+def _preflight_owner_lock(path: Path) -> tuple[int, int, int, int]:
+    try:
+        info = path.lstat()
+    except OSError as error:
+        raise ProductResourcePathError("owner lock metadata is unavailable") from error
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        or info.st_nlink != 1
+    ):
+        raise ProductResourcePathError("owner lock metadata is unsafe")
+    return info.st_dev, info.st_ino, info.st_uid, stat.S_IMODE(info.st_mode)
 
 
 def _preflight_sqlite(
@@ -516,6 +532,27 @@ class ProductRuntimeResources:
             },
         )
 
+    def fixed_resource_digest(self, owner_lock_identity: tuple[int, int, int, int]) -> str:
+        project_ids = tuple(binding.project_id for binding in self.bindings)
+        return product_runtime_resource_digest(
+            runtime_id=self.manifest_observation.manifest.runtime_id,
+            project_ids=project_ids,
+            root_identity=(self.root_device, self.root_inode),
+            manifest_identity=(
+                self.manifest_observation.device,
+                self.manifest_observation.inode,
+                self.manifest_observation.digest,
+            ),
+            database_identities={
+                name: (device, inode) for name, device, inode in self.database_identities
+            },
+            owner_lock_identity=owner_lock_identity,
+            directory_identities={
+                name: (device, inode, owner, mode)
+                for name, device, inode, owner, mode in self.directory_identities
+            },
+        )
+
 
 class ProductRuntimeResourceFactory:
     """Preflight and compose the offline-only Product Runtime from existing local files."""
@@ -544,14 +581,15 @@ class ProductRuntimeResourceFactory:
             )
 
         project_ids = tuple(binding.project_id for binding in observation.manifest.projects)
-        _verify_pins(paths, root_identity, identities, project_ids)
+        directory_identities = _check_resource_directories(paths, project_ids, allow_missing=False)
+        _verify_pins(paths, root_identity, identities, project_ids, directory_identities)
 
         def construct(factory: Callable[[], _T]) -> _T:
-            _verify_pins(paths, root_identity, identities, project_ids)
+            _verify_pins(paths, root_identity, identities, project_ids, directory_identities)
             try:
                 return factory()
             finally:
-                _verify_pins(paths, root_identity, identities, project_ids)
+                _verify_pins(paths, root_identity, identities, project_ids, directory_identities)
 
         try:
             configuration = construct(lambda: SQLiteConfigurationStore(paths.configuration))
@@ -605,6 +643,7 @@ class ProductRuntimeResourceFactory:
                     repository.to_settings(),
                     workspace_settings,
                     project_namespace=project_id,
+                    existing_only_directories=True,
                 )
             )
             runner = construct(
@@ -621,6 +660,7 @@ class ProductRuntimeResourceFactory:
                     workspaces=workspaces,
                     adapter_factory=lambda _context: FakeProviderAdapter(fixture_test_only=True),
                     quota_observer=_fake_quota_observer,
+                    existing_only_directories=True,
                 )
             )
             bindings.append(
@@ -647,9 +687,7 @@ class ProductRuntimeResourceFactory:
                     identity[2],
                     identity[3],
                 )
-                for name, identity in _check_resource_directories(
-                    paths, project_ids, allow_missing=False
-                ).items()
+                for name, identity in directory_identities.items()
             ),
             manifest_loader=loader,
             manifest_observation=observation,
@@ -774,7 +812,11 @@ def _resource_directory_paths(
     }
     for project_id in project_ids:
         project_root = paths.project_workspace_root(project_id)
-        directories[str(project_root.relative_to(paths.state_root))] = project_root
+        project_name = str(project_root.relative_to(paths.state_root))
+        directories[project_name] = project_root
+        for child in ("workspaces", "workspace-records", "git-home"):
+            directories[f"{project_name}/{child}"] = project_root / child
+        directories[f"runner-locks/{project_id}"] = paths.runner_locks / project_id
     return directories
 
 
@@ -802,10 +844,9 @@ def _check_resource_directories(
         if (
             not stat.S_ISDIR(info.st_mode)
             or info.st_uid != os.getuid()
-            or info.st_mode
-            & (stat.S_IWGRP | stat.S_IWOTH | stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
+            or stat.S_IMODE(info.st_mode) != 0o700
         ):
-            raise ProductResourcePathError("Product Runtime directory metadata is unsafe")
+            raise ProductResourcePathError("Product Runtime directory metadata is unsupported")
         pin = (info.st_dev, info.st_ino, info.st_uid, stat.S_IMODE(info.st_mode))
         if expected is not None and expected.get(name) != pin:
             raise ProductResourcePathError("Product Runtime directory identity or metadata changed")

@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 _MAX_IDENTITY_VALUE = 2**64 - 1
+_RESOURCE_FORMAT = "agent-harness-product-fixed-resource-v1"
+_STORE_NAMES = (
+    "artifacts.sqlite",
+    "configuration.sqlite",
+    "execution.sqlite",
+    "invocations.sqlite",
+    "product-catalog.sqlite",
+    "runtime-control.sqlite",
+    "tasks.sqlite",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +31,7 @@ class ProductRuntimeLaunchBinding:
     manifest_sha256: str
     control_device: int
     control_inode: int
+    resource_digest: str
 
     def __post_init__(self) -> None:
         for value in (
@@ -36,6 +50,131 @@ class ProductRuntimeLaunchBinding:
             or any(character not in "0123456789abcdef" for character in self.manifest_sha256)
         ):
             raise ValueError("launch binding manifest digest is invalid")
+        _validate_digest(self.resource_digest, "fixed resource digest")
 
 
-__all__ = ["ProductRuntimeLaunchBinding"]
+def product_runtime_resource_digest(
+    *,
+    runtime_id: str,
+    project_ids: Sequence[str],
+    root_identity: tuple[int, int],
+    manifest_identity: tuple[int, int, str],
+    database_identities: Mapping[str, tuple[int, int]],
+    owner_lock_identity: tuple[int, int, int, int],
+    directory_identities: Mapping[str, tuple[int, int, int, int]],
+) -> str:
+    """Return the canonical digest of one fixed Product Runtime resource set."""
+    if type(runtime_id) is not str or not runtime_id.isascii() or not runtime_id:
+        raise ValueError("Runtime ID is invalid")
+    projects = tuple(project_ids)
+    if (
+        not 1 <= len(projects) <= 16
+        or any(type(project_id) is not str or not project_id.isascii() for project_id in projects)
+        or len(projects) != len(set(projects))
+    ):
+        raise ValueError("Project identity set is invalid")
+    _validate_identity_pair(root_identity)
+    _validate_identity_pair(manifest_identity[:2])
+    _validate_digest(manifest_identity[2], "manifest digest")
+    if set(database_identities) != set(_STORE_NAMES):
+        raise ValueError("fixed database identity set is invalid")
+    for identity in database_identities.values():
+        _validate_identity_pair(identity)
+    _validate_metadata_identity(owner_lock_identity)
+    expected_directory_names = _fixed_directory_names(projects)
+    if set(directory_identities) != expected_directory_names:
+        raise ValueError("fixed directory identity set is invalid")
+    for directory_identity in directory_identities.values():
+        _validate_metadata_identity(directory_identity)
+
+    payload = {
+        "binding_format": 1,
+        "directories": [
+            _metadata_identity(name, directory_identities[name])
+            for name in sorted(directory_identities)
+        ],
+        "format": _RESOURCE_FORMAT,
+        "manifest": {
+            "device": manifest_identity[0],
+            "inode": manifest_identity[1],
+            "sha256": manifest_identity[2],
+        },
+        "mode": "PRODUCT_DISPATCH",
+        "owner_lock": _metadata_identity("runtime-owner.lock", owner_lock_identity),
+        "projects": sorted(projects),
+        "root": {"device": root_identity[0], "inode": root_identity[1]},
+        "runtime_id": runtime_id,
+        "stores": [
+            {
+                "device": database_identities[name][0],
+                "inode": database_identities[name][1],
+                "name": name,
+            }
+            for name in _STORE_NAMES
+        ],
+    }
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("ascii")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _fixed_directory_names(project_ids: Sequence[str]) -> set[str]:
+    names = {"runner-locks", "runner-quota-waits", "projects"}
+    for project_id in project_ids:
+        project_hash = hashlib.sha256(project_id.encode("ascii")).hexdigest()
+        root = f"projects/{project_hash}"
+        names.add(root)
+        names.update(f"{root}/{child}" for child in ("workspaces", "workspace-records", "git-home"))
+        names.add(f"runner-locks/{project_id}")
+    return names
+
+
+def _validate_identity_pair(identity: tuple[int, int]) -> None:
+    if (
+        not isinstance(identity, tuple)
+        or len(identity) != 2
+        or any(
+            type(value) is not int or not 0 <= value <= _MAX_IDENTITY_VALUE for value in identity
+        )
+    ):
+        raise ValueError("filesystem identity is outside its supported bound")
+
+
+def _validate_metadata_identity(identity: tuple[int, int, int, int]) -> None:
+    if not isinstance(identity, tuple) or len(identity) != 4:
+        raise ValueError("filesystem metadata identity is invalid")
+    _validate_identity_pair(identity[:2])
+    if (
+        type(identity[2]) is not int
+        or not 0 <= identity[2] <= _MAX_IDENTITY_VALUE
+        or type(identity[3]) is not int
+        or not 0 <= identity[3] <= 0o7777
+    ):
+        raise ValueError("filesystem owner or mode is invalid")
+
+
+def _metadata_identity(name: str, identity: tuple[int, int, int, int]) -> dict[str, int | str]:
+    return {
+        "device": identity[0],
+        "inode": identity[1],
+        "mode": identity[3],
+        "name": name,
+        "owner": identity[2],
+    }
+
+
+def _validate_digest(value: str, label: str) -> None:
+    if (
+        type(value) is not str
+        or len(value) != 64
+        or any(character not in "0123456789abcdef" for character in value)
+    ):
+        raise ValueError(f"{label} is invalid")
+
+
+__all__ = ["ProductRuntimeLaunchBinding", "product_runtime_resource_digest"]

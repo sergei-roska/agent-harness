@@ -1,6 +1,6 @@
 # Product Runtime abandoned-generation recovery protocol
 
-Status: accepted design. No abandoned-generation recovery or automatic restart is implemented. This protocol extends the accepted Product Runtime owner, resource, control, and process-controller protocols. It remains offline/fake-only and does not complete M2.
+Status: accepted design. Fixed-resource digest calculation, parent/child comparison and Product owner persistence are implemented in Master Plan section 125. Task-specific workspace identity, abandoned-generation recovery and automatic restart are not implemented. This protocol extends the accepted Product Runtime owner, resource, control, and process-controller protocols. It remains offline/fake-only and does not complete M2.
 
 ## Purpose and boundary
 

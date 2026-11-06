@@ -59,9 +59,14 @@ def plan_next_check(
 class QuotaWaitRegistry:
     """Atomic wait index with a read-only identity-checked legacy fallback."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, existing_only: bool = False) -> None:
+        if type(existing_only) is not bool:
+            raise ValueError("existing_only must be a bool")
         self._directory = directory
-        directory.mkdir(mode=0o700, exist_ok=True)
+        if existing_only:
+            _require_existing_private_directory(directory)
+        else:
+            directory.mkdir(mode=0o700, exist_ok=True)
 
     def record(self, wait: QuotaWait) -> None:
         TaskKey(project_id=wait.project_id, task_id=wait.task_id)
@@ -181,6 +186,19 @@ class QuotaWaitRegistry:
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
+
+
+def _require_existing_private_directory(path: Path) -> None:
+    try:
+        info = os.lstat(path)
+    except OSError as error:
+        raise ValueError("a required Product Runtime directory is unavailable") from error
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        raise ValueError("a required Product Runtime directory is unsafe")
 
 
 def _matches(wait: QuotaWait, project_id: str, task_id: str) -> bool:

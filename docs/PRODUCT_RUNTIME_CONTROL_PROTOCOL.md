@@ -3,10 +3,13 @@
 Status: accepted design. The mode-only SQLite constructor extension, shared child-side generation
 send/STOP fence, existing-only control command registration service, fake-only child START
 handshake, fake-only in-process scheduler/STOP drain coordinator, and fixed fake-only child process
-entrypoint are implemented. The entrypoint takes only the canonical state root, Runtime ID and
-START command ID. It confirms STOP only after the active visit drains and durable STOPPED state and
-receipt validate. It does not provide parent process control, process containment,
-abandoned-generation takeover, live permission, or UI.
+entrypoint are implemented. Product START claims require and atomically persist a fixed-resource
+digest; recovery fencing requires equality with the retained digest. Absent digest fields are
+omitted from EMPTY_OWNER_ONLY and FIXTURE_DISPATCH payloads to preserve their bytes. The entrypoint
+takes the canonical state root, Runtime ID, START command ID and bounded parent-pinned launch
+binding. It confirms STOP only after the active visit drains and durable STOPPED state and receipt
+validate. It does not provide process containment, abandoned-generation takeover, live permission,
+or UI.
 
 ## Purpose
 
@@ -93,6 +96,13 @@ The generic `RuntimeControlStore` continues to own immutable command and owner g
 global CAS, replay, bounded histories, command expiry, recovery-only fencing, and STOP transitions.
 Mode selection does not prove the process owns the kernel lock, that a PID is alive, that a child
 boundary is empty, that ProductRunner resources are correct, or that dispatch is authorized.
+
+For PRODUCT_DISPATCH, `ClaimStart` carries the required fixed-resource digest and writes it in the
+new owner record within the same journal transaction. All later owner revisions retain it.
+`RecoverAbandoned` requires the freshly observed digest to equal the retained owner digest, and a
+ClaimStart that clears a recovery fence must match it as well. An old owner row without a digest is
+parseable but cannot authorize recovery. The field is Product-only; exact serialization omits it
+when absent for EMPTY_OWNER_ONLY and FIXTURE_DISPATCH.
 
 ## Product owner binding
 

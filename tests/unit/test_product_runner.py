@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +82,38 @@ async def test_a_different_decision_after_the_stored_one_is_refused(tmp_path: Pa
     await env.runner.record_review(env.key(), decision="APPROVED", actor_id="user.owner")
     with pytest.raises((TaskClosureConflict, RunnerRefused)):
         await env.runner.record_review(env.key(), decision="REJECTED", actor_id="user.owner")
+
+
+async def test_existing_only_runner_lock_directories_are_not_created(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    project_lock_dir = env.state_root / "runner-locks" / PROJECT
+    project_lock_dir.mkdir(mode=0o700, parents=True)
+    project_lock_dir.rmdir()
+    runner = env.new_runner(existing_only_directories=True)
+    with pytest.raises(RunnerRefused, match="required Product Runtime directory"):
+        await runner.run(env.key())
+    assert not project_lock_dir.exists()
+
+    global_lock_dir = env.state_root / "runner-locks"
+    project_lock_dir.mkdir(mode=0o700)
+    project_lock_dir.chmod(0o700)
+    shutil.rmtree(global_lock_dir)
+    with pytest.raises(RunnerRefused, match="required Product Runtime directory"):
+        env.new_runner(existing_only_directories=True)
+    assert not global_lock_dir.exists()
+
+
+async def test_default_runner_creates_its_lock_directories(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    global_lock_dir = env.state_root / "runner-locks"
+    shutil.rmtree(global_lock_dir)
+    assert not global_lock_dir.exists()
+    env.runner = env.new_runner()
+    assert global_lock_dir.is_dir()
+    await to_review(env)
+    assert (global_lock_dir / PROJECT).is_dir()
 
 
 async def test_submission_requires_an_acceptance_criterion(tmp_path: Path) -> None:

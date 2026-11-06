@@ -267,6 +267,7 @@ class WorkspaceManager:
         settings: WorkspaceSettings,
         *,
         project_namespace: str | None = None,
+        existing_only_directories: bool = False,
     ) -> None:
         if not isinstance(state_root, Path) or not state_root.is_absolute():
             raise WorkspaceInvalidInput("state_root must be an absolute Path")
@@ -278,6 +279,8 @@ class WorkspaceManager:
             raise WorkspaceInvalidInput("project must be ProjectRepositorySettings")
         if not isinstance(settings, WorkspaceSettings):
             raise WorkspaceInvalidInput("settings must be WorkspaceSettings")
+        if type(existing_only_directories) is not bool:
+            raise WorkspaceInvalidInput("existing_only_directories must be a bool")
         if project_namespace is not None:
             _require_id(project_namespace, "project_namespace")
             if project_namespace != project.project_id:
@@ -290,19 +293,20 @@ class WorkspaceManager:
         self._project = project
         self._settings = settings
         self._project_namespace = project_namespace
+        self._existing_only_directories = existing_only_directories
         if project_namespace is None:
             workspace_root = state_root
         else:
             project_hash = hashlib.sha256(project_namespace.encode("utf-8")).hexdigest()
             projects_root = state_root / "projects"
-            _ensure_private_dir(projects_root)
+            self._ensure_directory(projects_root)
             workspace_root = projects_root / project_hash
-            _ensure_private_dir(workspace_root)
+            self._ensure_directory(workspace_root)
         self._workspaces = workspace_root / "workspaces"
         self._records = workspace_root / "workspace-records"
         self._home = workspace_root / "git-home"
         for directory in (self._workspaces, self._records, self._home):
-            _ensure_private_dir(directory)
+            self._ensure_directory(directory)
         self._lock_path = self._records / ".lock"
         self._env = {
             "PATH": settings.path,
@@ -315,6 +319,12 @@ class WorkspaceManager:
             "GIT_OPTIONAL_LOCKS": "0",
             "LANG": "C",
         }
+
+    def _ensure_directory(self, path: Path) -> None:
+        if self._existing_only_directories:
+            _require_existing_private_dir(path)
+        else:
+            _ensure_private_dir(path)
 
     # ---- public API ---------------------------------------------------------------------
 
@@ -871,3 +881,18 @@ def _ensure_private_dir(path: Path) -> None:
     if not stat.S_ISDIR(info.st_mode):
         raise WorkspaceInvalidInput("a Harness workspace directory is not a directory")
     os.chmod(path, 0o700)
+
+
+def _require_existing_private_dir(path: Path) -> None:
+    try:
+        info = os.lstat(path)
+    except OSError as error:
+        raise WorkspaceInvalidInput(
+            "a required Harness workspace directory is unavailable"
+        ) from error
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        raise WorkspaceInvalidInput("a required Harness workspace directory is unsafe")

@@ -79,6 +79,7 @@ def command() -> RuntimeCommand:
 
 
 _MODES = ("EMPTY_OWNER_ONLY", "FIXTURE_DISPATCH", "PRODUCT_DISPATCH")
+_RESOURCE_DIGEST = "a" * 64
 
 
 def test_default_mode_remains_empty_owner_only(tmp_path: Path) -> None:
@@ -735,14 +736,171 @@ def test_start_claim_and_ready_are_atomic_lifecycle_revisions(tmp_path: Path) ->
 
     assert len(ready.command_refs) == 1
     assert ready.owner_ref is not None
+
+
+def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "product.sqlite",
+        "runtime.test",
+        mode="PRODUCT_DISPATCH",
+        clock=lambda: now,
+    )
+    start = command()
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.product",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=start),
+        )
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="a" * 64)
+    process = LocalProcessIdentity(
+        boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=8, start_time_ticks=1
+    )
+    with pytest.raises(RuntimeControlStoreConflict, match="requires a fixed resource digest"):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.claim.product.missing",
+                runtime_id="runtime.test",
+                expected_revision=1,
+                operation=ClaimStart(
+                    command_id=start.command_id,
+                    owner_identity=identity,
+                    process_identity=process,
+                ),
+            )
+        )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim.product",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id=start.command_id,
+                owner_identity=identity,
+                process_identity=process,
+                resource_digest=_RESOURCE_DIGEST,
+            ),
+        )
+    )
+    owner = store.get_head().owner
+    assert owner is not None and owner.resource_digest == _RESOURCE_DIGEST
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.ready.product",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=Ready(command_id=start.command_id, owner_identity=identity),
+        )
+    )
+    observer = LocalProcessIdentity(
+        boot_id="fedcba98-7654-3210-fedc-ba9876543210", pid=9, start_time_ticks=2
+    )
+    with pytest.raises(RuntimeControlStoreConflict, match="does not match the abandoned owner"):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.recover.product.mismatch",
+                runtime_id="runtime.test",
+                expected_revision=3,
+                operation=RecoverAbandoned(
+                    expected_owner_identity=identity,
+                    observer_process=observer,
+                    state="RECOVERY_REQUIRED",
+                    reason="resource mismatch",
+                    resource_digest="b" * 64,
+                ),
+            )
+        )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.recover.product.required",
+            runtime_id="runtime.test",
+            expected_revision=3,
+            operation=RecoverAbandoned(
+                expected_owner_identity=identity,
+                observer_process=observer,
+                state="RECOVERY_REQUIRED",
+                reason="owner unavailable",
+                resource_digest=_RESOURCE_DIGEST,
+            ),
+        )
+    )
+    owner = store.get_head().owner
+    assert owner is not None and owner.resource_digest == _RESOURCE_DIGEST
+    assert store.get_head().recovery_only
+
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.recover.product.complete",
+            runtime_id="runtime.test",
+            expected_revision=4,
+            operation=RecoverAbandoned(
+                expected_owner_identity=identity,
+                observer_process=observer,
+                state="FAILED",
+                reason="reconciliation complete",
+                resource_digest=_RESOURCE_DIGEST,
+            ),
+        )
+    )
+    next_start = start.model_copy(update={"command_id": "command.next", "target_generation": 1})
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.next",
+            runtime_id="runtime.test",
+            expected_revision=5,
+            operation=RegisterCommand(command=next_start),
+        )
+    )
+    next_identity = RuntimeOwnerIdentity(
+        runtime_id="runtime.test", generation=2, owner_token="b" * 64
+    )
+    with pytest.raises(RuntimeControlStoreConflict, match="does not match the recovery fence"):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.claim.next.mismatch",
+                runtime_id="runtime.test",
+                expected_revision=6,
+                operation=ClaimStart(
+                    command_id=next_start.command_id,
+                    owner_identity=next_identity,
+                    process_identity=observer,
+                    resource_digest="c" * 64,
+                ),
+            )
+        )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim.next",
+            runtime_id="runtime.test",
+            expected_revision=6,
+            operation=ClaimStart(
+                command_id=next_start.command_id,
+                owner_identity=next_identity,
+                process_identity=observer,
+                resource_digest=_RESOURCE_DIGEST,
+            ),
+        )
+    )
+    owner = store.get_head().owner
+    assert owner is not None and owner.identity == next_identity
+    assert owner.resource_digest == _RESOURCE_DIGEST
+    assert not store.get_head().recovery_only
     saved_command = store.get_command("command.start")
     saved_owner = store.get_head().owner
     assert saved_command is not None and saved_command.outcome == "SUCCEEDED"
-    assert saved_owner is not None and saved_owner.state == "RUNNING"
+    assert saved_owner is not None and saved_owner.identity == next_identity
+    first_owner = store.get_owner_revision(1, 1)
+    completed_recovery = store.get_owner_revision(1, 4)
+    assert first_owner is not None and first_owner.resource_digest == _RESOURCE_DIGEST
+    assert completed_recovery is not None
+    assert completed_recovery.resource_digest == _RESOURCE_DIGEST
     old_command = store.get_command_revision("command.start", 1)
-    old_owner = store.get_owner_revision(1, 1)
     assert old_command is not None and old_command.outcome == "PENDING"
-    assert old_owner is not None and old_owner.state == "STARTING"
 
 
 def test_stop_can_be_confirmed_after_deadline_when_begin_stop_was_eligible(

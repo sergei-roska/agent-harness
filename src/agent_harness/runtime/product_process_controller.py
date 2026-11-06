@@ -355,6 +355,8 @@ class ProductRuntimeProcessController:
             str(binding.control_device),
             "--control-inode",
             str(binding.control_inode),
+            "--resource-digest",
+            binding.resource_digest,
         ]
         _require_launch_budget(command_end)
         child = subprocess.Popen(
