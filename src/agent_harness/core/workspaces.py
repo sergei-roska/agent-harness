@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -260,7 +261,12 @@ class WorkspaceManager:
     """Creates, inspects, checkpoints and removes the git worktree of each Task."""
 
     def __init__(
-        self, state_root: Path, project: ProjectRepositorySettings, settings: WorkspaceSettings
+        self,
+        state_root: Path,
+        project: ProjectRepositorySettings,
+        settings: WorkspaceSettings,
+        *,
+        project_namespace: str | None = None,
     ) -> None:
         if not isinstance(state_root, Path) or not state_root.is_absolute():
             raise WorkspaceInvalidInput("state_root must be an absolute Path")
@@ -272,6 +278,10 @@ class WorkspaceManager:
             raise WorkspaceInvalidInput("project must be ProjectRepositorySettings")
         if not isinstance(settings, WorkspaceSettings):
             raise WorkspaceInvalidInput("settings must be WorkspaceSettings")
+        if project_namespace is not None:
+            _require_id(project_namespace, "project_namespace")
+            if project_namespace != project.project_id:
+                raise WorkspaceInvalidInput("project_namespace must match project.project_id")
         git = shutil.which("git", path=settings.path)
         if git is None or not Path(git).is_absolute():
             raise WorkspaceInvalidInput("git was not found on the configured PATH")
@@ -279,9 +289,18 @@ class WorkspaceManager:
         self._root = state_root
         self._project = project
         self._settings = settings
-        self._workspaces = state_root / "workspaces"
-        self._records = state_root / "workspace-records"
-        self._home = state_root / "git-home"
+        self._project_namespace = project_namespace
+        if project_namespace is None:
+            workspace_root = state_root
+        else:
+            project_hash = hashlib.sha256(project_namespace.encode("utf-8")).hexdigest()
+            projects_root = state_root / "projects"
+            _ensure_private_dir(projects_root)
+            workspace_root = projects_root / project_hash
+            _ensure_private_dir(workspace_root)
+        self._workspaces = workspace_root / "workspaces"
+        self._records = workspace_root / "workspace-records"
+        self._home = workspace_root / "git-home"
         for directory in (self._workspaces, self._records, self._home):
             _ensure_private_dir(directory)
         self._lock_path = self._records / ".lock"
@@ -311,7 +330,7 @@ class WorkspaceManager:
                 self._verify(existing)
                 return existing
             workspace = self._workspaces / task_id
-            branch = f"harness/{task_id}"
+            branch = self._branch_name(task_id)
             if os.path.lexists(workspace):
                 raise WorkspaceConflict("workspace directory exists without a record")
             repository_git_dir = self._repository_git_dir()
@@ -727,6 +746,13 @@ class WorkspaceManager:
     def _record_path(self, task_id: str) -> Path:
         return self._records / f"{task_id}.json"
 
+    def _branch_name(self, task_id: str) -> str:
+        if self._project_namespace is None:
+            return f"harness/{task_id}"
+        project_hash = hashlib.sha256(self._project_namespace.encode("utf-8")).hexdigest()
+        task_hash = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+        return f"harness/{project_hash}/{task_hash}"
+
     def _write_record(self, record: WorkspaceRecord, state: str | None = None) -> None:
         payload = {
             "schema_version": 1,
@@ -799,7 +825,7 @@ class WorkspaceManager:
             if (
                 record.task_id != task_id
                 or record.workspace_path != self._workspaces / task_id
-                or record.branch != f"harness/{task_id}"
+                or record.branch != self._branch_name(task_id)
                 or _COMMIT_ID.fullmatch(record.base_commit) is None
                 or not record.repository_git_dir.is_absolute()
                 or record.git_dir.parent != record.repository_git_dir / "worktrees"
