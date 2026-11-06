@@ -87,7 +87,7 @@ from agent_harness.core.product_runner_rules import (
     reset_hint,
     unjournaled_action_ids,
 )
-from agent_harness.core.product_runner_select import agent_permits, select_agent
+from agent_harness.core.product_runner_select import agent_permits, observe_quota, select_agent
 from agent_harness.core.product_runner_types import (
     AdapterContext,
     AdapterFactory,
@@ -95,6 +95,7 @@ from agent_harness.core.product_runner_types import (
     NoEligibleAgent,
     ProcessBoundary,
     ProductRunnerSettings,
+    QuotaObservationFailure,
     QuotaObserver,
     QuotaReading,
     RecoveryOutcome,
@@ -665,6 +666,8 @@ class ProductRunner:
         cancellation: asyncio.Event | None,
     ) -> _Next:
         selection = await self._select(bundle)
+        if isinstance(selection, QuotaObservationFailure):
+            return _Next(outcome=self._observation_failed(head))
         if isinstance(selection, NoEligibleAgent):
             return _Next(outcome=await self._wait_for_quota(head, selection.reset_hint))
         return await self._open_step_and_start(key, head, bundle, selection, cancellation)
@@ -721,7 +724,11 @@ class ProductRunner:
                 key, head, bundle, step.step_id, preferred, 1, cancellation, adapter
             )
         current = next(a for a in bundle.snapshot.agents if a.agent_id == step.agent_id)
-        hints = [] if preferred.reset_hint is None else [preferred.reset_hint]
+        hints = (
+            [preferred.reset_hint]
+            if isinstance(preferred, NoEligibleAgent) and preferred.reset_hint is not None
+            else []
+        )
         other = await self._select(
             bundle,
             exclude_profile_ids=(current.profile_id,),
@@ -729,6 +736,10 @@ class ProductRunner:
             attempted_profiles=attempted_profiles,
             seen_accounts=seen_accounts,
         )
+        if isinstance(other, QuotaObservationFailure) or (
+            isinstance(preferred, QuotaObservationFailure) and isinstance(other, NoEligibleAgent)
+        ):
+            return _Next(outcome=self._observation_failed(head))
         if isinstance(other, NoEligibleAgent):
             return _Next(outcome=await self._wait_for_quota(head, other.reset_hint))
         scope = bundle.run.scope
@@ -799,9 +810,11 @@ class ProductRunner:
                 # Attempt (D8): a disabled profile or a revoked Role gets no second turn.
                 return await agent_permits(self._catalog, chosen, self._role_id, role_revision)
 
-            reading = await self._observe(last.profile_id) if await permitted() else None
+            reading: QuotaReading | QuotaObservationFailure | None = (
+                await observe_quota(self._observer, last.profile_id) if await permitted() else None
+            )
             if (
-                reading is not None
+                isinstance(reading, QuotaReading)
                 and is_eligible(reading)
                 and below_margin(reading, self._settings.usage_margin_percent)
                 and await permitted()
@@ -819,12 +832,19 @@ class ProductRunner:
                     cancellation,
                     self._build_adapter(key, bundle, retry.agent),
                 )
-            # Not verifiably available below the margin: the failure is a quota wait.
+            # Not verifiably available below the margin: exclude this profile for the round.
             exclude = {last.profile_id}
-            if reading is not None and reading.observation.reset_at is not None:
+            if isinstance(reading, QuotaReading) and reading.observation.reset_at is not None:
                 hints.append(reading.observation.reset_at)
+        prior_observation_failed = (
+            isinstance(reading, QuotaObservationFailure) if klass == "PROVIDER" else False
+        )
         selection = await self._select(bundle, exclude_profile_ids=exclude, hints=hints)
+        if isinstance(selection, QuotaObservationFailure):
+            return _Next(outcome=self._observation_failed(head))
         if isinstance(selection, NoEligibleAgent):
+            if prior_observation_failed:
+                return _Next(outcome=self._observation_failed(head))
             return _Next(outcome=await self._wait_for_quota(head, selection.reset_hint))
         if selection.agent.agent_id == step.agent_id:
             if check.step_attempts_exhausted:
@@ -870,7 +890,7 @@ class ProductRunner:
         hints: Sequence[datetime] = (),
         attempted_profiles: set[str] | None = None,
         seen_accounts: set[str] | None = None,
-    ) -> Selection | NoEligibleAgent:
+    ) -> Selection | NoEligibleAgent | QuotaObservationFailure:
         role_revision = self._role_revision(bundle.snapshot)
         return await select_agent(
             self._catalog,
@@ -885,13 +905,13 @@ class ProductRunner:
             seen_accounts=seen_accounts,
         )
 
-    async def _observe(self, profile_id: str) -> QuotaReading | None:
-        try:
-            reading = await self._observer(profile_id)
-        except Exception as error:  # fail closed
-            logger.warning("quota observation failed (%s)", type(error).__name__)
-            return None
-        return reading if isinstance(reading, QuotaReading) else None
+    @staticmethod
+    def _observation_failed(head: StoredTaskRecord) -> RunnerOutcome:
+        return RunnerOutcome(
+            status="OBSERVATION_FAILED",
+            task_state=head.task.state,
+            detail="Quota observation failed or was unresolved.",
+        )
 
     async def _wait_for_quota(self, head: StoredTaskRecord, hint: datetime | None) -> RunnerOutcome:
         """Wait for quota: record the queryable wait first, then move the Task.
