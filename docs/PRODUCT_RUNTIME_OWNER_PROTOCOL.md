@@ -111,11 +111,25 @@ interrupts the active call and drains it before lock release.
    fair page lanes under fixed page and visit bounds; re-read command generation and current
    authorization immediately before each visit; execute one Task call; record a bounded sanitized
    diagnostic on failure.
-5. ProductRunner must check the current generation's dispatch fence before every Attempt can cross
-   into `DISPATCHED`. The fence serializes the durable STOP write and `mark_dispatched` so no
-   Attempt can be dispatched after STOP is recorded. STOP uses the same synchronization point: it
-   durably records/fences first, then signals cancellation. A candidate check before entering
-   `run()` is insufficient because one call may start multiple Attempts.
+5. The current adapter `execute()` API returns only after a full provider turn and cannot serve as
+   a STOP handoff acknowledgment. ProductRunner and the adapter need an explicit split-phase
+   dispatch API. The adapter calls a generation-scoped `DispatchHandoff` exactly around submission
+   of the provider request (for Codex app-server, the `turn/start` request and its bounded JSON-RPC
+   acknowledgment). The handoff serializes current-generation/non-STOPPING validation, the
+   invocation's durable `DISPATCHED` write, and the provider request submission/acknowledgment. It
+   releases its synchronization lock after a positive handoff acknowledgment or a definite
+   not-started result; it does not hold the lock for the provider turn's full duration and does not
+   release it merely because an async `execute()` task was scheduled. The owner processes STOP
+   through the same synchronization point: a Stop request may be retained while a handoff is in
+   progress, but `STOPPING` is not durably acknowledged until the handoff lock is acquired. Once
+   the durable STOPPING transition commits, no later provider request for that generation may
+   begin; cancellation is signalled after that commit. A check before entering `run()` or before
+   only `mark_dispatched` is insufficient because one call may start multiple Attempts and a stop
+   could otherwise land before the adapter call. If handoff acknowledgment times out or fails
+   ambiguously, cancel and drain the pending send while still fenced. If containment cannot prove
+   that no late send can occur, retain RECOVERY_REQUIRED/UNKNOWN and block later dispatch. The
+   recovery path that retires a provably never-dispatched invocation as NOT_STARTED does not cross
+   this adapter boundary and must remain able to finish without launching a provider.
 6. Between turns, wait on a bounded owner wake signal or timer. Submission, review, and STOP
    notifications are hints only; after wake, reread authoritative durable state. Lost signals are
    recovered by periodic scans. No chat connection is held open and no model/quota probe is
@@ -156,8 +170,9 @@ fallback scans remain mandatory.
 Independent implementation acceptance must cover:
 
 - exact generation/token/command fencing and durable STOP-before-cancel ordering;
-- a recovery-only Task API that cannot begin an Attempt, plus a per-Attempt dispatch fence shared
-  with durable STOP so one `run()` call cannot dispatch another Attempt after STOP is recorded;
+- a recovery-only Task API that cannot begin an Attempt, plus a split-phase adapter request
+  handoff fence shared with durable STOP so no provider request can begin after STOPPING is
+  recorded; timeout/ambiguous-send cases must drain or block future dispatch;
 - one-owner races, crash before and after RUNNING/STOP acknowledgments, restart from first page,
   and no dispatch while a previous owner or Attempt is unresolved;
 - Project binding validation and cross-Project Task isolation, including identical Task IDs;
@@ -167,8 +182,10 @@ Independent implementation acceptance must cover:
 - due quota waits are visited through the accepted page API and `visit_due_quota_wait`; future
   hints cause no provider activity; all-exhausted profiles wait; a newly eligible account is
   selected only after fresh checks;
-- STOP before/during/after a Task visit, cancellation drain, late callback fencing, offloaded
-  store-write drain, and truthful RECOVERY_REQUIRED on ambiguous containment/effects;
+- STOP before/during/after a Task visit and at every Attempt boundary, including a race where the
+  Stop request arrives during the adapter handoff, an acknowledgment timeout, and a late send
+  response; cancellation drain, late callback fencing, offloaded store-write drain, and truthful
+  RECOVERY_REQUIRED on ambiguous containment/effects;
 - task review transitions observed from durable TaskStore state and no dispatch for review-waiting,
   terminal, FIXTURE or unsupported Tasks;
 - fake-backed end-to-end operation continues after the initiating client disconnects and after an
