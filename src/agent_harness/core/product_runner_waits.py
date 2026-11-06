@@ -66,7 +66,7 @@ class QuotaWaitRegistry:
     def record(self, wait: QuotaWait) -> None:
         TaskKey(project_id=wait.project_id, task_id=wait.task_id)
         target = self._path(wait.project_id, wait.task_id)
-        target.parent.mkdir(mode=0o700, exist_ok=True)
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         payload = json.dumps(
             {
                 "format": _FORMAT,
@@ -142,7 +142,7 @@ class QuotaWaitRegistry:
     def _path(self, project_id: str, task_id: str) -> Path:
         if not _NAME.fullmatch(project_id) or not _NAME.fullmatch(task_id):
             raise ValueError("Task identity is not usable as a record name")
-        return self._directory / project_id / f"{task_id}{_SUFFIX}"
+        return self._directory / "projects" / project_id / f"{task_id}{_SUFFIX}"
 
     def _legacy_path(self, task_id: str) -> Path:
         if not _NAME.fullmatch(task_id):
@@ -197,9 +197,12 @@ def _timestamp(value: object) -> datetime:
     if not isinstance(value, str):
         raise ValueError("timestamp is invalid")
     parsed = datetime.fromisoformat(value)
-    if parsed.utcoffset() is None:
-        raise ValueError("timestamp must be timezone-aware")
-    return parsed.astimezone(UTC)
+    try:
+        if parsed.utcoffset() is None:
+            raise ValueError("timestamp must be timezone-aware")
+        return parsed.astimezone(UTC)
+    except OverflowError as error:
+        raise ValueError("timestamp is outside the supported UTC range") from error
 
 
 __all__ = ["QuotaWait", "QuotaWaitPage", "QuotaWaitRegistry", "plan_next_check"]

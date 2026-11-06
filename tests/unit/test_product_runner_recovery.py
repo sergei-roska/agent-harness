@@ -818,7 +818,7 @@ async def test_stale_and_unreadable_wait_records_are_handled_safely(tmp_path: Pa
     await submit(env)
     await env.runner.run(env.key())
     directory = env.state_root / "runner-quota-waits"
-    record = directory / env.key().project_id / "task.one.json"
+    record = directory / "projects" / env.key().project_id / "task.one.json"
     assert record.is_file() and (record.stat().st_mode & 0o077) == 0
     far = hint + timedelta(days=1)
     # unreadable record: due now (one extra observation is the safe direction)
@@ -830,6 +830,30 @@ async def test_stale_and_unreadable_wait_records_are_handled_safely(tmp_path: Pa
     stale = directory / "task.other.json"
     stale.write_text("{}")
     assert (await env.runner.due_quota_waits(far)).task_keys == (env.key(),)
+
+
+async def test_out_of_range_utc_wait_timestamp_is_due_during_scan_and_locked_visit(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    env = make_env(tmp_path, profiles=("alpha",))
+    env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=later(3600))}
+    await submit(env)
+    await env.runner.run(env.key())
+    record = (
+        env.state_root / "runner-quota-waits" / "projects" / env.key().project_id / "task.one.json"
+    )
+    data = json.loads(record.read_text())
+    data["next_check_at"] = "0001-01-01T00:00:00+01:00"
+    record.write_text(json.dumps(data))
+    assert await env.runner.quota_wait(env.key()) is None
+    page = await env.runner.due_quota_waits(later(0))
+    assert page.task_keys == (env.key(),)
+    env.observer.answers = {"profile.alpha": reading("AVAILABLE")}
+    env.factory_queue.append(env.fake("SUCCESS"))
+    outcome = await env.runner.visit_due_quota_wait(env.key())
+    assert outcome is not None and outcome.status == "WAITING_FOR_APPROVAL"
 
 
 async def test_page_reconciliation_returns_continuation_for_page_without_due_waits(
@@ -895,8 +919,10 @@ async def test_due_visit_rechecks_matching_legacy_hint_and_explicit_run_stays_ex
     env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=hint)}
     await submit(env)
     await env.runner.run(env.key())
-    qualified = env.state_root / "runner-quota-waits" / env.key().project_id / "task.one.json"
-    legacy = qualified.parent.parent / "task.one.json"
+    qualified = (
+        env.state_root / "runner-quota-waits" / "projects" / env.key().project_id / "task.one.json"
+    )
+    legacy = env.state_root / "runner-quota-waits" / "task.one.json"
     os.replace(qualified, legacy)
     candidate_page = await env.runner.due_quota_waits(hint + timedelta(hours=1))
     assert candidate_page.task_keys == (env.key(),)
@@ -956,7 +982,7 @@ def test_wrong_project_legacy_wait_is_a_miss_and_is_never_cleaned(tmp_path: Path
         observed_at=later(0),
     )
     registry.record(foreign)
-    qualified = directory / "project.two" / "task.same.json"
+    qualified = directory / "projects" / "project.two" / "task.same.json"
     legacy = directory / "task.same.json"
     os.replace(qualified, legacy)
     assert registry.get("project.one", "task.same") is None
@@ -973,6 +999,41 @@ def test_wrong_project_legacy_wait_is_a_miss_and_is_never_cleaned(tmp_path: Path
     registry.remove("project.one", "task.same")
     assert legacy.is_file()
     assert registry.get("project.two", "task.same") == foreign
+
+
+def test_project_id_matching_legacy_filename_does_not_block_qualified_record(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    from agent_harness.core.product_runner_waits import QuotaWait, QuotaWaitRegistry
+
+    directory = tmp_path / "runner-quota-waits"
+    registry = QuotaWaitRegistry(directory)
+    foreign = QuotaWait(
+        project_id="other.project",
+        task_id="task.same",
+        reset_hint=None,
+        next_check_at=later(600),
+        observed_at=later(0),
+    )
+    registry.record(foreign)
+    foreign_path = directory / "projects" / "other.project" / "task.same.json"
+    legacy = directory / "task.same.json"
+    os.replace(foreign_path, legacy)
+    local = QuotaWait(
+        project_id="task.same.json",
+        task_id="task.same",
+        reset_hint=None,
+        next_check_at=later(1200),
+        observed_at=foreign.observed_at,
+    )
+    registry.record(local)
+    qualified = directory / "projects" / "task.same.json" / "task.same.json"
+    assert registry.get("task.same.json", "task.same") == local
+    assert qualified.is_file()
+    assert legacy.is_file()
+    assert registry.get("other.project", "task.same") == foreign
 
 
 async def test_a_crash_between_the_wait_record_and_the_task_write_converges(

@@ -69,10 +69,12 @@ page must not advance past it.
 Task identity is `(project_id, task_id)`. TaskStore permits the same Task ID in different
 Projects, and `state_root` is not proven to be Project-exclusive. The wait index therefore must
 use a Project-qualified namespace, for example
-`<state_root>/runner-quota-waits/<project_id>/<task_id>.json`, with each component validated as an
-`OpaqueId`. Every decoded record must match both expected IDs. A record for the same Task ID in a
-different Project is a miss and cannot be read, overwritten, or removed by this Project's
-registry. Runner lock paths used by a due visit must protect the same composite Task identity.
+`<state_root>/runner-quota-waits/projects/<project_id>/<task_id>.json`, with each component
+validated as an `OpaqueId`. The reserved `projects` directory prevents a valid Project id from
+colliding with a legacy flat filename. Every decoded record must match both expected IDs. A
+record for the same Task ID in a different Project is a miss and cannot be read, overwritten, or
+removed by this Project's registry. Runner lock paths used by a due visit must protect the same
+composite Task identity.
 
 The existing flat `<state_root>/runner-quota-waits/<task_id>.json` layout is legacy input only. A
 matching legacy record is read without mutation and preserves its check time. New writes always

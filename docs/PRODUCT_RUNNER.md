@@ -142,7 +142,9 @@ turn.
 
 The Task store has no reset-hint field; bounded listing is provided by its Project page API. The
 runner keeps one file per waiting Task in
-`<state_root>/runner-quota-waits/<project_id>/<task_id>.json` (mode 0600, atomic replace, fsync).
+`<state_root>/runner-quota-waits/projects/<project_id>/<task_id>.json` (mode 0600, atomic
+replace, fsync). The reserved `projects` component keeps valid Project ids from colliding with
+legacy flat filenames.
 It is an index: the Task head stays authoritative, `run` always takes a fresh observation, and a
 lost, stale or unreadable file never changes a decision. It holds the earliest reset hint, the
 observation time, the next check time and a count of consecutive unknown observations. New writes
