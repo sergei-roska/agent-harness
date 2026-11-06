@@ -1,8 +1,9 @@
 # Product Runtime control mode protocol
 
-Status: accepted design. The mode-only SQLite constructor extension and shared child-side
-generation send/STOP fence are implemented separately; this protocol does not implement a Product
-owner, scheduler loop, process controller, live permission, or UI.
+Status: accepted design. The mode-only SQLite constructor extension, shared child-side generation
+send/STOP fence, and existing-only control command registration service are implemented. The
+service is not a process owner and does not implement the Product lifecycle, scheduler loop, live
+permission, or UI.
 
 ## Purpose
 
@@ -15,6 +16,23 @@ The Product Runtime owner protocol depends on this mode for durable START/STOP g
 and the shared STOP/adapter-handoff fence. The Task, Run, invocation, catalog, workspace, and
 checkpoint stores remain separate authorities; Runtime control records never substitute for
 their facts.
+
+## Control-only command registration
+
+`ProductRuntimeCommandService` is a narrow caller-side service for an already provisioned
+Runtime. It reads and pins the existing manifest, opens only the fixed `runtime-control.sqlite`,
+and verifies its exact SQLite format, Runtime identity, and `PRODUCT_DISPATCH` mode. It does not
+open or create the other Runtime stores or any resource directories. Before each write it
+revalidates the manifest, state-root identity, and control database identity.
+
+The caller supplies a validated immutable `RuntimeCommand` with the exact pinned Runtime ID. The
+service writes `RegisterCommand` with bounded retries for stale expected-revision conflicts only;
+semantic refusals are returned to the caller. Store idempotency for the command ID is preserved.
+The receipt proves registration only. This service does not launch or terminate a process, monitor
+command completion, acquire an owner lock, acknowledge STOPPED, or expose `ConfirmStop`.
+Its SQLite handle uses existing-file mode, so a control database removed after preflight cannot be
+silently recreated during open. If the pinned file is replaced by an empty SQLite database, the
+store refuses it before schema initialization or DDL.
 
 ## Exact mode extension
 
