@@ -7,7 +7,12 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from pydantic import TypeAdapter, ValidationError
+
+from agent_harness.contracts.common import OpaqueId
+
 _MAX_IDENTITY_VALUE = 2**64 - 1
+_OPAQUE_ID = TypeAdapter(OpaqueId)
 _RESOURCE_FORMAT = "agent-harness-product-fixed-resource-v1"
 _STORE_NAMES = (
     "artifacts.sqlite",
@@ -64,15 +69,12 @@ def product_runtime_resource_digest(
     directory_identities: Mapping[str, tuple[int, int, int, int]],
 ) -> str:
     """Return the canonical digest of one fixed Product Runtime resource set."""
-    if type(runtime_id) is not str or not runtime_id.isascii() or not runtime_id:
-        raise ValueError("Runtime ID is invalid")
+    _validate_opaque_id(runtime_id, "Runtime ID")
     projects = tuple(project_ids)
-    if (
-        not 1 <= len(projects) <= 16
-        or any(type(project_id) is not str or not project_id.isascii() for project_id in projects)
-        or len(projects) != len(set(projects))
-    ):
+    if not 1 <= len(projects) <= 16 or len(projects) != len(set(projects)):
         raise ValueError("Project identity set is invalid")
+    for project_id in projects:
+        _validate_opaque_id(project_id, "Project ID")
     _validate_identity_pair(root_identity)
     _validate_identity_pair(manifest_identity[:2])
     _validate_digest(manifest_identity[2], "manifest digest")
@@ -175,6 +177,13 @@ def _validate_digest(value: str, label: str) -> None:
         or any(character not in "0123456789abcdef" for character in value)
     ):
         raise ValueError(f"{label} is invalid")
+
+
+def _validate_opaque_id(value: object, label: str) -> None:
+    try:
+        _OPAQUE_ID.validate_python(value)
+    except (ValidationError, TypeError, ValueError) as error:
+        raise ValueError(f"{label} is invalid") from error
 
 
 __all__ = ["ProductRuntimeLaunchBinding", "product_runtime_resource_digest"]

@@ -2052,6 +2052,36 @@ def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
         product_runtime_resource_digest(**{**arguments, "owner_lock_identity": (1, 5, 1000, 0o600)})
         != digest
     )
+    maximum_id = "p" * 64
+    assert product_runtime_resource_digest(**{**arguments, "runtime_id": maximum_id})
+    maximum_project_root = hashlib.sha256(maximum_id.encode("ascii")).hexdigest()
+    maximum_project_directory_names = (
+        "runner-locks",
+        "runner-quota-waits",
+        "projects",
+        f"projects/{maximum_project_root}",
+        f"projects/{maximum_project_root}/workspaces",
+        f"projects/{maximum_project_root}/workspace-records",
+        f"projects/{maximum_project_root}/git-home",
+        f"runner-locks/{maximum_id}",
+    )
+    maximum_project_directories = {
+        name: (1, index + 10, 1000, 0o700)
+        for index, name in enumerate(maximum_project_directory_names)
+    }
+    assert product_runtime_resource_digest(
+        **{
+            **arguments,
+            "project_ids": (maximum_id,),
+            "directory_identities": maximum_project_directories,
+        }
+    )
+    for invalid_runtime_id in ("Runtime.Local", "runtime..local", "p" * 65):
+        with pytest.raises(ValueError, match="Runtime ID is invalid"):
+            product_runtime_resource_digest(**{**arguments, "runtime_id": invalid_runtime_id})
+    for invalid_project_id in ("Project.alpha", "project..alpha", "p" * 65):
+        with pytest.raises(ValueError, match="Project ID is invalid"):
+            product_runtime_resource_digest(**{**arguments, "project_ids": (invalid_project_id,)})
     with pytest.raises(ValueError, match="supported bound"):
         product_runtime_resource_digest(**{**arguments, "root_identity": (1, 2**64)})
 

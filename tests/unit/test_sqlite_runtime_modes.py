@@ -399,7 +399,18 @@ def test_absent_product_digest_preserves_exact_request_and_owner_payloads(
             "SELECT payload FROM owner_revisions WHERE generation=1 AND entity_revision=1"
         ).fetchone()[0]
 
-    assert request_payload == store._canonical(claim)
+    assert request_payload == (
+        '{"expected_revision":1,"operation":{"command_id":"command.start",'
+        '"operation":"CLAIM_START","owner_identity":{"generation":1,'
+        '"owner_token":"aaaaaaaaaaaaaaaa'
+        "aaaaaaaaaaaaaaaa"
+        "aaaaaaaaaaaaaaaa"
+        'aaaaaaaaaaaaaaaa","runtime_id":"runtime.test",'
+        '"schema_version":1},"process_identity":{"boot_id":'
+        '"01234567-89ab-cdef-0123-456789abcdef","pid":8,"schema_version":1,'
+        '"start_time_ticks":1},"schema_version":1},"runtime_id":"runtime.test",'
+        '"schema_version":1,"write_id":"write.claim"}'
+    )
     assert owner_payload == (
         '{"schema_version":1,"identity":{"schema_version":1,"runtime_id":"runtime.test",'
         '"generation":1,"owner_token":"' + "a" * 64 + '"},"process":{"schema_version":1,'
