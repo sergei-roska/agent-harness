@@ -1278,8 +1278,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   test databases. No Runtime owner, scheduler, live provider, account mutation, or paid operation
   is included.
 - The quota-wait reconciliation protocol in section 108 is independently accepted and implemented
-  in section 109. The bounded Product owner/scheduler protocol in section 110 is now proposed for
-  independent review.
+  in section 109. The bounded Product owner/scheduler protocol in section 110 is independently
+  accepted.
 - Next: review section 110, then implement the offline Runtime owner/scheduler against the accepted
   TaskStore and quota-wait APIs. M2 remains open for in-turn Spending Guard and billing evidence,
   owner/operator integration, M2-07/08 integration, the agreed Reviewer/Tester Role/workflow,
@@ -1330,7 +1330,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The user-directed target is durable chat-submitted work that continues independently of the
   chat connection, switches among eligible accounts, waits when all are quota-blocked, and resumes
   automatically after fresh quota checks.
-- The proposed [Product Runtime owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md) defines a
+- The accepted [Product Runtime owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md) defines a
   single lock-owning offline coordinator over already-persisted PRODUCT Tasks. It consumes bounded
   Project Task pages, alternates Projects/pages fairly, uses only ProductRunner `run` and locked
   due-wait visits, restarts scans from the first page, and fences STOP before draining active work.
