@@ -1,9 +1,10 @@
 # Product Runtime control mode protocol
 
 Status: accepted design. The mode-only SQLite constructor extension, shared child-side generation
-send/STOP fence, and existing-only control command registration service are implemented. The
-service is not a process owner and does not implement the Product lifecycle, scheduler loop, live
-permission, or UI.
+send/STOP fence, existing-only control command registration service, and fake-only child START
+handshake are implemented. The startup handshake is not a parent process controller and does not
+implement the scheduler loop, STOP/drain lifecycle, abandoned-generation takeover, live permission,
+or UI.
 
 ## Purpose
 
@@ -33,6 +34,22 @@ command completion, acquire an owner lock, acknowledge STOPPED, or expose `Confi
 Its SQLite handle uses existing-file mode, so a control database removed after preflight cannot be
 silently recreated during open. If the pinned file is replaced by an empty SQLite database, the
 store refuses it before schema initialization or DDL.
+
+## Child START handshake
+
+`start_product_runtime` is the offline-only child bootstrap for an already registered START. It
+acquires the fixed existing owner lock, opens the full pre-provisioned fake-only resource graph,
+and verifies that the exact Runtime command is pending START for `last_generation`. It refuses a
+nonterminal prior owner, a recovery fence, or any unsupported resource state; it does not recover
+or take over an abandoned generation.
+
+After all checks, the child records `CLAIM_START` with a fresh owner token and current process
+identity, then records `READY`. It returns `ProductRuntimeGeneration` only after READY, and the
+generation keeps the raw owner lock private with no public release operation. Startup does not
+visit or dispatch Tasks. If a failure
+occurs after claim, it tries to record `RECOVERY_REQUIRED`; it never writes a false FAILED or
+STOPPED result. The startup API adds no close or STOPPED operation for a returned running
+generation. This slice does not launch a process, run a scheduler, or acknowledge `ConfirmStop`.
 
 ## Exact mode extension
 

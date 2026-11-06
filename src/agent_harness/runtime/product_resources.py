@@ -576,7 +576,10 @@ class ProductRuntimeResourceFactory:
             )
             control = construct(
                 lambda: SQLiteRuntimeControlStore(
-                    paths.runtime_control, self._runtime_id, mode="PRODUCT_DISPATCH"
+                    paths.runtime_control,
+                    self._runtime_id,
+                    mode="PRODUCT_DISPATCH",
+                    existing_only=True,
                 )
             )
             if (

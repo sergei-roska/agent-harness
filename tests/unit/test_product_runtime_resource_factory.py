@@ -7,12 +7,15 @@ import os
 import shutil
 import subprocess
 from collections.abc import Awaitable, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
 import pytest
 
+import agent_harness.runtime.product_resources as product_resources
+import agent_harness.runtime.product_startup as product_startup
 from agent_harness.contracts import (
     AccountProfile,
     AgentDefinition,
@@ -30,7 +33,12 @@ from agent_harness.core.product_runner_types import (
 from agent_harness.core.workspaces import WorkspaceManager
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.base import DispatchHandoffResult
-from agent_harness.runtime.local import LocalOwnerLock, read_current_process_identity
+from agent_harness.runtime.local import (
+    LocalOwnerLock,
+    LocalOwnerLockContended,
+    read_current_process_identity,
+)
+from agent_harness.runtime.product_control import ProductRuntimeCommandService
 from agent_harness.runtime.product_generation import (
     ProductRuntimeGeneration,
     ProductRuntimeGenerationError,
@@ -41,6 +49,10 @@ from agent_harness.runtime.product_resources import (
     ProductResourceStoreError,
     ProductRuntimeResourceFactory,
     ProductRuntimeResources,
+)
+from agent_harness.runtime.product_startup import (
+    ProductRuntimeStartupError,
+    start_product_runtime,
 )
 from agent_harness.state.invocations import ProviderInvocationKey
 from agent_harness.state.product_catalog import (
@@ -283,6 +295,26 @@ def test_existing_factory_composes_only_fake_per_project_resources(tmp_path: Pat
     resources.validate()
 
 
+def test_factory_does_not_initialize_replaced_empty_control_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _valid_root(tmp_path)
+    control_path = root / "runtime-control.sqlite"
+
+    def replace_before_open(
+        path: Path, runtime_id: str, *, mode: str, existing_only: bool = False
+    ) -> SQLiteRuntimeControlStore:
+        path.unlink()
+        path.write_bytes(b"")
+        path.chmod(0o600)
+        return SQLiteRuntimeControlStore(path, runtime_id, mode=mode, existing_only=existing_only)
+
+    monkeypatch.setattr(product_resources, "SQLiteRuntimeControlStore", replace_before_open)
+    with pytest.raises(ProductResourceStoreError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert control_path.read_bytes() == b""
+
+
 def test_shared_repository_projects_get_distinct_workspace_roots_and_branches(
     tmp_path: Path,
 ) -> None:
@@ -519,6 +551,252 @@ def _register_stop(control: SQLiteRuntimeControlStore, command_id: str = "comman
         deadline=now + timedelta(hours=1),
     )
     _apply_control(control, RegisterCommand(command=command))
+
+
+def _startup_root(
+    tmp_path: Path, *, command_id: str = "command.startup", target_generation: int = 0
+) -> tuple[Path, RuntimeCommand]:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    now = datetime.now(UTC)
+    command = RuntimeCommand(
+        command_id=command_id,
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=target_generation,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+    )
+    ProductRuntimeCommandService(root, RUNTIME).register(command)
+    return root, command
+
+
+def test_startup_claims_exact_pending_command_and_returns_locked_generation(
+    tmp_path: Path,
+) -> None:
+    root, command = _startup_root(tmp_path)
+    other = RuntimeCommand(
+        command_id="command.start.unselected",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=0,
+        requested_at=command.requested_at,
+        deadline=command.deadline,
+    )
+    ProductRuntimeCommandService(root, RUNTIME).register(other)
+    generation = start_product_runtime(root, RUNTIME, command.command_id)
+    try:
+        head = generation.resources.control.get_head()
+        record = generation.resources.control.get_command(command.command_id)
+        assert head.last_generation == 1
+        assert head.owner is not None
+        assert head.owner.state == "RUNNING"
+        assert head.owner.identity == generation.owner_identity
+        assert record is not None and record.outcome == "SUCCEEDED"
+        assert record.command == command
+        unselected = generation.resources.control.get_command(other.command_id)
+        assert unselected is not None and unselected.outcome == "PENDING"
+        assert generation.handoff is not None
+        bound_runners = [cast(ProductRunner, binding.runner) for binding in generation.bindings]
+        assert all(runner._dispatch_handoff is generation.handoff for runner in bound_runners)
+        assert not hasattr(generation, "owner_lock")
+        assert not hasattr(generation, "close")
+        contender = LocalOwnerLock(root, existing_only=True)
+        with pytest.raises(LocalOwnerLockContended):
+            contender.acquire()
+    finally:
+        generation._owner_lock.close()
+
+
+def test_startup_refuses_missing_lock_and_keeps_control_unchanged(tmp_path: Path) -> None:
+    root, command = _startup_root(tmp_path)
+    lock_path = root / "runtime-owner.lock"
+    lock_path.unlink()
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(root, RUNTIME, command.command_id)
+    assert not lock_path.exists()
+    assert control.get_head() == before
+
+
+def test_startup_wrong_target_and_missing_command_do_not_claim(tmp_path: Path) -> None:
+    root, command = _startup_root(tmp_path, target_generation=1)
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    before = control.get_head()
+    for command_id in (command.command_id, "command.missing"):
+        with pytest.raises(ProductRuntimeStartupError):
+            start_product_runtime(root, RUNTIME, command_id)
+        assert control.get_head() == before
+
+
+def test_startup_wrong_runtime_or_mode_does_not_claim(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path, control_mode="FIXTURE_DISPATCH")
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="FIXTURE_DISPATCH"
+    )
+    now = datetime.now(UTC)
+    command = RuntimeCommand(
+        command_id="command.start.wrong-mode",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=0,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+    )
+    _apply_control(control, RegisterCommand(command=command))
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(root, RUNTIME, command.command_id)
+    assert control.get_head() == before
+
+
+def test_startup_wrong_runtime_does_not_claim(tmp_path: Path) -> None:
+    root, command = _startup_root(tmp_path)
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(root, "runtime.other", command.command_id)
+    assert control.get_head() == before
+
+
+def test_preclaim_resource_failure_leaves_control_state_unchanged(tmp_path: Path) -> None:
+    root, command = _startup_root(tmp_path)
+    (root / "execution.sqlite").unlink()
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(root, RUNTIME, command.command_id)
+    assert control.get_head() == before
+    assert not (root / "execution.sqlite").exists()
+
+
+def test_startup_refuses_nonterminal_previous_owner_without_mutation(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    now = datetime.now(UTC)
+    first = RuntimeCommand(
+        command_id="command.start.first",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=0,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+    )
+    _apply_control(control, RegisterCommand(command=first))
+    identity = RuntimeOwnerIdentity(runtime_id=RUNTIME, generation=1, owner_token="a" * 64)
+    _apply_control(
+        control,
+        ClaimStart(
+            command_id=first.command_id,
+            owner_identity=identity,
+            process_identity=read_current_process_identity(),
+        ),
+    )
+    second = RuntimeCommand(
+        command_id="command.start.second",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=1,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+    )
+    ProductRuntimeCommandService(root, RUNTIME).register(second)
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(root, RUNTIME, second.command_id)
+    assert control.get_head() == before
+
+
+def test_concurrent_start_attempts_claim_only_one_generation(tmp_path: Path) -> None:
+    root, command = _startup_root(tmp_path)
+
+    def attempt() -> ProductRuntimeGeneration | ProductRuntimeStartupError:
+        try:
+            return start_product_runtime(root, RUNTIME, command.command_id)
+        except ProductRuntimeStartupError as error:
+            return error
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = tuple(pool.map(lambda _index: attempt(), range(2)))
+    generations = [item for item in results if isinstance(item, ProductRuntimeGeneration)]
+    errors = [item for item in results if isinstance(item, ProductRuntimeStartupError)]
+    assert len(generations) == 1
+    assert len(errors) == 1
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    head = control.get_head()
+    assert head.last_generation == 1
+    assert head.owner is not None and head.owner.state == "RUNNING"
+    generations[0]._owner_lock.close()
+
+
+def test_failure_after_ready_records_recovery_not_terminal_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, command = _startup_root(tmp_path)
+
+    def fail_generation(
+        _resources: ProductRuntimeResources, _lock: LocalOwnerLock, _identity: RuntimeOwnerIdentity
+    ) -> None:
+        raise ProductRuntimeGenerationError("injected constructor failure")
+
+    monkeypatch.setattr(product_startup, "ProductRuntimeGeneration", fail_generation)
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(root, RUNTIME, command.command_id)
+    head = control.get_head()
+    record = control.get_command(command.command_id)
+    assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
+    assert record is not None and record.outcome == "SUCCEEDED"
+    assert head.owner.state not in ("STOPPED", "FAILED")
+
+
+def test_ambiguous_claim_commit_is_reconciled_to_recovery_required(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, command = _startup_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    monkeypatch.setattr(ProductRuntimeResourceFactory, "open_existing", lambda _self: resources)
+    original_apply = resources.control.apply
+
+    def commit_then_raise(request: RuntimeControlWriteRequest) -> RuntimeControlReceipt:
+        receipt = original_apply(request)
+        if request.operation.operation == "CLAIM_START":
+            raise RuntimeError("injected ambiguous claim response")
+        return receipt
+
+    setattr(resources.control, "apply", commit_then_raise)
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(root, RUNTIME, command.command_id)
+    head = resources.control.get_head()
+    record = resources.control.get_command(command.command_id)
+    assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
+    assert record is not None and record.outcome == "UNKNOWN"
+    assert head.owner.state not in ("FAILED", "STOPPED")
 
 
 @pytest.fixture

@@ -1,10 +1,13 @@
 # Product Runtime owner and scheduler protocol
 
-Status: accepted design. It defines an offline, single-owner
-coordinator for already-persisted PRODUCT Tasks. It does not authorize live provider
-execution, change Runtime control formats, implement a submission UI, or claim M2 acceptance.
-The child-side shared generation dispatch/STOP fence is implemented; the process-owning controller,
-command loop, and scheduler drain lifecycle remain open (see Master Plan section 117).
+Status: accepted design. It defines an offline, single-owner coordinator for already-persisted
+PRODUCT Tasks. The fake-only child START handshake is implemented: it accepts one registered START
+after existing lock and full resource preflight, records CLAIM_START and READY, then returns the
+generation with its owner lock retained. It refuses nonterminal prior owners and does not recover
+or take over abandoned generations. It does not authorize live provider execution, change Runtime
+control formats, implement a submission UI, or claim M2 acceptance. The parent process controller,
+owner loop, command monitor, STOP/drain lifecycle, and restart recovery remain open (see Master Plan
+section 119).
 
 ## Purpose and boundary
 

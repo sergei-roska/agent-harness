@@ -1522,3 +1522,24 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   files, diff and ASCII checks passed. The full suite was not run. This is command
   registration only; Product process ownership, command completion, process boundaries,
   restart/drain integration, and full M2 acceptance remain open.
+
+## 119. M2 Product Runtime child START handshake implemented (2026-11-06)
+
+- `feat/product-runtime-startup` adds `start_product_runtime`, a synchronous fake-only child
+  bootstrap for one already registered START command. It requires the pre-existing owner lock and
+  pre-provisioned Product resource set, checks exact Runtime/mode/command/target identity and
+  refuses nonterminal prior owners or recovery fences without a control write.
+- After preflight it records `CLAIM_START` with a fresh owner token and current process identity,
+  then `READY`. It returns the matching `ProductRuntimeGeneration` only after READY; the generation
+  retains the held owner lock and shares its dispatch handoff across Project runners. Startup does
+  not visit Tasks, launch processes, or provide STOPPED/ConfirmStop. On post-claim failure it tries
+  to record `RECOVERY_REQUIRED` and never writes false FAILED or STOPPED.
+- The resource factory now opens its control store with `existing_only=True`, preserving the
+  existing-only boundary if a file is replaced after preflight. Deterministic tests cover empty-file
+  replacement refusal, successful START, missing lock/resources, wrong Runtime/mode/command/target,
+  nonterminal owner refusal, concurrent startup, retained lock with no public release API,
+  ambiguous CLAIM_START reconciliation, and post-READY failure recovery.
+  `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py tests/unit/test_local_owner.py tests/unit/test_product_dispatch.py tests/unit/test_product_runtime_command_service.py tests/unit/test_sqlite_runtime_control.py`
+  passed 155 tests. Ruff check/format, strict mypy on the four touched Python files, diff, ASCII,
+  and documentation-link checks passed. Parent process ownership, scheduler execution, STOP/drain
+  and abandoned-generation recovery remain open; no provider or account action is included.
