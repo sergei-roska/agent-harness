@@ -942,6 +942,43 @@ async def test_subscription_guard_confirmation_failure_does_not_reopen_turn(
     assert rig.methods().count("account/rateLimits/read") == 2
 
 
+async def test_guard_confirmation_is_unavailable_when_interrupt_uses_deadline(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.scenario(
+        turn=[
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": {
+                    "rateLimits": {
+                        "planType": "plus",
+                        "primary": {"usedPercent": 100},
+                        "credits": {"hasCredits": False, "unlimited": False},
+                    }
+                },
+            }
+        ]
+    )
+    original_call = AppServerClient.call
+
+    async def delayed_interrupt(
+        client: AppServerClient, method: str, params: Any = None, *, timeout: float | None = None
+    ) -> Any:
+        if method == "turn/interrupt":
+            await asyncio.sleep(0.2)
+        return await original_call(client, method, params, timeout=timeout)
+
+    monkeypatch.setattr(AppServerClient, "call", delayed_interrupt)
+    result = result_of(await rig.run(adapter=rig.adapter(interrupt_grace_seconds=0.1)))
+    assert result.outcome == "FAILED"
+    assert result.error is not None
+    assert result.error.kind == "PROVIDER_FAILURE"
+    assert result.error.native_code == "codex.subscription_guard_stop"
+    assert "confirmation was unavailable" in result.error.message
+    assert rig.methods().count("account/rateLimits/read") == 1
+
+
 async def test_success_path_maps_events_result_and_wire_calls(rig: Rig) -> None:
     rig.scenario(
         turn=[

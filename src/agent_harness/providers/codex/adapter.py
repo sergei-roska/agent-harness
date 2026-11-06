@@ -1183,21 +1183,24 @@ class CodexAppServerAdapter:
             if session.guard_stop and not session.guard_confirmation_done:
                 session.guard_confirmation_done = True
                 remaining = max(0.0, deadline - asyncio.get_running_loop().time())
-                try:
-                    confirmation = await client.call(
-                        "account/rateLimits/read",
-                        {"supportsLunaReserve": False, "excludeResetCreditDetails": True},
-                        timeout=remaining,
-                    )
-                except (AppServerError, JsonRpcError, TimeoutError):
+                if remaining <= 0:
                     session.guard_confirmation = "UNAVAILABLE"
                 else:
-                    session.guard_confirmation = (
-                        "SAFE"
-                        if session.account is not None
-                        and subscription_guard_safe(session.account, confirmation)
-                        else "UNSAFE"
-                    )
+                    try:
+                        confirmation = await client.call(
+                            "account/rateLimits/read",
+                            {"supportsLunaReserve": False, "excludeResetCreditDetails": True},
+                            timeout=remaining,
+                        )
+                    except (AppServerError, JsonRpcError, TimeoutError):
+                        session.guard_confirmation = "UNAVAILABLE"
+                    else:
+                        session.guard_confirmation = (
+                            "SAFE"
+                            if session.account is not None
+                            and subscription_guard_safe(session.account, confirmation)
+                            else "UNSAFE"
+                        )
             while session.turn is None:
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
