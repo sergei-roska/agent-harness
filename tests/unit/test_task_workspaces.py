@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -123,6 +124,55 @@ def test_create_makes_private_worktree_on_task_branch(
     assert record.git_dir.parent == repository / ".git" / "worktrees"
     assert stat.S_IMODE((state_root / "git-home").stat().st_mode) == 0o700
     assert list((state_root / "git-home").iterdir()) == []
+
+
+def test_product_namespace_isolates_same_task_across_projects_and_branch_refs(
+    state_root: Path, repository: Path
+) -> None:
+    first = WorkspaceManager(
+        state_root,
+        ProjectRepositorySettings("project.alpha", repository, "main"),
+        WorkspaceSettings(path=PATH),
+        project_namespace="project.alpha",
+    )
+    second = WorkspaceManager(
+        state_root,
+        ProjectRepositorySettings("project.beta", repository, "main"),
+        WorkspaceSettings(path=PATH),
+        project_namespace="project.beta",
+    )
+    first_record = first.create("task.same")
+    second_record = second.create("task.same")
+    assert first_record.workspace_path != second_record.workspace_path
+    assert first_record.project_id == "project.alpha"
+    assert second_record.project_id == "project.beta"
+    assert first_record.branch != second_record.branch
+    assert first_record.branch == "harness/{}/{}".format(
+        hashlib.sha256(b"project.alpha").hexdigest(), hashlib.sha256(b"task.same").hexdigest()
+    )
+    assert head_of(repository, first_record.branch) == first_record.base_commit
+    assert head_of(repository, second_record.branch) == second_record.base_commit
+    assert first_record.workspace_path.is_relative_to(
+        state_root / "projects" / hashlib.sha256(b"project.alpha").hexdigest()
+    )
+
+
+def test_product_namespace_must_match_project_and_defaults_keep_legacy_layout(
+    state_root: Path, repository: Path
+) -> None:
+    with pytest.raises(WorkspaceInvalidInput):
+        WorkspaceManager(
+            state_root,
+            ProjectRepositorySettings("project.alpha", repository, "main"),
+            WorkspaceSettings(path=PATH),
+            project_namespace="project.beta",
+        )
+    default = make_manager(state_root, repository)
+    record = default.create("task.same")
+    assert record.workspace_path == state_root / "workspaces" / "task.same"
+    assert record.branch == "harness/task.same"
+    assert (state_root / "workspace-records" / "task.same.json").is_file()
+    assert (state_root / "git-home").is_dir()
 
 
 def test_create_is_idempotent_and_survives_restart(
