@@ -53,6 +53,10 @@ class ProductRuntimeProcessControllerInvalidInput(ProductRuntimeProcessControlle
     """A command, Runtime ID, or root input is invalid."""
 
 
+class _LaunchBudgetExpired(Exception):
+    """The immutable START deadline expired before child process creation."""
+
+
 class ProductRuntimeProcessInspection(ContractModel):
     """Non-atomic read-only Runtime, command, process, and lock observation."""
 
@@ -131,8 +135,11 @@ class ProductRuntimeProcessController:
             if candidate is None and len(self._candidates) < _MAX_CHILD_CANDIDATES:
                 try:
                     binding = self._service.pin_launch_binding()
-                    candidate = self._launch(valid, binding)
+                    _require_launch_budget(command_end)
+                    candidate = self._launch(valid, binding, command_end)
                     spawned = candidate is not None
+                except _LaunchBudgetExpired:
+                    candidate = None
                 except (ProductRuntimeCommandError, OSError, ValueError, PackageNotFoundError):
                     candidate = None
 
@@ -316,9 +323,13 @@ class ProductRuntimeProcessController:
         )
 
     def _launch(
-        self, command: RuntimeCommand, binding: ProductRuntimeLaunchBinding
+        self,
+        command: RuntimeCommand,
+        binding: ProductRuntimeLaunchBinding,
+        command_end: float,
     ) -> subprocess.Popen[bytes]:
         _require_installed_runtime()
+        _require_launch_budget(command_end)
         argv = [
             sys.executable,
             "-I",
@@ -345,6 +356,7 @@ class ProductRuntimeProcessController:
             "--control-inode",
             str(binding.control_inode),
         ]
+        _require_launch_budget(command_end)
         child = subprocess.Popen(
             argv,
             shell=False,
@@ -556,6 +568,11 @@ def _identity_key(identity: RuntimeOwnerIdentity) -> tuple[str, int, str]:
 def _deadline_monotonic(command: RuntimeCommand, entered: float) -> float:
     remaining = (command.deadline - datetime.now(UTC)).total_seconds()
     return entered + max(0.0, remaining)
+
+
+def _require_launch_budget(command_end: float) -> None:
+    if time.monotonic() >= command_end:
+        raise _LaunchBudgetExpired
 
 
 def _sleep_bounded(end: float) -> None:

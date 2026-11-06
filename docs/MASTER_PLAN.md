@@ -1631,7 +1631,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Before launch, the parent pins root device/inode, manifest device/inode/digest and control
   database device/inode. `start_product_runtime` requires that binding and compares it with the
   resources it actually opened before allocating an owner generation or claiming START. The
-  binding accepts the unsigned 64-bit filesystem identity range.
+  binding accepts the unsigned 64-bit filesystem identity range. The frozen command deadline is
+  rechecked after binding and again immediately before Popen, after installed-package validation
+  and launch argument construction.
 - The controller retains and reaps only its own Popen candidates. It binds one to the durable owner
   only after successful START, matching owner identity and PID, and fresh exact process MATCH.
   Concurrent candidates cannot use a losing process exit as evidence for the owner. A successful
@@ -1642,9 +1644,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Real child integration tests cover START/STOP, competing same-command candidates, losing-parent
   observation and actual replacement of the root, manifest or control file before child open. Each
   replacement refuses before generation claim or dispatch and leaves the registered command
-  pending. Focused resource-factory, resource, scheduler, dispatch, local-owner and control-journal
-  suites passed 186 tests. Ruff, format, strict mypy on touched source files, diff, ASCII and link
-  checks passed.
+  pending. Focused command-service, resource-factory, resource, scheduler, dispatch, local-owner and
+  control-journal suites passed 203 tests. Ruff, format, strict mypy on touched source files, diff,
+  ASCII and link checks passed.
 - This remains fake-only parent process control. It does not provide process-tree containment,
   abandoned-generation recovery, automatic restart, live provider execution, billing or account
   actions. Restart integration, M2 exit and live acceptance remain open.

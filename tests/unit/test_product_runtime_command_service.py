@@ -75,11 +75,13 @@ def test_replaced_empty_control_database_is_not_initialized(
     control_path = root / "runtime-control.sqlite"
 
     def replace_after_preflight(
-        path: Path, runtime_id: str, *, mode: str, existing_only: bool
+        path: Path, runtime_id: str, *, mode: str, existing_only: bool, timeout: float = 5.0
     ) -> SQLiteRuntimeControlStore:
         path.unlink()
         path.write_bytes(b"")
-        return SQLiteRuntimeControlStore(path, runtime_id, mode=mode, existing_only=existing_only)
+        return SQLiteRuntimeControlStore(
+            path, runtime_id, mode=mode, existing_only=existing_only, timeout=timeout
+        )
 
     monkeypatch.setattr(product_control, "SQLiteRuntimeControlStore", replace_after_preflight)
     with pytest.raises(ProductRuntimeCommandError):

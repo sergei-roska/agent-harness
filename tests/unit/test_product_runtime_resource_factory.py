@@ -1912,6 +1912,41 @@ def test_process_controller_starts_and_stops_isolated_child(tmp_path: Path) -> N
     assert stopped.child_exit_code == 0
 
 
+def test_process_controller_skips_spawn_when_binding_exceeds_start_deadline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    controller = ProductRuntimeProcessController(root, RUNTIME)
+    original_pin = controller._service.pin_launch_binding
+
+    def delayed_pin() -> ProductRuntimeLaunchBinding:
+        binding = original_pin()
+        time.sleep(1.1)
+        return binding
+
+    def unexpected_popen(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        raise AssertionError("child process launched after START deadline")
+
+    monkeypatch.setattr(controller._service, "pin_launch_binding", delayed_pin)
+    monkeypatch.setattr(subprocess, "Popen", unexpected_popen)
+    result = controller.start(
+        _runtime_command("command.controller.deadline", "START", 0, seconds=1)
+    )
+    assert result.wait_status == "TIMED_OUT"
+    assert not result.spawned_candidate
+    assert controller._candidates == []
+    assert result.command is not None and result.command.outcome == "PENDING"
+    direct = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+    )
+    head = direct.get_head()
+    assert head.last_generation == 0
+    assert head.owner is None
+
+
 def test_process_controller_competing_candidates_bind_only_durable_owner(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1927,9 +1962,10 @@ def test_process_controller_competing_candidates_bind_only_durable_owner(
         controller: ProductRuntimeProcessController,
         start_command: RuntimeCommand,
         binding: ProductRuntimeLaunchBinding,
+        command_end: float,
     ) -> subprocess.Popen[bytes]:
         launch_barrier.wait(timeout=5)
-        return real_launch(controller, start_command, binding)
+        return real_launch(controller, start_command, binding, command_end)
 
     def start_from_thread() -> tuple[
         ProductRuntimeProcessController, ProductRuntimeProcessCommandResult
@@ -2004,6 +2040,7 @@ def test_process_controller_child_rejects_pinned_file_replacement_before_claim(
     def replace_then_launch(
         command: RuntimeCommand,
         binding: ProductRuntimeLaunchBinding,
+        command_end: float,
     ) -> subprocess.Popen[bytes]:
         current_bytes = original_control.read_bytes()
         if replacement_target == "root":
@@ -2021,7 +2058,7 @@ def test_process_controller_child_rejects_pinned_file_replacement_before_claim(
             replacement = root / "replacement.sqlite"
             replacement.write_bytes(current_bytes)
             replacement.replace(original_control)
-        return real_launch(command, binding)
+        return real_launch(command, binding, command_end)
 
     monkeypatch.setattr(controller, "_launch", replace_then_launch)
     result = controller.start(_runtime_command("command.controller.race", "START", 0))
