@@ -1,9 +1,9 @@
 # Product Runtime resource and binding protocol
 
-Status: proposed for independent review. This protocol defines the fixed local resources and
-explicit Project/Role bindings needed to reconstruct an offline Product Runtime process. It does
-not implement an owner/controller, persist a live provider configuration, enable Codex execution,
-or complete M2.
+Status: accepted design. The strict manifest loader, fixed path derivation and Product-only
+Project workspace namespace are implemented and independently accepted. Existing-store opening,
+Project/Role runner construction, an owner/controller, live provider configuration and Codex
+execution remain outside the implementation. This protocol does not complete M2.
 
 ## Goals and boundaries
 
