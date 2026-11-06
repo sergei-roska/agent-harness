@@ -5,18 +5,20 @@ from __future__ import annotations
 import hashlib
 import math
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn, cast
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from agent_harness.contracts import (
     ArtifactRecord,
     ConfigurationSnapshot,
     ExecutionBundle,
+    OpaqueId,
     RunScope,
     TaskRecord,
 )
@@ -50,12 +52,16 @@ from agent_harness.state.tasks import (
     TaskClosureEvidence,
     TaskClosurePortsMissing,
     TaskKey,
+    TaskPage,
+    TaskPageCursor,
     TaskReferenceError,
     TaskReviewDecision,
     TaskStore,
     TaskStoreConflict,
+    TaskStoreMigrationReceipt,
     TaskWriteReceipt,
     TaskWriteRequest,
+    _task_created_at_us,
     derive_product_attempt_evidence,
     immutable_task_inputs,
     reference_key,
@@ -68,15 +74,19 @@ from agent_harness.state.tasks import (
 )
 
 _FORMAT_ID = "agent-harness-task-store"
-_FORMAT_VERSION = 1
+_FORMAT_VERSION_V1 = 1
+_FORMAT_VERSION = 2
 _APPLICATION_ID = 1096111177
+_MAX_TASK_PAGE_SIZE = 128
+_MIN_SIGNED_64 = -(2**63)
+_MAX_SIGNED_64 = 2**63 - 1
 _MAX_METADATA_KEY_BYTES = 64
 _MAX_METADATA_VALUE_BYTES = 128
 _MAX_JSON_BYTES = 1_048_576
 _MAX_REPORT_BYTES = 1_048_576
 _TERMINAL_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
 _TABLES = {"metadata", "write_receipts", "task_heads"}
-_DDL = {
+_COMMON_DDL = {
     "metadata": (
         "CREATE TABLE metadata (key TEXT PRIMARY KEY "
         "CHECK(length(CAST(key AS BLOB)) <= 64), value TEXT NOT NULL "
@@ -91,14 +101,38 @@ _DDL = {
         "UNIQUE(project_id, task_id, storage_revision), "
         "UNIQUE(project_id, task_id, storage_revision, write_id))"
     ),
-    "task_heads": (
-        "CREATE TABLE task_heads (project_id TEXT NOT NULL, task_id TEXT NOT NULL, "
-        "storage_revision INTEGER NOT NULL CHECK(storage_revision > 0), write_id TEXT NOT NULL, "
-        "PRIMARY KEY(project_id, task_id), "
-        "FOREIGN KEY(project_id, task_id, storage_revision, write_id) REFERENCES "
-        "write_receipts(project_id, task_id, storage_revision, write_id))"
-    ),
 }
+_TASK_HEADS_V1_DDL = (
+    "CREATE TABLE task_heads (project_id TEXT NOT NULL, task_id TEXT NOT NULL, "
+    "storage_revision INTEGER NOT NULL CHECK(storage_revision > 0), write_id TEXT NOT NULL, "
+    "PRIMARY KEY(project_id, task_id), "
+    "FOREIGN KEY(project_id, task_id, storage_revision, write_id) REFERENCES "
+    "write_receipts(project_id, task_id, storage_revision, write_id))"
+)
+_TASK_HEADS_V2_DDL = (
+    "CREATE TABLE task_heads (project_id TEXT NOT NULL, task_id TEXT NOT NULL, "
+    "storage_revision INTEGER NOT NULL CHECK(storage_revision > 0), write_id TEXT NOT NULL, "
+    "created_at_us INTEGER NOT NULL, PRIMARY KEY(project_id, task_id), "
+    "FOREIGN KEY(project_id, task_id, storage_revision, write_id) REFERENCES "
+    "write_receipts(project_id, task_id, storage_revision, write_id))"
+)
+_V1_DDL = {**_COMMON_DDL, "task_heads": _TASK_HEADS_V1_DDL}
+_DDL = {
+    **_COMMON_DDL,
+    "task_heads": _TASK_HEADS_V2_DDL,
+}
+_TASK_HEADS_V2_INDEX = "task_heads_project_created_task"
+_INDEX_DDL = {
+    _TASK_HEADS_V2_INDEX: (
+        "CREATE INDEX task_heads_project_created_task "
+        "ON task_heads(project_id, created_at_us, task_id)"
+    )
+}
+_V2_REPLACEMENT_TABLE = "task_heads_v2_replacement"
+_V2_REPLACEMENT_DDL = _TASK_HEADS_V2_DDL.replace(
+    "CREATE TABLE task_heads ", f"CREATE TABLE {_V2_REPLACEMENT_TABLE} ", 1
+)
+_OPAQUE_ID_ADAPTER = TypeAdapter(OpaqueId)
 
 
 class SQLiteTaskStore(TaskStore):
@@ -116,10 +150,9 @@ class SQLiteTaskStore(TaskStore):
     ) -> None:
         if not isinstance(path, Path):
             raise TypeError("path must be a pathlib.Path")
-        if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:
-            raise ValueError("timeout must be finite and between 0 and 30 seconds")
+        timeout = _validate_timeout(timeout)
         self._path = path.resolve()
-        self._timeout = float(timeout)
+        self._timeout = timeout
         self._configuration_store = configuration_store
         self._execution_store = execution_store
         self._invocation_history = invocation_history
@@ -143,6 +176,84 @@ class SQLiteTaskStore(TaskStore):
             _, selected = self._load_scope(connection, valid_key, revision=revision)
             connection.commit()
         return selected
+
+    def list_project_tasks(
+        self,
+        project_id: str,
+        *,
+        after: TaskPageCursor | None,
+        page_size: int,
+    ) -> TaskPage:
+        valid_project_id = _validate_project_id(project_id)
+        if type(page_size) is not int or not 1 <= page_size <= _MAX_TASK_PAGE_SIZE:
+            raise ValueError("page_size must be an integer from 1 through 128")
+        valid_after: TaskPageCursor | None = None
+        if after is not None:
+            if not isinstance(after, TaskPageCursor):
+                raise TypeError("after must be a TaskPageCursor or None")
+            try:
+                valid_after = TaskPageCursor.model_validate_json(after.model_dump_json())
+            except (ValidationError, ValueError, TypeError) as error:
+                raise ValueError("Task page cursor is invalid") from error
+            if valid_after.project_id != valid_project_id:
+                raise ValueError("Task page cursor belongs to another Project")
+
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            if valid_after is None:
+                rows = connection.execute(
+                    "SELECT task_id, created_at_us FROM task_heads WHERE project_id=? "
+                    "ORDER BY created_at_us, task_id LIMIT ?",
+                    (valid_project_id, page_size + 1),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT task_id, created_at_us FROM task_heads WHERE project_id=? "
+                    "AND (created_at_us, task_id) > (?, ?) "
+                    "ORDER BY created_at_us, task_id LIMIT ?",
+                    (
+                        valid_project_id,
+                        valid_after.created_at_us,
+                        valid_after.task_id,
+                        page_size + 1,
+                    ),
+                ).fetchall()
+
+            for row in rows:
+                if (
+                    type(row[0]) is not str
+                    or type(row[1]) is not int
+                    or not _MIN_SIGNED_64 <= row[1] <= _MAX_SIGNED_64
+                ):
+                    raise StorageCorruptionError("Task page index key is malformed")
+                try:
+                    TaskKey(project_id=valid_project_id, task_id=row[0])
+                except (ValidationError, ValueError, TypeError) as error:
+                    raise StorageCorruptionError("Task page index key is malformed") from error
+
+            selected_rows = rows[:page_size]
+            items: list[StoredTaskRecord] = []
+            for task_id, indexed_created_at_us in selected_rows:
+                key = TaskKey(project_id=valid_project_id, task_id=task_id)
+                head, _ = self._load_scope(connection, key)
+                if head is None:
+                    raise StorageCorruptionError("Task page index references missing receipts")
+                expected_created_at_us = _task_created_at_us(head.stored.task.created_at)
+                if indexed_created_at_us != expected_created_at_us:
+                    raise StorageCorruptionError("Task page index key does not match its Task")
+                items.append(head.stored)
+
+            next_cursor: TaskPageCursor | None = None
+            if len(rows) > page_size and selected_rows:
+                last_task_id, last_created_at_us = selected_rows[-1]
+                next_cursor = TaskPageCursor(
+                    project_id=valid_project_id,
+                    created_at_us=last_created_at_us,
+                    task_id=last_task_id,
+                )
+            page = TaskPage(items=tuple(items), next_cursor=next_cursor)
+            connection.commit()
+        return page
 
     def write_task(self, request: TaskWriteRequest) -> TaskWriteReceipt:
         valid_request = _validate_request(request)
@@ -236,10 +347,17 @@ class SQLiteTaskStore(TaskStore):
                 ),
             )
             connection.execute(
-                "INSERT INTO task_heads(project_id, task_id, storage_revision, write_id) "
-                "VALUES (?, ?, ?, ?) ON CONFLICT(project_id, task_id) DO UPDATE SET "
-                "storage_revision=excluded.storage_revision, write_id=excluded.write_id",
-                (*_key_tuple(key), next_revision, valid_request.write_id),
+                "INSERT INTO task_heads(project_id, task_id, storage_revision, write_id, "
+                "created_at_us) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(project_id, task_id) DO UPDATE SET "
+                "storage_revision=excluded.storage_revision, write_id=excluded.write_id, "
+                "created_at_us=excluded.created_at_us",
+                (
+                    *_key_tuple(key),
+                    next_revision,
+                    valid_request.write_id,
+                    _task_created_at_us(valid_request.task.created_at),
+                ),
             )
         return receipt
 
@@ -865,7 +983,7 @@ class SQLiteTaskStore(TaskStore):
                 }
                 tables = {name for kind, name in objects if kind == "table"}
                 if app_id == _APPLICATION_ID and version == _FORMAT_VERSION:
-                    self._validate_schema(connection, tables, objects)
+                    self._validate_schema(connection, tables, objects, _FORMAT_VERSION)
                     connection.rollback()
                     return
                 if app_id != 0 or version != 0 or objects:
@@ -874,6 +992,7 @@ class SQLiteTaskStore(TaskStore):
                     )
                 for table in ("metadata", "write_receipts", "task_heads"):
                     connection.execute(_DDL[table])
+                _create_task_heads_v2_index(connection)
                 connection.executemany(
                     "INSERT INTO metadata(key,value) VALUES (?,?)",
                     (("format_id", _FORMAT_ID), ("format_version", str(_FORMAT_VERSION))),
@@ -895,15 +1014,42 @@ class SQLiteTaskStore(TaskStore):
         connection: sqlite3.Connection,
         tables: set[str],
         objects: set[tuple[str, str]],
+        format_version: int,
     ) -> None:
-        if tables != _TABLES or objects != {("table", name) for name in _TABLES}:
+        if format_version == _FORMAT_VERSION_V1:
+            ddl = _V1_DDL
+            expected_objects = {("table", name) for name in _TABLES}
+            expected_indexes: dict[str, str] = {}
+        elif format_version == _FORMAT_VERSION:
+            ddl = _DDL
+            expected_objects = {("table", name) for name in _TABLES} | {
+                ("index", name) for name in _INDEX_DDL
+            }
+            expected_indexes = _INDEX_DDL
+        else:
+            raise UnsupportedStorageFormat("Task database format version is unsupported")
+        if tables != _TABLES or objects != expected_objects:
             raise UnsupportedStorageFormat("Task database schema has unexpected objects")
-        for table, ddl in _DDL.items():
+        for table, expected_ddl in ddl.items():
             row = connection.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
             ).fetchone()
-            if row is None or " ".join(row[0].split()).upper() != ddl.upper():
+            if (
+                row is None
+                or type(row[0]) is not str
+                or " ".join(row[0].split()).upper() != expected_ddl.upper()
+            ):
                 raise UnsupportedStorageFormat("Task database table constraints are unsupported")
+        for index, expected_ddl in expected_indexes.items():
+            row = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (index,)
+            ).fetchone()
+            if (
+                row is None
+                or type(row[0]) is not str
+                or " ".join(row[0].split()).upper() != expected_ddl.upper()
+            ):
+                raise UnsupportedStorageFormat("Task database index is unsupported")
         metadata_summary = connection.execute(
             "SELECT typeof(key), length(CAST(key AS BLOB)), typeof(value), "
             "length(CAST(value AS BLOB)) FROM metadata ORDER BY key"
@@ -921,14 +1067,24 @@ class SQLiteTaskStore(TaskStore):
         ):
             raise UnsupportedStorageFormat("Task database metadata exceeds the format bound")
         metadata = dict(connection.execute("SELECT key,value FROM metadata").fetchall())
-        if metadata != {"format_id": _FORMAT_ID, "format_version": str(_FORMAT_VERSION)}:
+        if metadata != {"format_id": _FORMAT_ID, "format_version": str(format_version)}:
             raise UnsupportedStorageFormat("Task database format metadata is unsupported")
 
     @contextmanager
-    def _connection(self, *, validate: bool = True) -> Iterator[sqlite3.Connection]:
+    def _connection(
+        self, *, validate: bool = True, existing_only: bool = False
+    ) -> Iterator[sqlite3.Connection]:
         connection: sqlite3.Connection | None = None
         try:
-            connection = sqlite3.connect(self._path, timeout=self._timeout, isolation_level=None)
+            if existing_only:
+                database = f"{self._path.as_uri()}?mode=rw"
+                connection = sqlite3.connect(
+                    database, timeout=self._timeout, isolation_level=None, uri=True
+                )
+            else:
+                connection = sqlite3.connect(
+                    self._path, timeout=self._timeout, isolation_level=None
+                )
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute(f"PRAGMA busy_timeout={int(self._timeout * 1000)}")
             if validate and (
@@ -982,6 +1138,243 @@ class SQLiteTaskStore(TaskStore):
         ):
             raise StorageUnavailable("Task database is busy or unavailable") from error
         raise StorageCorruptionError("Task database operation failed") from error
+
+
+def migrate_task_store_v1_to_v2(
+    path: Path,
+    configuration_store: ConfigurationStore,
+    execution_store: ExecutionStore,
+    *,
+    invocation_history: ProviderInvocationHistory | None = None,
+    content_store: ArtifactContentStore | None = None,
+    timeout: float = 1.0,
+) -> TaskStoreMigrationReceipt:
+    """Explicitly migrate one closed, canonical v1 Task database to v2."""
+    database_path = _validate_migration_path(path)
+    validated_timeout = _validate_timeout(timeout)
+    validator = object.__new__(SQLiteTaskStore)
+    validator._path = database_path
+    validator._timeout = validated_timeout
+    validator._configuration_store = configuration_store
+    validator._execution_store = execution_store
+    validator._invocation_history = invocation_history
+    validator._content_store = content_store
+
+    with validator._connection(validate=False, existing_only=True) as connection:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            app_id = connection.execute("PRAGMA application_id").fetchone()[0]
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            objects = {
+                (row[0], row[1])
+                for row in connection.execute(
+                    "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                )
+            }
+            tables = {name for kind, name in objects if kind == "table"}
+            if app_id != _APPLICATION_ID or version != _FORMAT_VERSION_V1:
+                raise UnsupportedStorageFormat("database is not the supported TaskStore v1 format")
+            validator._validate_schema(connection, tables, objects, _FORMAT_VERSION_V1)
+            _check_task_foreign_keys(connection)
+
+            task_count = _read_count(connection, "SELECT COUNT(*) FROM task_heads")
+            receipt_count = _read_count(connection, "SELECT COUNT(*) FROM write_receipts")
+            connection.execute(
+                "CREATE TEMP TABLE task_store_migration_scopes AS "
+                "SELECT project_id, task_id FROM task_heads "
+                "UNION SELECT project_id, task_id FROM write_receipts"
+            )
+            connection.execute(_V2_REPLACEMENT_DDL)
+            migrated_task_count = 0
+            scope_rows = connection.execute(
+                "SELECT project_id, task_id FROM task_store_migration_scopes "
+                "ORDER BY project_id, task_id"
+            )
+            for row in scope_rows:
+                if type(row[0]) is not str or type(row[1]) is not str:
+                    raise StorageCorruptionError("Task scope key is malformed")
+                try:
+                    key = TaskKey(project_id=row[0], task_id=row[1])
+                except (ValidationError, ValueError, TypeError) as error:
+                    raise StorageCorruptionError("Task scope key is malformed") from error
+                head, _ = validator._load_scope(connection, key)
+                if head is None:
+                    raise StorageCorruptionError("Task receipt scope has no current head")
+
+                created_at = head.stored.task.created_at
+                revisions = connection.execute(
+                    "SELECT request_json, receipt_json FROM write_receipts "
+                    "WHERE project_id=? AND task_id=? ORDER BY storage_revision",
+                    _key_tuple(key),
+                )
+                for payload in revisions:
+                    if type(payload[0]) is not str or type(payload[1]) is not str:
+                        raise StorageCorruptionError("stored Task receipt payload is malformed")
+                    _, receipt = _decode_row((payload[0], payload[1]), key)
+                    if receipt.stored.task.created_at != created_at:
+                        raise StorageCorruptionError(
+                            "Task creation time changed in retained history"
+                        )
+
+                connection.execute(
+                    f"INSERT INTO {_V2_REPLACEMENT_TABLE}(project_id, task_id, "
+                    "storage_revision, write_id, created_at_us) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        *_key_tuple(key),
+                        head.stored.storage_revision,
+                        head.write_id,
+                        _task_created_at_us(created_at),
+                    ),
+                )
+                migrated_task_count += 1
+
+            if migrated_task_count != task_count:
+                raise StorageCorruptionError("Task migration scope count does not match its heads")
+            if (
+                _read_count(connection, f"SELECT COUNT(*) FROM {_V2_REPLACEMENT_TABLE}")
+                != task_count
+            ):
+                raise StorageCorruptionError("Task replacement head count is inconsistent")
+
+            connection.execute("DROP TABLE task_heads")
+            _create_task_heads_v2_table(connection)
+            connection.execute(
+                "INSERT INTO task_heads(project_id, task_id, storage_revision, write_id, "
+                "created_at_us) SELECT project_id, task_id, storage_revision, write_id, "
+                f"created_at_us FROM {_V2_REPLACEMENT_TABLE}"
+            )
+            connection.execute(f"DROP TABLE {_V2_REPLACEMENT_TABLE}")
+            _create_task_heads_v2_index(connection)
+            _update_task_store_version(connection)
+
+            migrated_objects = {
+                (row[0], row[1])
+                for row in connection.execute(
+                    "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                )
+            }
+            migrated_tables = {name for kind, name in migrated_objects if kind == "table"}
+            if (
+                connection.execute("PRAGMA application_id").fetchone()[0] != _APPLICATION_ID
+                or connection.execute("PRAGMA user_version").fetchone()[0] != _FORMAT_VERSION
+            ):
+                raise StorageCorruptionError("Task migration identity was not updated exactly")
+            validator._validate_schema(
+                connection, migrated_tables, migrated_objects, _FORMAT_VERSION
+            )
+            _check_task_foreign_keys(connection)
+            if _read_count(connection, "SELECT COUNT(*) FROM task_heads") != task_count:
+                raise StorageCorruptionError("Task migration head count changed")
+            if _read_count(connection, "SELECT COUNT(*) FROM write_receipts") != receipt_count:
+                raise StorageCorruptionError("Task migration receipt count changed")
+
+            migrated_heads = connection.execute(
+                "SELECT project_id, task_id, storage_revision, write_id, created_at_us "
+                "FROM task_heads ORDER BY project_id, task_id"
+            )
+            for row in migrated_heads:
+                if (
+                    type(row[0]) is not str
+                    or type(row[1]) is not str
+                    or type(row[2]) is not int
+                    or type(row[3]) is not str
+                    or type(row[4]) is not int
+                    or not _MIN_SIGNED_64 <= row[4] <= _MAX_SIGNED_64
+                ):
+                    raise StorageCorruptionError("migrated Task head is malformed")
+                try:
+                    key = TaskKey(project_id=row[0], task_id=row[1])
+                except (ValidationError, ValueError, TypeError) as error:
+                    raise StorageCorruptionError("migrated Task head is malformed") from error
+                head, _ = validator._load_scope(connection, key)
+                if (
+                    head is None
+                    or head.stored.storage_revision != row[2]
+                    or head.write_id != row[3]
+                    or _task_created_at_us(head.stored.task.created_at) != row[4]
+                ):
+                    raise StorageCorruptionError("migrated Task head does not match its history")
+
+            connection.execute("DROP TABLE temp.task_store_migration_scopes")
+            connection.commit()
+        except sqlite3.OperationalError as error:
+            if connection.in_transaction:
+                connection.rollback()
+            SQLiteTaskStore._raise_database_error(error)
+        except sqlite3.DatabaseError as error:
+            if connection.in_transaction:
+                connection.rollback()
+            raise StorageCorruptionError("Task migration failed") from error
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
+
+    return TaskStoreMigrationReceipt(
+        source_version=1,
+        target_version=2,
+        migrated_task_count=migrated_task_count,
+        migrated_write_receipt_count=receipt_count,
+    )
+
+
+def _create_task_heads_v2_index(connection: sqlite3.Connection) -> None:
+    connection.execute(_INDEX_DDL[_TASK_HEADS_V2_INDEX])
+
+
+def _create_task_heads_v2_table(connection: sqlite3.Connection) -> None:
+    connection.execute(_DDL["task_heads"])
+
+
+def _update_task_store_version(connection: sqlite3.Connection) -> None:
+    result = connection.execute(
+        "UPDATE metadata SET value=? WHERE key='format_version'", (str(_FORMAT_VERSION),)
+    )
+    if result.rowcount != 1:
+        raise StorageCorruptionError("Task migration metadata row is missing")
+    connection.execute(f"PRAGMA user_version={_FORMAT_VERSION}")
+
+
+def _check_task_foreign_keys(connection: sqlite3.Connection) -> None:
+    if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise StorageCorruptionError("Task database contains a broken foreign key")
+
+
+def _read_count(connection: sqlite3.Connection, statement: str) -> int:
+    row = connection.execute(statement).fetchone()
+    if row is None or type(row[0]) is not int or row[0] < 0:
+        raise StorageCorruptionError("Task database count is malformed")
+    return row[0]
+
+
+def _validate_timeout(timeout: float) -> float:
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:
+        raise ValueError("timeout must be finite and between 0 and 30 seconds")
+    return float(timeout)
+
+
+def _validate_project_id(project_id: str) -> str:
+    try:
+        return _OPAQUE_ID_ADAPTER.validate_python(project_id)
+    except (ValidationError, ValueError, TypeError) as error:
+        raise ValueError("project_id is invalid") from error
+
+
+def _validate_migration_path(path: Path) -> Path:
+    if not isinstance(path, Path):
+        raise TypeError("path must be a pathlib.Path")
+    if not path.is_absolute():
+        raise ValueError("migration path must be absolute")
+    try:
+        details = path.lstat()
+        resolved = path.resolve(strict=True)
+    except FileNotFoundError as error:
+        raise ValueError("migration database must already exist") from error
+    except OSError as error:
+        raise StorageUnavailable("Task database is busy or unavailable") from error
+    if path != resolved or stat.S_ISLNK(details.st_mode) or not stat.S_ISREG(details.st_mode):
+        raise ValueError("migration path must be a canonical regular database file")
+    return resolved
 
 
 def _closure_failure(
@@ -1056,4 +1449,4 @@ def _key_tuple(key: TaskKey) -> tuple[str, str]:
     return (key.project_id, key.task_id)
 
 
-__all__ = ["SQLiteTaskStore"]
+__all__ = ["SQLiteTaskStore", "migrate_task_store_v1_to_v2"]

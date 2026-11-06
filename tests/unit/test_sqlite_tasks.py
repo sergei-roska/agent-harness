@@ -12,6 +12,7 @@ from typing import Any, cast
 import pytest
 from pydantic import ValidationError
 
+import agent_harness.state.sqlite_tasks as sqlite_tasks_module
 from agent_harness.contracts import (
     AccountProfile,
     AgentDefinition,
@@ -37,12 +38,16 @@ from agent_harness.state import (
     StoredExecutionBundle,
     StoredTaskRecord,
     TaskKey,
+    TaskPage,
+    TaskPageCursor,
     TaskReferenceError,
     TaskStoreConflict,
+    TaskStoreMigrationReceipt,
     TaskWriteReceipt,
     TaskWriteRequest,
     UnsupportedStorageFormat,
     artifact_locator,
+    migrate_task_store_v1_to_v2,
     validate_task_write_receipt,
 )
 
@@ -189,6 +194,34 @@ def setup_stores(
     execution_store = SQLiteExecutionStore(tmp_path / "execution.sqlite", configuration_store)
     task_store = SQLiteTaskStore(tmp_path / "tasks.sqlite", configuration_store, execution_store)
     return config, configuration_store, execution_store, task_store
+
+
+def downgrade_task_store_to_v1(database: Path) -> None:
+    with sqlite3.connect(database, isolation_level=None) as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            "CREATE TEMP TABLE task_heads_v1_copy AS SELECT project_id, task_id, "
+            "storage_revision, write_id FROM task_heads"
+        )
+        connection.execute("DROP INDEX task_heads_project_created_task")
+        connection.execute("DROP TABLE task_heads")
+        connection.execute(
+            "CREATE TABLE task_heads (project_id TEXT NOT NULL, task_id TEXT NOT NULL, "
+            "storage_revision INTEGER NOT NULL CHECK(storage_revision > 0), "
+            "write_id TEXT NOT NULL, "
+            "PRIMARY KEY(project_id, task_id), "
+            "FOREIGN KEY(project_id, task_id, storage_revision, write_id) REFERENCES "
+            "write_receipts(project_id, task_id, storage_revision, write_id))"
+        )
+        connection.execute(
+            "INSERT INTO task_heads(project_id, task_id, storage_revision, write_id) "
+            "SELECT project_id, task_id, storage_revision, write_id FROM task_heads_v1_copy"
+        )
+        connection.execute("DROP TABLE temp.task_heads_v1_copy")
+        connection.execute("UPDATE metadata SET value='1' WHERE key='format_version'")
+        connection.execute("PRAGMA user_version=1")
+        connection.commit()
 
 
 def request(
@@ -854,3 +887,361 @@ store.write_task(TaskWriteRequest.model_validate_json(sys.argv[6]))
         receipt = reopened.get_task_revision(found.key, found.storage_revision)
         expected_write_id = "write.child" if exit_mode == "after" else "write.initial"
         assert receipt is not None and receipt.write_id == expected_write_id
+
+
+def test_task_store_starts_at_v2_and_refuses_extra_schema_objects(tmp_path: Path) -> None:
+    config, configuration_store, execution_store, store = setup_stores(tmp_path)
+    database = tmp_path / "tasks.sqlite"
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA application_id").fetchone()[0] == 1096111177
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert (
+            connection.execute("SELECT value FROM metadata WHERE key='format_version'").fetchone()[
+                0
+            ]
+            == "2"
+        )
+        index = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' "
+            "AND name='task_heads_project_created_task'"
+        ).fetchone()
+        assert index is not None
+        assert " ".join(index[0].split()) == (
+            "CREATE INDEX task_heads_project_created_task "
+            "ON task_heads(project_id, created_at_us, task_id)"
+        )
+        connection.execute("CREATE VIEW unexpected_task_view AS SELECT task_id FROM task_heads")
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteTaskStore(database, configuration_store, execution_store)
+    assert (
+        store.get_task(TaskKey(project_id=config.project.project_id, task_id="task.missing"))
+        is None
+    )
+
+
+def test_explicit_v1_migration_preserves_receipt_bytes_and_paginates(tmp_path: Path) -> None:
+    config, configuration_store, execution_store, store = setup_stores(tmp_path)
+    database = tmp_path / "tasks.sqlite"
+    before_epoch = datetime(1969, 12, 31, 23, 59, 59, 999999, tzinfo=UTC)
+    negative = task_update(make_task(config, task_id="task.alpha"), created_at=before_epoch)
+    first = store.write_task(request(negative, "write.alpha.pending", None))
+    failed_at = NOW + timedelta(seconds=1)
+    failed = task_update(negative, state="FAILED", updated_at=failed_at, finished_at=failed_at)
+    second = store.write_task(request(failed, "write.alpha.failed", 1))
+    tied = task_update(make_task(config, task_id="task.beta"), created_at=before_epoch)
+    third = store.write_task(request(tied, "write.beta.pending", None))
+    positive = task_update(
+        make_task(config, task_id="task.gamma"),
+        created_at=datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC),
+    )
+    fourth = store.write_task(request(positive, "write.gamma.pending", None))
+    with sqlite3.connect(database) as connection:
+        original_payloads = connection.execute(
+            "SELECT project_id, task_id, write_id, storage_revision, request_json, receipt_json "
+            "FROM write_receipts ORDER BY project_id, task_id, storage_revision"
+        ).fetchall()
+    downgrade_task_store_to_v1(database)
+    before_refusal = database.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteTaskStore(database, configuration_store, execution_store)
+    assert database.read_bytes() == before_refusal
+
+    migration = migrate_task_store_v1_to_v2(database, configuration_store, execution_store)
+    assert migration == TaskStoreMigrationReceipt(
+        source_version=1,
+        target_version=2,
+        migrated_task_count=3,
+        migrated_write_receipt_count=4,
+    )
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        migrated_payloads = connection.execute(
+            "SELECT project_id, task_id, write_id, storage_revision, request_json, receipt_json "
+            "FROM write_receipts ORDER BY project_id, task_id, storage_revision"
+        ).fetchall()
+        assert migrated_payloads == original_payloads
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    reopened = SQLiteTaskStore(database, configuration_store, execution_store)
+    page_one = reopened.list_project_tasks(config.project.project_id, after=None, page_size=2)
+    assert isinstance(page_one, TaskPage)
+    assert tuple(item.task.task_id for item in page_one.items) == ("task.alpha", "task.beta")
+    assert page_one.next_cursor == TaskPageCursor(
+        project_id=config.project.project_id, created_at_us=-1, task_id="task.beta"
+    )
+    page_two = reopened.list_project_tasks(
+        config.project.project_id, after=page_one.next_cursor, page_size=2
+    )
+    assert tuple(item.task.task_id for item in page_two.items) == ("task.gamma",)
+    assert page_two.next_cursor is None
+    all_items = reopened.list_project_tasks(config.project.project_id, after=None, page_size=128)
+    assert len(all_items.items) == 3
+    empty_page = reopened.list_project_tasks("project.empty", after=None, page_size=128)
+    assert empty_page.items == () and empty_page.next_cursor is None
+    assert reopened.get_task_revision(first.stored.key, 1) == first
+    assert reopened.get_task_revision(second.stored.key, 2) == second
+    assert reopened.get_task_revision(third.stored.key, 1) == third
+    assert reopened.get_task_revision(fourth.stored.key, 1) == fourth
+
+    with sqlite3.connect(database) as connection:
+        first_plan = connection.execute(
+            "EXPLAIN QUERY PLAN SELECT task_id, created_at_us FROM task_heads "
+            "WHERE project_id=? ORDER BY created_at_us, task_id LIMIT ?",
+            (config.project.project_id, 3),
+        ).fetchall()
+        plan = connection.execute(
+            "EXPLAIN QUERY PLAN SELECT task_id, created_at_us FROM task_heads "
+            "WHERE project_id=? AND (created_at_us, task_id) > (?, ?) "
+            "ORDER BY created_at_us, task_id LIMIT ?",
+            (config.project.project_id, -1, "task.beta", 3),
+        ).fetchall()
+    first_plan_text = " ".join(str(row[-1]) for row in first_plan).upper()
+    plan_text = " ".join(str(row[-1]) for row in plan).upper()
+    assert "TASK_HEADS_PROJECT_CREATED_TASK" in first_plan_text
+    assert "TEMP B-TREE" not in first_plan_text
+    assert "TASK_HEADS_PROJECT_CREATED_TASK" in plan_text
+    assert "TEMP B-TREE" not in plan_text
+    with pytest.raises(UnsupportedStorageFormat):
+        migrate_task_store_v1_to_v2(database, configuration_store, execution_store)
+
+
+def test_task_pagination_validates_bounds_scope_and_index_keys(tmp_path: Path) -> None:
+    config, _, _, store = setup_stores(tmp_path)
+    task = make_task(config, task_id="task.alpha")
+    store.write_task(request(task, "write.alpha", None))
+    with pytest.raises(ValueError):
+        store.list_project_tasks(config.project.project_id, after=None, page_size=True)
+    with pytest.raises(ValueError):
+        store.list_project_tasks(config.project.project_id, after=None, page_size=0)
+    with pytest.raises(ValueError):
+        store.list_project_tasks(config.project.project_id, after=None, page_size=129)
+    with pytest.raises(ValidationError):
+        TaskPageCursor(project_id="project.task", created_at_us=True, task_id="task.alpha")
+    with pytest.raises(ValidationError):
+        TaskPageCursor(project_id="project.task", created_at_us=2**63, task_id="task.alpha")
+
+    cursor = TaskPageCursor(project_id="project.task", created_at_us=0, task_id="task.alpha")
+    with pytest.raises(ValueError, match="another Project"):
+        store.list_project_tasks("project.other", after=cursor, page_size=1)
+
+    page = store.list_project_tasks(config.project.project_id, after=None, page_size=1)
+    assert len(page.items) == 1
+    with sqlite3.connect(tmp_path / "tasks.sqlite") as connection:
+        connection.execute("UPDATE task_heads SET created_at_us=created_at_us+1")
+    with pytest.raises(StorageCorruptionError, match="index key"):
+        store.list_project_tasks(config.project.project_id, after=None, page_size=1)
+
+
+def test_task_page_restart_finds_insertion_behind_cursor(tmp_path: Path) -> None:
+    config, _, _, store = setup_stores(tmp_path)
+    for task_id in ("task.alpha", "task.beta", "task.gamma"):
+        task = make_task(config, task_id=task_id)
+        store.write_task(request(task, f"write.{task_id}", None))
+    first = store.list_project_tasks(config.project.project_id, after=None, page_size=1)
+    assert first.items[0].task.task_id == "task.alpha"
+    assert first.next_cursor is not None
+
+    earlier = task_update(
+        make_task(config, task_id="task.earlier"),
+        created_at=datetime(2000, 1, 1, tzinfo=UTC),
+    )
+    store.write_task(request(earlier, "write.earlier", None))
+    resumed = store.list_project_tasks(
+        config.project.project_id, after=first.next_cursor, page_size=4
+    )
+    assert tuple(item.task.task_id for item in resumed.items) == ("task.beta", "task.gamma")
+    restarted = store.list_project_tasks(config.project.project_id, after=None, page_size=4)
+    assert tuple(item.task.task_id for item in restarted.items) == (
+        "task.earlier",
+        "task.alpha",
+        "task.beta",
+        "task.gamma",
+    )
+
+
+@pytest.mark.parametrize("orphan", ("head", "receipt"))
+def test_task_migration_orphan_scopes_roll_back_v1(tmp_path: Path, orphan: str) -> None:
+    config, configuration_store, execution_store, store = setup_stores(tmp_path)
+    task = make_task(config)
+    store.write_task(request(task, "write.pending", None))
+    database = tmp_path / "tasks.sqlite"
+    downgrade_task_store_to_v1(database)
+    with sqlite3.connect(database) as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        if orphan == "head":
+            connection.execute(
+                "INSERT INTO task_heads(project_id, task_id, storage_revision, write_id) "
+                "VALUES ('project.task', 'task.orphan', 1, 'write.missing')"
+            )
+        else:
+            connection.execute(
+                "DELETE FROM task_heads WHERE project_id=? AND task_id=?",
+                (
+                    task.project_id,
+                    task.task_id,
+                ),
+            )
+    before = database.read_bytes()
+
+    with pytest.raises(StorageCorruptionError):
+        migrate_task_store_v1_to_v2(database, configuration_store, execution_store)
+    assert database.read_bytes() == before
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("corruption", ("gap", "receipt_link", "malformed", "immutable"))
+def test_task_migration_full_chain_corruption_rolls_back_v1(
+    tmp_path: Path, corruption: str
+) -> None:
+    config, configuration_store, execution_store, store = setup_stores(tmp_path)
+    pending = make_task(config)
+    store.write_task(request(pending, "write.pending", None))
+    finished = NOW + timedelta(seconds=1)
+    failed = task_update(pending, state="FAILED", updated_at=finished, finished_at=finished)
+    store.write_task(request(failed, "write.failed", 1))
+    database = tmp_path / "tasks.sqlite"
+    downgrade_task_store_to_v1(database)
+    with sqlite3.connect(database) as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        if corruption == "gap":
+            connection.execute("DELETE FROM write_receipts WHERE storage_revision=1")
+        elif corruption == "malformed":
+            connection.execute(
+                "UPDATE write_receipts SET request_json='{' WHERE storage_revision=2"
+            )
+        else:
+            request_json, receipt_json = connection.execute(
+                "SELECT request_json, receipt_json FROM write_receipts WHERE storage_revision=2"
+            ).fetchone()
+            old_request = TaskWriteRequest.model_validate_json(request_json)
+            old_receipt = TaskWriteReceipt.model_validate_json(receipt_json)
+            changed = task_update(
+                old_request.task,
+                created_at=old_request.task.created_at - timedelta(minutes=1),
+            )
+            new_request = request(changed, "write.failed", 1)
+            if corruption == "receipt_link":
+                new_receipt = old_receipt.model_copy(update={"reason": "changed"})
+            else:
+                changed_stored = StoredTaskRecord.model_validate(
+                    {
+                        **old_receipt.stored.model_dump(mode="python"),
+                        "task": changed,
+                    }
+                )
+                new_receipt = TaskWriteReceipt.model_validate(
+                    {
+                        **old_receipt.model_dump(mode="python"),
+                        "stored": changed_stored,
+                    }
+                )
+            connection.execute(
+                "UPDATE write_receipts SET request_json=?, receipt_json=? WHERE storage_revision=2",
+                (new_request.model_dump_json(), new_receipt.model_dump_json()),
+            )
+    before = database.read_bytes()
+
+    with pytest.raises(StorageCorruptionError):
+        migrate_task_store_v1_to_v2(database, configuration_store, execution_store)
+    assert database.read_bytes() == before
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+def test_empty_task_store_migrates_to_v2(tmp_path: Path) -> None:
+    _, configuration_store, execution_store, _ = setup_stores(tmp_path)
+    database = tmp_path / "tasks.sqlite"
+    downgrade_task_store_to_v1(database)
+    result = migrate_task_store_v1_to_v2(database, configuration_store, execution_store)
+    assert result.migrated_task_count == 0
+    assert result.migrated_write_receipt_count == 0
+    reopened = SQLiteTaskStore(database, configuration_store, execution_store)
+    page = reopened.list_project_tasks("project.empty", after=None, page_size=1)
+    assert page.items == () and page.next_cursor is None
+
+
+@pytest.mark.parametrize(
+    "failure_point",
+    ("_create_task_heads_v2_table", "_create_task_heads_v2_index", "_update_task_store_version"),
+)
+def test_task_migration_injected_failures_roll_back_v1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_point: str
+) -> None:
+    config, configuration_store, execution_store, store = setup_stores(tmp_path)
+    store.write_task(request(make_task(config), "write.pending", None))
+    database = tmp_path / "tasks.sqlite"
+    downgrade_task_store_to_v1(database)
+    before = database.read_bytes()
+
+    def fail(_: sqlite3.Connection) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(sqlite_tasks_module, failure_point, fail)
+    with pytest.raises(StorageUnavailable):
+        migrate_task_store_v1_to_v2(database, configuration_store, execution_store)
+    assert database.read_bytes() == before
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+def test_task_migration_requires_canonical_existing_path(tmp_path: Path) -> None:
+    config, configuration_store, execution_store, _ = setup_stores(tmp_path)
+    missing = tmp_path / "missing.sqlite"
+    with pytest.raises(ValueError, match="already exist"):
+        migrate_task_store_v1_to_v2(missing, configuration_store, execution_store)
+    assert not missing.exists()
+    with pytest.raises(ValueError, match="absolute"):
+        migrate_task_store_v1_to_v2(
+            Path("relative-task-store.sqlite"), configuration_store, execution_store
+        )
+
+    database = tmp_path / "tasks.sqlite"
+    symlink = tmp_path / "tasks-link.sqlite"
+    symlink.symlink_to(database)
+    with pytest.raises(ValueError, match="canonical"):
+        migrate_task_store_v1_to_v2(symlink, configuration_store, execution_store)
+    assert config.project.project_id == "project.task"
+
+
+def test_task_migration_busy_writer_fails_closed(tmp_path: Path) -> None:
+    config, configuration_store, execution_store, store = setup_stores(tmp_path)
+    store.write_task(request(make_task(config), "write.pending", None))
+    database = tmp_path / "tasks.sqlite"
+    downgrade_task_store_to_v1(database)
+    before = database.read_bytes()
+    blocker = sqlite3.connect(database, isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(StorageUnavailable):
+            migrate_task_store_v1_to_v2(
+                database, configuration_store, execution_store, timeout=0.05
+            )
+    finally:
+        blocker.rollback()
+        blocker.close()
+    assert database.read_bytes() == before
+
+
+def test_concurrent_task_migrators_allow_only_one_v1_to_v2_commit(tmp_path: Path) -> None:
+    config, configuration_store, execution_store, store = setup_stores(tmp_path)
+    store.write_task(request(make_task(config), "write.pending", None))
+    database = tmp_path / "tasks.sqlite"
+    downgrade_task_store_to_v1(database)
+    barrier = Barrier(2)
+
+    def migrate(_: int) -> str:
+        barrier.wait()
+        try:
+            migrate_task_store_v1_to_v2(database, configuration_store, execution_store)
+            return "migrated"
+        except UnsupportedStorageFormat:
+            return "already-v2"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = tuple(pool.map(migrate, (1, 2)))
+    assert sorted(outcomes) == ["already-v2", "migrated"]
+    reopened = SQLiteTaskStore(database, configuration_store, execution_store)
+    assert reopened.get_task(TaskKey(project_id=config.project.project_id, task_id="task.one"))

@@ -75,6 +75,7 @@ from agent_harness.state import (
     TaskWriteReceipt,
     TaskWriteRequest,
     artifact_locator,
+    migrate_task_store_v1_to_v2,
 )
 from agent_harness.state.invocations import ProviderInvocationRecord
 from agent_harness.state.tasks import RUN_STATE_ATTEMPT_OUTCOME, validate_task_shape
@@ -360,6 +361,33 @@ def edit_database(path: Path, sql: str, parameters: tuple[Any, ...] = ()) -> Non
         connection.commit()
     finally:
         connection.close()
+
+
+def downgrade_task_store_to_v1(path: Path) -> None:
+    with sqlite3.connect(path, isolation_level=None) as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            "CREATE TEMP TABLE task_heads_v1_copy AS SELECT project_id, task_id, "
+            "storage_revision, write_id FROM task_heads"
+        )
+        connection.execute("DROP INDEX task_heads_project_created_task")
+        connection.execute("DROP TABLE task_heads")
+        connection.execute(
+            "CREATE TABLE task_heads (project_id TEXT NOT NULL, task_id TEXT NOT NULL, "
+            "storage_revision INTEGER NOT NULL CHECK(storage_revision > 0), "
+            "write_id TEXT NOT NULL, PRIMARY KEY(project_id, task_id), "
+            "FOREIGN KEY(project_id, task_id, storage_revision, write_id) REFERENCES "
+            "write_receipts(project_id, task_id, storage_revision, write_id))"
+        )
+        connection.execute(
+            "INSERT INTO task_heads(project_id, task_id, storage_revision, write_id) "
+            "SELECT project_id, task_id, storage_revision, write_id FROM task_heads_v1_copy"
+        )
+        connection.execute("DROP TABLE temp.task_heads_v1_copy")
+        connection.execute("UPDATE metadata SET value='1' WHERE key='format_version'")
+        connection.execute("PRAGMA user_version=1")
+        connection.commit()
 
 
 def replace_closing_revision(
@@ -1405,6 +1433,33 @@ def test_stored_report_decoded_plan_differing_from_the_claimed_plan_is_corruptio
     assert_corrupt_everywhere(
         chain.tasks, clean, receipt.stored.storage_revision, "plan does not match the report"
     )
+
+
+def test_task_store_migration_rolls_back_when_closure_history_is_missing(
+    tmp_path: Path,
+) -> None:
+    chain = build_chain(tmp_path, "passed")
+    closed = close(chain)
+    assert closed.stored.closure is not None
+    downgrade_task_store_to_v1(chain.path)
+    before = chain.path.read_bytes()
+    assert chain.env.driver is not None
+
+    class MissingInvocationHistory:
+        def get_invocation_for_attempt(self, scope: RunScope, attempt_id: str) -> None:
+            return None
+
+    with pytest.raises(StorageCorruptionError):
+        migrate_task_store_v1_to_v2(
+            chain.path,
+            chain.env.driver.configuration_store,
+            chain.env.execution_store,
+            invocation_history=MissingInvocationHistory(),
+            content_store=chain.env.content_store,
+        )
+    assert chain.path.read_bytes() == before
+    with sqlite3.connect(chain.path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
 
 
 def test_run_state_attempt_outcome_mapping_is_read_only() -> None:

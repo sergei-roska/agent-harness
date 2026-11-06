@@ -1,16 +1,20 @@
 # Task journal storage
 
-Status: independently accepted M1-04f, source commit `281098b`; bounded local Task authority and receipt journal. M1-04f itself does not
-complete Tasks, run providers, own processes, or coordinate transactions with
-the execution and configuration stores. See the [M1-04f master plan entry](MASTER_PLAN.md#25-m1-04f-bounded-task-lifecycle-journal).
-M1-04j adds pinned closure evidence for terminal states after Run attachment
-(pending independent acceptance); it is specified in [TASK_CLOSURE.md](TASK_CLOSURE.md).
+Status: the Task journal was accepted in the M1-04 milestone. Its current SQLite format is v2 with
+an explicit v1 migration and bounded Project-scoped Task pagination; see the
+[TaskStore migration and pagination protocol](TASK_STORE_PAGINATION_PROTOCOL.md). TaskStore
+remains separate from execution/configuration transactions and does not own processes or schedule
+Tasks. The M1-04 acceptance is recorded in [M1_04_ACCEPTANCE.md](M1_04_ACCEPTANCE.md).
 
 ## API and identity
 
 `TaskStore` provides explicit `get_task(TaskKey)`,
-`get_task_revision(TaskKey, revision)`, and `write_task(TaskWriteRequest)`
-operations. `TaskWriteRequest` carries a write ID, complete current Task,
+`get_task_revision(TaskKey, revision)`, `list_project_tasks(project_id, *, after, page_size)`,
+and `write_task(TaskWriteRequest)` operations. Project pages contain at most 128 current Task
+heads, ordered by immutable creation time and Task ID. Each returned head's full receipt chain is
+validated in one read transaction; pages do not form a cross-page snapshot. A cursor is traversal
+state only, and callers restart a full pass from the first page to find insertions behind a cursor.
+`TaskWriteRequest` carries a write ID, complete current Task,
 optional selected Run and evaluation plan digest, caller-sanitized reason, and
 expected storage revision. The immutable receipt retains the request decision,
 next revision, and commit timestamp. Replaying the exact request returns its
@@ -21,11 +25,13 @@ conflicts.
 `ExecutionStore`; optional keyword-only invocation-history and artifact-content
 ports are needed only for chains that hold closure evidence
 ([TASK_CLOSURE.md](TASK_CLOSURE.md)). It owns application ID 1096111177, format ID
-`agent-harness-task-store`, and schema version 1. It creates only an empty
-database and rejects other identities, versions, schemas, or unexpected
-objects. Its metadata, write receipt, and head tables use scoped keys, unique
-revisions, and a composite head foreign key. The constructor does not create a
-store as part of the offline bootstrap.
+`agent-harness-task-store`, and schema version 2. New stores are initialized directly as v2;
+ordinary construction refuses v1 and other identities, versions, schemas, or unexpected objects.
+The explicit `migrate_task_store_v1_to_v2` function validates a closed canonical v1 database and
+all scoped receipt chains under `BEGIN IMMEDIATE`, preserves every request/receipt JSON byte, and
+commits the head-ordering index and version change atomically. Make a closed-database backup and
+stop writers before an operational migration. The constructor does not create a store as part of
+the offline bootstrap.
 
 ## Lifecycle and retained history
 

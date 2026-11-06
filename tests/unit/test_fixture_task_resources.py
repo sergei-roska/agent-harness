@@ -276,7 +276,7 @@ def test_format_table_matches_protocol_and_excludes_checkpoints() -> None:
         "execution.sqlite": (1096111173, 1),
         "invocations.sqlite": (1096111174, 1),
         "artifacts.sqlite": (1096111176, 1),
-        "tasks.sqlite": (1096111177, 1),
+        "tasks.sqlite": (1096111177, 2),
     }
     assert tuple(module._FORMATS) == FILES
     assert module._TIMEOUT == 0.05
@@ -598,7 +598,7 @@ def test_valid_earlier_slots_are_not_constructed_when_a_later_slot_is_invalid(
 
 
 @pytest.mark.parametrize("name", FILES)
-@pytest.mark.parametrize("offset,value", [(60, 2), (68, 1)])
+@pytest.mark.parametrize("offset,value", [(60, 3), (68, 1)])
 def test_wrong_header_version_or_application_id_is_unsupported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, offset: int, value: int
 ) -> None:
@@ -1085,7 +1085,7 @@ def test_header_damage_after_capture_is_unsupported_format(
         resources = task.open()
         descriptor = os.open(task.root / "tasks.sqlite", os.O_RDWR)
         try:
-            os.pwrite(descriptor, (2).to_bytes(4, "big"), 60)
+            os.pwrite(descriptor, (3).to_bytes(4, "big"), 60)
         finally:
             os.close(descriptor)
         with pytest.raises(UnsupportedStorageFormat):

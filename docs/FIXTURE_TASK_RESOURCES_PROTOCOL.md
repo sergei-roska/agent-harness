@@ -53,7 +53,7 @@ Only these five direct children of prepared.state_directory are opened:
 | execution.sqlite | SQLiteExecutionStore | 1096111173 / 1 |
 | invocations.sqlite | SQLiteProviderInvocationStore | 1096111174 / 1 |
 | artifacts.sqlite | SQLiteArtifactContentStore | 1096111176 / 1 |
-| tasks.sqlite | SQLiteTaskStore | 1096111177 / 1 |
+| tasks.sqlite | SQLiteTaskStore | 1096111177 / 2 |
 
 Do not construct OfflineRunDriver or open graph.sqlite/task_graph.sqlite.
 These checkpoint files are separate authority and are unnecessary for exact

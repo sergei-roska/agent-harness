@@ -40,7 +40,7 @@ Task.updated_at never moves backward. A terminal business finish cannot precede 
 
 ## Persistence, reads and recovery
 
-SQLiteTaskStore(path, configuration_store, execution_store, *, timeout=1.0) uses a distinct application ID1096111177, format ID agent-harness-task-store, schema v1. Add it to the actual-header uniqueness registry test introduced by F02. Other database schemas/IDs remain unchanged. Explicit Path is resolved; finite timeout(0,30], bool rejected, no ambient paths/files/auth. No migrations or adoption.
+The M1 SQLiteTaskStore baseline used schema v1 under application ID 1096111177 and format ID agent-harness-task-store. The current v2 schema and explicit v1 migration are specified in [TASK_STORE_PAGINATION_PROTOCOL.md](TASK_STORE_PAGINATION_PROTOCOL.md); ordinary construction still refuses v1 and other unsupported formats. Other database schemas/IDs remain unchanged. Explicit Path is resolved; finite timeout (0,30], bool rejected, no ambient paths/files/auth.
 
 Tables metadata, immutable write_receipts and mutable task_heads; scoped write ID primary key and unique revision key, composite head foreign key. Complete receipts are bounded to1MiB UTF-8 JSON in format and API. Fetch type/length before payload under one coherent read transaction. Initialize only an empty database after BEGIN IMMEDIATE and before schema/identity reads; reject foreign/newer/unexpected DDL objects/triggers. Bound record metadata reads, use sanitized busy/FULL/I/O errors, no raw JSON/Task goal in errors.
 
