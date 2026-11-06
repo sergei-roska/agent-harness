@@ -44,13 +44,6 @@
 - Give agents self-contained English briefs with scope, ownership, dependencies, acceptance criteria, evidence, and expected output. Reuse valid evidence; two failed attempts require reassessment.
 - Before every Astra/superintelligence invocation or follow-up, verify current five-hour and weekly remaining limits. Both at least 50 percent permit medium effort; either below 50 percent permits low only. Exhausted or unverifiable limits prohibit invocation. Do not use screenshots, pasted UI values, stale cache, or elapsed time as a current check.
 
-## Developer-work quota pause
-
-- This rule applies only to agents developing this repository. It does not configure or constrain product Harness Runtime.
-- When a fresh supported five-hour quota reading is at or below 10 percent remaining, do not start another development task, work batch, or agent assignment. Finish the active task, leave a concise handoff with checks, then pause. If safe completion is not possible, preserve a recoverable checkpoint and do not claim completion.
-- Resume new work only after a fresh reading is above 10 percent, or an explicit user instruction changes this policy. Do not infer quota from old HTML, elapsed time, token counts, or cache. If the reading is unknown, report it as unknown; do not make a hidden model turn to refresh it.
-- Any stricter Astra/superintelligence quota rules remain in force.
-
 ## Product Roles require individual collaboration
 
 - Develop every product Role separately with the user. Never bulk-design, bulk-implement, or automatically activate a Role catalog.
