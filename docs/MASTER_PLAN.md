@@ -1325,7 +1325,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   handling evidence; no owner timer, scheduler, chat-disconnect execution, STOP lifecycle,
   dispatch, live provider, account mutation, or paid operation is accepted.
 
-## 110. M2 Product Runtime owner and scheduler protocol proposed (2026-11-06)
+## 110. M2 Product Runtime owner and scheduler protocol accepted (2026-11-06)
 
 - The user-directed target is durable chat-submitted work that continues independently of the
   chat connection, switches among eligible accounts, waits when all are quota-blocked, and resumes
@@ -1336,10 +1336,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   due-wait visits, restarts scans from the first page, and fences STOP before draining active work.
   Existing `EMPTY_OWNER_ONLY` control files and behavior remain immutable; product dispatch needs
   its own reviewed control capability and durable generation/command fencing.
-- Status: proposed, independent design review pending. No Runtime owner or scheduler is
-  implemented. The in-turn Spending Guard, verified billing, observer-error classification,
-  integrated resume/switch evidence, individually developed Reviewer/Tester Role, account UI,
-  release workflows and M2 user review remain open. M3 remains gated on M2 exit.
+- Status: design independently accepted. No Runtime owner or scheduler is implemented. The
+  in-turn Spending Guard, verified billing, observer-error classification, integrated
+  resume/switch evidence, individually developed Reviewer/Tester Role, account UI, release
+  workflows and M2 user review remain open. M3 remains gated on M2 exit.
 
 ## 111. M2 ProductRunner owner seams implemented (2026-11-06)
 
@@ -1356,13 +1356,26 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   tests, followed after the final adapter-boundary regression by 83 dispatch/recovery and exact
   Codex send/ack tests. Locked sync, Ruff lint/format, `mypy src tests` (222 source files),
   `git diff --check`, and ASCII checks passed. No full suite or build was run for this seam.
-- This remains an unreviewed runner seam only: no owner, durable Product Runtime control format,
-  scheduler, live-provider enablement or M2 acceptance is included. The accepted
-  [owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md) remains proposed pending independent design
-  review.
-- Review follow-up hardens repeated-cancellation drain fencing and makes an entered Codex
-  `turn/start` with a cancelled acknowledgment ambiguous. Recovery-only returns READY without
-  mutation or adapter construction when the invocation is absent, since register-before-dispatch
-  proves the request never began. The four affected focused files passed 240 tests; locked Ruff
-  lint/format and strict mypy (`222 source files`) passed for that delta. The full suite remains
-  unrun for this slice.
+- Independent implementation review accepted the seams after reproducing and fixing two STOP
+  races: repeated cancellation during drain can no longer release a live send; cancellation after
+  Codex `turn/start` begins records ambiguity rather than CANCELLED/NONE. A recovery-only crash
+  matrix established READY for absent invocation (the provider handoff is provably not started),
+  PLANNED retirement, and RECOVERING for unresolved DISPATCHED work. The four affected focused
+  files passed 240 tests; the narrow recovery follow-up passed two source tests plus eight
+  independently selected tests. Locked Ruff/format/mypy and structural checks passed. No full suite
+  or build was run for this slice.
+- This accepts runner seams only: no owner, durable Product Runtime control mode, scheduler,
+  live-provider enablement or M2 acceptance is included. The accepted [owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md)
+  remains a design pending implementation.
+## 112. M2 Product Runtime control mode protocol proposed (2026-11-06)
+
+- The accepted Product owner design requires a dispatch-capable control identity while preserving
+  existing immutable `EMPTY_OWNER_ONLY` and `FIXTURE_DISPATCH` meanings.
+- The proposed [Product Runtime control mode protocol](PRODUCT_RUNTIME_CONTROL_PROTOCOL.md)
+  extends the accepted control journal with an immutable `PRODUCT_DISPATCH` mode value only; it
+  leaves the SQLite schema and generic command/owner records unchanged. It requires exact-mode
+  reopen refusal and binds the Product owner generation, `BEGIN_STOP`, and adapter handoff fence
+  through the existing accepted Runtime control semantics.
+- Status: proposed, independent design review pending. No control-mode code, Product controller,
+  owner process, scheduler, live provider, or account action is included. Product owner
+  implementation remains gated on this review and the accepted owner protocol.

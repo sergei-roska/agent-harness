@@ -1,6 +1,6 @@
 # Product Runtime owner and scheduler protocol
 
-Status: proposed design for independent review. It defines an offline, single-owner
+Status: accepted design. It defines an offline, single-owner
 coordinator for already-persisted PRODUCT Tasks. It does not authorize live provider
 execution, change Runtime control formats, implement a submission UI, or claim M2 acceptance.
 
