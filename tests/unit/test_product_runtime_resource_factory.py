@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, TypedDict, cast
 
 import pytest
 
@@ -1981,6 +1981,48 @@ def _runtime_command(
     )
 
 
+class _ResourceDigestArguments(TypedDict):
+    runtime_id: str
+    project_ids: tuple[str, ...]
+    root_identity: tuple[int, int]
+    manifest_identity: tuple[int, int, str]
+    database_identities: dict[str, tuple[int, int]]
+    owner_lock_identity: tuple[int, int, int, int]
+    directory_identities: dict[str, tuple[int, int, int, int]]
+
+
+def _resource_digest(
+    arguments: _ResourceDigestArguments,
+    *,
+    runtime_id: str | None = None,
+    project_ids: tuple[str, ...] | None = None,
+    root_identity: tuple[int, int] | None = None,
+    manifest_identity: tuple[int, int, str] | None = None,
+    database_identities: dict[str, tuple[int, int]] | None = None,
+    owner_lock_identity: tuple[int, int, int, int] | None = None,
+    directory_identities: dict[str, tuple[int, int, int, int]] | None = None,
+) -> str:
+    return product_runtime_resource_digest(
+        runtime_id=arguments["runtime_id"] if runtime_id is None else runtime_id,
+        project_ids=arguments["project_ids"] if project_ids is None else project_ids,
+        root_identity=arguments["root_identity"] if root_identity is None else root_identity,
+        manifest_identity=(
+            arguments["manifest_identity"] if manifest_identity is None else manifest_identity
+        ),
+        database_identities=(
+            arguments["database_identities"] if database_identities is None else database_identities
+        ),
+        owner_lock_identity=(
+            arguments["owner_lock_identity"] if owner_lock_identity is None else owner_lock_identity
+        ),
+        directory_identities=(
+            arguments["directory_identities"]
+            if directory_identities is None
+            else directory_identities
+        ),
+    )
+
+
 def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
     project_ids = ("project.alpha",)
     project_root = hashlib.sha256(project_ids[0].encode("ascii")).hexdigest()
@@ -2005,7 +2047,7 @@ def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
         "tasks.sqlite",
     )
     databases = {name: (1, index + 20) for index, name in enumerate(database_names)}
-    arguments: dict[str, object] = {
+    arguments: _ResourceDigestArguments = {
         "runtime_id": "runtime.local",
         "project_ids": project_ids,
         "root_identity": (1, 2),
@@ -2014,46 +2056,30 @@ def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
         "owner_lock_identity": (1, 4, 1000, 0o600),
         "directory_identities": directories,
     }
-    digest = product_runtime_resource_digest(**arguments)  # type: ignore[arg-type]
-    assert digest == product_runtime_resource_digest(**arguments)  # type: ignore[arg-type]
-    assert digest == product_runtime_resource_digest(
-        **{
-            **arguments,
-            "database_identities": dict(reversed(tuple(databases.items()))),
-            "directory_identities": dict(reversed(tuple(directories.items()))),
-        }
+    digest = _resource_digest(arguments)
+    assert digest == _resource_digest(arguments)
+    assert digest == _resource_digest(
+        arguments,
+        database_identities=dict(reversed(tuple(databases.items()))),
+        directory_identities=dict(reversed(tuple(directories.items()))),
     )
 
     changed = dict(databases)
     for name in database_names:
         changed[name] = (changed[name][0], changed[name][1] + 100)
-        assert (
-            product_runtime_resource_digest(**{**arguments, "database_identities": changed})
-            != digest
-        )
+        assert _resource_digest(arguments, database_identities=changed) != digest
         changed[name] = databases[name]
     changed_directories = dict(directories)
     for name in directory_names:
         original = changed_directories[name]
         changed_directories[name] = (original[0], original[1] + 100, original[2], original[3])
-        assert (
-            product_runtime_resource_digest(
-                **{**arguments, "directory_identities": changed_directories}
-            )
-            != digest
-        )
+        assert _resource_digest(arguments, directory_identities=changed_directories) != digest
         changed_directories[name] = original
-    assert product_runtime_resource_digest(**{**arguments, "root_identity": (1, 22)}) != digest
-    assert (
-        product_runtime_resource_digest(**{**arguments, "manifest_identity": (1, 3, "b" * 64)})
-        != digest
-    )
-    assert (
-        product_runtime_resource_digest(**{**arguments, "owner_lock_identity": (1, 5, 1000, 0o600)})
-        != digest
-    )
+    assert _resource_digest(arguments, root_identity=(1, 22)) != digest
+    assert _resource_digest(arguments, manifest_identity=(1, 3, "b" * 64)) != digest
+    assert _resource_digest(arguments, owner_lock_identity=(1, 5, 1000, 0o600)) != digest
     maximum_id = "p" * 64
-    assert product_runtime_resource_digest(**{**arguments, "runtime_id": maximum_id})
+    assert _resource_digest(arguments, runtime_id=maximum_id)
     maximum_project_root = hashlib.sha256(maximum_id.encode("ascii")).hexdigest()
     maximum_project_directory_names = (
         "runner-locks",
@@ -2069,21 +2095,19 @@ def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
         name: (1, index + 10, 1000, 0o700)
         for index, name in enumerate(maximum_project_directory_names)
     }
-    assert product_runtime_resource_digest(
-        **{
-            **arguments,
-            "project_ids": (maximum_id,),
-            "directory_identities": maximum_project_directories,
-        }
+    assert _resource_digest(
+        arguments,
+        project_ids=(maximum_id,),
+        directory_identities=maximum_project_directories,
     )
     for invalid_runtime_id in ("Runtime.Local", "runtime..local", "p" * 65):
         with pytest.raises(ValueError, match="Runtime ID is invalid"):
-            product_runtime_resource_digest(**{**arguments, "runtime_id": invalid_runtime_id})
+            _resource_digest(arguments, runtime_id=invalid_runtime_id)
     for invalid_project_id in ("Project.alpha", "project..alpha", "p" * 65):
         with pytest.raises(ValueError, match="Project ID is invalid"):
-            product_runtime_resource_digest(**{**arguments, "project_ids": (invalid_project_id,)})
+            _resource_digest(arguments, project_ids=(invalid_project_id,))
     with pytest.raises(ValueError, match="supported bound"):
-        product_runtime_resource_digest(**{**arguments, "root_identity": (1, 2**64)})
+        _resource_digest(arguments, root_identity=(1, 2**64))
 
 
 def test_process_controller_starts_and_stops_isolated_child(tmp_path: Path) -> None:
