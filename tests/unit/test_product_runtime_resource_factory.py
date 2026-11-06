@@ -227,6 +227,12 @@ def test_existing_factory_composes_only_fake_per_project_resources(tmp_path: Pat
         PROJECTS
     )
     assert not resources.catalog.test_only_opt_in
+    assert resources.paths.runner_locks.is_dir()
+    assert resources.paths.runner_quota_waits.is_dir()
+    assert resources.paths.projects.is_dir()
+    assert [manager._workspaces.parent for manager in resources.workspace_managers] == [
+        resources.paths.project_workspace_root(project_id) for project_id in PROJECTS
+    ]
     agent = resources.catalog.get_agent("agent.fake")
     profile = resources.catalog.get_profile("profile.fake")
     assert agent is not None
@@ -340,6 +346,38 @@ def test_existing_factory_refuses_unsafe_sqlite_companion(tmp_path: Path) -> Non
     assert not (root / "runner-locks").exists()
 
 
+@pytest.mark.parametrize("directory_name", ["runner-locks", "runner-quota-waits", "projects"])
+def test_existing_factory_refuses_external_directory_symlinks_before_writes(
+    tmp_path: Path, directory_name: str
+) -> None:
+    root = _valid_root(tmp_path)
+    external = tmp_path / "external"
+    external.mkdir(mode=0o700)
+    (root / directory_name).symlink_to(external, target_is_directory=True)
+    before = _file_hashes(root)
+    with pytest.raises(ProductResourcePathError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert _file_hashes(root) == before
+    assert list(external.iterdir()) == []
+
+
+def test_existing_factory_refuses_external_project_namespace_symlink_before_writes(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    projects = root / "projects"
+    projects.mkdir(mode=0o700)
+    external = tmp_path / "external-project"
+    external.mkdir(mode=0o700)
+    project_root = projects / hashlib.sha256(b"project.alpha").hexdigest()
+    project_root.symlink_to(external, target_is_directory=True)
+    before = _file_hashes(root)
+    with pytest.raises(ProductResourcePathError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert _file_hashes(root) == before
+    assert list(external.iterdir()) == []
+
+
 @pytest.mark.parametrize(
     ("projects", "role_id"),
     [(("project.alpha",), "role.missing"), (("project.missing",), ROLE)],
@@ -377,6 +415,39 @@ def test_handle_validation_detects_state_root_replacement(tmp_path: Path) -> Non
     old_root = tmp_path / "old-state"
     os.replace(root, old_root)
     os.replace(replacement, root)
+    with pytest.raises(ProductResourcePathError):
+        resources.validate()
+
+
+@pytest.mark.parametrize("directory_name", ["runner-locks", "runner-quota-waits", "projects"])
+def test_handle_validation_detects_resource_directory_replacement(
+    tmp_path: Path, directory_name: str
+) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    directory = root / directory_name
+    moved = root / f"{directory_name}.old"
+    os.replace(directory, moved)
+    directory.mkdir(mode=0o700)
+    with pytest.raises(ProductResourcePathError):
+        resources.validate()
+
+
+def test_handle_validation_detects_project_workspace_root_replacement(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    project_root = resources.paths.project_workspace_root("project.alpha")
+    moved = project_root.with_name("project.alpha.old")
+    os.replace(project_root, moved)
+    project_root.mkdir(mode=0o700)
+    with pytest.raises(ProductResourcePathError):
+        resources.validate()
+
+
+def test_handle_validation_detects_directory_permission_drift(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    resources.paths.runner_quota_waits.chmod(0o750)
     with pytest.raises(ProductResourcePathError):
         resources.validate()
 

@@ -484,6 +484,7 @@ class ProductRuntimeResources:
     root_device: int
     root_inode: int
     database_identities: tuple[tuple[str, int, int], ...]
+    directory_identities: tuple[tuple[str, int, int, int, int], ...]
     manifest_loader: ProductRuntimeManifestLoader
     manifest_observation: ProductManifestObservation
     bindings: tuple[ProductProjectBinding, ...]
@@ -505,6 +506,11 @@ class ProductRuntimeResources:
             self.paths,
             (self.root_device, self.root_inode),
             {name: (device, inode) for name, device, inode in self.database_identities},
+            tuple(binding.project_id for binding in self.bindings),
+            {
+                name: (device, inode, owner, mode)
+                for name, device, inode, owner, mode in self.directory_identities
+            },
         )
 
 
@@ -534,14 +540,15 @@ class ProductRuntimeResourceFactory:
                 path, identities[store_format.filename], store_format, self._runtime_id
             )
 
-        _verify_pins(paths, root_identity, identities)
+        project_ids = tuple(binding.project_id for binding in observation.manifest.projects)
+        _verify_pins(paths, root_identity, identities, project_ids)
 
         def construct(factory: Callable[[], _T]) -> _T:
-            _verify_pins(paths, root_identity, identities)
+            _verify_pins(paths, root_identity, identities, project_ids)
             try:
                 return factory()
             finally:
-                _verify_pins(paths, root_identity, identities)
+                _verify_pins(paths, root_identity, identities, project_ids)
 
         try:
             configuration = construct(lambda: SQLiteConfigurationStore(paths.configuration))
@@ -625,6 +632,18 @@ class ProductRuntimeResourceFactory:
             root_inode=root_identity[1],
             database_identities=tuple(
                 (name, identity[0], identity[1]) for name, identity in identities.items()
+            ),
+            directory_identities=tuple(
+                (
+                    name,
+                    identity[0],
+                    identity[1],
+                    identity[2],
+                    identity[3],
+                )
+                for name, identity in _check_resource_directories(
+                    paths, project_ids, allow_missing=False
+                ).items()
             ),
             manifest_loader=loader,
             manifest_observation=observation,
@@ -721,6 +740,8 @@ def _verify_pins(
     paths: ProductRuntimePaths,
     root_identity: tuple[int, int],
     identities: dict[str, tuple[int, int]],
+    project_ids: tuple[str, ...] = (),
+    directory_identities: dict[str, tuple[int, int, int, int]] | None = None,
 ) -> None:
     if _safe_root(paths.state_root) != root_identity:
         raise ProductResourcePathError("state root identity changed")
@@ -729,3 +750,60 @@ def _verify_pins(
         if _preflight_file(paths.state_root / name) != identities.get(name):
             raise ProductResourceStoreError("database identity changed")
     _validate_companions(paths.state_root)
+    _check_resource_directories(
+        paths,
+        project_ids,
+        expected=directory_identities,
+        allow_missing=directory_identities is None,
+    )
+
+
+def _resource_directory_paths(
+    paths: ProductRuntimePaths, project_ids: tuple[str, ...]
+) -> dict[str, Path]:
+    directories = {
+        "runner-locks": paths.runner_locks,
+        "runner-quota-waits": paths.runner_quota_waits,
+        "projects": paths.projects,
+    }
+    for project_id in project_ids:
+        project_root = paths.project_workspace_root(project_id)
+        directories[str(project_root.relative_to(paths.state_root))] = project_root
+    return directories
+
+
+def _check_resource_directories(
+    paths: ProductRuntimePaths,
+    project_ids: tuple[str, ...],
+    *,
+    expected: dict[str, tuple[int, int, int, int]] | None = None,
+    allow_missing: bool = True,
+) -> dict[str, tuple[int, int, int, int]]:
+    pins: dict[str, tuple[int, int, int, int]] = {}
+    for name, path in _resource_directory_paths(paths, project_ids).items():
+        try:
+            info = path.lstat()
+        except FileNotFoundError as error:
+            if allow_missing:
+                if expected is not None and name in expected:
+                    raise ProductResourcePathError(
+                        "Product Runtime directory disappeared"
+                    ) from error
+                continue
+            raise ProductResourcePathError("Product Runtime directory is missing") from error
+        except OSError as error:
+            raise ProductResourcePathError("Product Runtime directory cannot be checked") from error
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode
+            & (stat.S_IWGRP | stat.S_IWOTH | stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
+        ):
+            raise ProductResourcePathError("Product Runtime directory metadata is unsafe")
+        pin = (info.st_dev, info.st_ino, info.st_uid, stat.S_IMODE(info.st_mode))
+        if expected is not None and expected.get(name) != pin:
+            raise ProductResourcePathError("Product Runtime directory identity or metadata changed")
+        pins[name] = pin
+    if expected is not None and set(pins) != set(expected):
+        raise ProductResourcePathError("Product Runtime directory set changed")
+    return pins
