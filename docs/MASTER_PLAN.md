@@ -1407,3 +1407,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   `tests/unit/test_sqlite_runtime_modes.py` passed 52 tests and the runtime-control/history suites
   passed 78 tests. Ruff lint/format, diff and local-link/ASCII checks passed. No full suite was run
   for the narrow follow-up.
+
+## 114. M2 Product Runtime bounded scheduler accepted (2026-11-06)
+
+- Source commit `c7cd179` on `feat/product-runtime-scheduler` adds an offline in-memory scheduler
+  over explicit Project/Role bindings. It validates runner identity against each binding, uses
+  bounded Project Task pages and ProductRunner due-wait discovery, retains per-lane page buffers
+  and cursors only in memory, and starts each new scheduler at the first page. Each turn checks an
+  owner-state gate, recovers the Task before forward progress, and visits at most one Task; due
+  visits now receive the same cancellation event as normal runs.
+- The independent review approved after 20 focused scheduler/recovery tests passed, plus separate
+  cancellation-drain and visit-serialization probes. The implementation passed 15 scheduler tests,
+  three ProductRunner recovery tests, Ruff, format, strict mypy on the touched files, diff and
+  ASCII checks. The full suite was not run for this slice.
+- This is a scheduler library component only. Product process ownership/controller, durable
+  START/STOP transitions, shared dispatch-handoff composition, restart process-boundary evidence,
+  persisted Product binding configuration, live-provider acceptance and full M2 acceptance remain
+  open. No live provider, Task submission, account mutation or paid operation was performed.
