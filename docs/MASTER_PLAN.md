@@ -1280,8 +1280,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The quota-wait reconciliation protocol in section 108 is independently accepted and implemented
   in section 109. The bounded Product owner/scheduler protocol in section 110 is independently
   accepted.
-- Next: review section 110, then implement the offline Runtime owner/scheduler against the accepted
-  TaskStore and quota-wait APIs. M2 remains open for in-turn Spending Guard and billing evidence,
+- Next: implement the offline Runtime owner/scheduler against the accepted TaskStore and quota-wait
+  APIs. M2 remains open for in-turn Spending Guard and billing evidence,
   owner/operator integration, M2-07/08 integration, the agreed Reviewer/Tester Role/workflow,
   account UI, release workflows and user review. M3 remains gated on M2 exit. No main promotion
   or remote write.
