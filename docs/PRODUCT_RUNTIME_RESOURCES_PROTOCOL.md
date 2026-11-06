@@ -6,9 +6,9 @@ generation-persisted fixed-resource digest are implemented. The parent computes 
 safe metadata reads without opening the other six stores; the child compares it with opened
 resources before CLAIM_START. Product Runtime reconstruction requires all fixed directories to
 exist and never repairs or creates them. The control-only command service, child START handshake,
-fake-only owner loop, process entrypoint and parent controller are implemented. Task-specific
-workspace identity and abandoned-generation recovery remain open. This protocol does not complete
-M2.
+fake-only owner loop, process entrypoint and parent controller are implemented. Product Task
+workspace identity is implemented, including a recovery READY gate. Abandoned-generation recovery
+remains open. This protocol does not complete M2.
 
 ## Goals and boundaries
 
@@ -112,10 +112,13 @@ retained digest. A legacy owner without a digest cannot authorize recovery.
 EMPTY_OWNER_ONLY and FIXTURE_DISPATCH reject this Product-only field. When absent, request and owner
 serialization omit it, preserving those modes' existing request, history and database bytes.
 
-This digest covers only fixed startup resources. Dynamic Task workspaces, worktree Git directories,
-source repositories and per-Task lock files need their own durable identity checks before recovery;
-that Task-specific workspace identity slice remains open. A fixed-resource digest is not evidence
-that Task workspaces or abandoned generations were recovered.
+This digest covers only fixed startup resources. Dynamic Task workspace directories, worktree Git
+directories, source repositories and source repository Git directories have separate retained
+identities in Product workspace records. ProductRunner validates the binding before recovery can
+return READY, including when no interrupted attempt otherwise requires inspection. This is
+Task-specific evidence only; it does not implement abandoned-generation discovery, ClaimStart
+recovery, automatic restart or global recovery coordination. A fixed-resource digest is not
+evidence that abandoned generations were recovered.
 
 ## Project workspace isolation
 

@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 from product_runner_support import (
+    PATH,
+    PROJECT,
     ScriptedBoundary,
     later,
     make_env,
@@ -41,9 +43,50 @@ from agent_harness.core.product_runner_types import (
     RunnerConflict,
     RunnerRefused,
 )
-from agent_harness.core.workspaces import workspace_ref
+from agent_harness.core.workspaces import (
+    ProjectRepositorySettings,
+    WorkspaceIntegrityError,
+    WorkspaceManager,
+    WorkspaceSettings,
+    workspace_ref,
+)
 
 pytestmark = pytest.mark.filterwarnings("ignore")
+
+
+async def test_recovery_ready_requires_valid_product_workspace_binding(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    env.workspaces = WorkspaceManager(
+        env.state_root,
+        ProjectRepositorySettings(PROJECT, env.repository, "main"),
+        WorkspaceSettings(path=PATH),
+        project_namespace=PROJECT,
+    )
+    env.runner = env.new_runner(workspaces=env.workspaces)
+    assert env.workspaces.has_product_identity_bindings
+    await submit(env)
+    workspace = env.workspaces.resolve(workspace_ref("task.one"))
+    moved = workspace.with_name("workspace.original")
+    workspace.rename(moved)
+    workspace.mkdir(mode=0o700)
+    with pytest.raises(WorkspaceIntegrityError):
+        env.workspaces.validate_binding("task.one")
+    task_before = env.task_store.get_task(env.key())
+    assert task_before is not None
+    before_contexts = len(env.contexts)
+
+    def forbidden_factory(_context: Any) -> Any:
+        raise AssertionError("recovery must not construct an adapter")
+
+    with pytest.raises(WorkspaceIntegrityError):
+        await env.new_runner(workspaces=env.workspaces, adapter_factory=forbidden_factory).recover(
+            env.key()
+        )
+
+    task_after = env.task_store.get_task(env.key())
+    assert task_after == task_before
+    assert len(env.contexts) == before_contexts
+    assert attempts(env) == []
 
 
 def attempts(env: Any) -> list[tuple[str, str]]:
