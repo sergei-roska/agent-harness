@@ -1434,9 +1434,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   Product resource factory.
 - The proposed [Product Runtime resource and binding protocol](PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md)
   defines a strict bounded manifest, fixed resource layout and fake-only version 1. It requires
-  exact Product control mode, a dedicated state root, supported pre-existing stores, exact
-  Project/Role identity checks, and STOP/drain through the in-process dispatch fence. It does not
-  configure or enable a live provider.
+  exact Product control mode, a dedicated state root, supported pre-existing stores, explicit
+  Project-scoped workspaces and branches, invocation format v2, exact Project/Role identity
+  checks, and manifest revalidation inside the shared handoff gate before every provider send. It
+  does not configure or enable a live provider.
 - Status: proposed for independent review before implementation. Product process ownership,
   durable START/STOP integration, Spending Guard and billing, live verification, account UI, release
   workflows and M2 user review remain open. No provider call, account mutation, or paid action is

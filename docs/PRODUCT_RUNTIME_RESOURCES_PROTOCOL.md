@@ -53,10 +53,16 @@ derived from the dedicated state root by the versioned factory. Unknown keys fai
 future provider or permission feature cannot be enabled by forward-compatible parsing.
 
 The loader pins the exact manifest bytes and file identity in the owner process; whitespace or key
-ordering changes count as a new version. It checks both before each scheduler turn. A changed,
-replaced, unreadable, or malformed manifest changes the owner to `RECOVERY_REQUIRED` before
-further Task processing. A later generation may use a newly validated manifest only after the
-previous generation has completed the accepted recovery path.
+ordering changes count as a new version. It checks both before each scheduler turn. The
+generation's `GenerationDispatchHandoff.generation_is_active` callback also revalidates the
+manifest while holding the same lock used for adapter handoff and STOP. If it detects a changed,
+replaced, unreadable, or malformed manifest, it durably records `RECOVERY_REQUIRED` and signals
+cancellation before it returns false. If the recovery record cannot be committed, the callback
+still refuses that handoff and cancellation drains the current call; the owner cannot acknowledge
+STOPPED or start another generation until recovery evidence is available. This per-handoff check
+is required because one ProductRunner call can start multiple Attempts. A later generation may use
+a newly validated manifest only after the previous generation has completed the accepted recovery
+path.
 
 ## Fixed resource layout
 
@@ -67,9 +73,9 @@ The resource factory derives every path from the explicit dedicated state root. 
 - `product-catalog.sqlite` for Roles, Agents, profiles, repository settings, limits and provenance;
 - `tasks.sqlite` in TaskStore format v2;
 - `execution.sqlite` for Product Run bundles;
-- `invocations.sqlite` for provider invocation receipts;
+- `invocations.sqlite` opened with `format_version=2` for Product provider invocation receipts;
 - `artifacts.sqlite` for verified artifact bytes; and
-- fixed `runner-locks`, `runner-quota-waits`, `workspaces`, and `profile-homes` directories.
+- fixed `runner-locks`, `runner-quota-waits`, `projects`, and workspace directories.
 
 The factory opens only files whose exact format identities are supported. It refuses symlinks,
 unsafe ownership or permissions, foreign format IDs, incompatible mode metadata, missing required
@@ -81,6 +87,26 @@ One dedicated state root is one Runtime identity. The configured Runtime ID must
 both the manifest and the immutable Runtime control store identity. Resource files are not
 auto-created by the owner process; an incomplete root is reported as a sanitized startup failure.
 
+## Project workspace isolation
+
+The factory constructs one ProductRunner and one WorkspaceManager per Project. Each manager's
+state root is fixed below `projects/<sha256(project_id)>`, which isolates worktree directories,
+workspace records, Git home and locks even when two Projects reuse a Task ID. The WorkspaceManager
+receives an explicit `ProjectRepositorySettings` for that same Project; it never discovers a
+repository from a Task or host path.
+
+Projects may share one repository. To prevent Git branch collisions in the shared repository,
+Product worktree branch names include both Project and Task identity as fixed-width SHA-256
+segments: `harness/<sha256(project_id)>/<sha256(task_id)>`. The existing unqualified
+`harness/<task_id>` naming is not used by this Product factory. Workspace records pin the exact
+Project ID, Task ID, repository and branch; a changed identity is refused rather than redirected.
+The `workspace_ref(task_id)` provider contract stays unchanged because each resolver is already
+bound to one Project-specific WorkspaceManager.
+
+The factory sets `WorkspaceSettings.path` from a code-owned allowlist for the supported local
+Linux installation. It does not read ambient `PATH`; if Git cannot be resolved from the exact
+allowlist, construction fails closed. The manifest cannot change this executable search boundary.
+
 ## Process and generation behavior
 
 The parent controller and child both select Product mode in code and verify the exact stored mode.
@@ -89,10 +115,11 @@ the explicit state root, Runtime ID, and command identity needed to reacquire co
 and validates the manifest itself after acquiring `LocalOwnerLock`.
 
 The child constructs `ProductProjectBinding` objects only from validated manifest entries and
-checks the constructed runner's exact Project and Role identities. The manifest never supplies
-provider objects or Python import paths. Version 1 constructs only the fake adapter and fake quota
-observer. No ambient Codex or Claude home, credential, repository instruction, plugin, skill, MCP
-catalog, or provider session is inherited or discovered.
+checks the constructed runner's exact Project and Role identities. It opens Product invocation
+storage only as format version 2; version 1 is refused byte-for-byte with no migration. The
+manifest never supplies provider objects or Python import paths. Version 1 constructs only the
+fake adapter and fake quota observer. No ambient Codex or Claude home, credential, repository
+instruction, plugin, skill, MCP catalog, or provider session is inherited or discovered.
 
 The generation-scoped `GenerationDispatchHandoff` is constructed inside the child. Every adapter
 handoff and the durable `BEGIN_STOP` transition use that same object. STOP is durably committed
@@ -128,7 +155,11 @@ Independent implementation acceptance must cover:
 - corrupted or replaced manifest refusal before Task discovery, provider construction, or
   provider activity;
 - exact Project/Role matching and pinned-snapshot refusal, including repeated Task IDs across
-  Projects;
+  Projects and two Projects sharing one Git repository;
+- explicit Project-scoped workspace records and branches, plus a mid-run manifest replacement
+  race proving the next provider handoff durably fences and cancels before any further send;
+- invocation-store v2 initialization and byte-preserving refusal of v1;
+- exact code-owned Git search path propagation to WorkspaceManager without ambient PATH lookup;
 - installed-wheel resource reconstruction from a source-external state root using fake-only ports;
 - preservation of the scheduler's bounded page, recovery-first, owner-gate, cancellation-drain,
   and single-visit guarantees; and
