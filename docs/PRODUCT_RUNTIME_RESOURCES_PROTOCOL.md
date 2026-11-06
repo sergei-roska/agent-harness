@@ -1,9 +1,9 @@
 # Product Runtime resource and binding protocol
 
-Status: accepted design. The strict manifest loader, fixed path derivation and Product-only
-Project workspace namespace are implemented and independently accepted. Existing-store opening,
-Project/Role runner construction, an owner/controller, live provider configuration and Codex
-execution remain outside the implementation. This protocol does not complete M2.
+Status: accepted design. The strict manifest loader, fixed path derivation, Product-only Project
+workspace namespace, existing-store factory and fake-only Project/Role runner construction are
+implemented and independently accepted. An owner/controller, live provider configuration and
+Codex execution remain outside the implementation. This protocol does not complete M2.
 
 ## Goals and boundaries
 
