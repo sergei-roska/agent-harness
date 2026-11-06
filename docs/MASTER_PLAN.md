@@ -1428,21 +1428,28 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 ## 115. M2 Product Runtime resource and binding protocol accepted (2026-11-06)
 
 - The accepted in-memory scheduler still needs a resource factory and durable Project/Role bindings
-  so a detached owner can reconstruct its stores after the originating request ends. The
-  configuration store, ProductCatalog, TaskStore, execution, invocation and artifact stores are
-  persisted, but there is no Runtime-enabled Project list, Project-to-Role owner binding, or
-  Product resource factory.
-- The proposed [Product Runtime resource and binding protocol](PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md)
+  so a detached owner can reconstruct its stores after the originating request ends. The stores
+  exist, but no factory opens them or constructs the bindings.
+- The accepted [Product Runtime resource and binding protocol](PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md)
   defines a strict bounded manifest, fixed resource layout and fake-only version 1. It requires
   exact Product control mode, a dedicated state root, supported pre-existing stores, explicit
   Project-scoped workspaces and branches, invocation format v2, exact Project/Role identity
   checks, and manifest revalidation inside the shared handoff gate before every provider send. It
   does not configure or enable a live provider.
-- Status: independently reviewed and accepted. Next: implement the offline resource factory while
-  preserving default WorkspaceManager behavior for other callers, then integrate durable
-  START/STOP and process ownership. Spending Guard and billing, live verification, account UI,
-  release workflows and M2 user review remain open. No provider call, account mutation, or paid
-  action is included.
+- Commits `d74c4ca` and `44e726e` on `feat/product-runtime-resources` implement the strict bounded
+  manifest loader, no-follow reads, pinned digest/file identity and revalidation, fixed path
+  derivation without store creation, and opt-in Project workspace paths and hashed branches.
+  Workspace record reopening accepts the same branch policy as creation; callers without the
+  Product namespace keep their existing layout and branch names.
+- Independent implementation review initially reproduced a Product workspace reopen failure;
+  the fix was approved after focused tests covered `resolve`, repeated creation and a new manager.
+  The final focused workspace/resource run passed 81 tests, with Ruff, format, strict mypy, diff
+  and ASCII checks. No full suite was run. No SQLite store opening or ProductRunner composition is
+  implemented yet.
+- Next: implement the offline resource factory over pre-existing stores while preserving default
+  WorkspaceManager behavior, then integrate durable START/STOP and process ownership. Spending
+  Guard and billing, live verification, account UI, release workflows and M2 user review remain
+  open. No provider call, account mutation, or paid action is included.
 
 ## 116. M2 quota observation failure handling accepted (2026-11-06)
 
