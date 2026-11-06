@@ -1424,3 +1424,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   START/STOP transitions, shared dispatch-handoff composition, restart process-boundary evidence,
   persisted Product binding configuration, live-provider acceptance and full M2 acceptance remain
   open. No live provider, Task submission, account mutation or paid operation was performed.
+
+## 115. M2 Product Runtime resource and binding protocol proposed (2026-11-06)
+
+- The accepted in-memory scheduler still needs a resource factory and durable Project/Role bindings
+  so a detached owner can reconstruct its stores after the originating request ends. The
+  configuration store, ProductCatalog, TaskStore, execution, invocation and artifact stores are
+  persisted, but there is no Runtime-enabled Project list, Project-to-Role owner binding, or
+  Product resource factory.
+- The proposed [Product Runtime resource and binding protocol](PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md)
+  defines a strict bounded manifest, fixed resource layout and fake-only version 1. It requires
+  exact Product control mode, a dedicated state root, supported pre-existing stores, exact
+  Project/Role identity checks, and STOP/drain through the in-process dispatch fence. It does not
+  configure or enable a live provider.
+- Status: proposed for independent review before implementation. Product process ownership,
+  durable START/STOP integration, Spending Guard and billing, live verification, account UI, release
+  workflows and M2 user review remain open. No provider call, account mutation, or paid action is
+  included.
