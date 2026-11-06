@@ -1687,3 +1687,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   touched source, ASCII/local-link checks and diff checks passed.
 - This slice does not implement Task-specific workspace identity, abandoned-generation recovery,
   restart integration, process containment, live providers or M2 exit.
+
+## 126. M2 Product Task workspace identity implemented and accepted (2026-11-07)
+
+- Commits `b5e1d4b` and `a2a6d3e` add Product-only workspace provenance to `WorkspaceRecord`:
+  bounded device/inode identities for the Task worktree, worktree Git directory, configured source
+  repository, and source repository Git directory. Product validation checks every retained
+  identity and both the worktree and source repository Git locators. Non-Product workspace bytes
+  and behavior remain unchanged.
+- `ProductRunner.recover()` validates workspace binding before recovery and before a READY result,
+  so a replaced workspace or repository cannot pass the scheduler's forward-progress gate.
+- Focused workspace/recovery tests passed 163 cases. Independent Sol review approved the change
+  after reproducing and fixing a separate-Git-directory source locator bypass; five targeted tests
+  and a 20-case real-Git mutation/access probe passed. Ruff check/format, strict mypy on touched
+  source, ASCII/local-link checks and diff checks passed.
+- This accepts Task-specific workspace identity only. The full abandoned-generation scan before
+  ClaimStart, recovery completion marker/retry scan, process-boundary integration, restart, live
+  execution and full M2 acceptance remain open.
