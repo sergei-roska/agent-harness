@@ -1427,9 +1427,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 
 ## 115. M2 Product Runtime resource and binding protocol accepted (2026-11-06)
 
-- The accepted in-memory scheduler still needs a resource factory and durable Project/Role bindings
-  so a detached owner can reconstruct its stores after the originating request ends. The stores
-  exist, but no factory opens them or constructs the bindings.
+- The accepted in-memory scheduler needed a resource factory and durable Project/Role bindings so
+  a detached owner can reconstruct its stores after the originating request ends. The accepted
+  resource protocol and its offline factory are now implemented and independently accepted; the
+  remaining process owner and command lifecycle are tracked below.
 - The accepted [Product Runtime resource and binding protocol](PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md)
   defines a strict bounded manifest, fixed resource layout and fake-only version 1. It requires
   exact Product control mode, a dedicated state root, supported pre-existing stores, explicit
@@ -1451,10 +1452,13 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   records initially failed to reopen under their hashed branch namespace, and symlinked runner
   directories could write quota-wait state outside the root. The final focused resource/workspace
   run passed 106 tests, with Ruff, format, strict mypy, diff and ASCII checks. No full suite was
-  run. No process owner/controller, START/STOP integration or live provider is implemented.
-- Next: integrate durable Product START/STOP, shared dispatch fencing, process ownership and
-  restart recovery. Spending Guard and billing, live verification, account UI, release workflows
-  and M2 user review remain open. No provider call, account mutation, or paid action is included.
+  run. No process owner/controller, START/READY/STOPPED lifecycle, command monitor or live provider
+  is implemented.
+- The shared child-side generation handoff and STOP fence are independently accepted in section
+  117. Next: integrate START/READY/STOPPED command handling, the child process boundary, bounded
+  command monitoring, full scheduler drain and restart recovery. Spending Guard and billing, live
+  verification, account UI, release workflows and M2 user review remain open. No provider call,
+  account mutation, or paid action is included.
 
 ## 116. M2 quota observation failure handling accepted (2026-11-06)
 
@@ -1471,3 +1475,29 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   224 source files; diff checks passed. The full suite was not run. Owner-level retry backoff and
   sanitized diagnostics remain part of owner integration. Live billing and M2 acceptance remain
   open; no live provider or account operation occurred.
+
+## 117. M2 Product generation dispatch and STOP fence accepted (2026-11-06)
+
+- Source commits `45b8c16`, `40fb960` and `3dab8cd` on
+  `feat/product-runtime-generation-binding` add `ProductRuntimeGeneration` over an already-open
+  fake-only resource handle and an already-claimed RUNNING owner identity. It creates one
+  `GenerationDispatchHandoff`, binds every Project runner to that exact handoff and generation,
+  and accepts an optional process boundary for recovery.
+- Each adapter handoff checks the held `LocalOwnerLock` against the exact state-root path and
+  pinned device/inode, checks current process identity and durable RUNNING owner state, verifies
+  resource pins, and revalidates the pinned manifest inside the shared fence. A changed manifest
+  durably requests `RECOVERY_REQUIRED` and signals cancellation before the callback refuses the
+  send. If recovery persistence or any resource/lock/control check is uncertain, dispatch remains
+  fenced and the failure latch prevents a later STOP success.
+- STOP uses the same handoff object to commit `BEGIN_STOP`. Cancellation is signaled only after the
+  write returns successfully; a pre-commit refusal leaves cancellation unset and permanently fences
+  that generation. The type exposes no `ConfirmStop` operation; a future owner must prove the full
+  Task, provider and store drain before it can acknowledge STOPPED.
+- Independent review first found that a valid lock from an unrelated root could authorize a send.
+  The final source adds `LocalOwnerLock.validate_for_root` and rejects the reproduced wrong-root
+  case at generation construction. It also confirmed STOP-before-cancellation ordering and the
+  no-false-STOPPED boundary.
+- Focused local-owner, resource, generation and dispatch tests passed 85 cases. Ruff, format,
+  strict mypy on touched files, diff and ASCII checks passed. No full suite was run. No process
+  launcher, parent controller, command monitor, scheduler loop or full restart integration is
+  implemented; no live provider or account operation occurred.

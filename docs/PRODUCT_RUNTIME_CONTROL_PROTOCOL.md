@@ -1,7 +1,8 @@
 # Product Runtime control mode protocol
 
-Status: accepted design. The mode-only SQLite constructor extension is implemented separately;
-this protocol does not implement a Product owner, scheduler, provider turn, live permission, or UI.
+Status: accepted design. The mode-only SQLite constructor extension and shared child-side
+generation send/STOP fence are implemented separately; this protocol does not implement a Product
+owner, scheduler loop, process controller, live permission, or UI.
 
 ## Purpose
 
