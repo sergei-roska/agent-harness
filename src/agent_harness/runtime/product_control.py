@@ -5,7 +5,11 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from agent_harness.contracts.runtime import RuntimeCommand
+from pydantic import TypeAdapter, ValidationError
+
+from agent_harness.contracts.common import OpaqueId
+from agent_harness.contracts.runtime import RuntimeCommand, RuntimeCommandRecord
+from agent_harness.runtime.product_launch_binding import ProductRuntimeLaunchBinding
 from agent_harness.runtime.product_resources import (
     ProductManifestObservation,
     ProductResourcePathError,
@@ -18,6 +22,7 @@ from agent_harness.runtime.product_resources import (
 )
 from agent_harness.state.runtime_control import (
     RegisterCommand,
+    RuntimeControlHead,
     RuntimeControlReceipt,
     RuntimeControlStoreConflict,
     RuntimeControlWriteRequest,
@@ -25,6 +30,8 @@ from agent_harness.state.runtime_control import (
 from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
 
 _MAX_CAS_ATTEMPTS = 3
+_CONTROL_BUSY_TIMEOUT = 0.05
+_COMMAND_ID = TypeAdapter(OpaqueId)
 _CONTROL_FORMAT = _StoreFormat(
     "runtime-control.sqlite", 1096111179, 1, "agent-harness-runtime-control"
 )
@@ -54,6 +61,7 @@ class ProductRuntimeCommandService:
                 runtime_id,
                 mode="PRODUCT_DISPATCH",
                 existing_only=True,
+                timeout=_CONTROL_BUSY_TIMEOUT,
             )
             if _preflight_file(self._control_path) != self._control_identity:
                 raise ProductResourceStoreError("Runtime control identity changed during open")
@@ -88,8 +96,73 @@ class ProductRuntimeCommandService:
                 if str(error) == "expected Runtime control revision is stale":
                     continue
                 raise
+            except Exception as error:
+                try:
+                    self._revalidate()
+                    observed_receipt = self._control.get_receipt(request.write_id)
+                    current = self._control.get_command(command.command_id)
+                except Exception as read_error:
+                    raise ProductRuntimeCommandError(
+                        "Runtime command registration outcome is uncertain"
+                    ) from read_error
+                if (
+                    observed_receipt is None
+                    or observed_receipt.operation != "REGISTER_COMMAND"
+                    or observed_receipt.runtime_id != self._runtime_id
+                    or not observed_receipt.command_refs
+                    or not any(
+                        ref.entity_id == command.command_id for ref in observed_receipt.command_refs
+                    )
+                    or current is None
+                    or current.command != command
+                ):
+                    raise ProductRuntimeCommandError(
+                        "Runtime command registration outcome is uncertain"
+                    ) from error
+                return observed_receipt
             return receipt
         raise ProductRuntimeCommandError("Runtime control head kept changing")
+
+    def get_head(self) -> RuntimeControlHead:
+        """Read the current head after revalidating the existing-only pins."""
+        try:
+            self._revalidate()
+            return self._control.get_head()
+        except Exception as error:
+            raise ProductRuntimeCommandError(
+                "Product Runtime control head is unavailable"
+            ) from error
+
+    def get_command(self, command_id: str) -> RuntimeCommandRecord | None:
+        """Read one exact command after revalidating the existing-only pins."""
+        try:
+            valid_id = _COMMAND_ID.validate_python(command_id)
+            self._revalidate()
+            return self._control.get_command(valid_id)
+        except (ValidationError, ValueError, TypeError) as error:
+            raise ProductRuntimeCommandError("Runtime command ID is invalid") from error
+        except Exception as error:
+            raise ProductRuntimeCommandError("Product Runtime command is unavailable") from error
+
+    def pin_launch_binding(self) -> ProductRuntimeLaunchBinding:
+        """Return the currently revalidated root, manifest, and control file pins."""
+        try:
+            self._revalidate()
+            root_device, root_inode = self._root_identity
+            control_device, control_inode = self._control_identity
+            return ProductRuntimeLaunchBinding(
+                root_device=root_device,
+                root_inode=root_inode,
+                manifest_device=self._manifest.device,
+                manifest_inode=self._manifest.inode,
+                manifest_sha256=self._manifest.digest,
+                control_device=control_device,
+                control_inode=control_inode,
+            )
+        except Exception as error:
+            raise ProductRuntimeCommandError(
+                "Product Runtime launch binding is unavailable"
+            ) from error
 
     def _revalidate(self) -> None:
         try:

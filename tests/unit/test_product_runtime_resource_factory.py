@@ -7,12 +7,13 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 
@@ -45,6 +46,11 @@ from agent_harness.runtime.product_control import ProductRuntimeCommandService
 from agent_harness.runtime.product_generation import (
     ProductRuntimeGeneration,
     ProductRuntimeGenerationError,
+)
+from agent_harness.runtime.product_launch_binding import ProductRuntimeLaunchBinding
+from agent_harness.runtime.product_process_controller import (
+    ProductRuntimeProcessCommandResult,
+    ProductRuntimeProcessController,
 )
 from agent_harness.runtime.product_resources import (
     ProductResourceBindingError,
@@ -558,6 +564,50 @@ def _register_stop(control: SQLiteRuntimeControlStore, command_id: str = "comman
     _apply_control(control, RegisterCommand(command=command))
 
 
+def _launch_binding_arguments(binding: ProductRuntimeLaunchBinding) -> list[str]:
+    return [
+        "--root-device",
+        str(binding.root_device),
+        "--root-inode",
+        str(binding.root_inode),
+        "--manifest-device",
+        str(binding.manifest_device),
+        "--manifest-inode",
+        str(binding.manifest_inode),
+        "--manifest-sha256",
+        binding.manifest_sha256,
+        "--control-device",
+        str(binding.control_device),
+        "--control-inode",
+        str(binding.control_inode),
+    ]
+
+
+def _start_product_runtime(
+    state_root: Path, runtime_id: str, command_id: str
+) -> ProductRuntimeGeneration:
+    root_stat = state_root.stat()
+    manifest = state_root / "product-runtime.json"
+    manifest_stat = manifest.stat()
+    control = state_root / "runtime-control.sqlite"
+    control_stat = control.stat()
+    binding = ProductRuntimeLaunchBinding(
+        root_device=root_stat.st_dev,
+        root_inode=root_stat.st_ino,
+        manifest_device=manifest_stat.st_dev,
+        manifest_inode=manifest_stat.st_ino,
+        manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
+        control_device=control_stat.st_dev,
+        control_inode=control_stat.st_ino,
+    )
+    return start_product_runtime(
+        state_root,
+        runtime_id,
+        command_id,
+        expected_launch_binding=binding,
+    )
+
+
 def _startup_root(
     tmp_path: Path, *, command_id: str = "command.startup", target_generation: int = 0
 ) -> tuple[Path, RuntimeCommand]:
@@ -592,7 +642,7 @@ def test_startup_claims_exact_pending_command_and_returns_locked_generation(
         deadline=command.deadline,
     )
     ProductRuntimeCommandService(root, RUNTIME).register(other)
-    generation = start_product_runtime(root, RUNTIME, command.command_id)
+    generation = _start_product_runtime(root, RUNTIME, command.command_id)
     try:
         head = generation.resources.control.get_head()
         record = generation.resources.control.get_command(command.command_id)
@@ -616,6 +666,19 @@ def test_startup_claims_exact_pending_command_and_returns_locked_generation(
         generation._owner_lock.close()
 
 
+def test_startup_requires_parent_pinned_launch_binding(tmp_path: Path) -> None:
+    root, command = _startup_root(tmp_path, command_id="command.start.binding.required")
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+    )
+    before = control.get_head()
+    with pytest.raises(TypeError, match="expected_launch_binding"):
+        start_product_runtime(root, RUNTIME, command.command_id)  # type: ignore[call-arg]
+    assert control.get_head() == before
+    released = LocalOwnerLock(root, existing_only=True).acquire()
+    released.close()
+
+
 def test_startup_refuses_missing_lock_and_keeps_control_unchanged(tmp_path: Path) -> None:
     root, command = _startup_root(tmp_path)
     lock_path = root / "runtime-owner.lock"
@@ -625,7 +688,7 @@ def test_startup_refuses_missing_lock_and_keeps_control_unchanged(tmp_path: Path
     )
     before = control.get_head()
     with pytest.raises(ProductRuntimeStartupError):
-        start_product_runtime(root, RUNTIME, command.command_id)
+        _start_product_runtime(root, RUNTIME, command.command_id)
     assert not lock_path.exists()
     assert control.get_head() == before
 
@@ -638,7 +701,7 @@ def test_startup_wrong_target_and_missing_command_do_not_claim(tmp_path: Path) -
     before = control.get_head()
     for command_id in (command.command_id, "command.missing"):
         with pytest.raises(ProductRuntimeStartupError):
-            start_product_runtime(root, RUNTIME, command_id)
+            _start_product_runtime(root, RUNTIME, command_id)
         assert control.get_head() == before
 
 
@@ -662,7 +725,7 @@ def test_startup_wrong_runtime_or_mode_does_not_claim(tmp_path: Path) -> None:
     _apply_control(control, RegisterCommand(command=command))
     before = control.get_head()
     with pytest.raises(ProductRuntimeStartupError):
-        start_product_runtime(root, RUNTIME, command.command_id)
+        _start_product_runtime(root, RUNTIME, command.command_id)
     assert control.get_head() == before
 
 
@@ -673,7 +736,7 @@ def test_startup_wrong_runtime_does_not_claim(tmp_path: Path) -> None:
     )
     before = control.get_head()
     with pytest.raises(ProductRuntimeStartupError):
-        start_product_runtime(root, "runtime.other", command.command_id)
+        _start_product_runtime(root, "runtime.other", command.command_id)
     assert control.get_head() == before
 
 
@@ -685,7 +748,7 @@ def test_preclaim_resource_failure_leaves_control_state_unchanged(tmp_path: Path
     )
     before = control.get_head()
     with pytest.raises(ProductRuntimeStartupError):
-        start_product_runtime(root, RUNTIME, command.command_id)
+        _start_product_runtime(root, RUNTIME, command.command_id)
     assert control.get_head() == before
     assert not (root / "execution.sqlite").exists()
 
@@ -729,7 +792,7 @@ def test_startup_refuses_nonterminal_previous_owner_without_mutation(tmp_path: P
     ProductRuntimeCommandService(root, RUNTIME).register(second)
     before = control.get_head()
     with pytest.raises(ProductRuntimeStartupError):
-        start_product_runtime(root, RUNTIME, second.command_id)
+        _start_product_runtime(root, RUNTIME, second.command_id)
     assert control.get_head() == before
 
 
@@ -738,7 +801,7 @@ def test_concurrent_start_attempts_claim_only_one_generation(tmp_path: Path) -> 
 
     def attempt() -> ProductRuntimeGeneration | ProductRuntimeStartupError:
         try:
-            return start_product_runtime(root, RUNTIME, command.command_id)
+            return _start_product_runtime(root, RUNTIME, command.command_id)
         except ProductRuntimeStartupError as error:
             return error
 
@@ -772,7 +835,7 @@ def test_failure_after_ready_records_recovery_not_terminal_state(
         root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
     )
     with pytest.raises(ProductRuntimeStartupError):
-        start_product_runtime(root, RUNTIME, command.command_id)
+        _start_product_runtime(root, RUNTIME, command.command_id)
     head = control.get_head()
     record = control.get_command(command.command_id)
     assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
@@ -796,7 +859,7 @@ def test_ambiguous_claim_commit_is_reconciled_to_recovery_required(
 
     setattr(resources.control, "apply", commit_then_raise)
     with pytest.raises(ProductRuntimeStartupError):
-        start_product_runtime(root, RUNTIME, command.command_id)
+        _start_product_runtime(root, RUNTIME, command.command_id)
     head = resources.control.get_head()
     record = resources.control.get_command(command.command_id)
     assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
@@ -1611,6 +1674,8 @@ def test_product_runtime_child_process_reaches_ready_and_durable_stopped(
         "PYTHONPATH": str(repository_root),
         "PYTHONDONTWRITEBYTECODE": "1",
     }
+    launch_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding()
+    binding_args = _launch_binding_arguments(launch_binding)
     process = subprocess.Popen(
         [
             sys.executable,
@@ -1622,6 +1687,7 @@ def test_product_runtime_child_process_reaches_ready_and_durable_stopped(
             RUNTIME,
             "--start-command-id",
             start.command_id,
+            *binding_args,
         ],
         cwd=repository_root,
         env=child_env,
@@ -1701,6 +1767,8 @@ def test_product_runtime_child_startup_refusal_is_sanitized_and_read_only(
         "PYTHONPATH": str(repository_root),
         "PYTHONDONTWRITEBYTECODE": "1",
     }
+    launch_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding()
+    binding_args = _launch_binding_arguments(launch_binding)
     import_result = subprocess.run(
         [
             sys.executable,
@@ -1750,6 +1818,7 @@ def test_product_runtime_child_startup_refusal_is_sanitized_and_read_only(
             RUNTIME,
             "--start-command-id",
             "command.start.missing",
+            *binding_args,
         ],
         cwd=repository_root,
         env=child_env,
@@ -1774,6 +1843,7 @@ def test_product_runtime_child_startup_refusal_is_sanitized_and_read_only(
             RUNTIME,
             "--start-command-id",
             "command.start.missing",
+            *binding_args,
         ],
         cwd=repository_root,
         env=child_env,
@@ -1789,3 +1859,213 @@ def test_product_runtime_child_startup_refusal_is_sanitized_and_read_only(
     assert after == before
     released = LocalOwnerLock(root, existing_only=True).acquire()
     released.close()
+
+
+def _runtime_command(
+    command_id: str,
+    operation: Literal["START", "STOP"],
+    target_generation: int,
+    *,
+    seconds: int = 20,
+) -> RuntimeCommand:
+    now = datetime.now(UTC)
+    return RuntimeCommand(
+        command_id=command_id,
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation=operation,
+        target_generation=target_generation,
+        requested_at=now,
+        deadline=now + timedelta(seconds=seconds),
+    )
+
+
+def test_process_controller_starts_and_stops_isolated_child(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    controller = ProductRuntimeProcessController(root, RUNTIME)
+
+    started = controller.start(_runtime_command("command.controller.start", "START", 0))
+    assert started.wait_status == "RESOLVED"
+    assert started.command is not None and started.command.outcome == "SUCCEEDED"
+    assert started.inspection.head is not None
+    assert started.inspection.head.owner is not None
+    assert started.inspection.head.owner.state == "RUNNING"
+    assert started.inspection.lock_status == "CONTENDED"
+    owner_key = (
+        started.inspection.head.owner.identity.runtime_id,
+        started.inspection.head.owner.identity.generation,
+        started.inspection.head.owner.identity.owner_token,
+    )
+    assert owner_key in controller._owned_children
+    assert controller._owned_children[owner_key].pid == started.inspection.head.owner.process.pid
+
+    stopped = controller.stop(_runtime_command("command.controller.stop", "STOP", 1))
+    assert stopped.wait_status == "RESOLVED"
+    assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+    assert stopped.command.runtime_state == "STOPPED"
+    assert stopped.inspection.head is not None
+    assert stopped.inspection.head.owner is not None
+    assert stopped.inspection.head.owner.state == "STOPPED"
+    assert stopped.inspection.lock_status == "AVAILABLE"
+    assert stopped.child_exit_code == 0
+
+
+def test_process_controller_competing_candidates_bind_only_durable_owner(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    command = _runtime_command("command.controller.shared", "START", 0)
+    real_launch = ProductRuntimeProcessController._launch
+    launch_barrier = threading.Barrier(2)
+
+    def synchronized_launch(
+        controller: ProductRuntimeProcessController,
+        start_command: RuntimeCommand,
+        binding: ProductRuntimeLaunchBinding,
+    ) -> subprocess.Popen[bytes]:
+        launch_barrier.wait(timeout=5)
+        return real_launch(controller, start_command, binding)
+
+    def start_from_thread() -> tuple[
+        ProductRuntimeProcessController, ProductRuntimeProcessCommandResult
+    ]:
+        controller = ProductRuntimeProcessController(root, RUNTIME)
+        return controller, controller.start(command)
+
+    monkeypatch.setattr(ProductRuntimeProcessController, "_launch", synchronized_launch)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = tuple(pool.submit(start_from_thread) for _ in range(2))
+        outcomes = tuple(result.result(timeout=10) for result in results)
+    controllers = tuple(outcome[0] for outcome in outcomes)
+    started = tuple(outcome[1] for outcome in outcomes)
+
+    assert all(
+        result.command is not None and result.command.outcome == "SUCCEEDED" for result in started
+    )
+    head = ProductRuntimeCommandService(root, RUNTIME).get_head()
+    assert head.owner is not None and head.owner.state == "RUNNING"
+    owner_pid = head.owner.process.pid
+    matching = [
+        (controller, candidate.process)
+        for controller in controllers
+        for candidate in controller._candidates
+        if candidate.process.pid == owner_pid
+    ]
+    assert len(matching) == 1
+    owning_controller, winning_child = matching[0]
+    owner_key = (RUNTIME, head.owner.identity.generation, head.owner.identity.owner_token)
+    observation = owning_controller.inspect(command.command_id)
+    assert owning_controller._owned_children.get(owner_key) is winning_child, (
+        observation.command,
+        observation.head,
+        observation.process,
+        winning_child.pid,
+    )
+    losing_controller = controllers[0] if controllers[1] is owning_controller else controllers[1]
+    assert owner_key not in losing_controller._owned_children
+
+    monkeypatch.setattr(ProductRuntimeProcessController, "_launch", real_launch)
+    stop_command = _runtime_command("command.controller.shared.stop", "STOP", 1, seconds=60)
+    first_stop_observation = losing_controller.stop(stop_command)
+    assert first_stop_observation.wait_status == "TIMED_OUT"
+    assert first_stop_observation.command is not None
+    assert first_stop_observation.command.outcome == "SUCCEEDED"
+    assert owning_controller.inspect(command.command_id).status == "KNOWN"
+    assert winning_child.poll() == 0
+
+    stopped = losing_controller.stop(stop_command)
+    assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+    assert stopped.wait_status == "RESOLVED"
+    assert stopped.inspection.lock_status == "AVAILABLE"
+    assert stopped.inspection.process is not None
+    assert stopped.inspection.process.status in ("ABSENT", "DIFFERENT_IDENTITY")
+
+
+@pytest.mark.parametrize("replacement_target", ("root", "manifest", "control"))
+def test_process_controller_child_rejects_pinned_file_replacement_before_claim(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replacement_target: str,
+) -> None:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    controller = ProductRuntimeProcessController(root, RUNTIME)
+    original_control = root / "runtime-control.sqlite"
+    preserved_root = tmp_path / "state.original"
+    replacement_bytes: list[bytes] = []
+    real_launch = controller._launch
+
+    def replace_then_launch(
+        command: RuntimeCommand,
+        binding: ProductRuntimeLaunchBinding,
+    ) -> subprocess.Popen[bytes]:
+        current_bytes = original_control.read_bytes()
+        if replacement_target == "root":
+            root.rename(preserved_root)
+            shutil.copytree(preserved_root, root)
+            replacement_bytes.append((root / "runtime-control.sqlite").read_bytes())
+        elif replacement_target == "manifest":
+            replacement_bytes.append(current_bytes)
+            manifest = root / "product-runtime.json"
+            replacement = root / "replacement.json"
+            replacement.write_bytes(manifest.read_bytes())
+            replacement.replace(manifest)
+        else:
+            replacement_bytes.append(current_bytes)
+            replacement = root / "replacement.sqlite"
+            replacement.write_bytes(current_bytes)
+            replacement.replace(original_control)
+        return real_launch(command, binding)
+
+    monkeypatch.setattr(controller, "_launch", replace_then_launch)
+    result = controller.start(_runtime_command("command.controller.race", "START", 0))
+    assert result.wait_status == "TIMED_OUT"
+    assert result.inspection.status == "UNKNOWN"
+    assert controller._candidates
+    child = controller._candidates[0].process
+    assert child.wait(timeout=10) != 0
+    direct = SQLiteRuntimeControlStore(
+        (preserved_root if replacement_target == "root" else root) / "runtime-control.sqlite",
+        RUNTIME,
+        mode="PRODUCT_DISPATCH",
+        existing_only=True,
+    )
+    head = direct.get_head()
+    record = direct.get_command("command.controller.race")
+    assert head.last_generation == 0
+    assert head.owner is None
+    assert record is not None and record.outcome == "PENDING"
+    control_path = (
+        preserved_root if replacement_target == "root" else root
+    ) / "runtime-control.sqlite"
+    assert replacement_bytes and control_path.read_bytes() == replacement_bytes[0]
+
+
+def test_launch_binding_supports_unsigned_inode_identity_bounds() -> None:
+    maximum = 2**64 - 1
+    binding = ProductRuntimeLaunchBinding(
+        root_device=maximum,
+        root_inode=maximum,
+        manifest_device=maximum,
+        manifest_inode=maximum,
+        manifest_sha256="a" * 64,
+        control_device=maximum,
+        control_inode=maximum,
+    )
+    assert binding.root_inode == maximum
+    with pytest.raises(ValueError, match="supported bound"):
+        ProductRuntimeLaunchBinding(
+            root_device=0,
+            root_inode=maximum + 1,
+            manifest_device=0,
+            manifest_inode=0,
+            manifest_sha256="a" * 64,
+            control_device=0,
+            control_inode=0,
+        )

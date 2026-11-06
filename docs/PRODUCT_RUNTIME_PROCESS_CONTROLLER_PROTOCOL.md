@@ -1,10 +1,9 @@
 # Product Runtime parent process controller protocol
 
-Status: accepted implementation sequence after independent review on 2026-11-06. It defines the
-fake-only Product Runtime parent controller; the fixed child entrypoint and in-process owner loop
-are implemented, but the controller itself is not. This protocol adds no code or M2 acceptance. It
-preserves the accepted [Product Runtime owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md) and
-keeps parent process control separate from child lifecycle authority.
+Status: accepted protocol; the fake-only Product Runtime parent controller is implemented in the
+2026-11-06 process-controller slice. This does not add M2 acceptance. It preserves the accepted
+[Product Runtime owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md) and keeps parent process
+control separate from child lifecycle authority.
 
 ## Boundary
 
@@ -22,9 +21,12 @@ state root, manifest and existing control store. The control-only service may ad
 repair a store.
 
 The controller keeps only Popen handles for candidates it launched itself. It may call `poll()` and
-`wait()` on those handles. It never adopts a numeric PID from the journal as a child handle and
-never calls `terminate`, `kill`, `send_signal`, or `os.kill`. Parent exit leaves an already-started
-child independent. `start_new_session` is process detachment, not process-tree containment.
+`wait()` on those handles. It binds a candidate to a durable owner only after observing the exact
+successful START record, its matching owner identity, the candidate PID, and a fresh exact process
+MATCH. A losing candidate's exit never proves that the actual owner exited. It never adopts a
+numeric PID from the journal as a child handle and never calls `terminate`, `kill`, `send_signal`,
+or `os.kill`. Parent exit leaves an already-started child independent. `start_new_session` is
+process detachment, not process-tree containment.
 
 Before START, the control-only parent pins the exact state-root device/inode, manifest device/inode
 and SHA-256 digest, and control database device/inode. It passes these fixed expected values to the

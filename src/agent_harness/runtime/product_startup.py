@@ -15,6 +15,7 @@ from agent_harness.runtime.local import (
     read_current_process_identity,
 )
 from agent_harness.runtime.product_generation import ProductRuntimeGeneration
+from agent_harness.runtime.product_launch_binding import ProductRuntimeLaunchBinding
 from agent_harness.runtime.product_resources import (
     ProductRuntimeResourceFactory,
     ProductRuntimeResources,
@@ -35,7 +36,11 @@ class ProductRuntimeStartupError(Exception):
 
 
 def start_product_runtime(
-    state_root: Path, runtime_id: str, start_command_id: str
+    state_root: Path,
+    runtime_id: str,
+    start_command_id: str,
+    *,
+    expected_launch_binding: ProductRuntimeLaunchBinding,
 ) -> ProductRuntimeGeneration:
     """Claim one pending START, acknowledge READY, and retain its owner lock."""
     owner_lock = LocalOwnerLock(state_root, existing_only=True)
@@ -45,6 +50,7 @@ def start_product_runtime(
     try:
         owner_lock.acquire()
         resources = ProductRuntimeResourceFactory(state_root, runtime_id).open_existing()
+        _require_launch_binding(resources, expected_launch_binding)
         _validate_pending_start(resources, runtime_id, start_command_id)
         head = resources.control.get_head()
         owner_identity = RuntimeOwnerIdentity(
@@ -60,7 +66,7 @@ def start_product_runtime(
         return generation
     except Exception as error:
         if resources is not None and owner_identity is not None:
-            _record_recovery(resources, owner_lock, owner_identity)
+            _record_recovery(resources, owner_lock, owner_identity, expected_launch_binding)
         raise ProductRuntimeStartupError("Product Runtime START bootstrap failed") from error
     finally:
         if not returned:
@@ -174,6 +180,7 @@ def _record_recovery(
     resources: ProductRuntimeResources,
     owner_lock: LocalOwnerLock,
     owner_identity: RuntimeOwnerIdentity,
+    expected_launch_binding: ProductRuntimeLaunchBinding,
 ) -> None:
     try:
         for _attempt in range(_MAX_CAS_ATTEMPTS):
@@ -182,6 +189,8 @@ def _record_recovery(
                 (resources.root_device, resources.root_inode),
             )
             resources.validate_storage()
+            resources.revalidate_manifest()
+            _require_launch_binding(resources, expected_launch_binding)
             head = resources.control.get_head()
             if head.owner is None or head.owner.identity != owner_identity:
                 return
@@ -207,6 +216,36 @@ def _record_recovery(
                     return
     except Exception:
         return
+
+
+def _require_launch_binding(
+    resources: ProductRuntimeResources,
+    expected: ProductRuntimeLaunchBinding,
+) -> None:
+    if not isinstance(expected, ProductRuntimeLaunchBinding):
+        raise ProductRuntimeStartupError("parent launch binding is invalid")
+    resources.validate()
+    control_identity = next(
+        (
+            (device, inode)
+            for name, device, inode in resources.database_identities
+            if name == "runtime-control.sqlite"
+        ),
+        None,
+    )
+    if control_identity is None:
+        raise ProductRuntimeStartupError("opened Runtime control identity is unavailable")
+    actual = ProductRuntimeLaunchBinding(
+        root_device=resources.root_device,
+        root_inode=resources.root_inode,
+        manifest_device=resources.manifest_observation.device,
+        manifest_inode=resources.manifest_observation.inode,
+        manifest_sha256=resources.manifest_observation.digest,
+        control_device=control_identity[0],
+        control_inode=control_identity[1],
+    )
+    if actual != expected:
+        raise ProductRuntimeStartupError("parent launch binding does not match opened resources")
 
 
 def _write_id(prefix: str) -> str:
