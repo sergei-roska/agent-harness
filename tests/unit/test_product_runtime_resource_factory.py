@@ -33,6 +33,8 @@ from agent_harness.contracts.runtime import RuntimeCommand, RuntimeOwnerIdentity
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import (
     AdapterContext,
+    BoundaryProof,
+    ProcessBoundary,
     QuotaReading,
     RunnerRefused,
 )
@@ -645,7 +647,11 @@ def _launch_binding_arguments(binding: ProductRuntimeLaunchBinding) -> list[str]
 
 
 def _start_product_runtime(
-    state_root: Path, runtime_id: str, command_id: str
+    state_root: Path,
+    runtime_id: str,
+    command_id: str,
+    *,
+    process_boundary: ProcessBoundary | None = None,
 ) -> ProductRuntimeGeneration:
     root_stat = state_root.stat()
     manifest = state_root / "product-runtime.json"
@@ -707,6 +713,7 @@ def _start_product_runtime(
         runtime_id,
         command_id,
         expected_launch_binding=binding,
+        process_boundary=process_boundary,
     )
 
 
@@ -764,6 +771,28 @@ def test_startup_claims_exact_pending_command_and_returns_locked_generation(
         contender = LocalOwnerLock(root, existing_only=True)
         with pytest.raises(LocalOwnerLockContended):
             contender.acquire()
+    finally:
+        generation._owner_lock.close()
+
+
+def test_startup_retains_injected_process_boundary_after_claim(tmp_path: Path) -> None:
+    root, command = _startup_root(tmp_path, command_id="command.start.boundary.retained")
+
+    async def process_boundary(_profile_id: str) -> BoundaryProof:
+        return BoundaryProof(empty=True)
+
+    generation = _start_product_runtime(
+        root,
+        RUNTIME,
+        command.command_id,
+        process_boundary=process_boundary,
+    )
+    try:
+        assert generation.process_boundary is process_boundary
+        assert all(
+            getattr(binding.runner, "_boundary", None) is process_boundary
+            for binding in generation.bindings
+        )
     finally:
         generation._owner_lock.close()
 

@@ -97,7 +97,12 @@ def start_product_runtime(
             start_command_id,
             expected_launch_binding,
         )
-        generation = ProductRuntimeGeneration(resources, owner_lock, owner_identity)
+        generation = ProductRuntimeGeneration(
+            resources,
+            owner_lock,
+            owner_identity,
+            process_boundary=process_boundary,
+        )
         returned = True
         return generation
     except Exception as error:
