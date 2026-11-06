@@ -4,7 +4,7 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
-M2 work resumed on 2026-11-06. ProductRunner has accepted bounded TaskStore page reconciliation and locked quota-wait visits. Recovery-only and generation-scoped dispatch handoff seams are independently accepted offline. The Product Runtime owner/scheduler design is accepted; its required Product control mode is under independent review. No Product owner or scheduler is implemented. See [MASTER_PLAN sections 108-112](docs/MASTER_PLAN.md#112-m2-product-runtime-control-mode-protocol-proposed-2026-11-06).
+M2 work resumed on 2026-11-06. ProductRunner has accepted bounded TaskStore page reconciliation and locked quota-wait visits. Recovery-only and generation-scoped dispatch handoff seams are independently accepted offline. The Product Runtime owner/scheduler design and immutable control-mode protocol are accepted. The mode-only `PRODUCT_DISPATCH` store extension is implemented and pending independent implementation review; no Product controller, owner or scheduler is implemented. See [MASTER_PLAN sections 112-113](docs/MASTER_PLAN.md#113-m2-product-runtime-control-mode-extension-implemented-2026-11-06).
 
 The M1 fake-provider end-to-end milestone is accepted. M2 remains in progress: the library path has Codex composition, recovery, quota waiting and profile switching foundations, but the owner scheduler, live acceptance, account UI and release-candidate review remain open. See [MASTER_PLAN section 103](docs/MASTER_PLAN.md#103-m2-recovery-review-and-codex-composition-resumed-2026-11-04).
 
@@ -94,7 +94,7 @@ Humans and development agents should read this README first. Agents must then re
 | [TaskStore pagination protocol](docs/TASK_STORE_PAGINATION_PROTOCOL.md) | Accepted v1-to-v2 migration and bounded Project-scoped Task pages; no Runtime owner or scheduler |
 | [Quota-wait reconciliation protocol](docs/QUOTA_WAIT_RECONCILIATION_PROTOCOL.md) | Accepted bounded discovery and locked due revalidation over authoritative Project Task pages; Runtime owner remains open |
 | [Product Runtime owner protocol](docs/PRODUCT_RUNTIME_OWNER_PROTOCOL.md) | Accepted single-owner offline Product Task scheduling, restart scanning, quota-wait visits, generation fencing, and stop/drain behavior; implementation remains open |
-| [Product Runtime control protocol](docs/PRODUCT_RUNTIME_CONTROL_PROTOCOL.md) | Proposed immutable PRODUCT_DISPATCH mode over the accepted Runtime control journal; no Product control process or scheduler |
+| [Product Runtime control protocol](docs/PRODUCT_RUNTIME_CONTROL_PROTOCOL.md) | Accepted immutable PRODUCT_DISPATCH mode over the Runtime control journal; mode-only store extension implemented, no Product control process or scheduler |
 | [Task closure evidence](docs/TASK_CLOSURE.md) | Post-Run terminal Task states bound to an exact terminal Run revision, the retained receipt and a decoded verified report; journal-side validation on every read |
 | [Task closure coordinator](docs/TASK_CLOSURE_COORDINATOR.md) | Fixture-gated derivation of closure evidence, report selection and recomputation, idempotent terminal Task write |
 | [Fixture Task graph](docs/FIXTURE_TASK_RUNNER.md) | Re-entrant LangGraph task graph over the accepted steps, runner lock, read-only preflight and whole-path crash matrix; fixture only |

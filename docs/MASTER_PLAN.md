@@ -1367,15 +1367,37 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This accepts runner seams only: no owner, durable Product Runtime control mode, scheduler,
   live-provider enablement or M2 acceptance is included. The accepted [owner protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md)
   remains a design pending implementation.
-## 112. M2 Product Runtime control mode protocol proposed (2026-11-06)
+## 112. M2 Product Runtime control mode protocol accepted (2026-11-06)
 
 - The accepted Product owner design requires a dispatch-capable control identity while preserving
   existing immutable `EMPTY_OWNER_ONLY` and `FIXTURE_DISPATCH` meanings.
-- The proposed [Product Runtime control mode protocol](PRODUCT_RUNTIME_CONTROL_PROTOCOL.md)
+- The accepted [Product Runtime control mode protocol](PRODUCT_RUNTIME_CONTROL_PROTOCOL.md)
   extends the accepted control journal with an immutable `PRODUCT_DISPATCH` mode value only; it
   leaves the SQLite schema and generic command/owner records unchanged. It requires exact-mode
   reopen refusal and binds the Product owner generation, `BEGIN_STOP`, and adapter handoff fence
   through the existing accepted Runtime control semantics.
-- Status: proposed, independent design review pending. No control-mode code, Product controller,
-  owner process, scheduler, live provider, or account action is included. Product owner
-  implementation remains gated on this review and the accepted owner protocol.
+- Status: accepted design. The mode-only store extension is recorded in section 113. No Product
+  controller, owner process, scheduler, live provider, or account action is included. Product
+  owner implementation remains gated on its separate control integration and the accepted owner
+  protocol.
+
+## 113. M2 Product Runtime control mode extension implemented (2026-11-06)
+
+- `SQLiteRuntimeControlStore` accepts the exact additional mode `PRODUCT_DISPATCH`. The default
+  remains `EMPTY_OWNER_ONLY`; `FIXTURE_DISPATCH` keeps its existing behavior. Reopen checks match
+  the selected runtime and mode exactly. Schema version 1, application ID `1096111179`, format
+  identity, metadata keys, command contracts and transition behavior are unchanged.
+- Focused tests cover all three modes, all six cross-mode reopen refusals with byte-identical
+  database contents and retained receipts, strict invalid-mode rejection before path I/O or clock
+  reads, cached read/write refusal after mode drift, concurrent initialization with competing
+  modes, and rejection by an older-mode simulation. The existing history behavior is exercised in
+  all three modes.
+- Locked `uv sync --locked` passed. The focused runtime-control/history, fixture-resource/owner,
+  local-control-service and EMPTY_OWNER_ONLY owner suites passed 214 tests. Ruff lint/format and
+  strict `mypy src tests` (222 source files) passed; wheel and sdist built. A source-external
+  installed-wheel smoke used all 47 locked runtime pins and verified initialization/reopen in each
+  mode plus byte-preserving cross-mode refusals. `git diff --check` and ASCII checks passed. The
+  full suite was not run.
+- This is only a store mode extension; no Product controller, owner, scheduler, provider dispatch,
+  live permission, account action, or full M2 acceptance is included. Independent implementation
+  review remains pending.

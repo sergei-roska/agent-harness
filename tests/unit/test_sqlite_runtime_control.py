@@ -10,6 +10,7 @@ from threading import Barrier
 
 import pytest
 
+import agent_harness.state.sqlite_runtime_control as runtime_control_module
 from agent_harness.contracts.runtime import (
     LocalProcessIdentity,
     RuntimeCommand,
@@ -23,6 +24,7 @@ from agent_harness.state import (
     SQLiteRuntimeControlStore,
     StorageCorruptionError,
     StorageUnavailable,
+    UnsupportedStorageFormat,
 )
 from agent_harness.state.runtime_control import (
     BeginStop,
@@ -74,6 +76,169 @@ def command() -> RuntimeCommand:
             "deadline": now + timedelta(seconds=60),
         }
     )
+
+
+_MODES = ("EMPTY_OWNER_ONLY", "FIXTURE_DISPATCH", "PRODUCT_DISPATCH")
+
+
+def test_default_mode_remains_empty_owner_only(tmp_path: Path) -> None:
+    path = tmp_path / "runtime.sqlite"
+    store = SQLiteRuntimeControlStore(path, "runtime.test")
+
+    assert store.mode == "EMPTY_OWNER_ONLY"
+    assert SQLiteRuntimeControlStore(path, "runtime.test").mode == "EMPTY_OWNER_ONLY"
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_mode_initializes_and_reopens_with_exact_metadata(tmp_path: Path, mode: str) -> None:
+    path = tmp_path / f"{mode}.sqlite"
+    clock_calls: list[None] = []
+
+    def clock() -> datetime:
+        clock_calls.append(None)
+        return datetime(2026, 10, 25, tzinfo=UTC)
+
+    store = SQLiteRuntimeControlStore(path, "runtime.test", mode=mode, clock=clock)
+    assert store.mode == mode and not clock_calls
+
+    db = sqlite3.connect(path)
+    try:
+        metadata = dict(db.execute("SELECT key,value FROM metadata"))
+        application_id = db.execute("PRAGMA application_id").fetchone()[0]
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        db.close()
+    assert application_id == 1096111179 and version == 1
+    assert metadata == {
+        "format_id": "agent-harness-runtime-control",
+        "format_version": "1",
+        "runtime_id": "runtime.test",
+        "mode": mode,
+    }
+    assert SQLiteRuntimeControlStore(path, "runtime.test", mode=mode).mode == mode
+
+
+@pytest.mark.parametrize("mode", [True, None, 1, "product_dispatch", "PRODUCT_DISPATCH "])
+def test_invalid_mode_fails_before_path_io_or_clock(tmp_path: Path, mode: object) -> None:
+    parent = tmp_path / "not-created"
+    path = parent / "runtime.sqlite"
+    clock_calls: list[None] = []
+
+    def clock() -> datetime:
+        clock_calls.append(None)
+        return datetime.now(UTC)
+
+    with pytest.raises(ValueError, match="mode must be"):
+        SQLiteRuntimeControlStore(
+            path,
+            "runtime.test",
+            mode=mode,  # type: ignore[arg-type]
+            clock=clock,
+        )
+
+    assert not parent.exists()
+    assert not clock_calls
+
+
+@pytest.mark.parametrize(
+    ("stored_mode", "requested_mode"),
+    [(stored, requested) for stored in _MODES for requested in _MODES if stored != requested],
+)
+def test_cross_mode_reopen_refuses_without_changing_database_or_receipt(
+    tmp_path: Path, stored_mode: str, requested_mode: str
+) -> None:
+    path = tmp_path / "runtime.sqlite"
+    store = SQLiteRuntimeControlStore(path, "runtime.test", mode=stored_mode)
+    request = RuntimeControlWriteRequest(
+        write_id="write.register",
+        runtime_id="runtime.test",
+        expected_revision=0,
+        operation=RegisterCommand(command=command()),
+    )
+    expected_receipt = store.apply(request)
+    before = path.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteRuntimeControlStore(path, "runtime.test", mode=requested_mode)
+
+    assert path.read_bytes() == before
+    assert store.get_receipt(request.write_id) == expected_receipt
+    assert store.get_head().revision == 1
+
+
+def test_older_mode_simulation_rejects_product_file_without_reinterpretation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "product.sqlite"
+    SQLiteRuntimeControlStore(path, "runtime.test", mode="PRODUCT_DISPATCH")
+    before = path.read_bytes()
+    monkeypatch.setattr(
+        runtime_control_module, "_SUPPORTED_MODES", ("EMPTY_OWNER_ONLY", "FIXTURE_DISPATCH")
+    )
+
+    with pytest.raises(ValueError, match="mode must be"):
+        SQLiteRuntimeControlStore(path, "runtime.test", mode="PRODUCT_DISPATCH")
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteRuntimeControlStore(path, "runtime.test")
+
+    assert path.read_bytes() == before
+
+
+def test_cached_product_store_refuses_mode_change_for_reads_and_writes(tmp_path: Path) -> None:
+    path = tmp_path / "runtime.sqlite"
+    store = SQLiteRuntimeControlStore(path, "runtime.test", mode="PRODUCT_DISPATCH")
+    db = sqlite3.connect(path)
+    try:
+        db.execute("UPDATE metadata SET value='FIXTURE_DISPATCH' WHERE key='mode'")
+        db.commit()
+    finally:
+        db.close()
+    tampered = path.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        store.get_head()
+    assert path.read_bytes() == tampered
+    with pytest.raises(UnsupportedStorageFormat):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.register",
+                runtime_id="runtime.test",
+                expected_revision=0,
+                operation=RegisterCommand(command=command()),
+            )
+        )
+    assert path.read_bytes() == tampered
+
+
+def test_concurrent_initialization_with_different_modes_has_one_exact_winner(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "runtime.sqlite"
+    barrier = Barrier(2)
+
+    def initialize(mode: str) -> tuple[str, SQLiteRuntimeControlStore | None]:
+        barrier.wait()
+        try:
+            return "initialized", SQLiteRuntimeControlStore(
+                path, "runtime.test", mode=mode, timeout=5
+            )
+        except UnsupportedStorageFormat:
+            return "mismatch", None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(initialize, ("EMPTY_OWNER_ONLY", "PRODUCT_DISPATCH")))
+
+    statuses = sorted(status for status, _store in results)
+    winners = [store for status, store in results if status == "initialized"]
+    assert statuses == ["initialized", "mismatch"] and len(winners) == 1
+    assert winners[0] is not None
+    assert winners[0].mode in ("EMPTY_OWNER_ONLY", "PRODUCT_DISPATCH")
+    db = sqlite3.connect(path)
+    try:
+        metadata = dict(db.execute("SELECT key,value FROM metadata"))
+    finally:
+        db.close()
+    assert metadata["mode"] == winners[0].mode
 
 
 def test_register_command_and_original_replay(tmp_path: Path) -> None:

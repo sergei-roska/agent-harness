@@ -1,8 +1,7 @@
 # Product Runtime control mode protocol
 
-Status: proposed design for independent review. It specifies the immutable control mode needed
-by the Product Runtime owner. It does not implement a Product owner, scheduler, provider turn,
-live permission, or UI.
+Status: accepted design. The mode-only SQLite constructor extension is implemented separately;
+this protocol does not implement a Product owner, scheduler, provider turn, live permission, or UI.
 
 ## Purpose
 
