@@ -70,6 +70,7 @@ from agent_harness.state.sqlite_invocations import (
 )
 from agent_harness.state.sqlite_invocations import (
     SQLiteProviderInvocationStore,
+    migrate_provider_invocation_store_v2_to_v3,
 )
 from agent_harness.state.sqlite_product_catalog import (
     _FORMAT_APPLICATION_ID as _CATALOG_APP_ID,
@@ -355,7 +356,7 @@ _STORE_FORMATS = (
     _StoreFormat("product-catalog.sqlite", _CATALOG_APP_ID, _CATALOG_VERSION, _CATALOG_FORMAT_ID),
     _StoreFormat("tasks.sqlite", _TASKS_APP_ID, _TASKS_VERSION, _TASKS_FORMAT_ID),
     _StoreFormat("execution.sqlite", _EXECUTION_APP_ID, _EXECUTION_VERSION, _EXECUTION_FORMAT_ID),
-    _StoreFormat("invocations.sqlite", _INVOCATIONS_APP_ID, 2, _INVOCATIONS_FORMAT_ID),
+    _StoreFormat("invocations.sqlite", _INVOCATIONS_APP_ID, 3, _INVOCATIONS_FORMAT_ID),
     _StoreFormat("artifacts.sqlite", _ARTIFACTS_APP_ID, _ARTIFACTS_VERSION, _ARTIFACTS_FORMAT_ID),
 )
 _SQLITE_MAGIC = b"SQLite format 3\x00"
@@ -396,8 +397,13 @@ def _preflight_owner_lock(path: Path) -> tuple[int, int, int, int]:
 
 
 def _preflight_sqlite(
-    path: Path, identity: tuple[int, int], store_format: _StoreFormat, runtime_id: str
-) -> None:
+    path: Path,
+    identity: tuple[int, int],
+    store_format: _StoreFormat,
+    runtime_id: str,
+    *,
+    accepted_versions: tuple[int, ...] = (),
+) -> int:
     descriptor: int | None = None
     try:
         descriptor = os.open(
@@ -423,7 +429,8 @@ def _preflight_sqlite(
             or after.st_nlink != 1
             or len(header) != _SQLITE_HEADER_SIZE
             or bytes(header[:16]) != _SQLITE_MAGIC
-            or int.from_bytes(header[60:64], "big") != store_format.version
+            or int.from_bytes(header[60:64], "big")
+            not in (accepted_versions or (store_format.version,))
             or int.from_bytes(header[68:72], "big") != store_format.application_id
         ):
             raise ProductResourceStoreError("database file format or identity is unsupported")
@@ -446,12 +453,16 @@ def _preflight_sqlite(
         connection = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True, timeout=1.0)
         app_id = connection.execute("PRAGMA application_id").fetchone()[0]
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if app_id != store_format.application_id or version != store_format.version:
+        if (
+            type(version) is not int
+            or app_id != store_format.application_id
+            or version not in (accepted_versions or (store_format.version,))
+        ):
             raise ProductResourceStoreError("database format identity or version is unsupported")
         metadata = dict(connection.execute("SELECT key,value FROM metadata").fetchall())
         expected_metadata = {
             "format_id": store_format.format_id,
-            "format_version": str(store_format.version),
+            "format_version": str(version),
         }
         if store_format.filename == "runtime-control.sqlite":
             expected_metadata.update(runtime_id=runtime_id, mode="PRODUCT_DISPATCH")
@@ -471,6 +482,7 @@ def _preflight_sqlite(
             connection.close()
     if _preflight_file(path) != identity:
         raise ProductResourceStoreError("database identity changed during preflight")
+    return version
 
 
 def _validate_companions(root: Path) -> None:
@@ -574,11 +586,18 @@ class ProductRuntimeResourceFactory:
         if len(set(identities.values())) != len(identities):
             raise ProductResourceStoreError("Product Runtime database paths alias one file")
         _validate_companions(paths.state_root)
+        invocation_version = 0
         for store_format in _STORE_FORMATS:
             path = paths.state_root / store_format.filename
-            _preflight_sqlite(
-                path, identities[store_format.filename], store_format, self._runtime_id
+            version = _preflight_sqlite(
+                path,
+                identities[store_format.filename],
+                store_format,
+                self._runtime_id,
+                accepted_versions=(2, 3) if store_format.filename == "invocations.sqlite" else (),
             )
+            if store_format.filename == "invocations.sqlite":
+                invocation_version = version
 
         project_ids = tuple(binding.project_id for binding in observation.manifest.projects)
         directory_identities = _check_resource_directories(paths, project_ids, allow_missing=False)
@@ -597,9 +616,23 @@ class ProductRuntimeResourceFactory:
                 lambda: SQLiteProductCatalog(paths.product_catalog, test_only_opt_in=False)
             )
             execution = construct(lambda: SQLiteExecutionStore(paths.execution, configuration))
+            bindings_data = self._validate_bindings(observation, configuration, catalog)
+            if invocation_version == 2:
+                construct(
+                    lambda: migrate_provider_invocation_store_v2_to_v3(paths.invocations, execution)
+                )
+                invocation_format = next(
+                    item for item in _STORE_FORMATS if item.filename == "invocations.sqlite"
+                )
+                _preflight_sqlite(
+                    paths.invocations,
+                    identities["invocations.sqlite"],
+                    invocation_format,
+                    self._runtime_id,
+                )
             invocations = construct(
                 lambda: SQLiteProviderInvocationStore(
-                    paths.invocations, execution, format_version=2
+                    paths.invocations, execution, format_version=3
                 )
             )
             artifacts = construct(lambda: SQLiteArtifactContentStore(paths.artifacts))
@@ -625,7 +658,6 @@ class ProductRuntimeResourceFactory:
                 or control.get_head().runtime_id != self._runtime_id
             ):
                 raise ProductResourceStoreError("Runtime control identity does not match")
-            bindings_data = self._validate_bindings(observation, configuration, catalog)
         except ProductResourceError:
             raise
         except Exception as error:

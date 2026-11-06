@@ -41,8 +41,11 @@ Harness replacements for what these already do.
 - No per-Task working directory; `workspace_ref` is an opaque string with no resolver.
 - No per-profile lock. Process-group teardown is best effort; a receipt settles only when the group
   is proven gone (`adapter.py:1313`).
-- `provider_session_ref` lives only inside receipt JSON; `session.resume` is UNSUPPORTED in the
-  adapter (`adapter.py:278`). Quota observations are consumed nowhere in dispatch.
+- The D9 storage foundation is now implemented: Product invocation-store format 3 has a
+  queryable `provider_session_ref`, and a validated `thread/start` is bound before `turn/start`.
+  The adapter still declares `session.resume` UNSUPPORTED (`adapter.py`); no `thread/resume` is
+  implemented, including for Developer-mediated calls. Quota observations are consumed nowhere
+  in dispatch.
 
 ## Decisions
 
@@ -169,7 +172,8 @@ draws credits. A pre-launch check alone never controls in-turn spending (Agent-H
 ### D9. Resume and switch (mechanism for M2-07 and M2-08)
 
 - Each Attempt records its `provider_session_ref` in a queryable column of the product runner's
-  store, not only in receipt JSON.
+  store, not only in receipt JSON. The offline storage and pre-turn binding foundation is
+  implemented; same-profile `thread/resume` and the rest of M2-07/08 remain open.
 - Usage limit during a turn: the Attempt ends with a quota outcome; the runner checkpoints the
   workspace and selects another eligible Agent at once (new Step), or enters a quota wait.
 - Crash or restart: leftover units are stopped and proven empty (D5, D6); the interrupted Attempt is

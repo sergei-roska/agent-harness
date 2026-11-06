@@ -282,6 +282,33 @@ class LiveActionHistory(Protocol):
     ) -> tuple[LiveActionEntry, ...]: ...
 
 
+class ProviderSessionBindingJournal(Protocol):
+    """Durable binding of one dispatched invocation to its provider session."""
+
+    def bind_provider_session(
+        self, key: ProviderInvocationKey, provider_session_ref: str
+    ) -> str: ...
+
+
+class ProviderSessionBindingHistory(Protocol):
+    """Scoped read port for a provider session binding."""
+
+    def get_provider_session_ref(self, scope: RunScope, attempt_id: str) -> str | None: ...
+
+
+class InvocationSessionBindingJournal:
+    """Async adapter hook bound to one invocation key."""
+
+    def __init__(self, store: ProviderSessionBindingJournal, key: ProviderInvocationKey) -> None:
+        self._store = store
+        self._key = key
+
+    async def bind_provider_session(self, provider_session_ref: str) -> str:
+        return await asyncio.to_thread(
+            self._store.bind_provider_session, self._key, provider_session_ref
+        )
+
+
 class InvocationActionJournal:
     """ActionJournal bound to one invocation: each hook call commits one journal row."""
 
@@ -311,6 +338,7 @@ class ProviderInvocationHistory(Protocol):
 __all__ = [
     "InvocationPhase",
     "InvocationActionJournal",
+    "InvocationSessionBindingJournal",
     "InvocationStoreConflict",
     "LiveActionEntry",
     "LiveActionHistory",
@@ -322,5 +350,7 @@ __all__ = [
     "ProviderInvocationReceipt",
     "ProviderInvocationRecord",
     "ProviderInvocationStore",
+    "ProviderSessionBindingHistory",
+    "ProviderSessionBindingJournal",
     "validate_response_actions",
 ]

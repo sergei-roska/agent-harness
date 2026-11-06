@@ -50,6 +50,7 @@ async def test_product_runner_accepts_real_adapter_path_with_fake_server(tmp_pat
         assert run_bundle.artifacts
         invocation = env.invocation_store.get_invocation_for_attempt(scope, "attempt.1.1")
         assert invocation is not None and invocation.receipt is not None
+        assert env.invocation_store.get_provider_session_ref(scope, "attempt.1.1") == "thr-1"
         result = invocation.receipt.response.exchange.result
         assert result is not None and result.outcome == "SUCCEEDED"
         journal = env.invocation_store.get_live_actions_for_attempt(scope, "attempt.1.1")

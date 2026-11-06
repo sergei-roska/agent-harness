@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -291,6 +292,8 @@ def _file_hashes(root: Path) -> dict[str, str]:
 def test_existing_factory_composes_only_fake_per_project_resources(tmp_path: Path) -> None:
     root = _valid_root(tmp_path)
     resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    with sqlite3.connect(resources.paths.invocations) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
     assert [(binding.project_id, binding.role_id) for binding in resources.bindings] == [
         ("project.alpha", ROLE),
         ("project.beta", ROLE),

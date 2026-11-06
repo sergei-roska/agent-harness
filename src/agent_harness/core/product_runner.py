@@ -150,6 +150,7 @@ from agent_harness.state import (
 )
 from agent_harness.state.invocations import (
     InvocationActionJournal,
+    InvocationSessionBindingJournal,
     LiveActionEntry,
     ProviderInvocationRecord,
 )
@@ -1051,6 +1052,10 @@ class ProductRunner:
         adapter_parameters = inspect.signature(adapter.execute).parameters
         if "action_journal" in adapter_parameters:
             keywords["action_journal"] = InvocationActionJournal(self._invocations, plan.key)
+        if "session_binding_journal" in adapter_parameters:
+            keywords["session_binding_journal"] = InvocationSessionBindingJournal(
+                self._invocations, plan.key
+            )
         if dispatch_port is None:
             await mark_dispatched()
         else:

@@ -36,6 +36,7 @@ from agent_harness.contracts import (
     ActionIntent,
     ActionRecord,
     ProviderEventBatch,
+    ProviderExecutionResult,
 )
 from agent_harness.core import RunProjectionInconsistentEvidence, RunProjectionIneligible
 from agent_harness.providers import ProviderAdapterResult
@@ -50,6 +51,7 @@ from agent_harness.state import (
     SQLiteProviderInvocationStore,
     StorageCorruptionError,
     UnsupportedStorageFormat,
+    migrate_provider_invocation_store_v2_to_v3,
 )
 from agent_harness.state.invocations import (
     InvocationActionJournal,
@@ -193,6 +195,8 @@ def test_v1_and_v2_stores_refuse_each_other_without_migration(tmp_path: Path) ->
         SQLiteProviderInvocationStore(v2_path, execution)
     with pytest.raises(UnsupportedStorageFormat):
         SQLiteProviderInvocationStore(v1_path, execution, format_version=2)
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteProviderInvocationStore(v2_path, execution, format_version=3)
     # Both still open as their own version and were not modified by the refusals.
     SQLiteProviderInvocationStore(v1_path, execution)
     SQLiteProviderInvocationStore(v2_path, execution, format_version=2)
@@ -204,10 +208,160 @@ def test_v1_and_v2_stores_refuse_each_other_without_migration(tmp_path: Path) ->
         "sqlite_autoindex_metadata_1",
         "sqlite_autoindex_invocations_1",
     }
+    SQLiteProviderInvocationStore(tmp_path / "other.sqlite", execution, format_version=3)
     with pytest.raises(ValueError):
-        SQLiteProviderInvocationStore(tmp_path / "other.sqlite", execution, format_version=3)
+        SQLiteProviderInvocationStore(
+            tmp_path / "other-invalid.sqlite", execution, format_version=4
+        )
     with pytest.raises(ValueError):
         SQLiteProviderInvocationStore(tmp_path / "other.sqlite", execution, format_version=True)
+
+
+def test_v2_to_v3_migration_preserves_payloads_and_backfills_session(tmp_path: Path) -> None:
+    live_plan, store, _ = live_setup(tmp_path)
+    store.register_invocation(live_plan)
+    store.mark_dispatched(live_plan.key)
+    intent = live_intent(live_plan, "migration")
+    store.record_live_intent(live_plan.key, intent)
+    store.record_live_decision(live_plan.key, intent, allow_decision())
+    result = ProviderExecutionResult(
+        request_id=live_plan.request.request_id,
+        scope=live_plan.request.scope,
+        attempt_id=live_plan.request.attempt_id,
+        outcome="UNKNOWN",
+        observed_at=NOW,
+        effects="UNKNOWN",
+        provider_session_ref="thread.migrated",
+    )
+    store.record_response(
+        live_plan.key,
+        ProviderAdapterResult(
+            exchange=ProviderEventBatch(request=live_plan.request, result=result)
+        ),
+    )
+    raw = raw_rows(
+        tmp_path / "live.sqlite",
+        "SELECT request_id, plan_json, record_json, receipt_digest FROM invocations",
+    )
+    journal = raw_rows(
+        tmp_path / "live.sqlite",
+        "SELECT project_id, task_id, run_id, attempt_id, sequence, kind, action_id, "
+        "intent_json, decision_source, decision, reason, answer_sent_json, recorded_at "
+        "FROM invocation_live_actions ORDER BY sequence",
+    )
+    config = SQLiteConfigurationStore(tmp_path / "config.sqlite")
+    execution = SQLiteExecutionStore(tmp_path / "execution.sqlite", config)
+    assert migrate_provider_invocation_store_v2_to_v3(tmp_path / "live.sqlite", execution) == 1
+    migrated = SQLiteProviderInvocationStore(tmp_path / "live.sqlite", execution, format_version=3)
+    assert (
+        migrated.get_provider_session_ref(live_plan.request.scope, live_plan.request.attempt_id)
+        == "thread.migrated"
+    )
+    assert (
+        raw_rows(
+            tmp_path / "live.sqlite",
+            "SELECT request_id, plan_json, record_json, receipt_digest FROM invocations",
+        )
+        == raw
+    )
+    assert (
+        raw_rows(
+            tmp_path / "live.sqlite",
+            "SELECT project_id, task_id, run_id, attempt_id, sequence, kind, action_id, "
+            "intent_json, decision_source, decision, reason, answer_sent_json, recorded_at "
+            "FROM invocation_live_actions ORDER BY sequence",
+        )
+        == journal
+    )
+
+
+def test_v2_to_v3_migration_rolls_back_on_invalid_receipt(tmp_path: Path) -> None:
+    live_plan, store, _ = live_setup(tmp_path)
+    store.register_invocation(live_plan)
+    store.mark_dispatched(live_plan.key)
+    result = ProviderExecutionResult(
+        request_id=live_plan.request.request_id,
+        scope=live_plan.request.scope,
+        attempt_id=live_plan.request.attempt_id,
+        outcome="UNKNOWN",
+        observed_at=NOW,
+        effects="UNKNOWN",
+        provider_session_ref="thread.invalid",
+    )
+    store.record_response(
+        live_plan.key,
+        ProviderAdapterResult(
+            exchange=ProviderEventBatch(request=live_plan.request, result=result)
+        ),
+    )
+    path = tmp_path / "live.sqlite"
+    before = raw_rows(path, "SELECT record_json, receipt_digest FROM invocations")
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE invocations SET receipt_digest='invalid'")
+    config = SQLiteConfigurationStore(tmp_path / "config.sqlite")
+    execution = SQLiteExecutionStore(tmp_path / "execution.sqlite", config)
+    with pytest.raises(StorageCorruptionError):
+        migrate_provider_invocation_store_v2_to_v3(path, execution)
+    assert raw_rows(path, "PRAGMA user_version") == [(2,)]
+    assert "provider_session_ref" not in {
+        row[1] for row in raw_rows(path, "PRAGMA table_info(invocations)")
+    }
+    assert raw_rows(path, "SELECT record_json, receipt_digest FROM invocations") == [
+        (before[0][0], "invalid")
+    ]
+
+
+def test_session_binding_scope_conflicts_and_terminal_rules(tmp_path: Path) -> None:
+    live_plan, _, _ = live_setup(tmp_path)
+    config = SQLiteConfigurationStore(tmp_path / "config.sqlite")
+    execution = SQLiteExecutionStore(tmp_path / "execution.sqlite", config)
+    store = SQLiteProviderInvocationStore(tmp_path / "session.sqlite", execution, format_version=3)
+    store.register_invocation(live_plan)
+    store.mark_dispatched(live_plan.key)
+    assert store.bind_provider_session(live_plan.key, "thread.one") == "thread.one"
+    assert store.bind_provider_session(live_plan.key, "thread.one") == "thread.one"
+    assert (
+        store.get_provider_session_ref(live_plan.request.scope, live_plan.request.attempt_id)
+        == "thread.one"
+    )
+    assert (
+        store.get_provider_session_ref(
+            live_plan.request.scope.model_copy(update={"task_id": "task.other"}),
+            live_plan.request.attempt_id,
+        )
+        is None
+    )
+    with pytest.raises(InvocationStoreConflict, match="another session"):
+        store.bind_provider_session(live_plan.key, "thread.two")
+    result = ProviderExecutionResult(
+        request_id=live_plan.request.request_id,
+        scope=live_plan.request.scope,
+        attempt_id=live_plan.request.attempt_id,
+        outcome="UNKNOWN",
+        observed_at=NOW,
+        effects="UNKNOWN",
+        provider_session_ref="thread.two",
+    )
+    with pytest.raises(InvocationStoreConflict, match="differs from binding"):
+        store.record_response(
+            live_plan.key,
+            ProviderAdapterResult(
+                exchange=ProviderEventBatch(request=live_plan.request, result=result)
+            ),
+        )
+    result_without_ref = result.model_copy(update={"provider_session_ref": None})
+    store.record_response(
+        live_plan.key,
+        ProviderAdapterResult(
+            exchange=ProviderEventBatch(request=live_plan.request, result=result_without_ref)
+        ),
+    )
+    assert (
+        store.get_provider_session_ref(live_plan.request.scope, live_plan.request.attempt_id)
+        == "thread.one"
+    )
+    with pytest.raises(InvocationStoreConflict, match="open dispatched"):
+        store.bind_provider_session(live_plan.key, "thread.one")
 
 
 def test_v1_store_refuses_a_live_plan_and_has_no_journal(tmp_path: Path) -> None:

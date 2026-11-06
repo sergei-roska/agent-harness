@@ -484,7 +484,7 @@ def make_env(
     )
     execution_store = SQLiteExecutionStore(base / "execution.sqlite", configuration_store)
     invocation_store = SQLiteProviderInvocationStore(
-        base / "invocations.sqlite", execution_store, format_version=2
+        base / "invocations.sqlite", execution_store, format_version=3
     )
     content_store = SQLiteArtifactContentStore(base / "artifacts.sqlite")
     task_store = SQLiteTaskStore(

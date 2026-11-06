@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, Protocol, cast
 
 from pydantic import ValidationError
 
@@ -294,6 +294,10 @@ class _Refused(Exception):
         self.outcome = outcome
 
 
+class ProviderSessionJournal(Protocol):
+    async def bind_provider_session(self, provider_session_ref: str) -> str: ...
+
+
 @dataclass
 class _ActionEntry:
     intent: ActionIntent
@@ -313,9 +317,11 @@ class _Session:
         request: ProviderExecutionRequest,
         *,
         developer_policy: DeveloperToolPolicy | None = None,
+        session_binding_journal: ProviderSessionJournal | None = None,
     ) -> None:
         self.request = request
         self.developer_policy = developer_policy
+        self.session_binding_journal = session_binding_journal
         self.developer_tools: DeveloperTools | None = None
         self.developer_bindings: Any = None
         self.developer_actions: list[ActionRecord] = []
@@ -447,6 +453,7 @@ class CodexAppServerAdapter:
         authorizer: ActionAuthorizer | None = None,
         actions: tuple[ActionIntent, ...] = (),
         action_journal: ActionJournal | None = None,
+        session_binding_journal: ProviderSessionJournal | None = None,
         dispatch_handoff: DispatchSubmit | None = None,
     ) -> ProviderAdapterResult:
         """Run one Codex turn. Caller task cancellation is propagated after teardown."""
@@ -511,6 +518,7 @@ class CodexAppServerAdapter:
             cancellation,
             authorizer,
             action_journal,
+            session_binding_journal,
             dispatch_handoff,
             snapshot=snapshot,
             developer_policy=developer_policy,
@@ -525,12 +533,17 @@ class CodexAppServerAdapter:
         cancellation: asyncio.Event | None,
         authorizer: ActionAuthorizer | None,
         action_journal: ActionJournal | None,
+        session_binding_journal: ProviderSessionJournal | None,
         dispatch_handoff: DispatchSubmit | None,
         *,
         snapshot: ConfigurationSnapshot,
         developer_policy: DeveloperToolPolicy | None,
     ) -> ProviderAdapterResult:
-        session = _Session(request, developer_policy=developer_policy)
+        session = _Session(
+            request,
+            developer_policy=developer_policy,
+            session_binding_journal=session_binding_journal,
+        )
         session.journal = action_journal
         session.dispatch_handoff = dispatch_handoff
         if developer_policy is not None:
@@ -1017,6 +1030,9 @@ class CodexAppServerAdapter:
                     "codex.effective_settings_mismatch",
                 )
             )
+
+        if session.session_binding_journal is not None:
+            await session.session_binding_journal.bind_provider_session(thread_id)
 
     @staticmethod
     def _effective_settings_ok(

@@ -1319,6 +1319,38 @@ async def test_effective_thread_settings_must_match(rig: Rig, effective: dict[st
     assert "turn/start" not in rig.methods()
 
 
+async def test_session_binding_is_durable_before_turn_start(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.scenario(turn=[{"op": "complete", "status": "completed"}])
+    observed: list[str] = []
+
+    class Journal:
+        async def bind_provider_session(self, provider_session_ref: str) -> str:
+            assert "thread/start" in rig.methods()
+            assert "turn/start" not in rig.methods()
+            observed.append(provider_session_ref)
+            return provider_session_ref
+
+    result = result_of(await rig.run(session_binding_journal=Journal()))
+    assert result.outcome == "SUCCEEDED"
+    assert observed == ["thr-1"]
+    assert "turn/start" in rig.methods()
+
+
+async def test_session_binding_failure_never_starts_turn(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+
+    class Journal:
+        async def bind_provider_session(self, provider_session_ref: str) -> str:
+            assert provider_session_ref == "thr-1"
+            raise OSError("durable binding unavailable")
+
+    result = result_of(await rig.run(session_binding_journal=Journal()))
+    assert result.outcome == "FAILED"
+    assert "thread/start" in rig.methods()
+    assert "turn/start" not in rig.methods()
+
+
 @pytest.mark.parametrize("roots", [None, [], "workspace"])
 async def test_hardened_sandbox_echo_is_accepted(rig: Rig, roots: Any) -> None:
     sandbox: dict[str, Any] = dict(FAKE_SANDBOX)

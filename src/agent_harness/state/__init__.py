@@ -25,6 +25,9 @@ _MODULES = {
     "ProviderInvocationReceipt": "invocations",
     "ProviderInvocationRecord": "invocations",
     "ProviderInvocationStore": "invocations",
+    "ProviderSessionBindingHistory": "invocations",
+    "ProviderSessionBindingJournal": "invocations",
+    "InvocationSessionBindingJournal": "invocations",
     "ResolvedTaskArtifacts": "execution",
     "RuntimeControlCommandCursor": "runtime_control",
     "RuntimeControlCommandPage": "runtime_control",
@@ -39,6 +42,7 @@ _MODULES = {
     "SQLiteConfigurationStore": "sqlite_configuration",
     "SQLiteExecutionStore": "sqlite_execution",
     "SQLiteProviderInvocationStore": "sqlite_invocations",
+    "migrate_provider_invocation_store_v2_to_v3": "sqlite_invocations",
     "SQLiteRuntimeControlStore": "sqlite_runtime_control",
     "SQLiteFixtureSubmissionStore": "sqlite_submissions",
     "SQLiteTaskStore": "sqlite_tasks",
@@ -102,6 +106,7 @@ __all__ = [
     "SQLiteArtifactContentStore",
     "SQLiteExecutionStore",
     "SQLiteProviderInvocationStore",
+    "migrate_provider_invocation_store_v2_to_v3",
     "SQLiteTaskStore",
     "migrate_task_store_v1_to_v2",
     "SQLiteRuntimeControlStore",
@@ -142,6 +147,9 @@ __all__ = [
     "ProviderInvocationReceipt",
     "ProviderInvocationRecord",
     "ProviderInvocationStore",
+    "ProviderSessionBindingHistory",
+    "ProviderSessionBindingJournal",
+    "InvocationSessionBindingJournal",
     "StorageCorruptionError",
     "StorageError",
     "StorageUnavailable",
@@ -196,12 +204,15 @@ if TYPE_CHECKING:
     )
     from agent_harness.state.invocations import (  # noqa: F401
         InvocationPhase,
+        InvocationSessionBindingJournal,
         InvocationStoreConflict,
         ProviderInvocationKey,
         ProviderInvocationPlan,
         ProviderInvocationReceipt,
         ProviderInvocationRecord,
         ProviderInvocationStore,
+        ProviderSessionBindingHistory,
+        ProviderSessionBindingJournal,
     )
     from agent_harness.state.runtime_control import (  # noqa: F401
         RuntimeControlCommandCursor,
@@ -217,7 +228,10 @@ if TYPE_CHECKING:
     from agent_harness.state.sqlite_artifacts import SQLiteArtifactContentStore  # noqa: F401
     from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore  # noqa: F401
     from agent_harness.state.sqlite_execution import SQLiteExecutionStore  # noqa: F401
-    from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore  # noqa: F401
+    from agent_harness.state.sqlite_invocations import (  # noqa: F401
+        SQLiteProviderInvocationStore,
+        migrate_provider_invocation_store_v2_to_v3,
+    )
     from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore  # noqa: F401
     from agent_harness.state.sqlite_submissions import SQLiteFixtureSubmissionStore  # noqa: F401
     from agent_harness.state.sqlite_tasks import (  # noqa: F401

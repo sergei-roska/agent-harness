@@ -1749,3 +1749,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This accepts only the offline recovery scan. Process-boundary provision for the fixed child,
   end-to-end restart acceptance, live provider execution, billing, account UI, release workflows and
   full M2 exit remain open.
+
+## 129. M2 D9 durable Codex session-binding foundation implemented (2026-11-07)
+
+- Product invocation-store format 3 adds a nullable queryable `provider_session_ref`. Existing
+  formats 1 and 2 retain their schemas and receipt serialization. The explicit v2-to-v3 migrator
+  validates the old schema, every invocation and live-action journal, backfills only validated
+  receipt result references, preserves raw plan/record/digest and live-action rows, validates the
+  exact v3 state, and rolls back on any failure. Ordinary store construction never migrates.
+- Product resource opening accepts invocation format 2 only as a migration source, after all
+  database preflight and Product binding checks; it explicitly migrates that store and opens format
+  3. Existing format 3 stores open directly. Other database formats are not changed.
+- ProductRunner passes an Attempt-scoped session-binding journal to adapters that declare the hook.
+  Codex calls it after `thread/start` returns a valid ID and effective settings pass, before any
+  `turn/start`. A callback failure prevents `turn/start`. Bindings are idempotent for the same
+  reference, reject conflicts and terminal invocations, and retained terminal references must agree
+  with any pre-turn binding. A response without a session reference does not erase a prior binding.
+- This is only the offline persistence and pre-turn binding foundation. `thread/resume` remains
+  unsupported, Developer-mediated `thread/resume` remains denied, and integrated M2-07/08, real
+  provider owner integration, live checks, Reviewer/Tester workflow, account UI, release workflows
+  and M2 exit remain open. No provider/model/account/live operation occurred.
