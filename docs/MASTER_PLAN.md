@@ -1425,7 +1425,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   persisted Product binding configuration, live-provider acceptance and full M2 acceptance remain
   open. No live provider, Task submission, account mutation or paid operation was performed.
 
-## 115. M2 Product Runtime resource and binding protocol proposed (2026-11-06)
+## 115. M2 Product Runtime resource and binding protocol accepted (2026-11-06)
 
 - The accepted in-memory scheduler still needs a resource factory and durable Project/Role bindings
   so a detached owner can reconstruct its stores after the originating request ends. The
@@ -1438,7 +1438,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   Project-scoped workspaces and branches, invocation format v2, exact Project/Role identity
   checks, and manifest revalidation inside the shared handoff gate before every provider send. It
   does not configure or enable a live provider.
-- Status: proposed for independent review before implementation. Product process ownership,
-  durable START/STOP integration, Spending Guard and billing, live verification, account UI, release
-  workflows and M2 user review remain open. No provider call, account mutation, or paid action is
-  included.
+- Status: independently reviewed and accepted. Next: implement the offline resource factory while
+  preserving default WorkspaceManager behavior for other callers, then integrate durable
+  START/STOP and process ownership. Spending Guard and billing, live verification, account UI,
+  release workflows and M2 user review remain open. No provider call, account mutation, or paid
+  action is included.

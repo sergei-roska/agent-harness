@@ -98,10 +98,12 @@ repository from a Task or host path.
 Projects may share one repository. To prevent Git branch collisions in the shared repository,
 Product worktree branch names include both Project and Task identity as fixed-width SHA-256
 segments: `harness/<sha256(project_id)>/<sha256(task_id)>`. The existing unqualified
-`harness/<task_id>` naming is not used by this Product factory. Workspace records pin the exact
-Project ID, Task ID, repository and branch; a changed identity is refused rather than redirected.
-The `workspace_ref(task_id)` provider contract stays unchanged because each resolver is already
-bound to one Project-specific WorkspaceManager.
+`harness/<task_id>` naming is not used by this Product factory. This namespace is an explicit
+Product-only `WorkspaceManager` setting; every existing caller that omits it keeps the current
+branch naming and storage layout unchanged. Workspace records pin the exact Project ID, Task ID,
+repository and branch; a changed identity is refused rather than redirected. The
+`workspace_ref(task_id)` provider contract stays unchanged because each resolver is already bound
+to one Project-specific WorkspaceManager.
 
 The factory sets `WorkspaceSettings.path` from a code-owned allowlist for the supported local
 Linux installation. It does not read ambient `PATH`; if Git cannot be resolved from the exact
@@ -158,6 +160,8 @@ Independent implementation acceptance must cover:
   Projects and two Projects sharing one Git repository;
 - explicit Project-scoped workspace records and branches, plus a mid-run manifest replacement
   race proving the next provider handoff durably fences and cancels before any further send;
+- unchanged default WorkspaceManager paths and branch names for callers without the Product-only
+  namespace option;
 - invocation-store v2 initialization and byte-preserving refusal of v1;
 - exact code-owned Git search path propagation to WorkspaceManager without ambient PATH lookup;
 - installed-wheel resource reconstruction from a source-external state root using fake-only ports;
