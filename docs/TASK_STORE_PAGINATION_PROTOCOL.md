@@ -1,9 +1,10 @@
 # TaskStore v2 migration and project pagination protocol
 
-Status: proposed standalone storage contract. Independent review accepted it as implementation
-ready. This protocol is a prerequisite for, but does not implement, a Runtime owner, quota-wait
-reconciliation, dispatch, or Task scheduling. The accepted [Task journal](TASK_STORAGE.md) remains
-authoritative for Task lifecycle and receipts.
+Status: implemented and independently accepted as the M2 TaskStore v2 storage slice; see the
+[acceptance record](MASTER_PLAN.md#107-m2-taskstore-v2-migration-and-pagination-accepted-2026-11-06).
+The slice implements migration and bounded enumeration only. It does not implement a Runtime
+owner, quota-wait reconciliation, dispatch, or Task scheduling. The accepted
+[Task journal](TASK_STORAGE.md) remains authoritative for Task lifecycle and receipts.
 
 ## Scope and invariants
 

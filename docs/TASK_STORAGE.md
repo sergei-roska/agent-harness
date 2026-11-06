@@ -1,8 +1,9 @@
 # Task journal storage
 
 Status: the Task journal was accepted in the M1-04 milestone. Its current SQLite format is v2 with
-an explicit v1 migration and bounded Project-scoped Task pagination; see the
-[TaskStore migration and pagination protocol](TASK_STORE_PAGINATION_PROTOCOL.md). TaskStore
+an explicit v1 migration and bounded Project-scoped Task pagination; the M2 storage slice is
+independently accepted in [MASTER_PLAN section 107](MASTER_PLAN.md#107-m2-taskstore-v2-migration-and-pagination-accepted-2026-11-06).
+See the [TaskStore migration and pagination protocol](TASK_STORE_PAGINATION_PROTOCOL.md). TaskStore
 remains separate from execution/configuration transactions and does not own processes or schedule
 Tasks. The M1-04 acceptance is recorded in [M1_04_ACCEPTANCE.md](M1_04_ACCEPTANCE.md).
 
