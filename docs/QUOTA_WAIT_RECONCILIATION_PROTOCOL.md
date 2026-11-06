@@ -1,8 +1,8 @@
 # Product quota-wait index reconciliation protocol
 
-Status: proposed contract; independent decision review is pending. It defines bounded discovery
-and revalidation only. It does not implement a Runtime owner, scheduler, timer, provider dispatch,
-or live quota action. The TaskStore remains authoritative for Task identity and lifecycle.
+Status: accepted contract. ProductRunner page discovery and locked due-visit revalidation are
+implemented. Runtime owner, scheduler, timer, provider dispatch and live quota action remain open.
+The TaskStore remains authoritative for Task identity and lifecycle.
 
 ## Product behavior this supports
 
@@ -20,9 +20,11 @@ not block for user input; genuinely unresolved user-owned questions may be surfa
 
 ## Purpose and authority
 
-The ProductRunner currently discovers due quota waits by enumerating quota-wait filenames. A
-Task in `WAITING_FOR_QUOTA` with no file is therefore invisible. The file is only a timing hint;
-it is not Task state, a quota observation, permission to resume, or dispatch authority.
+Before this slice, ProductRunner discovered due quota waits by enumerating quota-wait filenames,
+so a Task in `WAITING_FOR_QUOTA` with no file was invisible. Reconciliation now discovers Tasks
+from `TaskStore.list_project_tasks` and consults the wait index only for `next_check_at`. The file
+is only a timing hint; it is not Task state, a quota observation, permission to resume, or dispatch
+authority.
 
 Reconciliation discovers Tasks from `TaskStore.list_project_tasks` and consults the wait index only
 for `next_check_at`. A due-page read never changes TaskStore or wait files and never calls a
@@ -67,10 +69,12 @@ page must not advance past it.
 Task identity is `(project_id, task_id)`. TaskStore permits the same Task ID in different
 Projects, and `state_root` is not proven to be Project-exclusive. The wait index therefore must
 use a Project-qualified namespace, for example
-`<state_root>/runner-quota-waits/<project_id>/<task_id>.json`, with each component validated as an
-`OpaqueId`. Every decoded record must match both expected IDs. A record for the same Task ID in a
-different Project is a miss and cannot be read, overwritten, or removed by this Project's
-registry. Runner lock paths used by a due visit must protect the same composite Task identity.
+`<state_root>/runner-quota-waits/projects/<project_id>/<task_id>.json`, with each component
+validated as an `OpaqueId`. The reserved `projects` directory prevents a valid Project id from
+colliding with a legacy flat filename. Every decoded record must match both expected IDs. A
+record for the same Task ID in a different Project is a miss and cannot be read, overwritten, or
+removed by this Project's registry. Runner lock paths used by a due visit must protect the same
+composite Task identity.
 
 The existing flat `<state_root>/runner-quota-waits/<task_id>.json` layout is legacy input only. A
 matching legacy record is read without mutation and preserves its check time. New writes always

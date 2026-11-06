@@ -105,7 +105,12 @@ from agent_harness.core.product_runner_types import (
     below_margin,
     is_eligible,
 )
-from agent_harness.core.product_runner_waits import QuotaWait, QuotaWaitRegistry, plan_next_check
+from agent_harness.core.product_runner_waits import (
+    QuotaWait,
+    QuotaWaitPage,
+    QuotaWaitRegistry,
+    plan_next_check,
+)
 from agent_harness.core.product_snapshot import require_product_snapshot
 from agent_harness.core.publication import publish_result_artifact, publish_review_report
 from agent_harness.core.workspaces import (
@@ -125,6 +130,8 @@ from agent_harness.state import (
     StoredExecutionBundle,
     StoredTaskRecord,
     TaskKey,
+    TaskPage,
+    TaskPageCursor,
     TaskReferenceError,
     TaskStore,
     TaskStoreConflict,
@@ -238,7 +245,7 @@ class ProductRunner:
         self._role_revision(snapshot)
         key = TaskKey(project_id=self._project_id, task_id=task_id)
         scope = RunScope(project_id=self._project_id, task_id=task_id, run_id=_RUN_ID)
-        with self._lock(task_id):
+        with self._lock(key):
             head = await self._call(self._tasks.get_task, key)
             if head is None:
                 now = self._now()
@@ -285,7 +292,7 @@ class ProductRunner:
         Safe to repeat: after WAITING_FOR_QUOTA it is also the resume call. A stored review
         decision never dispatches (Steps and Attempts are never added after it).
         """
-        with self._lock(key.task_id):
+        with self._lock(key):
             return await self._run_locked(key, cancellation)
 
     async def record_review(
@@ -300,7 +307,7 @@ class ProductRunner:
         The branch head is read from the workspace here and nowhere else (a later commit
         invalidates a pending review). Repeating the call after a failure finishes the rest.
         """
-        with self._lock(key.task_id):
+        with self._lock(key):
             head = await self._head(key)
             if head.review is None:
                 if head.task.state != "WAITING_FOR_APPROVAL" or not head.task.result_artifact_refs:
@@ -344,7 +351,7 @@ class ProductRunner:
         before this public decision path checkpoints or mutates the Run. Without a port the
         caller is responsible for ensuring the provider process has already stopped.
         """
-        with self._lock(key.task_id):
+        with self._lock(key):
             if self._boundary is not None:
                 head = await self._head(key)
                 if head.current_run is None:
@@ -368,36 +375,78 @@ class ProductRunner:
                 confining_rules=tuple(confining_rules),
             )
 
-    async def due_quota_waits(self, now: datetime) -> tuple[TaskKey, ...]:
-        """Waiting Tasks whose next check time has come (no timer here: the owner calls this).
-
-        A Task is listed when its head says WAITING_FOR_QUOTA and `now` has reached the recorded
-        next check time (the earliest reset hint plus a small delay, or the back-off after an
-        unknown observation). An unreadable record counts as due. Calling `run` for a listed
-        Task takes exactly one fresh observation round; a hint is never proof of availability.
-        """
+    async def due_quota_waits(
+        self,
+        now: datetime,
+        *,
+        after: TaskPageCursor | None = None,
+        page_size: int = 128,
+    ) -> QuotaWaitPage:
+        """Reconcile exactly one bounded TaskStore page without provider activity."""
         if not isinstance(now, datetime) or now.utcoffset() is None:
             raise RunnerRefused("now must be an aware datetime")
-        due: list[tuple[datetime, TaskKey]] = []
-        for task_id in await self._call(self._waits.task_ids):
-            key = TaskKey(project_id=self._project_id, task_id=task_id)
+        if type(page_size) is not int or not 1 <= page_size <= 128:
+            raise RunnerRefused("page_size must be an integer from 1 through 128")
+        if after is not None:
+            if not isinstance(after, TaskPageCursor):
+                raise RunnerRefused("after must be a TaskPageCursor or None")
+            try:
+                after = TaskPageCursor.model_validate_json(after.model_dump_json())
+            except (ValidationError, ValueError, TypeError) as error:
+                raise RunnerRefused("Task page cursor is invalid") from error
+            if after.project_id != self._project_id:
+                raise RunnerRefused("Task page cursor belongs to another Project")
+
+        page = await self._call(
+            self._tasks.list_project_tasks,
+            self._project_id,
+            after=after,
+            page_size=page_size,
+        )
+        if not isinstance(page, TaskPage):
+            raise RunnerBlocked("TaskStore returned an invalid Task page")
+        due: list[TaskKey] = []
+        for stored in page.items:
+            task = stored.task
+            if task.project_id != self._project_id:
+                raise RunnerBlocked("TaskStore returned a Task from another Project")
+            if task.runner_kind != "PRODUCT" or task.state != "WAITING_FOR_QUOTA":
+                continue
+            key = TaskKey(project_id=task.project_id, task_id=task.task_id)
+            wait = await self._call(self._waits.get, key.project_id, key.task_id)
+            if wait is None or now >= wait.next_check_at:
+                due.append(key)
+        return QuotaWaitPage(task_keys=tuple(due), next_cursor=page.next_cursor)
+
+    async def visit_due_quota_wait(self, key: TaskKey) -> RunnerOutcome | None:
+        """Revalidate a page candidate under its composite Task lock before resuming it.
+
+        Returns None when the Task is no longer waiting or its matching wait hint is still in
+        the future. Generic `run` remains an explicit resume and does not apply this filter.
+        """
+        key = self._validated_key(key)
+        if key.project_id != self._project_id:
+            raise RunnerRefused("Task belongs to another Project")
+        with self._lock(key):
             head = await self._call(self._tasks.get_task, key)
             if (
                 head is None
+                or head.task.project_id != key.project_id
+                or head.task.task_id != key.task_id
                 or head.task.runner_kind != "PRODUCT"
                 or head.task.state != "WAITING_FOR_QUOTA"
             ):
-                continue
-            wait = await self._call(self._waits.get, task_id)
-            if wait is None or wait.project_id != self._project_id:
-                due.append((now, key))
-            elif now >= wait.next_check_at:
-                due.append((wait.next_check_at, key))
-        return tuple(key for _, key in sorted(due, key=lambda item: (item[0], item[1].task_id)))
+                return None
+            now = self._now()
+            wait = await self._call(self._waits.get, key.project_id, key.task_id)
+            if wait is not None and now < wait.next_check_at:
+                return None
+            return await self._run_locked(key, None)
 
     async def quota_wait(self, key: TaskKey) -> QuotaWait | None:
         """The recorded wait of a Task (earliest hint, next check, back-off), if any."""
-        return await self._call(self._waits.get, key.task_id)
+        key = self._validated_key(key)
+        return await self._call(self._waits.get, key.project_id, key.task_id)
 
     async def _reconcile_locked(
         self,
@@ -766,7 +815,7 @@ class ProductRunner:
         (an unknown observation backs off, a usable future hint is checked just after it).
         """
         now = self._now()
-        previous = await self._call(self._waits.get, head.key.task_id)
+        previous = await self._call(self._waits.get, head.key.project_id, head.key.task_id)
         next_check, unknown = plan_next_check(
             now, hint, 0 if previous is None else previous.unknown_count, self._settings
         )
@@ -1474,7 +1523,7 @@ class ProductRunner:
         stored = await self._write_task(request)
         if state != "WAITING_FOR_QUOTA":
             # The wait record is an index; a Task that is no longer waiting has no entry.
-            await self._call(self._waits.remove, head.key.task_id)
+            await self._call(self._waits.remove, head.key.project_id, head.key.task_id)
         return stored
 
     def _require_same_submission(
@@ -1553,12 +1602,24 @@ class ProductRunner:
         digest = base64.b32encode(hashlib.sha256(encoded).digest()).decode("ascii")
         return f"{prefix}.{digest.rstrip('=').lower()}"
 
+    @staticmethod
+    def _validated_key(key: TaskKey) -> TaskKey:
+        if not isinstance(key, TaskKey):
+            raise RunnerRefused("key must be a TaskKey")
+        try:
+            return TaskKey.model_validate_json(key.model_dump_json())
+        except (ValidationError, ValueError, TypeError) as error:
+            raise RunnerRefused("Task key is invalid") from error
+
     @contextlib.contextmanager
-    def _lock(self, task_id: str) -> Iterator[None]:
-        """Non-blocking kernel lock: the single writer of one Task's runner state."""
+    def _lock(self, key: TaskKey) -> Iterator[None]:
+        """Non-blocking kernel lock: the single writer of one Project/Task runner state."""
+        key = self._validated_key(key)
+        project_dir = self._lock_dir / key.project_id
+        project_dir.mkdir(mode=0o700, exist_ok=True)
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
         try:
-            descriptor = os.open(self._lock_dir / f"{task_id}.lock", flags, 0o600)
+            descriptor = os.open(project_dir / f"{key.task_id}.lock", flags, 0o600)
         except OSError as error:
             raise RunnerRefused("could not open the Task runner lock") from error
         try:
