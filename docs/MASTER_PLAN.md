@@ -1537,9 +1537,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The resource factory now opens its control store with `existing_only=True`, preserving the
   existing-only boundary if a file is replaced after preflight. Deterministic tests cover empty-file
   replacement refusal, successful START, missing lock/resources, wrong Runtime/mode/command/target,
-  nonterminal owner refusal, concurrent startup, retained lock, ambiguous CLAIM_START reconciliation,
-  and post-READY failure recovery.
-  `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py tests/unit/test_sqlite_runtime_control.py tests/unit/test_product_runtime_command_service.py`
-  passed 120 tests. Ruff check/format, strict mypy on the three touched Python files, diff, ASCII,
+  nonterminal owner refusal, concurrent startup, retained lock with no public release API,
+  ambiguous CLAIM_START reconciliation, and post-READY failure recovery.
+  `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py tests/unit/test_local_owner.py tests/unit/test_product_dispatch.py tests/unit/test_product_runtime_command_service.py tests/unit/test_sqlite_runtime_control.py`
+  passed 155 tests. Ruff check/format, strict mypy on the four touched Python files, diff, ASCII,
   and documentation-link checks passed. Parent process ownership, scheduler execution, STOP/drain
   and abandoned-generation recovery remain open; no provider or account action is included.

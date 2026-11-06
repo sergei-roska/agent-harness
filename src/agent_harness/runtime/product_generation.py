@@ -55,7 +55,7 @@ class ProductRuntimeGeneration:
             raise ProductRuntimeGenerationError("Product dispatch control mode is required")
 
         self.resources = resources
-        self.owner_lock = owner_lock
+        self._owner_lock = owner_lock
         self.owner_identity = owner_identity
         self.generation = str(owner_identity.generation)
         self.cancellation = cancellation if cancellation is not None else asyncio.Event()
@@ -266,7 +266,7 @@ class ProductRuntimeGeneration:
         )
 
     def _validate_owner_lock(self) -> None:
-        self.owner_lock.validate_for_root(
+        self._owner_lock.validate_for_root(
             self.resources.paths.state_root,
             (self.resources.root_device, self.resources.root_inode),
         )

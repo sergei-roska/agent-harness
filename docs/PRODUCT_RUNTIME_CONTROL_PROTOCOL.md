@@ -45,7 +45,8 @@ or take over an abandoned generation.
 
 After all checks, the child records `CLAIM_START` with a fresh owner token and current process
 identity, then records `READY`. It returns `ProductRuntimeGeneration` only after READY, and the
-generation retains the held owner lock. Startup does not visit or dispatch Tasks. If a failure
+generation keeps the raw owner lock private with no public release operation. Startup does not
+visit or dispatch Tasks. If a failure
 occurs after claim, it tries to record `RECOVERY_REQUIRED`; it never writes a false FAILED or
 STOPPED result. The startup API adds no close or STOPPED operation for a returned running
 generation. This slice does not launch a process, run a scheduler, or acknowledge `ConfirmStop`.

@@ -33,7 +33,11 @@ from agent_harness.core.product_runner_types import (
 from agent_harness.core.workspaces import WorkspaceManager
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.base import DispatchHandoffResult
-from agent_harness.runtime.local import LocalOwnerLock, read_current_process_identity
+from agent_harness.runtime.local import (
+    LocalOwnerLock,
+    LocalOwnerLockContended,
+    read_current_process_identity,
+)
 from agent_harness.runtime.product_control import ProductRuntimeCommandService
 from agent_harness.runtime.product_generation import (
     ProductRuntimeGeneration,
@@ -598,12 +602,13 @@ def test_startup_claims_exact_pending_command_and_returns_locked_generation(
         assert generation.handoff is not None
         bound_runners = [cast(ProductRunner, binding.runner) for binding in generation.bindings]
         assert all(runner._dispatch_handoff is generation.handoff for runner in bound_runners)
-        generation.owner_lock.validate_for_root(
-            root,
-            (generation.resources.root_device, generation.resources.root_inode),
-        )
+        assert not hasattr(generation, "owner_lock")
+        assert not hasattr(generation, "close")
+        contender = LocalOwnerLock(root, existing_only=True)
+        with pytest.raises(LocalOwnerLockContended):
+            contender.acquire()
     finally:
-        generation.owner_lock.close()
+        generation._owner_lock.close()
 
 
 def test_startup_refuses_missing_lock_and_keeps_control_unchanged(tmp_path: Path) -> None:
@@ -744,7 +749,7 @@ def test_concurrent_start_attempts_claim_only_one_generation(tmp_path: Path) -> 
     head = control.get_head()
     assert head.last_generation == 1
     assert head.owner is not None and head.owner.state == "RUNNING"
-    generations[0].owner_lock.close()
+    generations[0]._owner_lock.close()
 
 
 def test_failure_after_ready_records_recovery_not_terminal_state(
