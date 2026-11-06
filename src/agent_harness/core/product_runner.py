@@ -236,6 +236,16 @@ class ProductRunner:
 
     # ---- public API ---------------------------------------------------------------------
 
+    @property
+    def project_id(self) -> str:
+        """The immutable Project identity bound to this runner instance."""
+        return self._project_id
+
+    @property
+    def role_id(self) -> str:
+        """The immutable PRODUCT Role identity bound to this runner instance."""
+        return self._role_id
+
     async def submit(
         self,
         *,
@@ -445,7 +455,9 @@ class ProductRunner:
                 due.append(key)
         return QuotaWaitPage(task_keys=tuple(due), next_cursor=page.next_cursor)
 
-    async def visit_due_quota_wait(self, key: TaskKey) -> RunnerOutcome | None:
+    async def visit_due_quota_wait(
+        self, key: TaskKey, *, cancellation: asyncio.Event | None = None
+    ) -> RunnerOutcome | None:
         """Revalidate a page candidate under its composite Task lock before resuming it.
 
         Returns None when the Task is no longer waiting or its matching wait hint is still in
@@ -468,7 +480,7 @@ class ProductRunner:
             wait = await self._call(self._waits.get, key.project_id, key.task_id)
             if wait is not None and now < wait.next_check_at:
                 return None
-            return await self._run_locked(key, None)
+            return await self._run_locked(key, cancellation)
 
     async def quota_wait(self, key: TaskKey) -> QuotaWait | None:
         """The recorded wait of a Task (earliest hint, next check, back-off), if any."""
