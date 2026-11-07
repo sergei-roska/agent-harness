@@ -860,6 +860,19 @@ class AppServerClient[CloseResultT]:
         self._streams = None
         self._stdin = None
 
+    async def _await_external_cleanup_initiator(self) -> None:
+        initiator = self._external_cleanup_initiator
+        if initiator is None or initiator is asyncio.current_task():
+            return
+        cancelled = False
+        while not initiator.done():
+            try:
+                await asyncio.wait({initiator})
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
+
     async def _shutdown(self) -> TerminationReport | None:
         """Await teardown to completion even if the caller is cancelled meanwhile."""
         if self._externally_managed:
@@ -1153,3 +1166,4 @@ class ExternalAppServerClient(AppServerClient[None]):
             self._ensure_external_teardown(initiator=initiator)
             return
         await self._shutdown()
+        await self._await_external_cleanup_initiator()

@@ -346,6 +346,37 @@ async def test_external_close_from_server_handler_does_not_wait_on_itself(rig: R
     assert alive(process.pid)
 
 
+async def test_external_close_joins_handler_that_initiated_cleanup(rig: Rig) -> None:
+    clients: list[ExternalAppServerClient] = []
+    handler_paused = asyncio.Event()
+    release_handler = asyncio.Event()
+
+    async def handler(request: JsonRpcRequest) -> Any:
+        assert clients
+        await clients[0].close()
+        handler_paused.set()
+        await release_handler.wait()
+        return {"closed": True}
+
+    client, process = await rig.start_external(handler=handler)
+    clients.append(client)
+    await client.start()
+    assert await client.call(
+        "test/serverRequest", {"method": "item/commandExecution/requestApproval"}
+    ) == {"sent": True}
+    await asyncio.wait_for(handler_paused.wait(), timeout=1.0)
+
+    closer = asyncio.create_task(client.close())
+    await asyncio.sleep(0.05)
+    assert not closer.done()
+    release_handler.set()
+    await asyncio.wait_for(closer, timeout=1.0)
+    async with asyncio.timeout(1.0):
+        while client._server_tasks:
+            await asyncio.sleep(0)
+    assert alive(process.pid)
+
+
 async def test_external_protocol_failure_closes_session_without_containment_claim(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
