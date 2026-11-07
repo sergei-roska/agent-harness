@@ -1750,7 +1750,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   end-to-end restart acceptance, live provider execution, billing, account UI, release workflows and
   full M2 exit remain open.
 
-## 129. M2 D9 durable Codex session-binding foundation implemented (2026-11-07)
+## 129. M2 D9 durable Codex session-binding foundation implemented and accepted (2026-11-07)
 
 - Product invocation-store format 3 adds a nullable queryable `provider_session_ref`. Existing
   formats 1 and 2 retain their schemas and receipt serialization. The explicit v2-to-v3 migrator
@@ -1771,3 +1771,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   unsupported, Developer-mediated `thread/resume` remains denied, and integrated M2-07/08, real
   provider owner integration, live checks, Reviewer/Tester workflow, account UI, release workflows
   and M2 exit remain open. No provider/model/account/live operation occurred.
+- The focused offline matrix passed 619 tests across invocation storage, Codex adapter and ProductRunner,
+  owner handoff/recovery, resource factory, and method policy. After the final lineage guard, eight
+  migration/session tests and the owner-fenced Codex handoff regression passed. Locked Ruff check,
+  formatting, strict mypy (`src tests`), diff and ASCII checks passed. Independent Sol review approved
+  the implementation and rechecked the handoff, lineage, column/receipt consistency, and migration
+  path failure cases.
