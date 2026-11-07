@@ -31,7 +31,7 @@ remain open. No provider execution is authorized. Restart recovery and M2 exit r
 [MASTER_PLAN section
 137](docs/MASTER_PLAN.md#137-m2-codex-locator-and-proven-empty-evidence-contracts-implemented-offline-2026-11-07).
 
-A read-only descriptor-based cgroup v2 observer is implemented and pending independent code review.
+A read-only descriptor-based cgroup v2 observer is independently reviewed and accepted.
 It validates the capsule-pinned root and cgroup2 mount, manager-root identity, and only the exact
 expected Codex subtree; absent paths and `cgroup.events` populated values are returned as typed local
 observations. Nested mounts below the pinned root remain unresolved. These observations do not prove

@@ -200,21 +200,27 @@ def test_manager_root_identity_mismatch_and_symlink_are_unresolved(tmp_path: Pat
         _observe(context)
 
 
-@pytest.mark.parametrize(
-    "entry",
-    [
-        "41 1 8:1 / /tmp/root rw - cgroup2 cgroup rw\n",
-        "41 1 8:1 / /tmp/root rw - tmpfs tmpfs rw\n",
-        "41 1 999:999 / /tmp/root rw - cgroup2 cgroup rw\n",
-        "41 1 8:1 / /tmp/other rw - cgroup2 cgroup rw\n",
-    ],
-)
-def test_wrong_mount_root_filesystem_device_or_mountpoint_is_unresolved(
-    tmp_path: Path, entry: str
-) -> None:
+def test_wrong_mount_root_filesystem_device_or_mountpoint_is_unresolved(tmp_path: Path) -> None:
     context = _context(tmp_path)
-    with pytest.raises(CgroupV2ObservationError):
-        _observe(context, source=lambda: entry)
+    root = context[3]
+    root_info = root.stat()
+    wrong_device = (os.major(root_info.st_dev) + 1, os.minor(root_info.st_dev) + 1)
+    cases = (
+        (_mountinfo_line(root, mount_root="/not-the-root"), "full-root"),
+        (_mountinfo_line(root, filesystem="tmpfs"), "full-root"),
+        (_mountinfo_line(root, device=wrong_device), "device does not match"),
+        (
+            _mountinfo_line(root, mount_point=str(root.parent / "other-cgroup")),
+            "missing or ambiguous",
+        ),
+    )
+    for entry, message in cases:
+
+        def source() -> bytes | str:
+            return entry
+
+        with pytest.raises(CgroupV2ObservationError, match=message):
+            _observe(context, source=source)
 
 
 def test_ambiguous_and_duplicate_mountinfo_entries_are_unresolved(tmp_path: Path) -> None:
@@ -237,6 +243,28 @@ def test_nested_mount_below_pinned_cgroup_root_is_unresolved(tmp_path: Path) -> 
     )
     with pytest.raises(CgroupV2ObservationError, match="nested mount"):
         _observe(context, source=lambda: entries)
+
+
+def test_nested_mount_appearing_in_second_snapshot_is_unresolved(tmp_path: Path) -> None:
+    context = _context(tmp_path)
+    root = context[3]
+    calls = 0
+
+    def changing_mounts() -> str:
+        nonlocal calls
+        calls += 1
+        current = _mountinfo_line(root)
+        if calls == 1:
+            return current
+        return current + _mountinfo_line(
+            root,
+            mount_id=42,
+            mount_point=str(root / "codex.slice"),
+        )
+
+    with pytest.raises(CgroupV2ObservationError, match="nested mount"):
+        _observe(context, source=changing_mounts)
+    assert calls == 2
 
 
 @pytest.mark.parametrize(

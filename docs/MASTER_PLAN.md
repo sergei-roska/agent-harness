@@ -1939,11 +1939,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   parser accepts one `populated` value; zero returns the existing typed exact-path populated-zero
   result, while one returns a separate nonempty type that cannot satisfy PROVEN_EMPTY. Malformed,
   replaced, missing, unreadable or ambiguous facts remain unresolved.
-- This slice is implemented and pending independent code review. It establishes local cgroup
+- This slice is implemented and independently reviewed. It establishes local cgroup
   filesystem facts only; it does not verify systemd manager mapping, process absence, freshness,
   lock ownership, or recovery authority. No systemd queries, `/proc/<pid>` checks, Runtime wiring,
   process execution, or live operations were added.
-- `uv run --locked pytest -q tests/unit/test_codex_cgroup_v2.py` passes 32 tests;
+- `uv run --locked pytest -q tests/unit/test_codex_cgroup_v2.py` passes 30 tests;
   `uv run --locked ruff check src/agent_harness/providers/codex/cgroup_v2.py
   tests/unit/test_codex_cgroup_v2.py`, `uv run --locked ruff format --check
   src/agent_harness/providers/codex/cgroup_v2.py tests/unit/test_codex_cgroup_v2.py`, and
