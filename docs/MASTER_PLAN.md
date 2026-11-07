@@ -1907,12 +1907,14 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Added canonical structural PROVEN_EMPTY codecs bound to the generic parent, V2 intent and
   capsule. Evidence checks exact user-manager service/root equations, `/init.scope`, stable
   MainPID/start-time identity, namespace equality, cgroup2 root `/` and capsule-pinned physical
-  identity, bracketing exact-unit not-found observations, and absent or exact-path populated-zero
-  subtree results. Prior OBSERVED invocation/control-group identity must match when supplied.
+  identity, bracketing exact-unit absent or exact verified stopped-unit observations, and absent or
+  exact-path populated-zero subtree results. A stopped unit can be garbage-collected between
+  snapshots but cannot appear after an absent snapshot. Prior OBSERVED invocation/control-group
+  identity must match when supplied.
 - Implementation is pending independent code review; approval of the contract direction is not
   acceptance of this implementation.
 - `uv run --locked pytest -q tests/unit/test_codex_process_use.py tests/unit/test_codex_recovery_capsule.py`
-  passes 98 tests. Ruff check, format check, strict mypy on the two touched Python files, diff check
+  passes 113 tests. Ruff check, format check, strict mypy on the two touched Python files, diff check
   and ASCII check pass. The full suite was not run.
 - V2 version fields and the zero-population value use strict integer validation. PROVEN_EMPTY
   includes an explicit direct-versus-OBSERVED transition; callers must pass the preceding typed

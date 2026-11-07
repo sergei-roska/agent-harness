@@ -263,6 +263,8 @@ class CodexObservedProcessUseV2(CodexObservedProcessUse):
         expected = f"{self.manager_control_group_root}/codex.slice/{self.unit_name}"
         if self.unit_component != self.unit_name or self.expected_control_group != expected:
             raise ValueError("OBSERVED cgroup locator does not match its root, slice and unit")
+        if self.invocation_id == "0" * 32:
+            raise ValueError("OBSERVED InvocationID must be nonzero")
         return self
 
 
@@ -278,12 +280,69 @@ class NamespaceDeviceInode(ContractModel):
     inode: int = Field(strict=True, ge=1, le=2**63 - 1)
 
 
-class UnitNotFoundObservation(ContractModel):
+class UnitAbsentObservation(ContractModel):
     """One exact-unit not-found result and its position in the evidence bracket."""
 
+    status: Literal["ABSENT"]
     unit_name: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
     load_state: Literal["not-found"]
     observed_at: AwareUtcTimestamp
+
+
+class UnitPresentStoppedObservation(ContractModel):
+    """One exact, verified terminal systemd unit snapshot."""
+
+    status: Literal["PRESENT_STOPPED"]
+    unit_id: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
+    unit_name: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
+    description: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=512)]
+    slice: Literal["codex.slice"]
+    invocation_id: _InvocationID
+    control_group: _CanonicalCgroupPathText
+    load_state: Literal["loaded"]
+    active_state: Literal["inactive", "failed"]
+    sub_state: Literal["dead", "failed"]
+    job_id: _ExactZero
+    job_path: Literal["/"]
+    observed_at: AwareUtcTimestamp
+
+    @model_validator(mode="after")
+    def validate_unit_identity(self) -> UnitPresentStoppedObservation:
+        if self.unit_id != self.unit_name:
+            raise ValueError("present unit ID and name must identify the same exact unit")
+        if self.invocation_id == "0" * 32:
+            raise ValueError("present unit InvocationID must be nonzero")
+        if (self.active_state, self.sub_state) not in {
+            ("inactive", "dead"),
+            ("failed", "failed"),
+        }:
+            raise ValueError("present unit must have an allowed terminal state and substate")
+        return self
+
+
+type UnitObservation = Annotated[
+    UnitAbsentObservation | UnitPresentStoppedObservation,
+    Field(discriminator="status"),
+]
+_UNIT_OBSERVATION_ADAPTER: TypeAdapter[UnitObservation] = TypeAdapter(cast(Any, UnitObservation))
+
+
+def _present_unit_identity(
+    observation: UnitPresentStoppedObservation,
+) -> tuple[str, str, str, str, str, str, str, str, int, str, str]:
+    return (
+        observation.unit_id,
+        observation.unit_name,
+        observation.description,
+        observation.slice,
+        observation.invocation_id,
+        observation.control_group,
+        observation.load_state,
+        observation.active_state,
+        observation.job_id,
+        observation.job_path,
+        observation.sub_state,
+    )
 
 
 class CgroupSubtreeAbsent(ContractModel):
@@ -355,11 +414,11 @@ class CodexProvenEmptyProcessUse(ContractModel):
     cgroup2_mount_id: int = Field(strict=True, ge=1, le=2**63 - 1)
     cgroup2_mount_point_identity: PhysicalIdentity
     pinned_cgroup_root_identity: PhysicalIdentity
-    unit_not_found_before: UnitNotFoundObservation
+    unit_observation_before: UnitObservation
     filesystem_check_started_at: AwareUtcTimestamp
     filesystem_check_completed_at: AwareUtcTimestamp
     subtree_result: CgroupSubtreeResult
-    unit_not_found_after: UnitNotFoundObservation
+    unit_observation_after: UnitObservation
     previous_observed_invocation_id: _InvocationID | None = None
     previous_observed_control_group: _CanonicalCgroupPathText | None = None
 
@@ -403,15 +462,24 @@ class CodexProvenEmptyProcessUse(ContractModel):
         ):
             raise ValueError("cgroup2 mount root or pinned physical identity is inconsistent")
         if (
-            self.unit_not_found_before.unit_name != self.unit_name
-            or self.unit_not_found_after.unit_name != self.unit_name
-            or self.unit_not_found_before.observed_at > self.filesystem_check_started_at
+            self.unit_observation_before.unit_name != self.unit_name
+            or self.unit_observation_after.unit_name != self.unit_name
+            or self.unit_observation_before.observed_at > self.filesystem_check_started_at
             or self.filesystem_check_started_at > self.filesystem_check_completed_at
-            or self.filesystem_check_completed_at > self.unit_not_found_after.observed_at
+            or self.filesystem_check_completed_at > self.unit_observation_after.observed_at
         ):
-            raise ValueError(
-                "exact-unit not-found observations do not bracket the filesystem check"
-            )
+            raise ValueError("exact-unit observations do not bracket the filesystem check")
+        before_unit = self.unit_observation_before
+        after_unit = self.unit_observation_after
+        if isinstance(before_unit, UnitAbsentObservation) and isinstance(
+            after_unit, UnitPresentStoppedObservation
+        ):
+            raise ValueError("exact unit cannot appear between bracket observations")
+        if isinstance(before_unit, UnitPresentStoppedObservation) and isinstance(
+            after_unit, UnitPresentStoppedObservation
+        ):
+            if _present_unit_identity(before_unit) != _present_unit_identity(after_unit):
+                raise ValueError("present unit identity changed across the filesystem check")
         if self.subtree_result.control_group != self.expected_control_group:
             raise ValueError("subtree result does not identify the exact expected cgroup path")
         prior_values = (
@@ -924,6 +992,28 @@ def validate_proven_empty_process_use(
         checked_evidence.previous_observed_invocation_id,
         checked_evidence.previous_observed_control_group,
     )
+    present_units = tuple(
+        observation
+        for observation in (
+            checked_evidence.unit_observation_before,
+            checked_evidence.unit_observation_after,
+        )
+        if isinstance(observation, UnitPresentStoppedObservation)
+    )
+    expected_description = expected_unit_description(
+        checked_intent.process_use_id,
+        checked_intent.launch_token,
+        checked_intent.capsule_digest,
+    )
+    for present_unit in present_units:
+        if (
+            present_unit.unit_id != checked_intent.unit_name
+            or present_unit.unit_name != checked_intent.unit_name
+            or present_unit.description != expected_description
+            or present_unit.slice != checked_intent.unit_slice
+            or present_unit.control_group != checked_intent.expected_control_group
+        ):
+            raise ValueError("present unit identity differs from the retained intent")
     if previous_observed is None:
         if checked_evidence.transition != "INTENT_TO_PROVEN_EMPTY" or prior_values != (None, None):
             raise ValueError("direct PROVEN_EMPTY transition does not match journal history")
@@ -938,6 +1028,12 @@ def validate_proven_empty_process_use(
             checked_observed.control_group,
         ):
             raise ValueError("PROVEN_EMPTY does not match the retained OBSERVED identity")
+        if any(
+            present_unit.invocation_id != checked_observed.invocation_id
+            or present_unit.control_group != checked_observed.control_group
+            for present_unit in present_units
+        ):
+            raise ValueError("present unit differs from the retained OBSERVED identity")
     return checked_evidence
 
 

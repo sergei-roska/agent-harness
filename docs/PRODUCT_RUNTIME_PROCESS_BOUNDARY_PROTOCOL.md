@@ -178,8 +178,14 @@ match that exact locator. The structural `CodexProvenEmptyProcessUse` contract r
 INTENT-to-PROVEN_EMPTY or OBSERVED-to-PROVEN_EMPTY evidence, including exact
 `user@UID.service`/manager ControlGroup equality, its `/init.scope` MainPID cgroup line, stable
 MainPID and process start time, matching manager/observer cgroup and mount namespace identities,
-the cgroup2 mount root `/` and pinned physical root, exact-unit not-found observations bracketing
-the filesystem check, and either an absent subtree or the exact path with `populated 0`.
+the cgroup2 mount root `/` and pinned physical root, and exact-unit observations bracketing the
+filesystem check. Each observation is either `ABSENT` with `LoadState=not-found` or
+`PRESENT_STOPPED` with the exact unit ID/name, intent-bound Description and ControlGroup, fixed
+slice, nonzero InvocationID, `LoadState=loaded`, an allowed terminal state/substate, and no pending
+Job. Present identity must stay stable across snapshots and match retained OBSERVED identity when
+supplied. A verified present unit can be garbage-collected between snapshots (`PRESENT_STOPPED` to
+`ABSENT`); appearance from absence and replacement are rejected. Empty ControlGroup is never
+accepted. Both unit cases still require an absent subtree or the exact path with `populated 0`.
 
 These payloads are structural records only. They do not perform system-bus or `/proc` queries,
 inspect mountinfo or cgroup files, prove observation freshness, establish containment, or grant
@@ -214,8 +220,10 @@ Abandoned-generation recovery holds the Runtime owner lock and freshly proves th
 3. For each unresolved record, queries only its exact recorded unit under the pinned systemd
    context. A present unit must match the durable start intent and any retained manager identity.
    Recovery may stop only that exact verified unit, then must perform a fresh complete cgroup-tree
-   emptiness check. An absent unit is accepted only after the manager and cgroup path are both
-   freshly observed to contain no process. A missing or mismatched unit identity is not adopted.
+   emptiness check. A verified terminal unit may remain loaded or be garbage-collected; recovery
+   must not require unit unload. An absent unit is accepted only after the manager and cgroup path
+   are both freshly observed to contain no process. A missing or mismatched unit identity is not
+   adopted.
 4. After stopping recorded units, attempts to acquire the exact pre-existing profile lock with the
    accepted no-follow rules and performs a fresh profile-unit inventory. A contended lock or any
    unjournaled, replaced, or otherwise unknown matching unit leaves recovery globally unsafe.

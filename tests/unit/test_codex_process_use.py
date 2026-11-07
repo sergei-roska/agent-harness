@@ -23,7 +23,8 @@ from agent_harness.providers.codex.process_use import (
     QuotaObservationProcessUseIntentV2,
     TaskAttemptProcessUseIntent,
     TaskAttemptProcessUseIntentV2,
-    UnitNotFoundObservation,
+    UnitAbsentObservation,
+    UnitPresentStoppedObservation,
     canonical_process_use_intent_bytes,
     canonical_process_use_intent_v2_bytes,
     decode_observed_process_use,
@@ -185,6 +186,32 @@ def _observation_v2(
     return CodexObservedProcessUseV2.model_validate(base)
 
 
+def _present_unit_observation(
+    intent: TaskAttemptProcessUseIntentV2,
+    observed_at: datetime,
+    **updates: object,
+) -> UnitPresentStoppedObservation:
+    base: dict[str, object] = {
+        "status": "PRESENT_STOPPED",
+        "unit_id": intent.unit_name,
+        "unit_name": intent.unit_name,
+        "description": expected_unit_description(
+            intent.process_use_id, intent.launch_token, intent.capsule_digest
+        ),
+        "slice": "codex.slice",
+        "invocation_id": "0123456789abcdef0123456789abcdef",
+        "control_group": intent.expected_control_group,
+        "load_state": "loaded",
+        "active_state": "inactive",
+        "sub_state": "dead",
+        "job_id": 0,
+        "job_path": "/",
+        "observed_at": observed_at,
+    }
+    base.update(updates)
+    return UnitPresentStoppedObservation.model_validate(base)
+
+
 def _empty_evidence(
     intent: TaskAttemptProcessUseIntentV2,
     capsule: RecoveryCapsule,
@@ -239,16 +266,16 @@ def _empty_evidence(
         "cgroup2_mount_id": 72,
         "cgroup2_mount_point_identity": capsule.cgroup_root,
         "pinned_cgroup_root_identity": capsule.cgroup_root,
-        "unit_not_found_before": UnitNotFoundObservation(
-            unit_name=intent.unit_name, load_state="not-found", observed_at=before
+        "unit_observation_before": UnitAbsentObservation(
+            status="ABSENT", unit_name=intent.unit_name, load_state="not-found", observed_at=before
         ),
         "filesystem_check_started_at": check_start,
         "filesystem_check_completed_at": check_end,
         "subtree_result": CgroupSubtreePopulatedEmpty(
             status="POPULATED", control_group=cgroup, populated=0
         ),
-        "unit_not_found_after": UnitNotFoundObservation(
-            unit_name=intent.unit_name, load_state="not-found", observed_at=after
+        "unit_observation_after": UnitAbsentObservation(
+            status="ABSENT", unit_name=intent.unit_name, load_state="not-found", observed_at=after
         ),
         "previous_observed_invocation_id": (
             previous_observed.invocation_id if previous_observed is not None else None
@@ -461,34 +488,201 @@ def test_proven_empty_rejects_locator_namespace_mount_and_pid_mismatches(
         ("unit_name", "other.scope"),
     ],
 )
-def test_proven_empty_requires_exact_unit_not_found_brackets(
+def test_proven_empty_requires_exact_unit_observation_brackets(
     tmp_path: Path, field: str, value: object
 ) -> None:
     capsule = _make_capsule(tmp_path)
     intent = _typed_intent_v2(capsule)
     parent = _parent_v2(intent)
     proof = _empty_evidence(intent, capsule)
-    before = proof.unit_not_found_before.model_copy(update={field: value})
+    before = proof.unit_observation_before.model_copy(update={field: value})
     with pytest.raises((ValueError, ValidationError)):
         validate_proven_empty_process_use(
-            proof.model_copy(update={"unit_not_found_before": before}),
+            proof.model_copy(update={"unit_observation_before": before}),
             parent,
             intent,
             capsule,
             None,
         )
 
-    late_before = proof.unit_not_found_before.model_copy(
+    late_before = proof.unit_observation_before.model_copy(
         update={"observed_at": proof.filesystem_check_completed_at + timedelta(seconds=1)}
     )
     with pytest.raises(ValueError):
         validate_proven_empty_process_use(
-            proof.model_copy(update={"unit_not_found_before": late_before}),
+            proof.model_copy(update={"unit_observation_before": late_before}),
             parent,
             intent,
             capsule,
             None,
         )
+
+
+def test_proven_empty_accepts_retained_present_stopped_unit_and_garbage_collection(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    observed = _observation_v2(intent, capsule)
+    before = _present_unit_observation(intent, NOW)
+    after = _present_unit_observation(intent, NOW + timedelta(seconds=3))
+    present = _empty_evidence(
+        intent,
+        capsule,
+        unit_observation_before=before,
+        unit_observation_after=after,
+    )
+    assert validate_proven_empty_process_use(present, parent, intent, capsule, None) == present
+    assert (
+        decode_proven_empty_process_use(
+            encode_proven_empty_process_use(present, parent, intent, capsule, None),
+            parent,
+            intent,
+            capsule,
+            None,
+        )
+        == present
+    )
+
+    failed_before = _present_unit_observation(
+        intent, NOW, active_state="failed", sub_state="failed"
+    )
+    failed_after = failed_before.model_copy(update={"observed_at": NOW + timedelta(seconds=3)})
+    failed_terminal = _empty_evidence(
+        intent,
+        capsule,
+        unit_observation_before=failed_before,
+        unit_observation_after=failed_after,
+    )
+    assert (
+        validate_proven_empty_process_use(failed_terminal, parent, intent, capsule, None)
+        == failed_terminal
+    )
+
+    after_gc = _empty_evidence(
+        intent,
+        capsule,
+        previous_observed=observed,
+        unit_observation_before=before,
+        unit_observation_after=UnitAbsentObservation(
+            status="ABSENT",
+            unit_name=intent.unit_name,
+            load_state="not-found",
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+    )
+    assert (
+        validate_proven_empty_process_use(after_gc, parent, intent, capsule, observed) == after_gc
+    )
+    assert (
+        decode_proven_empty_process_use(
+            encode_proven_empty_process_use(after_gc, parent, intent, capsule, observed),
+            parent,
+            intent,
+            capsule,
+            observed,
+        )
+        == after_gc
+    )
+    assert isinstance(after_gc.unit_observation_before, UnitPresentStoppedObservation)
+    assert after_gc.unit_observation_before.invocation_id == observed.invocation_id
+
+
+def test_proven_empty_rejects_unit_reappearance_replacement_and_observed_mismatch(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    observed = _observation_v2(intent, capsule)
+    absent = _empty_evidence(intent, capsule)
+    appearing = absent.model_copy(
+        update={
+            "unit_observation_after": _present_unit_observation(intent, NOW + timedelta(seconds=3))
+        }
+    )
+    with pytest.raises(ValueError):
+        validate_proven_empty_process_use(appearing, parent, intent, capsule, None)
+
+    before = _present_unit_observation(intent, NOW)
+    replaced = _present_unit_observation(intent, NOW + timedelta(seconds=3), invocation_id="f" * 32)
+    stable_proof = _empty_evidence(
+        intent,
+        capsule,
+        unit_observation_before=before,
+        unit_observation_after=before.model_copy(
+            update={"observed_at": NOW + timedelta(seconds=3)}
+        ),
+    )
+    changed = stable_proof.model_copy(update={"unit_observation_after": replaced})
+    with pytest.raises(ValueError):
+        validate_proven_empty_process_use(changed, parent, intent, capsule, None)
+
+    mismatched_proof = _empty_evidence(
+        intent,
+        capsule,
+        previous_observed=observed,
+        unit_observation_before=before,
+        unit_observation_after=before.model_copy(
+            update={"observed_at": NOW + timedelta(seconds=3)}
+        ),
+    )
+    mismatched_observed = mismatched_proof.model_copy(
+        update={
+            "unit_observation_before": replaced.model_copy(update={"observed_at": NOW}),
+            "unit_observation_after": replaced.model_copy(
+                update={"observed_at": NOW + timedelta(seconds=3)}
+            ),
+        }
+    )
+    with pytest.raises(ValueError, match="retained OBSERVED identity"):
+        validate_proven_empty_process_use(mismatched_observed, parent, intent, capsule, observed)
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"description": "wrong"},
+        {"slice": "other.slice"},
+        {"control_group": "/user.slice/other.scope"},
+        {"active_state": "active"},
+        {"sub_state": "running"},
+        {"active_state": "inactive", "sub_state": "failed"},
+        {"job_id": 1},
+        {"job_path": "/org/freedesktop/systemd1/job/1"},
+        {"unit_id": "other.scope"},
+        {"invocation_id": "not-an-invocation-id"},
+        {"invocation_id": "0" * 32},
+        {"control_group": ""},
+    ],
+)
+def test_proven_empty_rejects_unverified_present_unit_snapshot(
+    tmp_path: Path, updates: dict[str, object]
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    present = _present_unit_observation(intent, NOW)
+    bad = present.model_copy(update=updates)
+    proof = _empty_evidence(
+        intent,
+        capsule,
+        unit_observation_before=present,
+        unit_observation_after=present.model_copy(
+            update={"observed_at": NOW + timedelta(seconds=3)}
+        ),
+    )
+    copied = proof.model_copy(
+        update={
+            "unit_observation_before": bad,
+            "unit_observation_after": bad.model_copy(
+                update={"observed_at": NOW + timedelta(seconds=3)}
+            ),
+        }
+    )
+    with pytest.raises((ValueError, ValidationError)):
+        validate_proven_empty_process_use(copied, parent, intent, capsule, None)
 
 
 def test_proven_empty_requires_zero_population_and_matching_previous_observation(
@@ -596,6 +790,25 @@ def test_v2_observed_payload_version_rejects_bool_and_float_copies(
     intent = _typed_intent_v2(capsule)
     parent = _parent_v2(intent)
     observation = _observation_v2(intent, capsule).model_copy(update={"payload_version": value})
+    with pytest.raises(ValueError):
+        validate_observed_process_use_v2(observation, parent, intent, capsule)
+    with pytest.raises(ValueError):
+        encode_observed_process_use_v2(observation, parent, intent, capsule)
+
+
+def test_v2_observed_rejects_zero_invocation_id_but_v1_audit_decode_is_unchanged(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    v1_intent = _typed_intent(capsule)
+    v1_parent = _parent(v1_intent)
+    v1_observation = _observation(v1_intent, capsule).model_copy(update={"invocation_id": "0" * 32})
+    v1_bytes = encode_observed_process_use(v1_observation, v1_parent, v1_intent, capsule)
+    assert decode_observed_process_use(v1_bytes, v1_parent, v1_intent, capsule) == v1_observation
+
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    observation = _observation_v2(intent, capsule).model_copy(update={"invocation_id": "0" * 32})
     with pytest.raises(ValueError):
         validate_observed_process_use_v2(observation, parent, intent, capsule)
     with pytest.raises(ValueError):
