@@ -165,11 +165,15 @@ Observed-event payloads retain the manager's `InvocationID` and `ControlGroup`, 
 reviewed equivalent. The provider-neutral format-4 journal API now stores canonical opaque JSON
 payloads with computed digests, validates exact capsule linkage and immutable intent retries,
 enforces contiguous event sequencing and the reviewed OBSERVED/PROVEN_EMPTY transition rules, and
-provides bounded keyset pages that validate each complete record. This layer does not validate
-Codex-specific purpose, invocation lineage, quota identity, manager observations, or fresh empty
-boundary evidence. It does not bind owner capsule digests, authorize dispatch, wire process
-execution, or recover processes. A coordinator must still validate every page and every typed
-evidence field before any process action.
+provides bounded keyset pages that validate each complete record. A separate Codex payload module
+now validates offline Task Attempt and quota-observation intent lanes, exact generic-parent and
+capsule identities, profile/Project membership, and typed OBSERVED unit Description,
+`InvocationID`, manager namespace and canonical `ControlGroup` fields. The payloads remain
+structural records; they do not establish fresh evidence or containment. Typed `PROVEN_EMPTY`
+validation remains unavailable until the expected ControlGroup locator is bound through retained
+evidence or a reviewed deterministic resolver. This work does not bind owner capsule digests,
+authorize dispatch, wire process execution, or recover processes. A coordinator must still validate
+every page and every typed evidence field before any process action.
 
 ## Recovery ordering
 

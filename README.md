@@ -21,9 +21,10 @@ provider scope launch. The isolated Codex capsule contract/capture and Product i
 capsule retention slices now cover canonical bounded capsules and explicit v3-to-v4 migration,
 pending independent acceptance. The provider-neutral v4 process-use journal API now supports
 canonical opaque payloads, append-only event transitions and bounded generation pagination,
-pending independent acceptance. Typed Codex evidence validation, fixed-child composition and
-Runtime recovery remain open. No provider execution is authorized. Restart recovery and M2 exit
-remain open. See [MASTER_PLAN section 135](docs/MASTER_PLAN.md#135-m2-provider-neutral-process-use-journal-api-implemented-offline-2026-11-07).
+pending independent acceptance. Strict Codex Task/quota intent and OBSERVED payload contracts now
+validate offline, pending independent acceptance. Typed PROVEN_EMPTY validation, fixed-child
+composition and Runtime recovery remain open. No provider execution is authorized. Restart recovery
+and M2 exit remain open. See [MASTER_PLAN section 136](docs/MASTER_PLAN.md#136-m2-codex-process-use-intent-and-observed-payload-contracts-implemented-offline-2026-11-07).
 
 The Product owner-history contract now retains an optional provider recovery-capsule digest on
 ClaimStart and requires the exact retained digest for abandoned-owner recovery. This stores only

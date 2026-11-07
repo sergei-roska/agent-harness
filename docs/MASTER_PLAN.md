@@ -1877,3 +1877,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   four touched Python files, diff check and ASCII check pass. The full suite was not run.
 - Payload meaning remains opaque. Typed Codex evidence validation, owner binding, process wiring,
   fixed-child composition, dispatch and recovery authority remain open; no live operations run.
+
+## 136. M2 Codex process-use intent and OBSERVED payload contracts implemented offline (2026-11-07)
+
+- Added Codex-only discriminated Task Attempt and quota-observation intent models and canonical
+  codecs. Typed intent bytes revalidate copied models, bind exactly to the generic process-use
+  parent payload, and verify Runtime/generation/capsule digest, selected profile, Task
+  Project/profile membership, profile-root/lock identities, manager namespace and all named
+  executable identities against the retained capsule.
+- Process-use unit identities use a fresh 128-bit random token encoded in the process-use ID and
+  validated through the existing `launch.unit_name()` helper. Typed OBSERVED payloads retain the
+  exact expected systemd Description (process ID, token, capsule digest), bounded 128-bit
+  `InvocationID`, capsule manager namespace and canonical absolute `ControlGroup`. No manager
+  incarnation claim is added.
+- `uv run --locked pytest -q tests/unit/test_codex_process_use.py tests/unit/test_codex_recovery_capsule.py`
+  passes 55 tests. Ruff check, format check, strict mypy on two touched Python files, diff check
+  and ASCII check pass. The full suite was not run.
+- This slice adds no typed PROVEN_EMPTY acceptance, empty-boundary proof, process execution,
+  dispatch, owner recovery authority, fixed-child wiring or live operation. Fresh emptiness and
+  recovery coordination remain open.

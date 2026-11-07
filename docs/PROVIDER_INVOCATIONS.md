@@ -148,8 +148,11 @@ purpose and observation identity. An observed event must retain `InvocationID` a
 or a separately reviewed equivalent. The provider-neutral `ProcessUseJournalStore` API validates
 canonical bounded JSON objects, computes payload digests, retains exact intent retries, enforces
 the reviewed event transition sequence, and reads complete records through bounded keyset pages.
-The generic store preserves payloads opaquely; it does not validate Codex purpose/evidence fields,
-bind owner ClaimStart, dispatch, or recover processes.
+The generic store preserves payloads opaquely. The separate Codex process-use payload module
+validates strict Task Attempt versus quota-observation intent fields, exact parent/capsule identity,
+profile and Project membership, and OBSERVED manager/Description/InvocationID/ControlGroup fields.
+It does not accept typed `PROVEN_EMPTY` evidence, bind owner ClaimStart, dispatch, or recover
+processes.
 The v3-to-v4 migration validates every invocation, receipt/session binding, live-action chronology
 and foreign key before and after migration, while preserving all prior invocation and action row
 bytes. See the [process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).
