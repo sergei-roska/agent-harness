@@ -1442,7 +1442,7 @@ class ProductRunner:
             return ""
         try:
             inspection = await self._call(self._workspaces.inspect, key.task_id)
-        except WorkspaceError as error:
+        except (WorkspaceError, OSError) as error:
             raise RunnerConflict("workspace checkpoint inspection failed") from error
         lines = ["Continuation of earlier work on this Task."]
         if inspection.commits.strip():

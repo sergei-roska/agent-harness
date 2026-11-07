@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,6 @@ from product_runner_support import (
 )
 
 from agent_harness.core.product_runner_types import RunnerBusy, RunnerConflict, RunnerRefused
-from agent_harness.core.workspaces import GitCommandError
 
 pytestmark = pytest.mark.filterwarnings("ignore")
 
@@ -272,9 +272,6 @@ async def test_same_profile_continuation_carries_checkpoint_diff_and_previous_me
 async def test_workspace_inspection_failure_prevents_invocation_registration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fail_inspection(task_id: str) -> Any:
-        raise GitCommandError("inspection unavailable")
-
     env = make_env(tmp_path, profiles=("alpha",))
     await submit(env)
     env.factory_queue.append(env.scripted(outcome="QUOTA"))
@@ -298,9 +295,18 @@ async def test_workspace_inspection_failure_prevents_invocation_registration(
         "_build_adapter",
         lambda *args: DispatchSpy(built(*args)),
     )
-    monkeypatch.setattr(env.workspaces, "inspect", fail_inspection)
-    with pytest.raises(RunnerConflict, match="workspace checkpoint inspection failed"):
+    record_path = env.workspaces._record_path("task.one")
+    original_open = os.open
+
+    def fail_record_open(path: Any, *args: Any, **kwargs: Any) -> int:
+        if isinstance(path, (str, bytes, os.PathLike)) and Path(os.fsdecode(path)) == record_path:
+            raise PermissionError(13, "record access denied", str(path))
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", fail_record_open)
+    with pytest.raises(RunnerConflict, match="workspace checkpoint inspection failed") as error:
         await env.runner.run(env.key())
+    assert str(record_path) not in str(error.value)
     bundle = env.bundle()
     assert len(bundle.attempts) == 2
     assert env.invocation_store.get_invocation_for_attempt(bundle.run.scope, "attempt.1.2") is None
