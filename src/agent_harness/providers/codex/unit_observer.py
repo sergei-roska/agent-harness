@@ -225,7 +225,6 @@ async def _cleanup_child(
         if process.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
-        await process.wait()
     finally:
         for task in output_tasks:
             if not task.done():
@@ -233,7 +232,20 @@ async def _cleanup_child(
         try:
             await asyncio.gather(*output_tasks, return_exceptions=True)
         finally:
-            endpoint.close()
+            try:
+                assert process.stdout is not None and process.stderr is not None
+                await asyncio.gather(
+                    process.wait(),
+                    _discard_output(process.stdout),
+                    _discard_output(process.stderr),
+                )
+            finally:
+                endpoint.close()
+
+
+async def _discard_output(reader: asyncio.StreamReader) -> None:
+    while await reader.read(8192):
+        pass
 
 
 async def _await_cleanup(cleanup_task: asyncio.Task[None]) -> bool:

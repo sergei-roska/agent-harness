@@ -135,10 +135,10 @@ def notify(payloads):
 if mode == 'sleep':
     __import__('time').sleep(30)
 if mode == 'stdout-overflow':
-    sys.stdout.write('x' * 70000)
+    sys.stdout.write('x' * mode_config.get('bytes', 70000))
     sys.exit(0)
 if mode == 'stderr-overflow':
-    sys.stderr.write('x' * 70000)
+    sys.stderr.write('x' * mode_config.get('bytes', 70000))
     sys.exit(0)
 if mode != 'normal' and mode != 'success-buserror':
     if 'notifications' in mode_config:
@@ -458,6 +458,45 @@ async def test_busctl_error_and_overflow_paths_cleanup(
     args = json.loads(logged[0])["argv"]
     assert "call" in args and "start" not in args and "stop" not in args
     assert "list" not in args and "introspect" not in args and "get-property" not in args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["stdout-overflow", "stderr-overflow"])
+async def test_large_output_overflow_drains_pipes_and_closes_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    capsule, intent, parent, anchor = _prepare_observer(
+        tmp_path, {"mode": mode, "bytes": 10 * 1024 * 1024}
+    )
+    endpoints: list[socket.socket] = []
+    descriptors: list[int] = []
+    original_socket = observer_module._notification_socket
+    original_open = observer_module._open_busctl
+
+    def track_socket() -> tuple[socket.socket, str]:
+        endpoint, path = original_socket()
+        endpoints.append(endpoint)
+        return endpoint, path
+
+    def track_fd(pinned_capsule: Any) -> int:
+        fd = original_open(pinned_capsule)
+        descriptors.append(fd)
+        return fd
+
+    monkeypatch.setattr(observer_module, "_notification_socket", track_socket)
+    monkeypatch.setattr(observer_module, "_open_busctl", track_fd)
+    async with asyncio.timeout(5):
+        with pytest.raises(ExactUnitObservationError):
+            await observe_exact_unit(intent, parent, capsule, anchor)
+    assert endpoints and all(endpoint.fileno() == -1 for endpoint in endpoints)
+    assert descriptors
+    for fd in descriptors:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+    _assert_child_reaped(capsule)
+    await asyncio.sleep(0)
+    current = asyncio.current_task()
+    assert not [task for task in asyncio.all_tasks() if task is not current and not task.done()]
 
 
 @pytest.mark.asyncio
