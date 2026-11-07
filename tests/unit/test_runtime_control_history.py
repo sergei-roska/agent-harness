@@ -94,6 +94,7 @@ def test_global_cutoff_selects_independent_owner_and_command_facts(
             ),
             resource_digest="a" * 64 if mode == "PRODUCT_DISPATCH" else None,
             provider_recovery_capsule_digest="b" * 64 if mode == "PRODUCT_DISPATCH" else None,
+            execution_basis="FIXED_FAKE_V1" if mode == "PRODUCT_DISPATCH" else None,
         ),
     )
     _write(store, "write.ready", 3, Ready(command_id="command.start", owner_identity=identity))
@@ -105,6 +106,9 @@ def test_global_cutoff_selects_independent_owner_and_command_facts(
     assert at_claim.owner.record.provider_recovery_capsule_digest == (
         "b" * 64 if mode == "PRODUCT_DISPATCH" else None
     )
+    assert at_claim.owner.record.execution_basis == (
+        "FIXED_FAKE_V1" if mode == "PRODUCT_DISPATCH" else None
+    )
     assert at_claim.command is not None and at_claim.command.storage_revision == 3
     assert at_claim.command.record.outcome == "PENDING"
     at_ready = store.get_history_at(4, owner_generation=1, command_id="command.start")
@@ -112,6 +116,9 @@ def test_global_cutoff_selects_independent_owner_and_command_facts(
     assert at_ready.owner is not None and at_ready.owner.record.state == "RUNNING"
     assert at_ready.owner.record.provider_recovery_capsule_digest == (
         "b" * 64 if mode == "PRODUCT_DISPATCH" else None
+    )
+    assert at_ready.owner.record.execution_basis == (
+        "FIXED_FAKE_V1" if mode == "PRODUCT_DISPATCH" else None
     )
     assert at_ready.command is not None and at_ready.command.record.outcome == "SUCCEEDED"
 

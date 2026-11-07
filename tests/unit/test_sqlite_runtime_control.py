@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
+from pydantic import ValidationError
 
 import agent_harness.state.sqlite_runtime_control as runtime_control_module
 from agent_harness.contracts.runtime import (
@@ -789,12 +790,14 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                 process_identity=process,
                 resource_digest=_RESOURCE_DIGEST,
                 provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                execution_basis="FIXED_FAKE_V1",
             ),
         )
     )
     owner = store.get_head().owner
     assert owner is not None and owner.resource_digest == _RESOURCE_DIGEST
     assert owner.provider_recovery_capsule_digest == _CAPSULE_DIGEST
+    assert owner.execution_basis == "FIXED_FAKE_V1"
     store.apply(
         RuntimeControlWriteRequest(
             write_id="write.ready.product",
@@ -806,6 +809,34 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
     observer = LocalProcessIdentity(
         boot_id="fedcba98-7654-3210-fedc-ba9876543210", pid=9, start_time_ticks=2
     )
+    with pytest.raises(RuntimeControlStoreConflict, match="execution basis"):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.recover.product.missing-basis",
+                runtime_id="runtime.test",
+                expected_revision=3,
+                operation=RecoverAbandoned(
+                    expected_owner_identity=identity,
+                    observer_process=observer,
+                    state="RECOVERY_REQUIRED",
+                    reason="missing basis",
+                    resource_digest=_RESOURCE_DIGEST,
+                    provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                ),
+            )
+        )
+    unsupported_recovery = RecoverAbandoned(
+        expected_owner_identity=identity,
+        observer_process=observer,
+        state="RECOVERY_REQUIRED",
+        reason="unsupported basis",
+        resource_digest=_RESOURCE_DIGEST,
+        provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+        execution_basis="FIXED_FAKE_V1",
+    ).model_dump()
+    unsupported_recovery["execution_basis"] = "PROCESS_BOUND_V1"
+    with pytest.raises(ValidationError):
+        RecoverAbandoned.model_validate(unsupported_recovery)
     with pytest.raises(RuntimeControlStoreConflict, match="does not match the abandoned owner"):
         store.apply(
             RuntimeControlWriteRequest(
@@ -871,6 +902,7 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                 reason="owner unavailable",
                 resource_digest=_RESOURCE_DIGEST,
                 provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                execution_basis="FIXED_FAKE_V1",
             ),
         )
     )
@@ -891,6 +923,7 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                 reason="reconciliation complete",
                 resource_digest=_RESOURCE_DIGEST,
                 provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                execution_basis="FIXED_FAKE_V1",
             ),
         )
     )
@@ -918,6 +951,7 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                     process_identity=observer,
                     resource_digest="c" * 64,
                     provider_recovery_capsule_digest="e" * 64,
+                    execution_basis="FIXED_FAKE_V1",
                 ),
             )
         )
@@ -932,6 +966,7 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                 process_identity=observer,
                 resource_digest=_RESOURCE_DIGEST,
                 provider_recovery_capsule_digest="d" * 64,
+                execution_basis="FIXED_FAKE_V1",
             ),
         )
     )
@@ -1085,6 +1120,7 @@ def test_product_capsule_digest_is_rejected_when_owner_has_none(tmp_path: Path) 
                 owner_identity=identity,
                 process_identity=process,
                 resource_digest=_RESOURCE_DIGEST,
+                execution_basis="FIXED_FAKE_V1",
             ),
         )
     )
@@ -1113,6 +1149,7 @@ def test_product_capsule_digest_is_rejected_when_owner_has_none(tmp_path: Path) 
                     reason="unexpected capsule digest",
                     resource_digest=_RESOURCE_DIGEST,
                     provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                    execution_basis="FIXED_FAKE_V1",
                 ),
             )
         )
@@ -1127,6 +1164,7 @@ def test_product_capsule_digest_is_rejected_when_owner_has_none(tmp_path: Path) 
                 state="FAILED",
                 reason="owner had no retained capsule",
                 resource_digest=_RESOURCE_DIGEST,
+                execution_basis="FIXED_FAKE_V1",
             ),
         )
     )
@@ -1228,6 +1266,7 @@ def test_product_capsule_digest_survives_failure_stop_and_new_generation(tmp_pat
                 process_identity=process,
                 resource_digest=_RESOURCE_DIGEST,
                 provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                execution_basis="FIXED_FAKE_V1",
             ),
         )
     )
@@ -1272,6 +1311,7 @@ def test_product_capsule_digest_survives_failure_stop_and_new_generation(tmp_pat
                 process_identity=process,
                 resource_digest=_RESOURCE_DIGEST,
                 provider_recovery_capsule_digest=second_digest,
+                execution_basis="FIXED_FAKE_V1",
             ),
         )
     )

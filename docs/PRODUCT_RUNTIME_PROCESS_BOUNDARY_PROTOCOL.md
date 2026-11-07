@@ -1,11 +1,11 @@
 # Product Runtime provider process-boundary protocol
 
-Status: accepted design after independent review on 2026-11-07. This protocol is an offline-only
-design amendment to the accepted Product Runtime resource, owner, Codex scope, and
-abandoned-generation recovery protocols. Product startup now captures and retains the configured
-generation's RecoveryCapsuleV2 and binds it into ClaimStart, but the fixed child still supplies no
-ProcessBoundary and remains fake-only. This protocol grants no provider, model, account, paid, or
-external action.
+Status: accepted offline design. Product owner history now records the code-owned
+`FIXED_FAKE_V1` execution basis for every new fixed Product generation, with or without provider
+settings. A configured generation also retains its exact RecoveryCapsuleV2 digest. This basis
+proves only that the fixed Product composition used FakeProviderAdapter and fake quota observation;
+it grants no Codex adapter, systemd, provider, model, account, paid, or external-action authority.
+Legacy Product owners without the marker remain fenced.
 
 ## Problem
 
@@ -17,8 +17,11 @@ settings, and manager context are not pinned by the Product owner generation. A 
 prove that a current catalog entry names the same profile home or that a matching unit belongs to the
 interrupted Attempt.
 
-An absent callback or missing identity must keep the prior generation fenced. A profile name, lock
-release, dead owner PID, or prefix-matched unit is not sufficient cleanup authority.
+For legacy owners, an absent callback or missing identity keeps the prior generation fenced. For a
+verified `FIXED_FAKE_V1` owner only, Product recovery may supply a code-owned empty process-boundary
+proof when no callback was injected, because this fixed composition launches no provider process.
+That proof does not resolve unknown external-action outcomes. A profile name, lock release, dead
+owner PID, or prefix-matched unit is not sufficient cleanup authority.
 
 ## Immutable generation capsule
 
@@ -60,17 +63,15 @@ The owner-control serialization change is Product-only. Existing `EMPTY_OWNER_ON
 size, profile-count, path, owner, mode, inode, and digest bounds must be enforced before the
 capsule can be retained or a generation claimed.
 
-The offline owner-history slice adds an optional Product-only lowercase 64-character SHA-256
-provider recovery-capsule digest to ClaimStart, owner revisions, and RecoverAbandoned. If supplied
-on ClaimStart, it is retained unchanged through owner transitions. Abandoned recovery must supply
-the exact retained digest; every recovery revision keeps it. A generation with no retained capsule
-digest accepts recovery without one and rejects an unexpected digest. EMPTY_OWNER_ONLY and FIXTURE_DISPATCH reject the
-field while preserving their prior serialized bytes. The control store receives only the digest;
-the caller must validate and store capsule bytes through the Codex wrapper before supplying it.
-Product START now captures and retains configured capsule bytes before ClaimStart and supplies the
-retained digest; capsule identity and physical paths are revalidated before the claim. The control
-store retains only that digest and does not validate capsule bytes itself. Provider-unit journaling,
-process-boundary recovery authority, live execution, and M2 exit remain open.
+The owner-history contract also has an optional Product-only `execution_basis` field whose sole
+supported value is `FIXED_FAKE_V1`. New Product claims must set it atomically; older Product owner
+records may decode without it but cannot be recovered. `EMPTY_OWNER_ONLY` and `FIXTURE_DISPATCH`
+reject it while preserving their prior serialized bytes. RecoverAbandoned carries the exact retained
+basis and capsule digest, including an absent digest. Before a recovery write or Task scan, Product
+recovery loads any retained capsule by exact digest and validates its canonical bytes, type, Runtime
+ID, and generation. It never rebuilds that capsule from current settings. A generation with no
+capsule digest does not load or create one. Provider-unit journaling, process-boundary recovery for
+Codex, live execution, and M2 exit remain open.
 
 ### Codex recovery capsule v1 contract
 
@@ -358,13 +359,15 @@ Abandoned-generation recovery holds the Runtime owner lock and freshly proves th
    unjournaled, replaced, or otherwise unknown matching unit leaves recovery globally unsafe.
    Unknown units are never stopped by wildcard. Recovery does not inspect lock-holder PIDs or use
    them as authority.
-5. Only after every affected profile has fresh empty-boundary evidence does the child run the
-   existing complete recovery-only Project/Task scan. It may then write the completion marker and
-   retain the old generation's recovery capsule digest. Before ClaimStart, it creates and validates
-   a new capsule for the candidate generation from that generation's explicit provider
-   configuration, then atomically claims START with the new capsule digest and current
-   fixed-resource digest. Recovery always uses the prior owner's retained capsule; it never reuses
-   that generation-specific digest for a new owner.
+5. For a future process-bound generation, only after every affected profile has fresh
+   empty-boundary evidence may the child run the existing complete recovery-only Project/Task scan.
+   It may then write the completion marker and retain the old generation's recovery capsule digest.
+   Before ClaimStart, it creates and validates a new capsule for the candidate generation when that
+   generation has explicit provider configuration, then atomically claims START with the
+   `FIXED_FAKE_V1` basis and any captured capsule digest plus the current fixed-resource digest.
+   The fixed fake-only generation with absent settings has no capsule digest and uses its basis for
+   the no-provider proof. Recovery validates the prior owner's retained capsule when one exists; it
+   never rebuilds that capsule from current settings or reuses it for a new owner.
 
 The profile lock being held during recovery is expected if the old provider scope inherited its
 descriptor. Recovery does not wait for that lock before stopping a verified exact unit; under the
@@ -375,11 +378,15 @@ This prevents a late launcher from racing the final proof. If the lock is conten
 fenced without inspecting or acting on lock-holder PIDs. No process is signaled or adopted by PID;
 systemd operations use the saved exact unit and manager context.
 
-Any missing capsule, stale or replaced path, missing process-use record for an unresolved scope,
-unknown unit, busy or mismatched lock, failed systemd query, incomplete cgroup observation, or
-journal inconsistency retains `RECOVERY_REQUIRED` and prevents Task reconciliation, `CLAIM_START`,
-and dispatch. An old generation without a capsule or exact unit intent is not made recoverable by
-looking at current state. Clean STOPPED generations still use the accepted normal drain protocol.
+For a legacy owner without `FIXED_FAKE_V1`, missing execution provenance keeps the generation
+fenced; no current configuration or orphan capsule may fill the gap. A verified `FIXED_FAKE_V1`
+owner with no retained capsule digest may use the fixed fake-only empty-boundary proof. If that
+owner does retain a digest, missing or invalid capsule bytes fence recovery before any recovery
+write or Task scan. A future process-bound basis requires its own exact capsule, process-use,
+boundary, and recovery contracts. Stale or replaced paths, missing process-use records for an
+unresolved scope, unknown units, busy or mismatched locks, failed systemd queries, incomplete
+cgroup observations, or journal inconsistency remain fenced. Clean STOPPED generations still use
+the accepted normal drain protocol.
 
 ## Interfaces and implementation sequence
 

@@ -97,12 +97,14 @@ global CAS, replay, bounded histories, command expiry, recovery-only fencing, an
 Mode selection does not prove the process owns the kernel lock, that a PID is alive, that a child
 boundary is empty, that ProductRunner resources are correct, or that dispatch is authorized.
 
-For PRODUCT_DISPATCH, `ClaimStart` carries the required fixed-resource digest and writes it in the
-new owner record within the same journal transaction. All later owner revisions retain it.
-`RecoverAbandoned` requires the freshly observed digest to equal the retained owner digest, and a
-ClaimStart that clears a recovery fence must match it as well. An old owner row without a digest is
-parseable but cannot authorize recovery. The field is Product-only; exact serialization omits it
-when absent for EMPTY_OWNER_ONLY and FIXTURE_DISPATCH.
+For PRODUCT_DISPATCH, `ClaimStart` carries the required fixed-resource digest and the sole supported
+execution basis, `FIXED_FAKE_V1`, and writes both in the new owner record within the same journal
+transaction. The provider recovery-capsule digest remains optional. All later owner revisions retain
+these fields. `RecoverAbandoned` requires the freshly observed resource digest, basis, and optional
+capsule digest (including absence) to equal the retained owner values. An old owner row without a
+fixed-resource digest or execution basis is parseable but cannot authorize recovery. The provenance
+fields are Product-only; exact serialization omits absent values so EMPTY_OWNER_ONLY and
+FIXTURE_DISPATCH payload bytes remain unchanged.
 
 ## Product owner binding
 

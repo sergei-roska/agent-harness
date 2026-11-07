@@ -1189,6 +1189,7 @@ def test_startup_claims_exact_pending_command_and_returns_locked_generation(
         assert head.owner is not None
         assert head.owner.state == "RUNNING"
         assert head.owner.identity == generation.owner_identity
+        assert head.owner.execution_basis == "FIXED_FAKE_V1"
         assert record is not None and record.outcome == "SUCCEEDED"
         assert record.command == command
         unselected = generation.resources.control.get_command(other.command_id)
@@ -1216,6 +1217,7 @@ def test_codex_capsule_capture_binds_selected_membership_to_claim(tmp_path: Path
     try:
         owner = generation.resources.control.get_head().owner
         assert owner is not None
+        assert owner.execution_basis == "FIXED_FAKE_V1"
         capsule_digest = owner.provider_recovery_capsule_digest
         assert capsule_digest is not None
         capsule = load_recovery_capsule(
@@ -1315,6 +1317,7 @@ def test_codex_capsule_exact_orphan_retry_and_changed_identity_conflict(tmp_path
     first = resources.capture_provider_recovery_capsule(1)
     assert first is not None
     assert resources.capture_provider_recovery_capsule(1) == first
+    resources.validate_retained_provider_recovery_capsule(1, first)
     payload = resources.invocations.get_generation_capsule(RUNTIME, 1)
     assert payload is not None
     lock = root.parent / "codex-profiles" / "profile.codex" / "profile.lock"
@@ -1325,6 +1328,32 @@ def test_codex_capsule_exact_orphan_retry_and_changed_identity_conflict(tmp_path
     with pytest.raises(ProductResourceBindingError):
         resources.capture_provider_recovery_capsule(1)
     assert resources.invocations.get_generation_capsule(RUNTIME, 1) == payload
+
+
+def test_retained_capsule_validation_fences_missing_corrupt_and_mismatched_capsules(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    digest, _profiles_root = _configure_codex_capsule(root)
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=digest
+    ).open_existing()
+    retained_digest = resources.capture_provider_recovery_capsule(1)
+    assert retained_digest is not None
+
+    with pytest.raises(ProductResourceBindingError):
+        resources.validate_retained_provider_recovery_capsule(1, "f" * 64)
+    with pytest.raises(ProductResourceBindingError):
+        resources.validate_retained_provider_recovery_capsule(2, retained_digest)
+
+    with sqlite3.connect(root / "invocations.sqlite") as db:
+        db.execute("DROP TRIGGER generation_capsules_no_update")
+        db.execute(
+            "UPDATE generation_capsules SET payload=? WHERE runtime_id=? AND generation=?",
+            (b"{}", RUNTIME, 1),
+        )
+    with pytest.raises(ProductResourceBindingError):
+        resources.validate_retained_provider_recovery_capsule(1, retained_digest)
 
 
 def test_codex_capsule_changed_settings_conflict_without_overwrite(tmp_path: Path) -> None:
@@ -1374,6 +1403,7 @@ def test_codex_capsule_changed_settings_conflict_without_overwrite(tmp_path: Pat
     changed_resources = ProductRuntimeResourceFactory(
         root, RUNTIME, expected_provider_runtime_digest=changed_digest
     ).open_existing()
+    changed_resources.validate_retained_provider_recovery_capsule(1, first)
     changed_observation_settings = changed_resources.provider_runtime_observation.settings
     assert changed_observation_settings is not None
     assert changed_observation_settings.profiles_root == Path(
@@ -1558,6 +1588,7 @@ def test_startup_refuses_nonterminal_previous_owner_without_mutation(tmp_path: P
             command_id=first.command_id,
             owner_identity=identity,
             process_identity=read_current_process_identity(),
+            execution_basis="FIXED_FAKE_V1",
         ),
     )
     second = RuntimeCommand(
@@ -1831,6 +1862,7 @@ def running_generation(
             command_id=start.command_id,
             owner_identity=identity,
             process_identity=read_current_process_identity(),
+            execution_basis="FIXED_FAKE_V1",
         ),
     )
     _apply_control(resources.control, Ready(command_id=start.command_id, owner_identity=identity))
@@ -1927,6 +1959,7 @@ def test_generation_rejects_owner_record_for_another_process(tmp_path: Path) -> 
             command_id=start.command_id,
             owner_identity=identity,
             process_identity=wrong_process,
+            execution_basis="FIXED_FAKE_V1",
         ),
     )
     _apply_control(resources.control, Ready(command_id=start.command_id, owner_identity=identity))

@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from typing import Literal
 
 from agent_harness.core.product_runner import ProductRunner
-from agent_harness.core.product_runner_types import ProcessBoundary, RecoveryOutcome
+from agent_harness.core.product_runner_types import (
+    BoundaryProof,
+    ProcessBoundary,
+    RecoveryOutcome,
+)
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.runtime.local import (
     LocalOwnerLock,
@@ -49,8 +53,23 @@ def recover_abandoned_product_generation(
     owner = head.owner
     if owner is None:
         return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="fenced owner is missing")
+    if owner.execution_basis != "FIXED_FAKE_V1":
+        return ProductRecoveryAssessment(
+            "GLOBAL_UNSAFE", detail="owner execution basis is missing or unsupported"
+        )
     if owner.resource_digest != expected_resource_digest:
         return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="owner resource digest changed")
+    try:
+        resources.validate_retained_provider_recovery_capsule(
+            owner.identity.generation, owner.provider_recovery_capsule_digest
+        )
+    except Exception:
+        return ProductRecoveryAssessment(
+            "GLOBAL_UNSAFE", detail="retained recovery capsule is missing or invalid"
+        )
+    effective_boundary = (
+        _fixed_fake_process_boundary if process_boundary is None else process_boundary
+    )
     completed = head.recovery_only and owner.state == "FAILED"
     if head.recovery_only and not completed and owner.state != "RECOVERY_REQUIRED":
         return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="recovery fence is inconsistent")
@@ -79,6 +98,8 @@ def recover_abandoned_product_generation(
                             state="RECOVERY_REQUIRED",
                             reason="Abandoned Product owner requires recovery-only reconciliation.",
                             resource_digest=expected_resource_digest,
+                            provider_recovery_capsule_digest=owner.provider_recovery_capsule_digest,
+                            execution_basis=owner.execution_basis,
                         ),
                     )
                 )
@@ -87,7 +108,7 @@ def recover_abandoned_product_generation(
                     "GLOBAL_UNSAFE", detail="recovery fence write failed"
                 )
 
-    assessment = asyncio.run(_scan_projects(resources, process_boundary))
+    assessment = asyncio.run(_scan_projects(resources, effective_boundary))
     if assessment.status == "GLOBAL_UNSAFE":
         return assessment
 
@@ -118,6 +139,8 @@ def recover_abandoned_product_generation(
                         state="FAILED",
                         reason="Recovery-only scan completed with all process boundaries proven.",
                         resource_digest=expected_resource_digest,
+                        provider_recovery_capsule_digest=owner.provider_recovery_capsule_digest,
+                        execution_basis=owner.execution_basis,
                     ),
                 )
             )
@@ -157,6 +180,10 @@ async def _scan_projects(
         for index, base in enumerate(resources.bindings)
     )
     return await _scan_bindings(bindings)
+
+
+async def _fixed_fake_process_boundary(_profile_id: str) -> BoundaryProof:
+    return BoundaryProof(empty=True, detail="FIXED_FAKE_V1 launches no provider process")
 
 
 async def _scan_bindings(

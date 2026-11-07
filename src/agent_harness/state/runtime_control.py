@@ -42,6 +42,7 @@ class ClaimStart(ContractModel):
     process_identity: LocalProcessIdentity
     resource_digest: ProductResourceDigest | None = None
     provider_recovery_capsule_digest: ProviderRecoveryCapsuleDigest | None = None
+    execution_basis: Literal["FIXED_FAKE_V1"] | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_resource_digest(
@@ -54,6 +55,8 @@ class ClaimStart(ContractModel):
             value.pop("resource_digest", None)
         if self.provider_recovery_capsule_digest is None:
             value.pop("provider_recovery_capsule_digest", None)
+        if self.execution_basis is None:
+            value.pop("execution_basis", None)
         return value
 
 
@@ -108,6 +111,7 @@ class RecoverAbandoned(ContractModel):
     reason: str = Field(strict=True, min_length=1, max_length=1024)
     resource_digest: ProductResourceDigest | None = None
     provider_recovery_capsule_digest: ProviderRecoveryCapsuleDigest | None = None
+    execution_basis: Literal["FIXED_FAKE_V1"] | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_resource_digest(
@@ -120,6 +124,8 @@ class RecoverAbandoned(ContractModel):
             value.pop("resource_digest", None)
         if self.provider_recovery_capsule_digest is None:
             value.pop("provider_recovery_capsule_digest", None)
+        if self.execution_basis is None:
+            value.pop("execution_basis", None)
         return value
 
 

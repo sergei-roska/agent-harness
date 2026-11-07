@@ -2288,3 +2288,28 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md),
   [Product Runtime resources protocol](PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md), and
   [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).
+
+## 155. M2 Product fixed-fake execution basis and recovery implemented offline (2026-11-07)
+
+- New fixed Product START records the code-owned `FIXED_FAKE_V1` basis atomically with the owner
+  claim, whether provider-runtime settings are absent or a configured RecoveryCapsuleV2 is retained.
+  The basis is strict, optional for legacy decoding, and Product-only. EMPTY_OWNER_ONLY and
+  FIXTURE_DISPATCH serialized bytes are unchanged.
+- SQLite requires the supported basis on Product claims and exact retained basis plus capsule digest
+  on both abandoned-recovery writes. Legacy Product owners without the basis stay fenced; no basis
+  is inferred from current settings, orphan capsule bytes, or an empty process journal.
+- Before a recovery write or Task scan, configured owners load and validate the exact retained
+  capsule bytes, digest, type, Runtime ID, and generation without comparing with today's settings.
+  Owners without a capsule digest do not load or create one. A verified fixed-fake owner may use a
+  code-owned empty process-boundary proof when no callback was injected; unknown external-action
+  outcomes still require user reconciliation. No Codex adapter, systemd query/stop, paid operation,
+  or external write is enabled. Future process-bound recovery requires a separate accepted basis.
+- M2 remains open. Full restart acceptance, provider process-boundary integration, live execution,
+  and release-candidate review remain unaccepted.
+- Focused Runtime control, Product recovery, and retained-capsule tests passed (93); invocation-store
+  and RecoveryCapsule tests passed (71). Scoped Ruff lint/format and full
+  `uv run --locked mypy src tests` passed (252 source files). `git diff --check` and diff ASCII checks
+  passed. The full repository suite was not run.
+- Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md),
+  [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md), and
+  [Product Runtime recovery protocol](PRODUCT_RUNTIME_RECOVERY_PROTOCOL.md).

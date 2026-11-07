@@ -1082,18 +1082,45 @@ class ProductRuntimeResources:
             return
         if expected_digest is None:
             raise ProductResourceBindingError("provider settings require a retained capsule")
-        capsule = load_recovery_capsule(
-            self.invocations,
-            self.manifest_observation.manifest.runtime_id,
-            generation,
-            expected_sha256=expected_digest,
-        )
+        try:
+            capsule = load_recovery_capsule(
+                self.invocations,
+                self.manifest_observation.manifest.runtime_id,
+                generation,
+                expected_sha256=expected_digest,
+            )
+        except Exception as error:
+            raise ProductResourceBindingError(
+                "retained recovery capsule is missing or invalid"
+            ) from error
         if (
             not isinstance(capsule, RecoveryCapsuleV2)
             or capsule.provider_runtime_digest != self.provider_runtime_observation.digest
         ):
             raise ProductResourceBindingError("recovery capsule does not match provider settings")
         verify_capsule_physical_identities(capsule)
+
+    def validate_retained_provider_recovery_capsule(
+        self, generation: int, expected_digest: str | None
+    ) -> None:
+        """Validate prior-generation capsule bytes without consulting current settings."""
+        if expected_digest is None:
+            return
+        try:
+            capsule = load_recovery_capsule(
+                self.invocations,
+                self.manifest_observation.manifest.runtime_id,
+                generation,
+                expected_sha256=expected_digest,
+            )
+        except Exception as error:
+            raise ProductResourceBindingError(
+                "retained recovery capsule is missing or invalid"
+            ) from error
+        if not isinstance(capsule, RecoveryCapsuleV2):
+            raise ProductResourceBindingError(
+                "retained recovery capsule is missing or has an unsupported type"
+            )
 
     def fixed_resource_digest(self, owner_lock_identity: tuple[int, int, int, int]) -> str:
         project_ids = tuple(binding.project_id for binding in self.bindings)

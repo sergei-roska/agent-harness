@@ -7,9 +7,11 @@ safe metadata reads without opening the other six stores; the child compares it 
 resources before CLAIM_START. Product Runtime reconstruction requires all fixed directories to
 exist and never repairs or creates them. The control-only command service, child START handshake,
 fake-only owner loop, process entrypoint and parent controller are implemented. Product Task
-workspace identity and the bounded abandoned-generation recovery scan are implemented. The fixed
-child has no ProcessBoundary, so unresolved dispatched Attempts remain fenced; restart acceptance and
-M2 remain open. This protocol does not complete M2.
+workspace identity, the bounded abandoned-generation recovery scan, and the Product-only
+`FIXED_FAKE_V1` execution basis are implemented. New fixed fake-only owners may use a code-owned
+empty provider-process proof; legacy unmarked owners and future process-bound generations remain
+fenced without their required evidence. Restart acceptance and M2 remain open. This protocol does
+not complete M2.
 
 The accepted [provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
 defines exact systemd unit journaling and process containment. Product generation capsule capture
@@ -24,10 +26,11 @@ configuration mismatch fences the generation, cancels and drains current work, a
 `RECOVERY_REQUIRED`; it does not claim `STOPPED`. The fixed Product child remains fake-only.
 Before ClaimStart, Product startup derives enabled Codex Project/profile membership from read-only
 configuration and catalog records, captures and physically verifies a V2 capsule, and retains it
-immutably in the format-4 invocation store. ClaimStart retains its exact digest; provider settings
-and physical identities are revalidated before the claim. Missing configuration keeps the digest
-absent. Present configuration with no valid selected membership fails before ClaimStart. These
-paths remain fake-only and provide no ProcessBoundary or abandoned-generation recovery authority.
+immutably in the format-4 invocation store. ClaimStart retains its exact digest and the
+`FIXED_FAKE_V1` basis; provider settings and physical identities are revalidated before the claim.
+Missing configuration keeps the capsule digest absent. Present configuration with no valid selected
+membership fails before ClaimStart. These paths remain fake-only and provide no Codex ProcessBoundary
+or systemd authority.
 
 ## Goals and boundaries
 

@@ -180,6 +180,7 @@ def _apply_claim(
                         process_identity=process_identity,
                         resource_digest=expected_launch_binding.resource_digest,
                         provider_recovery_capsule_digest=capsule_digest,
+                        execution_basis="FIXED_FAKE_V1",
                     ),
                 )
             )

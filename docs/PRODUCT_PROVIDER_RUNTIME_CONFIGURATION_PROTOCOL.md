@@ -3,8 +3,9 @@
 Status: accepted design after independent architecture review on 2026-11-07. The strict loader,
 parent-child binding, active-generation revalidation, Product RecoveryCapsuleV2 capture, immutable
 format-4 retention, and ClaimStart digest binding are implemented offline. The fixed Product child
-remains fake-only; no ProcessBoundary recovery authority or live provider, model, account, paid, or
-external action is enabled.
+remains fake-only. A separate code-owned `FIXED_FAKE_V1` marker permits no-provider recovery when
+settings are absent; it grants no Codex adapter, systemd, live provider, model, account, paid, or
+external-action authority.
 
 ## Purpose and boundary
 
@@ -96,6 +97,8 @@ Every selected profile must have provider ID `provider.codex` and an exact `prof
 match to `settings.profiles_root`. If this selection produces no Project/profile membership,
 startup fails before CLAIM_START; an empty capsule is invalid and must not be synthesized. If the
 provider-runtime file is absent, no capsule is captured and ClaimStart retains no capsule digest.
+New fixed Product claims still retain the code-owned `FIXED_FAKE_V1` execution basis. That marker
+is not configurable and does not enable Codex or systemd behavior.
 
 The record has no credentials, arbitrary environment map, Python import path, provider object name,
 adapter selector, credit-use switch, Role definition, or dispatch setting. Unknown fields fail
@@ -133,10 +136,11 @@ drain before exiting with an unresolved result. It never rewrites `RECOVERY_REQU
 Failure to persist the recovery record still refuses handoff and requires the established
 drain/recovery path.
 
-An abandoned generation is recovered only from its own retained capsule digest and capsule bytes.
-The current provider-runtime file cannot reconstruct an earlier capsule or prove that an earlier
-capsule-less generation was fake-only. Missing or mismatched prior capsule evidence keeps recovery
-fenced.
+An abandoned generation with a retained capsule digest is recovered only after loading its own
+exact capsule bytes; the current provider-runtime file cannot reconstruct them. A capsule-less
+generation is recoverable only when its retained `FIXED_FAKE_V1` owner marker proves the fixed
+fake-only composition. Legacy capsule-less owners without that marker remain fenced. Missing or
+mismatched retained capsule bytes keep recovery fenced.
 
 ## Durable capsule binding
 
@@ -176,8 +180,9 @@ Exact byte retries reuse the existing capsule. Changed settings or physical iden
 without overwriting an orphan. Provider settings and capsule identities are revalidated before
 ClaimStart; a configuration change during capture leaves the START unclaimed.
 
-This capture and ClaimStart binding grant no ProcessBoundary, abandoned-generation recovery,
-dispatch, or provider execution authority. The fixed Product child remains fake-only. Changed
+This capture alone grants no Codex ProcessBoundary, process-bound abandoned-generation recovery,
+dispatch, or provider execution authority. The separate `FIXED_FAKE_V1` owner basis grants only the
+code-owned no-provider proof. The fixed Product child remains fake-only. Changed
 settings or physical identities for an orphan candidate remain fenced until a separately accepted
 orphan-retirement protocol exists.
 
@@ -201,8 +206,9 @@ operations were not run.
 - Active-generation revalidation runs inside the generation handoff fence, durably fences changed
   settings, cancels and awaits active-work drain, and never falsely confirms STOPPED. An external
   STOP may resolve UNKNOWN while recovery is required.
-- Provider settings do not select an adapter, grant dispatch or recovery authority, or enable
-  live provider activity. Product composition stays fake-only until separately gated.
+- Provider settings do not select an adapter or grant Codex process-bound recovery authority. The
+  separate `FIXED_FAKE_V1` owner marker grants only the code-owned no-provider proof; Product
+  composition stays fake-only until separately gated.
 - Configuration-backed startup requires a nonempty selected Project/profile membership and fails
   before ClaimStart for missing membership, disabled/wrong-provider profiles, or profile-root
   mismatch. Absent configuration retains no capsule digest.
