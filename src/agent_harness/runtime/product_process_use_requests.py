@@ -9,6 +9,7 @@ from typing import Literal, Protocol
 
 from agent_harness.contracts.runtime import MAX_RUNTIME_GENERATION
 from agent_harness.providers.codex.client import AppServerReader, AppServerStdin, AppServerStreams
+from agent_harness.providers.codex.launch import ProfileLock
 from agent_harness.state.invocations import ProviderInvocationKey
 
 _OPAQUE_ID = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$")
@@ -231,7 +232,10 @@ class OwnerProcessUsePort(Protocol):
     """Bounded request/reply boundary serviced by the owning Product task."""
 
     async def request_launch(
-        self, request: TaskProcessUseLaunchRequest | QuotaProcessUseLaunchRequest
+        self,
+        request: TaskProcessUseLaunchRequest | QuotaProcessUseLaunchRequest,
+        *,
+        lock_source: ProfileLock,
     ) -> ProcessUseLaunchPlacement: ...
 
     async def request_resolution(
