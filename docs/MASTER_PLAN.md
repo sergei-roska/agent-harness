@@ -2198,3 +2198,18 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   verify exact placement under `codex.slice` during integration.
 - Focused cgroup observer tests passed 41 cases; scoped Ruff check/format, mypy, diff and ASCII
   checks passed. Full suite was not run. Independent review remains required.
+
+## 150. M2 Product provider-runtime configuration protocol accepted (2026-11-07)
+
+- Accepted a separate optional `product-provider-runtime.json` design for the fixed Product child.
+  It supplies strict explicit Codex runner, scope, app-server client and `busctl` settings while
+  leaving `product-runtime.json` v1 byte-for-byte unchanged and fake-only composition in place.
+- Every new parent launch will bind either literal `ABSENT` or the exact file-byte SHA-256 in a
+  separate required `--provider-runtime-digest` argument. The child must verify the binding before
+  CLAIM_START or Task scan and revalidate settings under the generation handoff fence.
+- Active settings changes fence further handoffs and require cancel/drain. Abandoned generations
+  continue to require their own retained capsule; current settings cannot reconstruct old evidence.
+- This is design only. No parser, launch binding, capsule capture, provider adapter, process
+  recovery wiring, or live operation was added. Implementation must preserve fixed-resource digest
+  and fixture/empty-owner bytes, remain fake-only, and pass independent review.
+- Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md).

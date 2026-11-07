@@ -1,0 +1,140 @@
+# Product provider-runtime configuration protocol
+
+Status: accepted design after independent architecture review on 2026-11-07. The strict loader,
+parent-child binding, and active-generation revalidation are not implemented. This design does not
+enable Codex adapter construction, provider dispatch, or any live provider, model, account, paid,
+or external action. The fixed Product child remains fake-only.
+
+## Purpose and boundary
+
+The fixed Product child currently has no explicit source for the Codex composition inputs needed by
+the accepted process-boundary and recovery-capsule protocols. The v1 `product-runtime.json` is
+deliberately limited to Runtime ID and Project/Role bindings. It remains byte-for-byte unchanged
+and cannot select a provider or supply provider settings.
+
+This protocol adds an optional, separate `product-provider-runtime.json` in the dedicated Product
+state root. It supplies only bounded, explicit Codex process settings. Its presence or validity is
+not dispatch authority. Product Runtime continues to construct only the fake adapter until later
+Role approval, action and spending enforcement, verified billing, process containment, current
+quota evidence, and separate live authorization are complete.
+
+## File and exact settings
+
+The file is pre-provisioned. Startup never creates, repairs, migrates, or rewrites it. The strict
+UTF-8 JSON record is limited to 65536 bytes, rejects duplicate and unknown fields, and uses this
+exact top-level shape:
+
+```json
+{
+  "format": "agent-harness-product-provider-runtime-v1",
+  "provider_id": "provider.codex",
+  "settings": {
+    "cli_version": "<supported-version>",
+    "codex_binary": "/absolute/path/to/codex",
+    "profiles_root": "/absolute/path/to/profiles",
+    "path": "/usr/bin:/bin",
+    "busctl_binary": "/usr/bin/busctl",
+    "scope": {
+      "systemd_run": "/usr/bin/systemd-run",
+      "systemctl": "/usr/bin/systemctl",
+      "env_binary": "/usr/bin/env",
+      "launcher_path": "/usr/bin:/bin",
+      "runtime_dir": "/run/user/1000",
+      "cgroup_root": "/sys/fs/cgroup",
+      "command_timeout": 10,
+      "stop_timeout": 10,
+      "kill_wait": 5,
+      "join_timeout": 10,
+      "poll_interval": 0.02
+    },
+    "client_limits": {
+      "max_line_bytes": 8388608,
+      "stderr_ring_bytes": 65536,
+      "max_buffered_notifications": 1024,
+      "max_pending_calls": 256,
+      "max_abandoned_calls": 1024,
+      "max_concurrent_server_requests": 32,
+      "default_call_timeout": 30,
+      "handshake_timeout": 30,
+      "server_request_timeout": 60,
+      "close_grace": 5,
+      "term_wait": 5,
+      "kill_wait": 5,
+      "exit_drain": 0.5
+    }
+  }
+}
+```
+
+`settings` has an exact serialization of the `CodexRunnerSettings` process inputs (`cli_version`,
+`codex_binary`, `profiles_root`, `path`, `scope`, and `client_limits`), with `busctl_binary` added
+for the exact-user-unit recovery observer. The exact nested fields and validation bounds are those
+of the current `ScopeSettings` and `ClientLimits` contracts. Every field is required in the file,
+including `runtime_dir`; parser defaults do not replace absent file values. The optional
+`developer_control` setting is forbidden. Runtime UID and username remain code-owned and are not
+configurable in this file.
+
+Profile IDs and Project/profile membership do not come from this file. A later Codex composition
+must derive them from validated Product catalog/configuration records and require each selected
+profile's provider ID and `profiles_root_ref` to match these settings. The accepted generation
+capsule must retain the resulting exact membership and physical identities before a claim can
+authorize recovery.
+
+The record has no credentials, arbitrary environment map, Python import path, provider object name,
+adapter selector, credit-use switch, Role definition, or dispatch setting. Unknown fields fail
+closed so the file cannot acquire authority through forward-compatible parsing.
+
+## Path, metadata, and digest binding
+
+The parent and child read the exact file using bounded no-follow operations. Validation rejects
+symlinked path components, non-regular files, hard links, unsafe owner or permissions, duplicate
+JSON keys, non-UTF-8 input, unsupported fields, overlong values, and file identity changes during
+the read. The canonical path and exact bytes are pinned; whitespace or key-order changes count as a
+new file version. The content digest is SHA-256 over the exact bytes.
+
+Every new parent launch passes one required `--provider-runtime-digest` argument. Its value is the
+literal `ABSENT` when the file was absent at pin time, or the lowercase SHA-256 digest when it was
+present and valid. The child independently confirms file presence and digest before any CLAIM_START,
+Task discovery, or store mutation. Add/remove/change races, invalid files, and parent-child version
+mismatch fail closed.
+
+The provider-runtime digest is a separate Product launch binding. It is not added to
+`product_runtime_resource_digest`, the fixed resource digest payload, or the v1 manifest. Existing
+fixed-resource digest bytes and all `EMPTY_OWNER_ONLY` and `FIXTURE_DISPATCH` serialized bytes stay
+unchanged. Older software remains fake-only; a new parent and child must agree on the required
+argument before startup.
+
+## Active generation checks and recovery
+
+The child retains the validated immutable settings and file identity. It revalidates them under the
+same `GenerationDispatchHandoff` fence used for adapter handoff and STOP. If the file changes,
+disappears, becomes unreadable, or no longer passes strict validation, the child durably records
+`RECOVERY_REQUIRED`, cancels current work, and refuses later handoffs. STOP remains available to
+drain outstanding work. Failure to persist the recovery record still refuses handoff and requires
+the established drain/recovery path.
+
+An abandoned generation is recovered only from its own retained capsule digest and capsule bytes.
+The current provider-runtime file cannot reconstruct an earlier capsule or prove that an earlier
+capsule-less generation was fake-only. Missing or mismatched prior capsule evidence keeps recovery
+fenced.
+
+Capsule capture and `CLAIM_START` capsule-digest binding are later implementation work. The
+invocation store's capsule records are immutable. Until a separately accepted orphan-retirement
+protocol exists, a later claim may reuse only an exact retained capsule whose configuration,
+generation inputs, and physical identities match. Changed settings or identities must fail closed;
+the implementation must not overwrite an orphan capsule or infer that it is unused.
+
+## Acceptance criteria
+
+- Strict parsing and bounded no-follow reads reject malformed, unsafe, replaced, or unsupported
+  configuration without creating or repairing resources.
+- Parent and child agree on `ABSENT` or the exact content digest before any owner mutation, Task
+  scan, or claim; add/remove/change races fail closed.
+- Existing manifest-v1 parsing, fixed-resource digest bytes, and fixture/empty-owner payload bytes
+  remain unchanged.
+- Active-generation revalidation runs inside the generation handoff fence, durably fences changed
+  settings, cancels and drains active work, and leaves STOP usable.
+- Provider settings do not select an adapter, grant dispatch or recovery authority, or enable
+  live provider activity. Product composition stays fake-only until separately gated.
+- Focused parser, binding, race, compatibility, generation-fence, and fake-only composition checks
+  pass, followed by independent review of the shared launch and recovery boundary.

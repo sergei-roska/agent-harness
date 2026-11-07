@@ -15,6 +15,11 @@ The accepted [provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDA
 the missing generation-pinned provider capsule and exact systemd unit journal. It is not implemented;
 the fixed Product child remains fake-only.
 
+The accepted [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md)
+defines a separate optional Codex settings file and parent-child digest binding needed before a
+later capsule-capture slice. That binding is not implemented and does not change the v1 manifest or
+enable live composition; the fixed Product child remains fake-only.
+
 ## Goals and boundaries
 
 The accepted Product Runtime scheduler is a library over explicit Project bindings. A detached
