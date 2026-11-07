@@ -2301,9 +2301,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Before a recovery write or Task scan, configured owners load and validate the exact retained
   capsule bytes, digest, type, Runtime ID, and generation without comparing with today's settings.
   Owners without a capsule digest do not load or create one. A verified fixed-fake owner may use a
-  code-owned empty process-boundary proof when no callback was injected; unknown external-action
-  outcomes still require user reconciliation. No Codex adapter, systemd query/stop, paid operation,
-  or external write is enabled. Future process-bound recovery requires a separate accepted basis.
+  code-owned empty process-boundary proof only for interrupted invocations whose durable request
+  identity and Attempt lineage match the fixed fake adapter; foreign or unknown invocations stay
+  unresolved before Task mutation. Unknown external-action outcomes still require user
+  reconciliation. No Codex adapter, systemd query/stop, paid operation, or external write is enabled.
+  Future process-bound recovery requires a separate accepted basis.
 - M2 remains open. Full restart acceptance, provider process-boundary integration, live execution,
   and release-candidate review remain unaccepted.
 - Focused Runtime control, Product recovery, and retained-capsule tests passed (93); invocation-store

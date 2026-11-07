@@ -182,7 +182,8 @@ ClaimStart; a configuration change during capture leaves the START unclaimed.
 
 This capture alone grants no Codex ProcessBoundary, process-bound abandoned-generation recovery,
 dispatch, or provider execution authority. The separate `FIXED_FAKE_V1` owner basis grants only the
-code-owned no-provider proof. The fixed Product child remains fake-only. Changed
+code-owned no-provider proof only for interrupted invocations whose retained request identity and
+Attempt lineage match the fixed fake adapter. The fixed Product child remains fake-only. Changed
 settings or physical identities for an orphan candidate remain fenced until a separately accepted
 orphan-retirement protocol exists.
 
@@ -207,8 +208,8 @@ operations were not run.
   settings, cancels and awaits active-work drain, and never falsely confirms STOPPED. An external
   STOP may resolve UNKNOWN while recovery is required.
 - Provider settings do not select an adapter or grant Codex process-bound recovery authority. The
-  separate `FIXED_FAKE_V1` owner marker grants only the code-owned no-provider proof; Product
-  composition stays fake-only until separately gated.
+  separate `FIXED_FAKE_V1` owner marker grants only the code-owned no-provider proof for verified
+  fixed-fake invocations; Product composition stays fake-only until separately gated.
 - Configuration-backed startup requires a nonempty selected Project/profile membership and fails
   before ClaimStart for missing membership, disabled/wrong-provider profiles, or profile-root
   mismatch. Absent configuration retains no capsule digest.

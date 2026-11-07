@@ -203,6 +203,7 @@ class ProductRunner:
         authorizer: ActionAuthorizer | None = None,
         clock: Callable[[], datetime] | None = None,
         process_boundary: ProcessBoundary | None = None,
+        automatic_fixed_fake_boundary: bool = False,
         dispatch_handoff: DispatchHandoffPort | None = None,
         dispatch_generation: str | None = None,
         existing_only_directories: bool = False,
@@ -213,6 +214,8 @@ class ProductRunner:
             raise RunnerRefused("state_root must be an existing directory")
         if type(existing_only_directories) is not bool:
             raise RunnerRefused("existing_only_directories must be a bool")
+        if type(automatic_fixed_fake_boundary) is not bool:
+            raise RunnerRefused("automatic_fixed_fake_boundary must be a bool")
         self._project_id = project_id
         self._role_id = role_id
         self._config = configuration_store
@@ -228,6 +231,7 @@ class ProductRunner:
         self._authorizer = authorizer
         self._clock = clock
         self._boundary = process_boundary
+        self._automatic_fixed_fake_boundary = automatic_fixed_fake_boundary
         if (dispatch_handoff is None) != (dispatch_generation is None):
             raise RunnerRefused(
                 "dispatch_handoff and dispatch_generation must be configured together"
@@ -1314,6 +1318,29 @@ class ProductRunner:
             if invocation.phase == "DISPATCHED"
             else "the Attempt outcome is unknown"
         )
+        if self._automatic_fixed_fake_boundary:
+            request = invocation.plan.request
+            if (
+                invocation.key.scope != scope
+                or invocation.key.attempt_id != attempt_id
+                or request.scope != scope
+                or request.attempt_id != attempt_id
+                or request.agent_id != attempt.agent_id
+                or request.profile_id != attempt.profile_id
+                or request.provider != FakeProviderAdapter.identity
+                or attempt.provider_id != FakeProviderAdapter.identity.provider_id
+            ):
+                return _Next(
+                    outcome=RunnerOutcome(
+                        status="RECOVERING",
+                        task_state=task_state or head.task.state,
+                        detail=(
+                            detail
+                            + "; retained invocation does not prove the fixed fake adapter identity"
+                        ),
+                    ),
+                    process_boundary="UNPROVEN",
+                )
         if self._boundary is None:
             projection = await self._project(scope, attempt_id, StepDecision(kind="CONTINUE"))
             return _Next(

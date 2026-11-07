@@ -20,8 +20,12 @@ interrupted Attempt.
 For legacy owners, an absent callback or missing identity keeps the prior generation fenced. For a
 verified `FIXED_FAKE_V1` owner only, Product recovery may supply a code-owned empty process-boundary
 proof when no callback was injected, because this fixed composition launches no provider process.
-That proof does not resolve unknown external-action outcomes. A profile name, lock release, dead
-owner PID, or prefix-matched unit is not sufficient cleanup authority.
+Before using it to mutate an interrupted Task, recovery also validates that the exact retained
+invocation request and Attempt lineage identify `FakeProviderAdapter` (`provider.fake`,
+`adapter.fake`, and the fixed adapter version). Missing, malformed, or other provider identities
+remain unresolved without Task mutation or a recovery-completion marker. This proof does not resolve
+unknown external-action outcomes. A profile name, lock release, dead owner PID, or prefix-matched
+unit is not sufficient cleanup authority.
 
 ## Immutable generation capsule
 
@@ -380,13 +384,16 @@ systemd operations use the saved exact unit and manager context.
 
 For a legacy owner without `FIXED_FAKE_V1`, missing execution provenance keeps the generation
 fenced; no current configuration or orphan capsule may fill the gap. A verified `FIXED_FAKE_V1`
-owner with no retained capsule digest may use the fixed fake-only empty-boundary proof. If that
-owner does retain a digest, missing or invalid capsule bytes fence recovery before any recovery
-write or Task scan. A future process-bound basis requires its own exact capsule, process-use,
+owner with no retained capsule digest may use the fixed fake-only empty-boundary proof only for an
+interrupted invocation whose durable request identity and Attempt lineage match the fixed fake
+adapter. A foreign or unverifiable invocation remains unresolved before Task mutation. If that owner
+does retain a digest, missing or invalid capsule bytes fence recovery before any recovery write or
+Task scan. A future process-bound basis requires its own exact capsule, process-use,
 boundary, and recovery contracts. Stale or replaced paths, missing process-use records for an
 unresolved scope, unknown units, busy or mismatched locks, failed systemd queries, incomplete
-cgroup observations, or journal inconsistency remain fenced. Clean STOPPED generations still use
-the accepted normal drain protocol.
+cgroup observations, or journal inconsistency remain fenced. The same retained invocation identity
+check applies when a terminal recovery-completion marker is rescanned. Clean STOPPED generations
+still use the accepted normal drain protocol.
 
 ## Interfaces and implementation sequence
 

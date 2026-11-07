@@ -67,9 +67,6 @@ def recover_abandoned_product_generation(
         return ProductRecoveryAssessment(
             "GLOBAL_UNSAFE", detail="retained recovery capsule is missing or invalid"
         )
-    effective_boundary = (
-        _fixed_fake_process_boundary if process_boundary is None else process_boundary
-    )
     completed = head.recovery_only and owner.state == "FAILED"
     if head.recovery_only and not completed and owner.state != "RECOVERY_REQUIRED":
         return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="recovery fence is inconsistent")
@@ -108,7 +105,7 @@ def recover_abandoned_product_generation(
                     "GLOBAL_UNSAFE", detail="recovery fence write failed"
                 )
 
-    assessment = asyncio.run(_scan_projects(resources, effective_boundary))
+    assessment = asyncio.run(_scan_projects(resources, process_boundary))
     if assessment.status == "GLOBAL_UNSAFE":
         return assessment
 
@@ -155,6 +152,10 @@ async def _scan_projects(
     resources: ProductRuntimeResources,
     process_boundary: ProcessBoundary | None,
 ) -> ProductRecoveryAssessment:
+    automatic_fixed_fake_boundary = process_boundary is None
+    effective_boundary = (
+        _fixed_fake_process_boundary if automatic_fixed_fake_boundary else process_boundary
+    )
     bindings = tuple(
         ProductProjectBinding(
             project_id=base.project_id,
@@ -173,7 +174,8 @@ async def _scan_projects(
                 workspaces=resources.workspace_managers[index],
                 adapter_factory=lambda _context: FakeProviderAdapter(fixture_test_only=True),
                 quota_observer=_fake_quota_observer,
-                process_boundary=process_boundary,
+                process_boundary=effective_boundary,
+                automatic_fixed_fake_boundary=automatic_fixed_fake_boundary,
                 existing_only_directories=True,
             ),
         )

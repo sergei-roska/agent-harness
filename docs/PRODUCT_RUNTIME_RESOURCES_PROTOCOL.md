@@ -9,9 +9,10 @@ exist and never repairs or creates them. The control-only command service, child
 fake-only owner loop, process entrypoint and parent controller are implemented. Product Task
 workspace identity, the bounded abandoned-generation recovery scan, and the Product-only
 `FIXED_FAKE_V1` execution basis are implemented. New fixed fake-only owners may use a code-owned
-empty provider-process proof; legacy unmarked owners and future process-bound generations remain
-fenced without their required evidence. Restart acceptance and M2 remain open. This protocol does
-not complete M2.
+empty provider-process proof only for interrupted invocations whose durable request identity and
+Attempt lineage match the fixed fake adapter. Legacy unmarked owners, foreign or unknown
+invocations, and future process-bound generations remain fenced without their required evidence.
+Restart acceptance and M2 remain open. This protocol does not complete M2.
 
 The accepted [provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
 defines exact systemd unit journaling and process containment. Product generation capsule capture
