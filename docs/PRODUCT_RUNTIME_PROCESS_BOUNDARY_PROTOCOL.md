@@ -137,11 +137,21 @@ journal membership before every exact stop or proof append. It permits cleanup o
 only: no Task proof consumption or new work. If revalidation or cleanup is uncertain, no `STOPPED`
 claim is made. After a clean STOP, the child exits and the parent confirms exit and lock release.
 
+Cancellation validation is phase-specific. New intent persistence and launcher admission require
+the exact owner to remain `RUNNING` with cancellation unset. During a clean `STOPPING` drain,
+cancellation is expected to be set; that operation may only terminate/join already admitted scopes
+and record post-stop observations bound to the exact owner and STOP identity. In
+`RECOVERY_REQUIRED`, only cleanup authority for the exact still-owned process may act; it must
+revalidate owner identity/process, lock, capsule/settings pins, and journal membership before an
+exact stop or proof append. A cancellation value or owner/STOP identity inconsistent with the
+current phase fails closed: no intent, spawn, stop, proof, or Task mutation proceeds.
+
 ### Exact evidence and fail-closed outcomes
 
-Before intent persistence and spawn, after scope join, and before accepting observations, the lease
-revalidates owner, cancellation, settings, capsule, profile, and provider-runtime pins. A Task
-record must match the full `ProviderInvocationKey` (`scope`, `attempt_id`, `request_id`), retained
+Before intent persistence and spawn, the lease revalidates the RUNNING phase, unset cancellation,
+settings, capsule, profile, and provider-runtime pins. After scope join and before accepting
+observations, it revalidates the applicable STOP or RUNNING phase and exact owner/STOP identity. A
+Task record must match the full `ProviderInvocationKey` (`scope`, `attempt_id`, `request_id`), retained
 invocation plan, exact Attempt, provider, and profile. A quota record has its own exact
 quota-observation ID and cannot satisfy a Task proof. The record also binds owner Runtime,
 generation, capsule digest, and exact unit.
