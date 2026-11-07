@@ -45,8 +45,8 @@ child argument, and per-handoff configuration revalidation. A changed or invalid
 fences the generation, cancels and drains current work, and leaves recovery unresolved without
 claiming STOPPED. This does not change the v1 Product manifest, create a Codex adapter, authorize
 provider dispatch, or complete process-boundary recovery. Independent implementation review
-passed; Product remains fake-only. See [MASTER_PLAN section
-151](docs/MASTER_PLAN.md#151-m2-product-provider-runtime-configuration-binding-implemented-offline-2026-11-07).
+passed; Product remains fake-only. The launch digest is not yet retained by a generation capsule,
+so capsule capture and ClaimStart binding remain open. See [MASTER_PLAN sections 151-152](docs/MASTER_PLAN.md#151-m2-product-provider-runtime-configuration-binding-implemented-offline-2026-11-07).
 
 An offline typed helper can prepare the next `PROVEN_EMPTY` journal event after validating the full
 V2 process-use record, payload digests, canonical intent and optional OBSERVED bytes, and transition
@@ -206,7 +206,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Codex quota observation](docs/CODEX_QUOTA.md) | M2-01d: read-only per-profile quota and billing observation via `account/rateLimits/read`; fail-closed classification; first authenticated reads recorded in MASTER_PLAN section 96 |
 | [M2 integration design](docs/M2_INTEGRATION_DESIGN.md) | Accepted sequence for the product runner, profile switching, live journal, Task workspaces, scoped processes and quota/resume gates; implementation status is in MASTER_PLAN sections 98-103 |
 | [M2 runner design](docs/M2_RUNNER_DESIGN.md) | Accepted M2-03d design; catalog, product projection/closure and the fake-backed runner core are implemented; Codex composition is accepted; owner/UI integration remains open |
-| [Product provider-runtime configuration](docs/PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md) | Accepted strict Codex settings and launch-digest design; implementation remains open and Product stays fake-only |
+| [Product provider-runtime configuration](docs/PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md) | Strict Codex settings and launch-digest binding are implemented and reviewed offline; durable capsule binding remains open and Product stays fake-only |
 | [Developer Role definition](docs/roles/developer.md) | User-approved v1 and reviewed passive source; enforcement/registration/activation pending |
 | [Product catalog](docs/PRODUCT_CATALOG.md) | Approved Role revisions, Agents, profiles, live restrictions and immutable snapshot provenance |
 | [Product closure](docs/PRODUCT_CLOSURE.md) | PRODUCT multi-Step/Attempt projection, reconciliation and stored user-review closure; FIXTURE rules preserved |

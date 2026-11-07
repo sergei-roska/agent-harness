@@ -130,11 +130,41 @@ The current provider-runtime file cannot reconstruct an earlier capsule or prove
 capsule-less generation was fake-only. Missing or mismatched prior capsule evidence keeps recovery
 fenced.
 
-Capsule capture and `CLAIM_START` capsule-digest binding are later implementation work. The
-invocation store's capsule records are immutable. Until a separately accepted orphan-retirement
-protocol exists, a later claim may reuse only an exact retained capsule whose configuration,
-generation inputs, and physical identities match. Changed settings or identities must fail closed;
-the implementation must not overwrite an orphan capsule or infer that it is unused.
+## Durable capsule binding
+
+The parent-child launch digest pins the exact settings during one child process lifetime. It is not
+stored in owner history, so it cannot by itself bind a capsule after a failed claim or owner crash.
+The existing capsule also does not encode every Codex process setting: in particular,
+`CodexRunnerSettings.path` is distinct from the recorded `ScopeSettings.launcher_path`. A changed
+app-server PATH could therefore produce the same candidate-generation capsule bytes and appear to
+be an exact immutable-store retry.
+
+Add the optional lowercase SHA-256 field `provider_runtime_digest` to `RecoveryCapsuleV2`. Omit the
+field from canonical serialization when absent, preserving all existing v1/v2 capsule bytes and
+digests. A new Product capsule captured while the provider configuration file is present must set
+the field to the exact digest from the same validated configuration observation used to derive its
+settings. Before storing/reusing the candidate capsule and before `CLAIM_START`, require its field
+to match the launch binding's provider-runtime digest, as well as its Runtime ID and candidate
+generation. A hexadecimal digest must match exactly; `ABSENT` matches only an omitted field. Omit
+the field when absent and reject explicit JSON null so existing canonicalization stays unique.
+This binds every exact configuration byte, including app-server PATH, without adding configuration
+secrets or another database schema.
+
+An orphan capsule without this field, or with a different digest, cannot be reused for a
+configuration-backed claim. Keep legacy capsules readable for audit, but they cannot establish the
+exact configuration of a new generation. The immutable capsule store may return an exact existing
+payload; it must never overwrite a different payload for the same candidate key. If the digest or
+any captured physical identity differs, fail closed until a separately accepted orphan-retirement
+protocol exists. The field is optional and omitted when configuration is absent, preserving
+legacy canonical bytes; absent configuration continues to construct only the fake adapter.
+
+This additive V2 field has not yet been implemented. It grants no dispatch, recovery, or provider
+execution authority by itself.
+
+The V2 digest field is accepted protocol only. Capsule capture, exact-store reuse validation, and
+`CLAIM_START` capsule-digest binding remain later implementation work. The invocation store's
+capsule records are immutable and must not be overwritten; changed settings or physical identities
+fail closed until a separately accepted orphan-retirement protocol exists.
 
 ## Acceptance criteria
 

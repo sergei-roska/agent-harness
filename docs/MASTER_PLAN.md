@@ -2234,3 +2234,19 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   tests, 93 numeric-boundary probes, and handoff/STOP drain probes. Diff/ASCII checks pass. Full
   repository tests and all live provider operations were not run.
 - Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md).
+
+## 152. M2 provider-runtime digest retained by future capsule protocol (2026-11-07)
+
+- Independent review found that `CodexRunnerSettings.path` (the app-server PATH) is separate from
+  `ScopeSettings.launcher_path` and is not represented in the existing capsule. A changed app-server
+  PATH could therefore leave the candidate capsule bytes unchanged and be accepted as an exact
+  immutable-store retry after an interrupted claim.
+- Accepted an optional V2 capsule `provider_runtime_digest` SHA-256 field. Canonical encoding omits
+  it when absent, preserving existing v1/v2 bytes and digests. A new Product capture with provider
+  settings must bind the exact validated file digest and match the parent launch pin before reuse
+  or CLAIM_START. Legacy capsules remain readable but cannot prove configured-generation identity.
+- The immutable store must never overwrite an orphan candidate. A changed configuration digest or
+  physical identity fails closed until a separate orphan-retirement protocol exists. No process,
+  model, account, paid, or external action is authorized.
+- This is an accepted protocol addition only; capsule schema, capture, and ClaimStart wiring remain
+  open. Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md).

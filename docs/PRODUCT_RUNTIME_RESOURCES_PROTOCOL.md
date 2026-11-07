@@ -21,6 +21,8 @@ binding, and active-generation handoff revalidation are implemented and independ
 The binding does not change the v1 manifest or enable live composition. A
 configuration mismatch fences the generation, cancels and drains current work, and retains
 `RECOVERY_REQUIRED`; it does not claim `STOPPED`. The fixed Product child remains fake-only.
+The launch digest is not yet retained by a generation capsule; the accepted exact capsule-binding
+addition and its implementation status are tracked in the provider-runtime configuration protocol.
 
 ## Goals and boundaries
 

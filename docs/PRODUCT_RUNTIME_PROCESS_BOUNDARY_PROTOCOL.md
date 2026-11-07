@@ -36,8 +36,11 @@ The versioned compact ASCII capsule records at least:
   pre-provisioned profile lock path and file identity;
 - the resolved systemd user-manager identity, UID, runtime-directory and cgroup-root identities,
   launcher environment allowlist, exact `systemd-run`, `systemctl`, and `env` paths and identities;
-- every relevant call, join, termination, and cgroup-observation timeout; and
-- the explicit Project/profile membership from the generation's pinned configuration.
+- every relevant call, join, termination, and cgroup-observation timeout;
+- the explicit Project/profile membership from the generation's pinned configuration; and
+- when a `product-provider-runtime.json` file is present, its exact file-byte SHA-256 digest. The
+  digest binds every setting byte, including app-server PATH, and is compared with the
+  parent-child launch pin before capsule reuse or `CLAIM_START`.
 
 The capsule contains no authentication bytes, provider session files, prompt content, Task data,
 ambient environment, or secret values. It is stored as immutable canonical bytes in the existing
@@ -114,6 +117,12 @@ observer, authenticated private BUSERROR notification socket, profile lock, jour
 composition, process wiring, or recovery authority. The opaque capsule store needs no schema
 migration; existing v1 capsule bytes are not rewritten or rebuilt. No host systemd query is part of
 capture or verification.
+
+An optional lowercase SHA-256 `provider_runtime_digest` field binds a V2 capsule to the exact
+`product-provider-runtime.json` bytes used to prepare the candidate generation. It is omitted when
+absent, preserving all legacy v1/v2 canonical bytes and digests. New configuration-backed Product
+claims require an exact match with the launch pin; older strict readers reject newly captured
+records carrying this field. No secret values or database migration are added.
 
 ### Exact pre-existing profile recovery lock primitive
 
