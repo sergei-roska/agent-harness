@@ -58,8 +58,8 @@ Codex scope, acquire the profile lock, compose a PROVEN_EMPTY proof, or grant re
 Codex recovery capsule v2 now captures and verifies the exact `busctl` executable identity and the
 `busctl-exact-user-unit-v1` observer protocol identity. V1 bytes remain unchanged, and v1 has no
 exact-unit query capability. The locator-bearing process-use intent retains the v2 executable set
-while it is validated. The exact-unit observer consumes that capability offline. The profile lock,
-A standalone exact-profile lock primitive is implemented; profile-lock recovery integration,
+while it is validated. The exact-unit observer consumes that capability offline. A standalone
+exact-profile lock primitive is implemented; profile-lock recovery integration,
 journal integration, PROVEN_EMPTY composition, process wiring and recovery authority remain
 unimplemented. See [MASTER_PLAN section
 140](docs/MASTER_PLAN.md#140-m2-recovery-capsule-v2-contract-implemented-offline-2026-11-07).
