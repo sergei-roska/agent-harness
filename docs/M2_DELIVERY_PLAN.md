@@ -13,9 +13,9 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | M1 | [Accepted fixture milestone](M1_ACCEPTANCE.md) | No repeat of M1; its acceptance grants no product-provider authority |
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
-| Product owner | MASTER_PLAN 123-128, 151-155 | Current fixed child is fake-only; no real-provider process-boundary recovery |
-| Process identity and recovery | MASTER_PLAN 132-157; standalone journaled launcher and recovery coordinator accepted | Typed Runtime authority, shared child composition and installed restart acceptance |
-| Process-bound owner basis | MASTER_PLAN 158 | `CODEX_PROCESS_BOUND_V1` is a durable contract only; startup selects `FIXED_FAKE_V1` |
+| Product owner | MASTER_PLAN 123-128, 151-155, 160 | Current fixed child is fake-only; existing process-bound owners have a process-use gate before scans, but Task-level boundary integration and restart acceptance remain open |
+| Process identity and recovery | MASTER_PLAN 132-160; standalone journaled launcher/coordinator and the Product recovery-only gate are accepted | Typed Task/Attempt authority, shared child composition and installed restart acceptance |
+| Process-bound owner basis | MASTER_PLAN 158, 160 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery gate; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence |
 
 ## Execution rules
@@ -42,13 +42,17 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 
 ### M2-P1. Bind Runtime recovery to exact process-use evidence
 
-Depends on: accepted MASTER_PLAN 157-158. Next card eligible for a scoped brief after ownership check.
+Depends on: accepted MASTER_PLAN 157-160. The existing-owner profile process-use gate is accepted
+in section 160; this card remains open for typed Task/Attempt boundary binding and Product Task
+reconciliation integration.
 Boundary: `core/product_runner_types.py`, runner recovery call sites, `runtime/product_recovery.py`,
 and `providers/codex/process_use_recovery.py`; storage changes only if the accepted port requires them.
 First independently review the typed boundary request/caller contract before dependent wiring.
 Result: the retained Runtime/generation, capsule, profile, process-use and Attempt identities select
 the exact recovery authority. Both Task scopes and quota scopes are covered. The caller holds the
-owner recovery fence; the coordinator cannot fabricate it. Preserve the fixed-fake recovery path.
+owner recovery fence; the coordinator cannot fabricate it. Product's existing-owner process-use
+gate now runs before Project scans, but does not yet inject a Codex `ProcessBoundary` into Task
+reconciliation. Complete that typed Task/Attempt binding while preserving the fixed-fake path.
 Accept: wrong basis/digest/generation/Attempt, missing intent, unknown unit, late launcher, lock
 contention and partially appended proofs stay fenced; terminal proof reuse still performs fresh
 observations. No profile-only legacy cleanup, forward dispatch or Task mutation before full proof.
