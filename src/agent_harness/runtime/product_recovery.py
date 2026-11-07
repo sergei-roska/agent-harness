@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import uuid
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
 
+from agent_harness.contracts.runtime import RuntimeOwnerIdentity
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import (
     BoundaryProof,
@@ -15,6 +18,13 @@ from agent_harness.core.product_runner_types import (
     RecoveryOutcome,
 )
 from agent_harness.providers import FakeProviderAdapter
+from agent_harness.providers.codex.process_use_recovery import recover_profile_process_uses
+from agent_harness.providers.codex.recovery_capsule import (
+    RecoveryCapsuleV2,
+    capsule_sha256,
+    load_recovery_capsule,
+)
+from agent_harness.providers.codex.unit_stopper import RecoveryStopGuard
 from agent_harness.runtime.local import (
     LocalOwnerLock,
     observe_process,
@@ -22,11 +32,17 @@ from agent_harness.runtime.local import (
 )
 from agent_harness.runtime.product_resources import ProductRuntimeResources, _fake_quota_observer
 from agent_harness.runtime.product_scheduler import ProductProjectBinding
+from agent_harness.state.invocations import (
+    ProcessUseJournalStore,
+    ProviderProcessUseCursor,
+    ProviderProcessUsePage,
+)
 from agent_harness.state.runtime_control import RecoverAbandoned, RuntimeControlWriteRequest
 from agent_harness.state.tasks import TaskKey, TaskPage, TaskPageCursor
 
 _PAGE_SIZE = 128
 _TERMINAL_TASK_STATES = frozenset(("COMPLETED", "FAILED", "CANCELLED"))
+_PROCESS_BOUND_EXECUTION_BASIS = "CODEX_PROCESS_BOUND_V1"
 
 
 @dataclass(frozen=True)
@@ -35,6 +51,146 @@ class ProductRecoveryAssessment:
     task_count: int = 0
     parked_count: int = 0
     detail: str = ""
+
+
+class _ProductProcessRecoveryAuthority(RecoveryStopGuard):
+    """Revalidate the already-held Product owner lock and recovery-only owner identity."""
+
+    def __init__(
+        self,
+        resources: ProductRuntimeResources,
+        owner_lock: LocalOwnerLock,
+        owner_identity: RuntimeOwnerIdentity,
+        resource_digest: str,
+        capsule_digest: str,
+    ) -> None:
+        self._resources = resources
+        self._owner_lock = owner_lock
+        self._owner_identity = owner_identity
+        self._resource_digest = resource_digest
+        self._capsule_digest = capsule_digest
+
+    def recovery_fence(self) -> AbstractAsyncContextManager[None]:
+        return self._held()
+
+    def hold_stop(
+        self,
+        *,
+        runtime_id: str,
+        owner_generation: int,
+        capsule_digest: str,
+        process_use_id: str,
+    ) -> AbstractAsyncContextManager[None]:
+        if (
+            runtime_id != self._owner_identity.runtime_id
+            or owner_generation != self._owner_identity.generation
+            or capsule_digest != self._capsule_digest
+            or not process_use_id
+        ):
+            raise ValueError("Codex stop request differs from the recovery-only owner")
+        return self._held()
+
+    @asynccontextmanager
+    async def _held(self) -> AsyncIterator[None]:
+        self._validate()
+        yield None
+        self._validate()
+
+    def _validate(self) -> None:
+        resources = self._resources
+        resources.validate()
+        self._owner_lock.validate_for_root(
+            resources.paths.state_root, (resources.root_device, resources.root_inode)
+        )
+        head = resources.control.get_head()
+        owner = head.owner
+        if (
+            head.runtime_id != self._owner_identity.runtime_id
+            or not head.recovery_only
+            or owner is None
+            or owner.identity != self._owner_identity
+            or owner.state not in ("RECOVERY_REQUIRED", "FAILED")
+            or owner.execution_basis != _PROCESS_BOUND_EXECUTION_BASIS
+            or owner.resource_digest != self._resource_digest
+            or owner.provider_recovery_capsule_digest != self._capsule_digest
+        ):
+            raise ValueError("Product recovery owner identity or retained basis changed")
+
+
+def _load_process_bound_capsule(
+    resources: ProductRuntimeResources,
+    runtime_id: str,
+    generation: int,
+    expected_digest: str | None,
+) -> RecoveryCapsuleV2:
+    if expected_digest is None:
+        raise ValueError("process-bound owner has no retained capsule digest")
+    capsule = load_recovery_capsule(
+        resources.invocations,
+        runtime_id,
+        generation,
+        expected_sha256=expected_digest,
+    )
+    if (
+        type(capsule) is not RecoveryCapsuleV2
+        or capsule.runtime_id != runtime_id
+        or capsule.candidate_generation != generation
+        or capsule_sha256(capsule) != expected_digest
+        or not capsule.profiles
+    ):
+        raise ValueError("retained process-bound capsule is invalid or incomplete")
+    if not callable(getattr(resources.invocations, "list_process_uses", None)):
+        raise ValueError("Product invocation store has no process-use journal")
+    return capsule
+
+
+def _validate_process_bound_journal_scope(
+    journal: ProcessUseJournalStore,
+    runtime_id: str,
+    generation: int,
+    capsule_digest: str,
+    profile_ids: frozenset[str],
+) -> None:
+    cursor: ProviderProcessUseCursor | None = None
+    watermark: int | None = None
+    seen_ids: set[str] = set()
+    seen_profiles: set[str] = set()
+    while True:
+        page = journal.list_process_uses(runtime_id, generation, limit=64, cursor=cursor)
+        if type(page) is not ProviderProcessUsePage or len(page.records) > 64:
+            raise ValueError("process-use journal page is invalid or oversized")
+        for record in page.records:
+            parent = record.intent
+            if (
+                parent.runtime_id != runtime_id
+                or parent.owner_generation != generation
+                or parent.capsule_digest != capsule_digest
+                or parent.provider_id != "provider.codex"
+                or parent.profile_id not in profile_ids
+                or record.intent_digest != hashlib.sha256(parent.intent_payload).hexdigest()
+                or parent.process_use_id in seen_ids
+                or (cursor is not None and parent.process_use_id <= cursor.after_process_use_id)
+            ):
+                raise ValueError("process-use journal identity is outside the retained capsule")
+            seen_ids.add(parent.process_use_id)
+            seen_profiles.add(parent.profile_id)
+        next_cursor = page.next_cursor
+        if next_cursor is None:
+            break
+        if (
+            next_cursor.runtime_id != runtime_id
+            or next_cursor.owner_generation != generation
+            or (
+                cursor is not None
+                and next_cursor.after_process_use_id <= cursor.after_process_use_id
+            )
+            or (watermark is not None and next_cursor.snapshot_rowid != watermark)
+        ):
+            raise ValueError("process-use journal cursor is inconsistent")
+        watermark = next_cursor.snapshot_rowid
+        cursor = next_cursor
+    if seen_profiles != profile_ids:
+        raise ValueError("a retained capsule profile has no process-use history")
 
 
 def recover_abandoned_product_generation(
@@ -53,7 +209,7 @@ def recover_abandoned_product_generation(
     owner = head.owner
     if owner is None:
         return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="fenced owner is missing")
-    if owner.execution_basis != "FIXED_FAKE_V1":
+    if owner.execution_basis not in ("FIXED_FAKE_V1", _PROCESS_BOUND_EXECUTION_BASIS):
         return ProductRecoveryAssessment(
             "GLOBAL_UNSAFE", detail="owner execution basis is missing or unsupported"
         )
@@ -67,6 +223,19 @@ def recover_abandoned_product_generation(
         return ProductRecoveryAssessment(
             "GLOBAL_UNSAFE", detail="retained recovery capsule is missing or invalid"
         )
+    process_bound_capsule: RecoveryCapsuleV2 | None = None
+    if owner.execution_basis == _PROCESS_BOUND_EXECUTION_BASIS:
+        try:
+            process_bound_capsule = _load_process_bound_capsule(
+                resources,
+                head.runtime_id,
+                owner.identity.generation,
+                owner.provider_recovery_capsule_digest,
+            )
+        except Exception:
+            return ProductRecoveryAssessment(
+                "GLOBAL_UNSAFE", detail="process-bound capsule or journal is unavailable"
+            )
     completed = head.recovery_only and owner.state == "FAILED"
     if head.recovery_only and not completed and owner.state != "RECOVERY_REQUIRED":
         return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="recovery fence is inconsistent")
@@ -105,6 +274,44 @@ def recover_abandoned_product_generation(
                     "GLOBAL_UNSAFE", detail="recovery fence write failed"
                 )
 
+    if process_bound_capsule is not None:
+        assert owner.provider_recovery_capsule_digest is not None
+        authority = _ProductProcessRecoveryAuthority(
+            resources,
+            owner_lock,
+            owner.identity,
+            expected_resource_digest,
+            owner.provider_recovery_capsule_digest,
+        )
+
+        async def recover_process_profiles() -> None:
+            for profile in process_bound_capsule.profiles:
+                await recover_profile_process_uses(
+                    head.runtime_id,
+                    owner.identity.generation,
+                    profile.profile_id,
+                    process_bound_capsule,
+                    resources.invocations,
+                    recovery_fence=authority.recovery_fence(),
+                    stop_guard=authority,
+                )
+
+        try:
+            assert owner.provider_recovery_capsule_digest is not None
+            _validate_process_bound_journal_scope(
+                resources.invocations,
+                head.runtime_id,
+                owner.identity.generation,
+                owner.provider_recovery_capsule_digest,
+                frozenset(profile.profile_id for profile in process_bound_capsule.profiles),
+            )
+
+            asyncio.run(recover_process_profiles())
+        except Exception:
+            return ProductRecoveryAssessment(
+                "GLOBAL_UNSAFE", detail="Codex process-use journal or recovery failed"
+            )
+
     assessment = asyncio.run(_scan_projects(resources, process_boundary))
     if assessment.status == "GLOBAL_UNSAFE":
         return assessment
@@ -119,6 +326,8 @@ def recover_abandoned_product_generation(
         or head.owner.identity != owner.identity
         or not head.recovery_only
         or head.owner.resource_digest != expected_resource_digest
+        or head.owner.execution_basis != owner.execution_basis
+        or head.owner.provider_recovery_capsule_digest != owner.provider_recovery_capsule_digest
     ):
         return ProductRecoveryAssessment(
             "GLOBAL_UNSAFE", detail="owner changed after recovery scan"

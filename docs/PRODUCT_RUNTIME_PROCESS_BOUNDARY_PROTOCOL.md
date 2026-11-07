@@ -6,8 +6,12 @@ generation, with or without provider settings. A configured generation also reta
 RecoveryCapsuleV2 digest. The fixed-fake basis proves only that the fixed Product composition used
 FakeProviderAdapter and fake quota observation; it grants no Codex adapter, systemd, provider,
 model, account, paid, or external-action authority. The process-bound basis requires a retained
-RecoveryCapsuleV2 digest but is not selected or wired to Product recovery. Legacy Product owners
-without a basis remain fenced.
+RecoveryCapsuleV2 digest. An existing owner with this basis now has recovery-only wiring through
+the retained capsule and Codex process-use coordinator; current startup still does not select the
+basis or enable Codex dispatch. This gate proves profile process-use boundaries before Project
+scanning, but does not pass a Codex `ProcessBoundary` to `_scan_projects` or Task reconciliation.
+The focused Product recovery test mocks the scan, so Codex Task restart acceptance remains open.
+Legacy Product owners without a basis remain fenced.
 
 ## Problem
 
@@ -75,12 +79,14 @@ older Product owner records may decode without it but cannot be recovered. The p
 requires a retained RecoveryCapsuleV2 digest. `EMPTY_OWNER_ONLY` and `FIXTURE_DISPATCH` reject
 Product execution provenance while preserving their prior serialized bytes. RecoverAbandoned
 carries the exact retained basis and capsule digest, including an absent digest for the fixed-fake
-basis. Current startup still selects only `FIXED_FAKE_V1`; the process-bound basis is not activated
-or wired to Product recovery. Before a recovery write or Task scan, Product recovery loads any
-retained capsule by exact digest and validates its canonical bytes, type, Runtime ID, and generation.
-It never rebuilds that capsule from current settings. A generation with no capsule digest does not
-load or create one. Provider-unit journaling, process-boundary recovery for Codex, live execution,
-and M2 exit remain open.
+basis. Current startup still selects only `FIXED_FAKE_V1`. Before recovery work, Product recovery
+loads any retained capsule by exact digest and validates its canonical bytes, type, Runtime ID, and
+generation. It never rebuilds that capsule from current settings. For an existing
+`CODEX_PROCESS_BOUND_V1` owner, recovery validates the complete generation journal against the
+retained capsule profile set and runs the standalone per-profile coordinator before Project scans.
+Any missing profile history, unmatched profile, or coordination failure leaves the generation
+`GLOBAL_UNSAFE` without Project scan or completion. The basis is not selected by startup and does
+not enable provider dispatch, live execution, or action authority. M2 exit remains open.
 
 ### Codex recovery capsule v1 contract
 
@@ -383,15 +389,19 @@ Abandoned-generation recovery holds the Runtime owner lock and freshly proves th
    unjournaled, replaced, or otherwise unknown matching unit leaves recovery globally unsafe.
    Unknown units are never stopped by wildcard. Recovery does not inspect lock-holder PIDs or use
    them as authority.
-5. For a future process-bound generation, only after every affected profile has fresh
+5. For a process-bound generation, only after every affected profile has fresh
    empty-boundary evidence may the child run the existing complete recovery-only Project/Task scan.
    It may then write the completion marker and retain the old generation's recovery capsule digest.
    Before ClaimStart, it creates and validates a new capsule for the candidate generation when that
    generation has explicit provider configuration, then atomically claims START with the
-   `FIXED_FAKE_V1` basis and any captured capsule digest plus the current fixed-resource digest.
+   `FIXED_FAKE_V1` basis for currently supported startup and any captured capsule digest plus the
+   current fixed-resource digest. A future startup selection of `CODEX_PROCESS_BOUND_V1` requires
+   a separate dispatch and child-composition stage.
    The fixed fake-only generation with absent settings has no capsule digest and uses its basis for
    the no-provider proof. Recovery validates the prior owner's retained capsule when one exists; it
-   never rebuilds that capsule from current settings or reuses it for a new owner.
+   never rebuilds that capsule from current settings or reuses it for a new owner. Existing
+   `CODEX_PROCESS_BOUND_V1` owners use the implemented recovery-only profile coordinator before
+   the Project/Task scan; an empty capsule profile history remains fenced.
 
 The profile lock being held during recovery is expected if the old provider scope inherited its
 descriptor. Recovery does not wait for that lock before stopping a verified exact unit; under the
@@ -400,7 +410,9 @@ empty-scope check. It then acquires the exact pre-existing profile lock and hold
 through the final repeated manager, exact-unit, and cgroup observations and the boundary decision.
 This prevents a late launcher from racing the final proof. If the lock is contended, recovery remains
 fenced without inspecting or acting on lock-holder PIDs. No process is signaled or adopted by PID;
-systemd operations use the saved exact unit and manager context.
+systemd operations use the saved exact unit and manager context. Product invokes this coordinator
+only for an existing process-bound owner, after its durable recovery fence and under the already-held
+LocalOwnerLock; it does not reacquire that lock.
 
 For a legacy owner without `FIXED_FAKE_V1`, missing execution provenance keeps the generation
 fenced; no current configuration or orphan capsule may fill the gap. A verified `FIXED_FAKE_V1`
@@ -408,8 +420,8 @@ owner with no retained capsule digest may use the fixed fake-only empty-boundary
 interrupted invocation whose durable request identity and Attempt lineage match the fixed fake
 adapter. A foreign or unverifiable invocation remains unresolved before Task mutation. If that owner
 does retain a digest, missing or invalid capsule bytes fence recovery before any recovery write or
-Task scan. A future process-bound basis requires its own exact capsule, process-use,
-boundary, and recovery contracts. Stale or replaced paths, missing process-use records for an
+Task scan. A process-bound basis requires its exact capsule, complete journal profile coverage,
+and fresh coordinator proof before scans. Stale or replaced paths, missing process-use records for an
 unresolved scope, unknown units, busy or mismatched locks, failed systemd queries, incomplete
 cgroup observations, or journal inconsistency remain fenced. The same retained invocation identity
 check applies when a terminal recovery-completion marker is rescanned. Clean STOPPED generations
@@ -554,9 +566,12 @@ cover the inherited launcher-lock fence, including a delayed local subprocess th
 inherited descriptor after an initially absent unit and empty snapshot. A journaled launch test also
 reconstructs a context with an already-retained process-use ID and verifies refusal before a second
 spawn. These are offline failure-evidence tests. Independent review approved the coordinator and
-evidence on 2026-11-07. The coordinator is not wired to Product Runtime and grants no Runtime
-authority. No live systemd bus, provider execution, dispatch, Runtime wiring, or recovery authority
-is implemented.
+evidence on 2026-11-07. Recovery-only Product wiring invokes the coordinator for an existing
+`CODEX_PROCESS_BOUND_V1` owner after the durable recovery fence and before Project scans; it does
+not reacquire the LocalOwnerLock. This gate does not pass a Codex `ProcessBoundary` to
+`_scan_projects` or Task reconciliation, and the focused Product recovery test mocks the scan.
+Codex Task restart acceptance remains open. New startup claims remain fixed-fake-only, and no Codex
+dispatch, live provider execution, or action authority is implemented.
 
 ## Accepted capsule-bound profile scope inventory protocol (offline scanner implemented)
 
