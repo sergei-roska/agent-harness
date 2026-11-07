@@ -1,6 +1,6 @@
 # Product Runtime abandoned-generation recovery protocol
 
-Status: accepted design. Fixed-resource digest calculation, parent/child comparison and Product owner persistence, Task-specific workspace identity, and the bounded recovery-only scan are implemented (Master Plan sections 125, 126, and 128). The fixed child still supplies no ProcessBoundary, so unresolved dispatched Attempts leave START fenced. Full process-boundary wiring, restart acceptance, and M2 remain open. This protocol extends the accepted Product Runtime owner, resource, control, and process-controller protocols and remains offline/fake-only.
+Status: accepted base design. Fixed-resource digest calculation, parent/child comparison and Product owner persistence, Task-specific workspace identity, and the bounded recovery-only scan are implemented (Master Plan sections 125, 126, and 128). The fixed child still supplies no ProcessBoundary, so unresolved dispatched Attempts leave START fenced. The proposed [provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md) defines the missing generation-pinned capsule and exact-unit evidence; it is not yet accepted or implemented. Restart acceptance and M2 remain open. This protocol remains offline/fake-only.
 
 ## Purpose and boundary
 
@@ -54,7 +54,7 @@ For a clean STOPPED prior generation, the owner protocol's verified drain remain
 - A boundary proven empty with an unknown authorized action outcome parks only that Task for explicit reconciliation; the action is never blindly replayed. Without typed evidence that the boundary is empty, park the whole Runtime.
 - Recovery writes are idempotent and are repeated from the first page after a crash. A partial scan never counts as complete.
 - A prior owner record with no retained digest is not recoverable automatically. Do not reconstruct the digest from the current root.
-- No process is killed, signaled, adopted by PID, or treated as contained from parent exit, owner exit, a zombie, or lock release alone.
+- No process is signaled or adopted by PID, or treated as contained from parent exit, owner exit, a zombie, or lock release alone. Any systemd stop is subject to exact provider-boundary evidence; the current fixed child has no such evidence and leaves START fenced.
 - Replaced stores, directories, workspaces, or repositories are not repaired or migrated during recovery.
 
 ## Required acceptance evidence

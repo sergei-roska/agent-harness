@@ -173,7 +173,9 @@ draws credits. A pre-launch check alone never controls in-turn spending (Agent-H
 
 - Each Attempt records its `provider_session_ref` in a queryable column of the product runner's
   store, not only in receipt JSON. The offline storage and pre-turn binding foundation is
-  independently accepted; same-profile `thread/resume` and the rest of M2-07/08 remain open.
+  independently accepted. Same-profile checkpoint continuation uses a fresh thread and is
+  independently accepted offline; integrated M2-07/08 remain open, and native `thread/resume` is
+  unsupported.
 - Usage limit during a turn: the Attempt ends with a quota outcome; the runner checkpoints the
   workspace and selects another eligible Agent at once (new Step), or enters a quota wait.
 - Crash or restart: leftover units are stopped and proven empty (D5, D6); the interrupted Attempt is
@@ -203,7 +205,7 @@ draws credits. A pre-launch check alone never controls in-turn spending (Agent-H
 | M2-03a | Live action journal (D3): adapter journal hook, invocation store v2 table, receipt and bundle rules, digest test; plus the adapter's use of the M2-03b lock and launcher | `providers/base.py`, `providers/codex/adapter.py`, `state/invocations.py`, `state/sqlite_invocations.py`, `core/run_projection.py` and their tests | M2-03b (adapter wiring only) | Opus |
 | M2-03c | Project repository config, workspace manager, resolver and runner commits with neutralized git (D4) | new `core/workspaces.py`, project config contract addition and tests | - | Sonnet |
 | M2-03d | Product runner: one Developer Step, multi-Attempt, Agent per profile, quota gate (D1, D2, D7, D8), first with the fake adapter, then Codex behind the eligibility gate | new runner modules | a, b, c | Opus |
-| M2-07 / M2-08 | Adapter `thread/resume`, resume, quota wait and switch (D9) | runner, adapter | M2-03d | Opus |
+| M2-07 / M2-08 | Fresh-thread checkpoint continuation, quota wait and profile switch; native `thread/resume` is unsupported (D9) | runner, adapter | M2-03d | Opus |
 | M2-08b | In-turn credit guard (D8) | adapter | M2-03a | Opus |
 | M2-02 | Developer authorizer rules, including the D6 bus-command denial | new authorizer module | user-approved Developer Role | Opus |
 | Live | Live verification record for codex-cli 0.166.0 (D7), including bus reachability from the sandbox and credit draw at exhaustion | - | user authorization of model turns | lead + critic |
@@ -226,3 +228,18 @@ The offline ProductRunner continuation now uses fresh Codex threads on the pinne
 the actual bounded patch against the workspace base, and fails closed when workspace inspection
 fails. Focused fake-server coverage checks fresh thread starts, retained session references, and the
 absence of `thread/resume`. This does not implement native resume, live execution, or complete M2.
+
+### D10 provider process recovery evidence (proposed)
+
+The fixed Product child remains fake-only and supplies no ProcessBoundary. The accepted recovery
+scan therefore keeps unresolved dispatched Attempts fenced. A profile-only boundary cannot prove
+that a matching systemd unit belongs to the exact prior generation, and the active child cannot
+reconstruct provider paths/settings from a mutable catalog. The proposed
+[provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md) requires a
+generation-pinned recovery capsule and an exact durable process-use intent before every scope
+launch. It must pass independent design acceptance before implementation or fixed-child wiring.
+This adds a recovery-only exception to D5: after fresh proof that the prior Runtime owner is absent,
+the recovery child may stop the exact journaled old scope under the Runtime owner lock even while
+that scope holds its profile lock, then prove the cgroup empty and acquire the profile lock. Normal
+launch and quota-observation cleanup still follows D5. No profile-wide wildcard cleanup is recovery
+authority.
