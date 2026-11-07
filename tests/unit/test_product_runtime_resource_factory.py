@@ -43,6 +43,10 @@ from agent_harness.core.product_runner_types import (
 from agent_harness.core.workspaces import WorkspaceManager
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.base import DispatchHandoffResult
+from agent_harness.providers.codex.recovery_capsule import (
+    RecoveryCapsuleV2,
+    load_recovery_capsule,
+)
 from agent_harness.runtime.local import (
     LocalOwnerLock,
     LocalOwnerLockContended,
@@ -1088,6 +1092,81 @@ def _startup_root(
     return root, command
 
 
+def _configure_codex_capsule(root: Path, *, selected: bool = True) -> tuple[str, Path]:
+    profiles_root = root.parent / "codex-profiles"
+    profiles_root.mkdir(mode=0o700)
+    profile_root = profiles_root / "profile.codex"
+    profile_root.mkdir(mode=0o700)
+    (profile_root / "codex").mkdir(mode=0o700)
+    (profile_root / "home").mkdir(mode=0o700)
+    (profile_root / "profile.lock").touch(mode=0o600)
+    (profile_root / "profile.lock").chmod(0o600)
+    runtime_dir = root.parent / "runtime-dir"
+    runtime_dir.mkdir(mode=0o700)
+    cgroup_root = root.parent / "cgroup-root"
+    cgroup_root.mkdir(mode=0o700)
+    value = _provider_runtime_config()
+    settings = cast(dict[str, object], value["settings"])
+    settings["profiles_root"] = str(profiles_root)
+    executable = "/usr/bin/bash"
+    settings["codex_binary"] = executable
+    settings["busctl_binary"] = executable
+    scope = cast(dict[str, object], settings["scope"])
+    scope.update(
+        systemd_run=executable,
+        systemctl=executable,
+        env_binary=executable,
+        runtime_dir=str(runtime_dir),
+        cgroup_root=str(cgroup_root),
+    )
+    digest = _write_provider_runtime_config(root, value)
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite")
+    catalog.put_profile(
+        CatalogProfile(
+            settings_revision=1,
+            profile=AccountProfile(
+                profile_id="profile.codex",
+                revision=1,
+                name="Codex test profile",
+                provider_id="provider.codex",
+            ),
+            profiles_root_ref=str(profiles_root),
+            enabled=True,
+        ),
+        None,
+    )
+    catalog.put_agent(
+        CatalogAgent(
+            agent=AgentDefinition(
+                agent_id="agent.codex",
+                revision=1,
+                name="Codex test agent",
+                role_id=ROLE,
+                role_revision=1,
+                provider_id="provider.codex",
+                profile_id="profile.codex",
+            ),
+            status="PRODUCT",
+        ),
+        None,
+    )
+    if selected:
+        configuration = SQLiteConfigurationStore(root / "configuration.sqlite")
+        for project_id in PROJECTS:
+            previous = configuration.get_latest_project(project_id)
+            assert previous is not None
+            configuration.save_project_revision(
+                previous.model_copy(
+                    update={
+                        "config_revision": previous.config_revision + 1,
+                        "enabled_agent_ids": ("agent.fake", "agent.codex"),
+                    }
+                ),
+                previous.config_revision,
+            )
+    return digest, profiles_root
+
+
 def test_startup_claims_exact_pending_command_and_returns_locked_generation(
     tmp_path: Path,
 ) -> None:
@@ -1122,8 +1201,164 @@ def test_startup_claims_exact_pending_command_and_returns_locked_generation(
         contender = LocalOwnerLock(root, existing_only=True)
         with pytest.raises(LocalOwnerLockContended):
             contender.acquire()
+        assert head.owner.provider_recovery_capsule_digest is None
     finally:
         generation._owner_lock.close()
+
+
+def test_codex_capsule_capture_binds_selected_membership_to_claim(tmp_path: Path) -> None:
+    root, command = _startup_root(tmp_path, command_id="command.start.codex-capsule")
+    digest, profiles_root = _configure_codex_capsule(root)
+    before_paths = sorted(path.relative_to(profiles_root) for path in profiles_root.rglob("*"))
+    generation = _start_product_runtime(
+        root, RUNTIME, command.command_id, provider_runtime_digest=digest
+    )
+    try:
+        owner = generation.resources.control.get_head().owner
+        assert owner is not None
+        capsule_digest = owner.provider_recovery_capsule_digest
+        assert capsule_digest is not None
+        capsule = load_recovery_capsule(
+            generation.resources.invocations, RUNTIME, 1, expected_sha256=capsule_digest
+        )
+        assert capsule is not None
+        assert isinstance(capsule, RecoveryCapsuleV2)
+        assert capsule.provider_runtime_digest == digest
+        assert capsule.profile_scope_inventory_protocol == (
+            "cgroup-v2-codex-slice-directory-inventory-v1"
+        )
+        assert capsule.project_profiles == tuple(
+            sorted((project_id, "profile.codex") for project_id in PROJECTS)
+        )
+        assert sorted(path.relative_to(profiles_root) for path in profiles_root.rglob("*")) == (
+            before_paths
+        )
+    finally:
+        generation._owner_lock.close()
+
+
+def test_provider_settings_without_codex_membership_fail_before_claim(tmp_path: Path) -> None:
+    root, command = _startup_root(tmp_path, command_id="command.start.no-codex-member")
+    digest, _profiles_root = _configure_codex_capsule(root, selected=False)
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError):
+        _start_product_runtime(root, RUNTIME, command.command_id, provider_runtime_digest=digest)
+    assert control.get_head() == before
+
+
+def test_codex_profile_root_mismatch_fails_before_claim(tmp_path: Path) -> None:
+    root, command = _startup_root(tmp_path, command_id="command.start.codex-root-mismatch")
+    digest, _profiles_root = _configure_codex_capsule(root)
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite")
+    record = catalog.get_profile("profile.codex")
+    assert record is not None
+    catalog.put_profile(
+        record.model_copy(
+            update={"settings_revision": 2, "profiles_root_ref": str(root / "wrong-root")}
+        ),
+        1,
+    )
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError):
+        _start_product_runtime(root, RUNTIME, command.command_id, provider_runtime_digest=digest)
+    assert control.get_head() == before
+
+
+def test_codex_capsule_exact_orphan_retry_and_changed_identity_conflict(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    digest, _profiles_root = _configure_codex_capsule(root)
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=digest
+    ).open_existing()
+    first = resources.capture_provider_recovery_capsule(1)
+    assert first is not None
+    assert resources.capture_provider_recovery_capsule(1) == first
+    payload = resources.invocations.get_generation_capsule(RUNTIME, 1)
+    assert payload is not None
+    lock = root.parent / "codex-profiles" / "profile.codex" / "profile.lock"
+    replacement = lock.with_suffix(".replacement")
+    replacement.touch(mode=0o600)
+    replacement.chmod(0o600)
+    os.replace(replacement, lock)
+    with pytest.raises(ProductResourceBindingError):
+        resources.capture_provider_recovery_capsule(1)
+    assert resources.invocations.get_generation_capsule(RUNTIME, 1) == payload
+
+
+def test_codex_capsule_changed_settings_conflict_without_overwrite(tmp_path: Path) -> None:
+    root, _command = _startup_root(tmp_path, command_id="command.start.settings-conflict")
+    digest, _profiles_root = _configure_codex_capsule(root)
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=digest
+    ).open_existing()
+    owner_lock_stat = (root / "runtime-owner.lock").stat()
+    fixed_digest = resources.fixed_resource_digest(
+        (
+            owner_lock_stat.st_dev,
+            owner_lock_stat.st_ino,
+            owner_lock_stat.st_uid,
+            stat.S_IMODE(owner_lock_stat.st_mode),
+        )
+    )
+    first = resources.capture_provider_recovery_capsule(1)
+    assert first is not None
+    payload = resources.invocations.get_generation_capsule(RUNTIME, 1)
+    assert payload is not None
+    changed = _provider_runtime_config()
+    changed_settings = cast(dict[str, object], changed["settings"])
+    changed["settings"] = changed_settings | {"path": "/bin:/usr/bin"}
+    changed_digest = _write_provider_runtime_config(root, changed)
+    changed_resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=changed_digest
+    ).open_existing()
+    assert (
+        changed_resources.fixed_resource_digest(
+            (
+                owner_lock_stat.st_dev,
+                owner_lock_stat.st_ino,
+                owner_lock_stat.st_uid,
+                stat.S_IMODE(owner_lock_stat.st_mode),
+            )
+        )
+        == fixed_digest
+    )
+    with pytest.raises(ProductResourceBindingError):
+        changed_resources.capture_provider_recovery_capsule(1)
+    assert changed_resources.invocations.get_generation_capsule(RUNTIME, 1) == payload
+
+
+def test_provider_runtime_change_after_capture_prevents_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, command = _startup_root(tmp_path, command_id="command.start.config-race")
+    digest, _profiles_root = _configure_codex_capsule(root)
+    capture = ProductRuntimeResources.capture_provider_recovery_capsule
+
+    def capture_then_change(resources: ProductRuntimeResources, generation: int) -> str | None:
+        result = capture(resources, generation)
+        changed = _provider_runtime_config()
+        changed["settings"] = cast(dict[str, object], changed["settings"]) | {
+            "path": "/bin:/usr/bin"
+        }
+        _write_provider_runtime_config(root, changed)
+        return result
+
+    monkeypatch.setattr(
+        ProductRuntimeResources, "capture_provider_recovery_capsule", capture_then_change
+    )
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError):
+        _start_product_runtime(root, RUNTIME, command.command_id, provider_runtime_digest=digest)
+    assert control.get_head() == before
 
 
 def test_startup_retains_injected_process_boundary_after_claim(tmp_path: Path) -> None:

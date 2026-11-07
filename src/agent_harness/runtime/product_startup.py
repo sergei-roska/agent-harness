@@ -82,6 +82,7 @@ def start_product_runtime(
             generation=head.last_generation + 1,
             owner_token=uuid.uuid4().hex + uuid.uuid4().hex,
         )
+        capsule_digest = resources.capture_provider_recovery_capsule(owner_identity.generation)
         process_identity = read_current_process_identity()
         _require_launch_binding(resources, owner_lock, expected_launch_binding)
         _validate_pending_start(resources, runtime_id, start_command_id)
@@ -92,6 +93,7 @@ def start_product_runtime(
             process_identity,
             start_command_id,
             expected_launch_binding,
+            capsule_digest,
         )
         _apply_ready(
             resources,
@@ -100,6 +102,7 @@ def start_product_runtime(
             process_identity,
             start_command_id,
             expected_launch_binding,
+            capsule_digest,
         )
         generation = ProductRuntimeGeneration(
             resources,
@@ -153,6 +156,7 @@ def _apply_claim(
     process_identity: LocalProcessIdentity,
     command_id: str,
     expected_launch_binding: ProductRuntimeLaunchBinding,
+    capsule_digest: str | None,
 ) -> None:
     for _attempt in range(_MAX_CAS_ATTEMPTS):
         _validate_owner_prerequisites(
@@ -161,6 +165,7 @@ def _apply_claim(
             owner_identity,
             process_identity,
             expected_launch_binding,
+            capsule_digest,
         )
         head = resources.control.get_head()
         try:
@@ -174,6 +179,7 @@ def _apply_claim(
                         owner_identity=owner_identity,
                         process_identity=process_identity,
                         resource_digest=expected_launch_binding.resource_digest,
+                        provider_recovery_capsule_digest=capsule_digest,
                     ),
                 )
             )
@@ -191,6 +197,7 @@ def _apply_ready(
     process_identity: LocalProcessIdentity,
     command_id: str,
     expected_launch_binding: ProductRuntimeLaunchBinding,
+    capsule_digest: str | None,
 ) -> None:
     for _attempt in range(_MAX_CAS_ATTEMPTS):
         _validate_owner_prerequisites(
@@ -199,6 +206,7 @@ def _apply_ready(
             owner_identity,
             process_identity,
             expected_launch_binding,
+            capsule_digest,
         )
         head = resources.control.get_head()
         if (
@@ -229,12 +237,14 @@ def _validate_owner_prerequisites(
     owner_identity: RuntimeOwnerIdentity,
     process_identity: LocalProcessIdentity,
     expected_launch_binding: ProductRuntimeLaunchBinding,
+    capsule_digest: str | None,
 ) -> None:
     owner_lock.validate_for_root(
         resources.paths.state_root,
         (resources.root_device, resources.root_inode),
     )
     resources.validate()
+    resources.validate_provider_recovery_capsule(owner_identity.generation, capsule_digest)
     _require_launch_binding(resources, owner_lock, expected_launch_binding)
     if read_current_process_identity() != process_identity:
         raise ProductRuntimeStartupError("current process identity changed during START")

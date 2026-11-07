@@ -2,9 +2,10 @@
 
 Status: accepted design after independent review on 2026-11-07. This protocol is an offline-only
 design amendment to the accepted Product Runtime resource, owner, Codex scope, and
-abandoned-generation recovery protocols. The fixed Product child remains fake-only until
-implementation and acceptance evidence cover this protocol. It authorizes no provider, model,
-account, paid, or external action.
+abandoned-generation recovery protocols. Product startup now captures and retains the configured
+generation's RecoveryCapsuleV2 and binds it into ClaimStart, but the fixed child still supplies no
+ProcessBoundary and remains fake-only. This protocol grants no provider, model, account, paid, or
+external action.
 
 ## Problem
 

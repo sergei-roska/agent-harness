@@ -2263,3 +2263,28 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   legacy V1/V2/inventory-V2 byte comparisons. Product startup capture, exact orphan reuse
   validation, and ClaimStart binding remain open; no provider/model/account operation was run.
 - Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md).
+
+## 154. M2 Product generation capsule capture and ClaimStart binding implemented offline (2026-11-07)
+
+- Product START derives configured Codex membership only from manifest Projects, each Project's
+  enabled Agent IDs, its manifest Role's latest approved PRODUCT revision, PRODUCT Codex Agents at
+  that revision, and enabled Codex CatalogProfiles. Provider ID and each profile root reference
+  must exactly match the validated provider-runtime settings. Present settings with no selected
+  membership fail before ClaimStart; absent settings keep the capsule digest absent.
+- Before ClaimStart, startup captures RecoveryCapsuleV2 from the exact immutable settings
+  observation and candidate generation, with its exact provider-runtime digest and accepted
+  cgroup-v2 profile-scope inventory capability. It uses the code-owned Runtime UID/username,
+  verifies existing physical identities without creating paths, and retains canonical bytes in the
+  immutable format-4 invocation capsule store. ClaimStart retains the returned capsule digest.
+- Exact byte retries reuse an orphan. Changed settings or physical identity for the same candidate
+  conflicts without overwrite. Provider configuration and capsule physical identities are
+  revalidated before ClaimStart, so a setting change during capture leaves the START unclaimed.
+  Fixed-resource digest construction and fake adapter/quota factories are unchanged.
+- Focused resource factory/resources, recovery capsule and invocation-store checks pass 185 tests;
+  the final focused Product selection passes 7 tests. Scoped Ruff lint/format and full
+  `uv run --locked mypy src tests` pass (252 files). The full suite was not run. No ProcessBoundary,
+  abandoned-generation process recovery, Codex dispatch, live provider/model/account operation,
+  paid use or external action is implemented or authorized.
+- Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md),
+  [Product Runtime resources protocol](PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md), and
+  [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).

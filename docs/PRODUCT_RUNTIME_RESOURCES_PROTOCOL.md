@@ -11,9 +11,10 @@ workspace identity and the bounded abandoned-generation recovery scan are implem
 child has no ProcessBoundary, so unresolved dispatched Attempts remain fenced; restart acceptance and
 M2 remain open. This protocol does not complete M2.
 
-The accepted [provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md) adds
-the missing generation-pinned provider capsule and exact systemd unit journal. It is not implemented;
-the fixed Product child remains fake-only.
+The accepted [provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
+defines exact systemd unit journaling and process containment. Product generation capsule capture
+and ClaimStart binding are implemented, but process-use journaling, ProcessBoundary integration,
+and abandoned-generation process recovery remain open; the fixed Product child remains fake-only.
 
 The accepted [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md)
 defines a separate optional Codex settings file. Its strict offline loader, parent-child digest
@@ -21,8 +22,12 @@ binding, and active-generation handoff revalidation are implemented and independ
 The binding does not change the v1 manifest or enable live composition. A
 configuration mismatch fences the generation, cancels and drains current work, and retains
 `RECOVERY_REQUIRED`; it does not claim `STOPPED`. The fixed Product child remains fake-only.
-The launch digest is not yet retained by a generation capsule; the accepted exact capsule-binding
-addition and its implementation status are tracked in the provider-runtime configuration protocol.
+Before ClaimStart, Product startup derives enabled Codex Project/profile membership from read-only
+configuration and catalog records, captures and physically verifies a V2 capsule, and retains it
+immutably in the format-4 invocation store. ClaimStart retains its exact digest; provider settings
+and physical identities are revalidated before the claim. Missing configuration keeps the digest
+absent. Present configuration with no valid selected membership fails before ClaimStart. These
+paths remain fake-only and provide no ProcessBoundary or abandoned-generation recovery authority.
 
 ## Goals and boundaries
 

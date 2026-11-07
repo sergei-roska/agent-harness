@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import pwd
 import sqlite3
 import stat
 import sys
@@ -25,8 +26,16 @@ from agent_harness.core.product_runner_types import QuotaReading
 from agent_harness.core.workspaces import WorkspaceManager, WorkspaceSettings
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.codex.client import ClientLimits
-from agent_harness.providers.codex.identity import PROVIDER_ID, PROVIDER_VERSION
+from agent_harness.providers.codex.identity import ADAPTER_ID, PROVIDER_ID, PROVIDER_VERSION
 from agent_harness.providers.codex.launch import ScopeSettings
+from agent_harness.providers.codex.recovery_capsule import (
+    ProfilePaths,
+    RecoveryCapsuleV2,
+    capture_recovery_capsule_v2,
+    load_recovery_capsule,
+    store_recovery_capsule,
+    verify_capsule_physical_identities,
+)
 from agent_harness.runtime.product_launch_binding import product_runtime_resource_digest
 from agent_harness.runtime.product_scheduler import ProductProjectBinding
 from agent_harness.state.product_catalog import ProjectRepositoryRecord
@@ -913,6 +922,140 @@ class ProductRuntimeResources:
                 for name, device, inode, owner, mode in self.directory_identities
             },
         )
+
+    def capture_provider_recovery_capsule(self, generation: int) -> str | None:
+        """Capture and immutably retain the selected Codex membership for one candidate."""
+        observation = self.provider_runtime_observation
+        settings = observation.settings
+        if settings is None:
+            return None
+        if observation.digest is None:
+            raise ProductResourceBindingError("provider-runtime observation has no exact digest")
+
+        roles = self.catalog.list_roles()
+        agents = self.catalog.list_agents()
+        profiles_by_id = {item.profile.profile_id: item for item in self.catalog.list_profiles()}
+        memberships: set[tuple[str, str]] = set()
+        selected_profile_ids: set[str] = set()
+        for requested in self.manifest_observation.manifest.projects:
+            project = self.configuration.get_latest_project(requested.project_id)
+            if project is None or requested.role_id not in project.enabled_role_ids:
+                raise ProductResourceBindingError("Codex capsule Project or Role is not enabled")
+            matching_roles = [
+                item
+                for item in roles
+                if item.definition.role.role_id == requested.role_id
+                and item.definition.status == "PRODUCT"
+                and item.approval is not None
+            ]
+            if not matching_roles:
+                raise ProductResourceBindingError(
+                    "Codex capsule Role has no approved PRODUCT revision"
+                )
+            role = max(matching_roles, key=lambda item: item.definition.role.revision)
+            eligible_agents = [
+                item
+                for item in agents
+                if item.agent.agent_id in project.enabled_agent_ids
+                and item.status == "PRODUCT"
+                and item.agent.role_id == requested.role_id
+                and item.agent.role_revision == role.definition.role.revision
+                and item.agent.provider_id == PROVIDER_ID
+            ]
+            for agent in eligible_agents:
+                profile_id = agent.agent.profile_id
+                profile = profiles_by_id.get(profile_id)
+                if (
+                    profile is None
+                    or not profile.enabled
+                    or profile.profile.provider_id != PROVIDER_ID
+                    or profile.profiles_root_ref != str(settings.profiles_root)
+                ):
+                    raise ProductResourceBindingError(
+                        "Codex capsule profile is disabled or bound to another provider root"
+                    )
+                memberships.add((requested.project_id, profile_id))
+                selected_profile_ids.add(profile_id)
+        if not memberships or not selected_profile_ids:
+            raise ProductResourceBindingError(
+                "provider-runtime settings require selected Codex profile membership"
+            )
+
+        profile_paths = tuple(
+            ProfilePaths(
+                profile_id,
+                settings.profiles_root / profile_id,
+                settings.profiles_root / profile_id / "codex",
+                settings.profiles_root / profile_id / "home",
+                settings.profiles_root / profile_id / "profile.lock",
+            )
+            for profile_id in sorted(selected_profile_ids)
+        )
+        try:
+            username = pwd.getpwuid(os.getuid()).pw_name
+            capsule = capture_recovery_capsule_v2(
+                runtime_id=self.manifest_observation.manifest.runtime_id,
+                candidate_generation=generation,
+                adapter_identity=ADAPTER_ID,
+                cli_identity=settings.cli_version,
+                codex_executable=settings.codex_binary,
+                busctl_executable=settings.busctl_binary,
+                profiles_root=settings.profiles_root,
+                profiles=profile_paths,
+                project_profiles=tuple(sorted(memberships)),
+                runtime_uid=os.getuid(),
+                runtime_username=username,
+                scope=settings.scope,
+                client=settings.client_limits,
+                provider_runtime_digest=observation.digest,
+                profile_scope_inventory_protocol=("cgroup-v2-codex-slice-directory-inventory-v1"),
+            )
+            verify_capsule_physical_identities(capsule)
+            digest = store_recovery_capsule(
+                self.invocations,
+                self.manifest_observation.manifest.runtime_id,
+                generation,
+                capsule,
+            )
+            retained = load_recovery_capsule(
+                self.invocations,
+                self.manifest_observation.manifest.runtime_id,
+                generation,
+                expected_sha256=digest,
+            )
+            if retained != capsule:
+                raise ProductResourceBindingError("retained recovery capsule differs from capture")
+            verify_capsule_physical_identities(retained)
+            return digest
+        except ProductResourceError:
+            raise
+        except Exception as error:
+            raise ProductResourceBindingError(
+                "Codex recovery capsule capture or immutable retention failed"
+            ) from error
+
+    def validate_provider_recovery_capsule(
+        self, generation: int, expected_digest: str | None
+    ) -> None:
+        self.revalidate_provider_runtime_configuration()
+        if self.provider_runtime_observation.settings is None:
+            if expected_digest is not None:
+                raise ProductResourceBindingError("capsule digest exists without provider settings")
+            return
+        if expected_digest is None:
+            raise ProductResourceBindingError("provider settings require a retained capsule")
+        capsule = load_recovery_capsule(
+            self.invocations,
+            self.manifest_observation.manifest.runtime_id,
+            generation,
+            expected_sha256=expected_digest,
+        )
+        if (
+            not isinstance(capsule, RecoveryCapsuleV2)
+            or capsule.provider_runtime_digest != self.provider_runtime_observation.digest
+        ):
+            raise ProductResourceBindingError("recovery capsule does not match provider settings")
+        verify_capsule_physical_identities(capsule)
 
     def fixed_resource_digest(self, owner_lock_identity: tuple[int, int, int, int]) -> str:
         project_ids = tuple(binding.project_id for binding in self.bindings)

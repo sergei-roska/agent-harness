@@ -1,10 +1,10 @@
 # Product provider-runtime configuration protocol
 
 Status: accepted design after independent architecture review on 2026-11-07. The strict loader,
-parent-child binding, and active-generation revalidation are implemented and independently
-reviewed offline on 2026-11-07. This design does not enable Codex adapter construction, provider
-dispatch, or any live provider, model, account, paid, or external action. The fixed Product child
-remains fake-only.
+parent-child binding, active-generation revalidation, Product RecoveryCapsuleV2 capture, immutable
+format-4 retention, and ClaimStart digest binding are implemented offline. The fixed Product child
+remains fake-only; no ProcessBoundary recovery authority or live provider, model, account, paid, or
+external action is enabled.
 
 ## Purpose and boundary
 
@@ -89,6 +89,14 @@ profile's provider ID and `profiles_root_ref` to match these settings. The accep
 capsule must retain the resulting exact membership and physical identities before a claim can
 authorize recovery.
 
+For a configuration-backed Product START, membership is derived from the configured manifest
+Projects, each Project's manifest Role, enabled Project Agent IDs, the latest approved PRODUCT
+Role revision, PRODUCT Codex Agents pinned to that revision, and enabled Codex CatalogProfiles.
+Every selected profile must have provider ID `provider.codex` and an exact `profiles_root_ref`
+match to `settings.profiles_root`. If this selection produces no Project/profile membership,
+startup fails before CLAIM_START; an empty capsule is invalid and must not be synthesized. If the
+provider-runtime file is absent, no capsule is captured and ClaimStart retains no capsule digest.
+
 The record has no credentials, arbitrary environment map, Python import path, provider object name,
 adapter selector, credit-use switch, Role definition, or dispatch setting. Unknown fields fail
 closed so the file cannot acquire authority through forward-compatible parsing.
@@ -159,15 +167,28 @@ any captured physical identity differs, fail closed until a separately accepted 
 protocol exists. The field is optional and omitted when configuration is absent, preserving
 legacy canonical bytes; absent configuration continues to construct only the fake adapter.
 
-The V2 field and capture parameter grant no dispatch, recovery, or provider execution authority by
-themselves. Product generation capture, orphan-reuse validation, and `CLAIM_START` wiring remain
-unimplemented.
+The Product startup path captures RecoveryCapsuleV2 from the exact immutable validated provider
+settings observation and candidate generation, including the exact provider-runtime digest and the
+accepted cgroup-v2 profile-scope inventory capability. Runtime UID and username are code-owned.
+Capture verifies physical identities without creating or repairing paths, retains exact canonical
+bytes through the format-4 invocation capsule store, and passes the returned digest into ClaimStart.
+Exact byte retries reuse the existing capsule. Changed settings or physical identities conflict
+without overwriting an orphan. Provider settings and capsule identities are revalidated before
+ClaimStart; a configuration change during capture leaves the START unclaimed.
 
-The V2 digest field and offline capture parameter are implemented and independently reviewed.
-Product generation capture, exact-store reuse validation, and `CLAIM_START` capsule-digest binding
-remain later implementation work. The invocation store's capsule records are immutable and must
-not be overwritten; changed settings or physical identities fail closed until a separately
-accepted orphan-retirement protocol exists.
+This capture and ClaimStart binding grant no ProcessBoundary, abandoned-generation recovery,
+dispatch, or provider execution authority. The fixed Product child remains fake-only. Changed
+settings or physical identities for an orphan candidate remain fenced until a separately accepted
+orphan-retirement protocol exists.
+
+Offline implementation evidence: focused Product resource factory/resources, RecoveryCapsule, and
+format-4 invocation-store tests pass 185 cases; the final Product capture selection passes 7 cases.
+The focused checks cover absent-config ClaimStart, selected Codex membership and digest retention,
+empty membership and profile-root refusal, exact orphan retry, changed-settings and changed-identity
+conflicts without overwrite, configuration change during capture, and no creation of profile
+paths. They also verify the fixed-resource digest remains unchanged. Scoped Ruff lint/format and
+full `uv run --locked mypy src tests` pass. The full repository test suite and all live provider
+operations were not run.
 
 ## Acceptance criteria
 
@@ -182,5 +203,11 @@ accepted orphan-retirement protocol exists.
   STOP may resolve UNKNOWN while recovery is required.
 - Provider settings do not select an adapter, grant dispatch or recovery authority, or enable
   live provider activity. Product composition stays fake-only until separately gated.
+- Configuration-backed startup requires a nonempty selected Project/profile membership and fails
+  before ClaimStart for missing membership, disabled/wrong-provider profiles, or profile-root
+  mismatch. Absent configuration retains no capsule digest.
+- Candidate capsule capture and immutable format-4 storage bind the exact settings digest and
+  physical identities. Exact retries are byte-identical; changed settings or identities cannot
+  overwrite an orphan, and configuration is revalidated before ClaimStart.
 - Focused parser, binding, race, compatibility, generation-fence, and fake-only composition checks
   pass, followed by independent review of the shared launch and recovery boundary.
