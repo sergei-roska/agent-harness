@@ -551,6 +551,36 @@ def test_proven_empty_rejects_active_exact_unit_observation(tmp_path: Path) -> N
         validate_proven_empty_process_use(invalid_evidence, parent, intent, capsule, None)
 
 
+@pytest.mark.parametrize("field", ["unit_observation_before", "unit_observation_after"])
+def test_proven_empty_model_rejects_active_observation_directly(tmp_path: Path, field: str) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    active = UnitPresentActiveObservation.model_validate(
+        {
+            "status": "PRESENT_ACTIVE",
+            "unit_id": intent.unit_name,
+            "unit_name": intent.unit_name,
+            "description": expected_unit_description(
+                intent.process_use_id, intent.launch_token, intent.capsule_digest
+            ),
+            "slice": "codex.slice",
+            "invocation_id": "0123456789abcdef0123456789abcdef",
+            "load_state": "loaded",
+            "active_state": "active",
+            "sub_state": "running",
+            "job_id": 0,
+            "job_path": "/",
+            "control_group": intent.expected_control_group,
+            "observed_at": NOW + timedelta(seconds=3) if field == "unit_observation_after" else NOW,
+        }
+    )
+    data = _empty_evidence(intent, capsule).model_dump(mode="python")
+    data[field] = active
+
+    with pytest.raises(ValidationError, match="active unit observations"):
+        CodexProvenEmptyProcessUse.model_validate(data)
+
+
 @pytest.mark.parametrize(
     "payload_mutation",
     [
