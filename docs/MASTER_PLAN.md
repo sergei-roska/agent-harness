@@ -2076,5 +2076,5 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   emptiness, establish PROVEN_EMPTY or grant recovery authority.
 - Offline focused checks cover no-stop paths, exact active identity, final InvocationID change,
   and guard inputs. No live systemd, provider or Runtime operation was run.
-- Focused stopper, manager-context, exact-unit observer and process-use checks pass 210 tests;
+- Focused stopper, manager-context, exact-unit observer and process-use checks pass 211 tests;
   scoped Ruff, format and strict mypy pass. Full-suite verification was not run.
