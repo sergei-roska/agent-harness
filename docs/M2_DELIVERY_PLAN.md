@@ -1,0 +1,242 @@
+# Remaining M2 delivery plan
+
+Planning baseline: `develop` at `d5f7785`, 2026-11-07. M2 is open. This is the
+current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
+not new product requirements or implementation evidence. The specification and accepted protocols
+govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
+when a slice lands. No percentage or historical handoff authorizes milestone completion.
+
+## Accepted foundation and remaining boundary
+
+| Area | Reusable evidence | Still required |
+| --- | --- | --- |
+| M1 | [Accepted fixture milestone](M1_ACCEPTANCE.md) | No repeat of M1; its acceptance grants no product-provider authority |
+| Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
+| Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
+| Product owner | MASTER_PLAN 123-128, 151-155 | Current fixed child is fake-only; no real-provider process-boundary recovery |
+| Process identity and recovery | MASTER_PLAN 132-157; standalone journaled launcher and recovery coordinator accepted | Typed Runtime authority, shared child composition and installed restart acceptance |
+| Process-bound owner basis | MASTER_PLAN 158 | `CODEX_PROCESS_BOUND_V1` is a durable contract only; startup selects `FIXED_FAKE_V1` |
+| UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence |
+
+## Execution rules
+
+- All cards below are planned remaining work at the baseline, not dispatched assignments. Before
+  choosing a card, inspect current `develop`, active worktrees and newer delivery records; reuse any
+  accepted delta rather than duplicate the colleague's work.
+- The lead prepares one junior-owned implementation brief at a time with the card ID, baseline,
+  exact allowed files, worktree/Git owner, dependencies, observable result, failure cases and check
+  commands. Paths below are ownership boundaries, not authority to change every file in a directory.
+  Split a card at a contract/review boundary when its implementation would otherwise mix outcomes.
+- Junior implements and repairs within scope. Follow [the delegation policy](../AGENTS.md#small-verifiable-changes)
+  for demonstrated obstacles and independent review. Security, persistence, concurrency, shared
+  interfaces and recovery require review before dependent implementation expands.
+- Default tests use fake providers and disposable state. Explicit OS integration and authorized
+  live evidence have separate commands and reports; neither is an implicit ordinary refresh.
+- Pin supported CLI/tool identities from current code. A CLI upgrade requires fresh compatibility
+  evidence; updating the developer's CLI does not update product support.
+- Do not import ambient homes/configuration/credentials, replay unknown effects, copy native
+  session files, infer quota from reset time, or add paid fallback. Paid opt-in and Role activation
+  remain governed by their existing approval/enforcement boundaries.
+
+## Ordered work cards
+
+### M2-P1. Bind Runtime recovery to exact process-use evidence
+
+Depends on: accepted MASTER_PLAN 157-158. Next card eligible for a scoped brief after ownership check.
+Boundary: `core/product_runner_types.py`, runner recovery call sites, `runtime/product_recovery.py`,
+and `providers/codex/process_use_recovery.py`; storage changes only if the accepted port requires them.
+First independently review the typed boundary request/caller contract before dependent wiring.
+Result: the retained Runtime/generation, capsule, profile, process-use and Attempt identities select
+the exact recovery authority. Both Task scopes and quota scopes are covered. The caller holds the
+owner recovery fence; the coordinator cannot fabricate it. Preserve the fixed-fake recovery path.
+Accept: wrong basis/digest/generation/Attempt, missing intent, unknown unit, late launcher, lock
+contention and partially appended proofs stay fenced; terminal proof reuse still performs fresh
+observations. No profile-only legacy cleanup, forward dispatch or Task mutation before full proof.
+Checks: focused Product recovery/runner-owner and process-use recovery tests, type checks and review;
+add cases for the changed boundary rather than rerun already accepted primitive suites unchanged.
+
+### M2-P2. Compose one pinned provider boundary through the fixed child
+
+Depends on: P1 accepted. Boundary: `runtime/product_resources.py`, `product_startup.py`,
+`product_generation.py`, `product_owner_process.py`, and Codex runner/launcher/quota composition.
+Result: every Project runner and the child use the same immutable configuration, capsule and typed
+boundary. Task and quota launches retain intent before spawn and exact observation after join.
+Select `CODEX_PROCESS_BOUND_V1` only for the verified composition with its retained V2 capsule;
+ordinary defaults stay fake-only until the separate live admission gates pass.
+Accept: provider settings changed before claim or during handoff fence/drain the generation;
+orphan capsules, duplicate process IDs and missing observations grant no launch/recovery authority.
+Fake-server composition cannot enable live model calls or activate a Role.
+Checks: focused resource/startup/owner and launcher integration, non-Product byte pins, review.
+
+### M2-P3. Accept installed process recovery and STOP/drain
+
+Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.
+Result: wheel-installed fixed child completes the full recovery/claim sequence using a fake
+app-server, with real disposable OS process containment where the supported host permits it.
+Accept crash points before intent commit, after intent/before spawn, after scope creation/before
+acknowledgement, after observation, at turn-start, during exact stop, during proof append, during
+Task-page scan, and before/after fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation
+drain and restart after a partial proof. Unknown units remain untouched; unknown effects park the
+Task; globally uncertain process evidence blocks the generation. Check exact durable facts, not
+just exit codes. Unsupported host facilities produce UNVERIFIED, not a containment claim.
+Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
+
+### M2-S1. Close live-admission contracts, enforcement and evidence gaps
+
+Depends on: accepted Developer controls/subscription guard; may proceed alongside P1-P3 with
+disjoint docs/policy ownership. Boundary: provider eligibility, Developer admission and secret/auth
+reference contracts. Proposed changes need review before implementation; use consecutive contract
+and implementation briefs for missing enforcement, not a checklist-only completion.
+Result: one checklist binds the exact CLI, mediated tools, native-discovery suppression, supported
+authentication provisioning, secret-storage mechanism, billing classification and in-turn guard.
+Map each claim to existing evidence, a specific missing observation, or unsupported status. Define
+and implement any missing secret/reference or spending enforcement boundary before live admission;
+prove its refusal paths offline before S2. Never infer
+billing support from quota availability or an account label. Unknown/metered billing stays denied.
+Accept: no native tool, approval path or subprocess bypasses mediation; changed/revoked rights
+invalidate permission; logs/artifacts exclude secrets. Resolve technical choices from source and
+supported evidence; take only unresolved product scope/paid limits to the user.
+
+### M2-S2. Obtain bounded current-path live evidence
+
+Depends on: S1 and P3 for process/restart claims. Boundary: explicit feasibility report and opt-in
+checks against the supported binary and Harness-owned profiles, not default tests.
+Before execution, record the user's authorized actions/model-turn allowance, accounts, cost
+classification, limits and stop conditions. The previous ten-turn allowance is exhausted.
+Result: verify missing current-path isolation, effective sandbox/mediation, cancellation, account
+billing/guard and provider error-signal claims. Use fixtures for destructive/exhaustion scenarios;
+never burn quota or credits merely to force a signal. Mark unobserved live behavior UNVERIFIED and
+keep the relevant capability closed. An unsupported boundary is a blocker to resolve, not a reason
+to weaken the specification. No Role calibration Tasks or pre-activation behavior trials.
+Accept: evidence names baseline, binary/protocol, action, observation and limitation; independent
+review decides eligibility. This card alone does not activate Developer or authorize a real Task.
+
+### M2-R1. Integrate automatic continuation, wait and profile switch
+
+Depends on: P3; offline fake-server work can precede S2. Boundary: ProductRunner selection/waits,
+owner scheduler/generation and their existing tests.
+Result: one normal owner-driven path resumes after a safe checkpoint, visits due quota waits,
+and switches to a distinct eligible account bucket. Later Attempts use fresh `thread/start`, pinned
+instructions, bounded actual diff/commits and prior final message; native resume stays unsupported.
+Accept: crash/restart, lost wait index, unknown/stale/error observation, reset hint without fresh
+availability, duplicate bucket, revoked Role/profile, changed settings and cancellation cannot
+cause blind replay, duplicate dispatch, paid fallback or repeated uncontrolled retries. Unknown
+external effects remain parked. Cover both configured accounts and no-eligible-profile behavior.
+Checks: whole-owner fake-server recovery/wait/switch matrix plus focused scheduler tests and review.
+
+### M2-T1. Expose the Product task and result path
+
+Depends on: P3 and accepted Product catalog/runner contracts. Boundary: `control_plane/` Product
+service/API/operator surface, using existing catalog, Task/Run journals and Runtime command service.
+Agree the additive request/status/cancellation/review contract before implementation. Keep fixture
+routes and fixture provenance separate; no default catalog/store creation or ambient profile import.
+Result: validated Product submission, queued/running/waiting/recovering status, cancel, artifacts
+and stored acceptance/review are reachable through one supported operator/API path.
+Accept: duplicate submission, cross-Project access, missing approval, stale configuration, STOP,
+post-commit response loss and repeated cancellation preserve exact durable facts. A provider final
+message alone never closes a Task. Initial implementation remains fake-backed.
+
+### M2-T2. Activate the approved Developer and run a real user Task
+
+Depends on: S2 eligibility, R1, T1 and separately authorized product activation/Task scope.
+Boundary: existing activation path, the user's selected real Task and its evidence, not a new Role.
+Developer v1 is already definition-approved. The prior activation action was rejected by automatic
+approval review; follow the supported user-facing approval path recorded in
+[the handoff](DEVELOPER_CONTROL_HANDOFF.md#remaining-gates), never retry through another route.
+Result: an accepted Role performs a real Task through the Product owner, records its artifacts and
+supports cancellation and safe continuation. Reuse authorized normal-use evidence for M2-03/04/07/08;
+do not add calibration projects. Any separately induced live crash/quota scenario requires its own
+authorized scope. Claim only the behavior actually observed, with remaining gaps explicit.
+
+### M2-W1. Agree Reviewer/Tester individually
+
+Depends on: the user participating in R0; discussion can proceed alongside infrastructure.
+Boundary: one proposed `docs/roles/reviewer-tester.md`, followed by one versioned Role change.
+Result: agree purpose, inputs/output verdict and findings, instructions, tools, permissions, skills,
+limits and how it inspects Developer artifacts without editing them. Resolve whether it uses the
+Developer workspace or a read-only snapshot. Do not invent an approved Role or derive it from the
+development-session critic. Record the user's accepted version before activation.
+Accept: definition review and mechanical permission tests; no Role evaluation/calibration Tasks.
+
+### M2-W2. Implement the bounded Developer -> Reviewer/Tester workflow
+
+Depends on: accepted W1 definition and role enforcement, R1 and T1; live operation also needs S2
+and each Role's separate activation. Boundary: proposed product LangGraph workflow, Task/Run
+projection and checkpoint reconciliation; existing single-Step runner remains a reusable component.
+Result: an independent check produces a durable verdict; REJECT findings return to Developer for
+bounded rounds. Define journal/checkpoint ordering, round limit and final acceptance ownership in
+an independently reviewed contract before implementation. A reviewer verdict does not silently
+replace the existing stored user-review completion requirement.
+Accept: crashes around verdict/handoff/checkpoint, exhausted rounds, repeated verdicts, cancellation,
+revocation and restart cause no duplicate side effects or unbounded loop. Reviewer cannot edit the
+result. Use fake Role fixtures for workflow tests; verify real behavior through authorized use.
+
+### M2-U1. Review the Product/account UI extension
+
+Depends on: existing M1 tokens/navigation; T1 API and account operation contracts must be agreed
+before their controls are implemented. May proceed in parallel with non-overlapping runtime work.
+Boundary: representative light/dark screens extending the accepted UI, not a replacement theme.
+Result: review account add/login/check/remove, stale/unknown quota provenance, credit-use control,
+Product Task/Run/results and separate Runtime controls with the user before substantial UI work.
+Accept: clear scope, keyboard focus, contrast, narrow layout, waiting/approval/recovery/failure
+states and unavailable capability reasons. No decorative status grants execution permission.
+
+### M2-U2. Implement supported account operations and UI
+
+Depends on: U1, S1 and reviewed account API/secret-lifecycle contract; live account mutations need
+their existing explicit authorization. Boundary: provider-local supported auth operations,
+Control Plane profile service and account UI; no authentication bytes in ordinary config or logs.
+Result: create a Harness-owned profile, use the provider's supported login with only explicitly
+allowed environment, read login/quota state, disable/remove safely, and display source/freshness.
+Credit use is off by default; enabling it cannot bypass scoped limits or unsupported enforcement.
+Accept: cancelled/failed login, duplicate account bucket, in-use removal, changed credentials,
+revocation, stale quota and redaction. Ordinary refresh performs no model turn. Cover fake-provider
+API/browser flows, then separately authorized supported account actions; no native-home copying.
+
+### M2-U3. Complete Product workflows and operating documentation
+
+Depends on: T1, W2 and U1-U2 contracts; live controls remain gated by S2/T2.
+Boundary: existing `control_plane/web/` tokens/components and Product API integration, README and
+operator documentation. Result: project configuration/effective context, submit, progress, wait,
+approval, cancellation, result/review and Runtime START/STOP/recovery work together in both themes.
+Accept: browser navigation, drafts, keyboard/focus, contrast, narrow layout and actual error/wait
+states; fixture data cannot appear as real execution. Document only supported setup/start/stop,
+recovery and unknown-effect reconciliation commands, profile handling and remaining limitations.
+
+### M2-A1. Freeze and accept the one-provider candidate
+
+Depends on: all above cards and every M2-01 through M2-10 outcome in MASTER_PLAN section 7.
+Boundary: candidate/evidence record and user review, not release promotion.
+Result: identify one candidate commit and component list; map every milestone criterion to exact
+offline, installed, browser and authorized live evidence, with no mandatory UNVERIFIED item.
+Run the documented locked sync, Ruff lint/format, mypy, full pytest and wheel/sdist build once on
+the frozen candidate; record environmental skips and prove required OS cases separately. Check
+installed-wheel behavior and both UI themes. Reuse valid focused evidence where the baseline and
+boundary still match; rerun affected checks after fixes. Independent milestone acceptance precedes
+the user's M2 review. Record explicit acceptance before M3 begins; no automatic main merge/push.
+
+## Requirement coverage and coordination
+
+| MASTER_PLAN item | Closing cards |
+| --- | --- |
+| M2-01 | P2, S1-S2 |
+| M2-02 | S1-S2, role-specific enforcement in W1-W2 |
+| M2-03 | P2-P3, T1-T2 |
+| M2-04 | P1-P3, R1, S2, T2 |
+| M2-07 / M2-08 | R1 and authorized integrated evidence in S2/T2 |
+| M2-09 | W1-W2 |
+| M2-10 | U1-U2 |
+| M2-05 | U1-U3 |
+| M2-06 | A1 |
+
+Critical path: P1 -> P2 -> P3 -> R1/T1 -> T2, with S1 -> S2 gating live use.
+W1 discussion and U1 design can advance independently; W2 and U3 must join before A1.
+R1 and T1 may run concurrently only after exact file ownership excludes overlapping runner changes.
+P1/P2 share interfaces and are sequential. Coordinate any shared catalog/API contracts before
+parallel account/workflow implementation. This plan assigns no colleague's active checkout.
+
+Before completion, append the slice's source commit, actual checks, independent review, remaining
+limits and requirement coverage to MASTER_PLAN, then update this map and README. Capture unresolved
+user choices when their card becomes ready: Reviewer/Tester definition/workspace, live-check scope,
+supported activation approval, and final release selection. Paid use remains separately opt-in;
+the basic subscription-only path must remain honest about unsupported paid controls.

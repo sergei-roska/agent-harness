@@ -1,6 +1,8 @@
 # Agent Harness - Master Plan
 
-Status: M0-01 through M0-03 are complete after independent acceptance. M0-05 has an accepted test-only recovery experiment and M0-06 has an accepted local lifecycle design; M0-04 and M0-07 remain open. M1-01 interfaces and M1-02 standalone SQLite configuration persistence passed acceptance; M1-03 offline fake execution passed acceptance; M1-04a standalone per-Run execution persistence is independently accepted; M1-04b provider invocation persistence is independently accepted; M1-04c offline graph reconciliation/checkpoint projection is independently accepted; M1-04d standalone artifact-byte persistence and verification is independently accepted; M1-04e deterministic fixture evaluation, M1-04f bounded Task journal, M1-04g scoped history, M1-04h artifact/report publication, M1-04i terminal Run projection and M1-04j journal closure evidence, the M1-04k closure coordinator and the M1-04l fixture Task graph are independently accepted; the M1-04 offline milestone passed independent acceptance; product acceptance remains open. The local Control Plane bootstrap exists; M1-05 and product UI/Runtime workflows remain incomplete. Development resumed with fresh quota evidence.
+Status (2026-11-07, planning baseline `d5f7785`): M1 is accepted as an offline fake-provider milestone. M2 is in progress: Product owner infrastructure, the fixed-fake recovery path, Codex library composition, mediated Developer controls and standalone process-use recovery have accepted evidence. Real-provider Product child integration, full restart/live acceptance, product Roles/workflow, account UI and the minimal release candidate remain open. M3-M7 are planned; M3 starts after explicit M2 exit, and M7 migration is conditional on measured need.
+
+Current execution maps: [remaining M2](M2_DELIVERY_PLAN.md) and [M3-M7](POST_M2_DELIVERY_PLAN.md). These maps refine the backlog below without changing product requirements or accepting unimplemented behavior. Dated entries from section 11 onward preserve historical handoffs and evidence; their old next-step and quota status is not current operational authority.
 
 The [specification](../Agent-Harness.md) defines the full product target. This plan defines delivery order and evidence. [Architecture Decisions](ARCHITECTURE_DECISIONS.md) distinguishes accepted constraints from proposed mechanisms. [UI Design Brief](UI_DESIGN_BRIEF.md) defines the required visual direction. [AGENTS.md](../AGENTS.md) governs contributor behavior.
 
@@ -32,6 +34,19 @@ Advanced profile allocation, a second provider, delegated agents, integration ca
 Before starting an implementation item, record its ID, objective, dependencies, owned files/worktree, acceptance criteria, and relevant failure scenarios. At completion, record the commit, actual checks/results, limitations, and review outcome. Update [README.md](../README.md) in the same change when the result affects its current status, essential constraints, setup, operation, or verification information. Keep evidence beside the relevant work item or in a linked report; do not create an undocumented alternative requirements source.
 
 The tables below are a backlog, not a record of completed implementation. M0 experiments are separately scoped activities. Product-role design and visual review require the user's participation; safe infrastructure work may continue while their decisions are pending.
+
+Use the current execution maps to select a remaining outcome, then record its implementation brief before dispatch:
+
+| Field | Required content |
+| --- | --- |
+| Identity and state | Slice ID, objective, baseline commit; PLANNED, IN_PROGRESS, AWAITING_REVIEW, ACCEPTED, or BLOCKED with the actual dependency |
+| Dependencies | Exact accepted prerequisite contracts/evidence; unresolved user choices or authorization kept separate |
+| Ownership | Named implementation owner, topic branch/worktree, exact allowed files and shared-interface owners |
+| Result | Observable behavior and explicit exclusions; no stub or proposal counted as implementation |
+| Verification | Relevant normal/failure cases, exact commands and environmental prerequisites; required independent review |
+| Closure | Source commit, actual check results, review verdict, remaining limitations, and updated map/README |
+
+A broad map card may be split into consecutive contract, implementation and acceptance briefs. Do not treat the entire card as one unbounded worker assignment. Follow the current delegation policy for model routing; historical reviewer names in old design tables do not override it.
 
 ## 4. M0 - Contracts and feasibility
 
@@ -113,6 +128,8 @@ The accepted Developer Role gates the first real user task in M2. Future Roles d
 
 ## 7. M2 - One real provider and the basic release candidate
 
+Execution order, accepted foundations, ownership boundaries and closing evidence are in the [remaining M2 delivery plan](M2_DELIVERY_PLAN.md). All outcomes below still gate M2 exit.
+
 | ID | Outcome | Dependency | Required evidence |
 | --- | --- | --- | --- |
 | M2-01 | First adapter with explicit Harness-owned profile/config and structured execution | M0-04, M1-03 | No ambient CLI-home/repository instructions, hooks, MCP, skills, sessions, credentials or billing configuration are loaded |
@@ -133,6 +150,8 @@ First provider (lead proposal 2026-11-03, open to the user's override): Codex CL
 No milestone exit automatically merges or pushes into `main`. Keep the selected candidate commit identifiable on `develop`; prepare a promotion only when the user requests it.
 
 ## 8. Later increments on develop
+
+The [M3-M7 delivery plan](POST_M2_DELIVERY_PLAN.md) refines these ordered milestones into contract, implementation and acceptance slices. All are planned; later interfaces remain proposals until reviewed.
 
 | Milestone | Ordered work | Exit evidence |
 | --- | --- | --- |
@@ -158,12 +177,14 @@ Risky contracts need independent review. Add adversarial probes when a concrete 
 
 ## 10. Current delivery status
 
-- M0-01 package/toolchain, both M0-02 contract slices, M0-03 provider exchange contracts the M0-05 test-only recovery experiment and M0-06 local lifecycle design passed acceptance. M0-04 and M0-07 remain open.
-- The local launcher/bootstrap is not a product application, Runtime, provider adapter, accepted Role, or UI; M1-05 remains partial.
-- `develop` is the active integration branch; implementation stays in dedicated topic worktrees and `main` remains a user-promoted release branch.
-- M1-01a/M1-02 SQLite configuration persistence passed acceptance. M1-03 offline fake execution is accepted; the M1-04a per-Run backend is independently accepted; M1-04b provider invocation persistence is independently accepted; M1-04c offline graph reconciliation/checkpoint projection is independently accepted; M1-04d standalone artifact-byte persistence and verification is independently accepted. M1-04e deterministic fixture evaluation, M1-04f bounded Task journal, M1-04g scoped history, M1-04h artifact/report publication, M1-04i terminal Run projection and M1-04j journal closure evidence, the M1-04k closure coordinator and the M1-04l fixture Task graph are independently accepted; the [M1-04 offline milestone passed independent acceptance](M1_04_ACCEPTANCE.md). F03 fixture-graph follow-ups are complete; the M1-05 implementation sequence and M1-05a pure lifecycle data contracts are independently accepted; the M1-05b control-journal protocol is independently accepted and the standalone journal, M1-05c EMPTY_OWNER_ONLY ownership/process gate, d1 service, d2 operator, e1/e2/e3/e4a/e4b data integration, F05 cancellation drain and e4c1 existing-resource factory are independently accepted. The e4c2 fixture ownership/process and e4c3 dispatch implementations are independently accepted; e4c4 restart is next; scoped M0-04 feasibility and M0-07 visual review remain gated. M0 remains open until that evidence exists.
+- M0-01 through M0-03, the M0-05 test-only recovery experiment and the M0-06 lifecycle design have accepted evidence. Provider feasibility and its remaining live isolation/billing claims remain tracked in M2; the M1 visual/UI review does not prove those claims.
+- [M1 is accepted](M1_ACCEPTANCE.md), including fixture restart/cancellation, API and UI integration. It is offline and fake-provider-only. Do not reopen its completed slices from historical handoffs.
+- M2 has accepted Product storage, library runner/composition, fixed-fake owner/process infrastructure, mediated Developer controls and standalone Codex process-use recovery. The durable process-bound owner basis is a contract, not active Product Codex execution.
+- The next remaining integration boundary is typed Runtime recovery authority and one pinned provider composition through the fixed child, followed by installed restart evidence. See [M2-P1 through M2-P3](M2_DELIVERY_PLAN.md#ordered-work-cards); check newer source/evidence and active ownership before assignment.
+- Live admission, integrated resume/switch, Product task/API/UI workflows, the individually agreed Reviewer/Tester, account connection and M2 acceptance remain open. Developer v1 is definition-approved but not active. Existing Role activation approval and live-check limits still apply.
+- M3-M6 remain later planned increments. M7 begins with measurements and can remain deferred; no storage/distribution rewrite is assumed. `develop` is the integration branch; `main` promotion and remote writes remain separately authorized.
 
-External evidence behind the small-batch policy: [DORA: Working in small batches](https://dora.dev/capabilities/working-in-small-batches/). The user explicitly accepted small cohesive batches, parallel independent work, and separate collaborative Role development.
+The [M2 map](M2_DELIVERY_PLAN.md) and [post-M2 map](POST_M2_DELIVERY_PLAN.md) carry the actionable sequence. Accepted changes add dated evidence below and update the maps; planning edits alone do not advance implementation status.
 
 ## 11. Development handoff
 

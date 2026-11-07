@@ -15,6 +15,8 @@ references below), [Codex adapter](CODEX_ADAPTER.md), [Codex quota](CODEX_QUOTA.
 [Codex profile home](CODEX_PROFILE_HOME.md) and the live login and quota reads in
 [MASTER_PLAN](MASTER_PLAN.md) section 96.
 
+Current delivery order and remaining gates are in the [M2 execution map](M2_DELIVERY_PLAN.md). The dated slice/reviewer table below preserves the original design sequence; use the current delegation policy for new assignments.
+
 ## Principle
 
 The user's target (MASTER_PLAN section 6): an agent does real work, the Harness resumes it and
@@ -237,8 +239,11 @@ that a matching systemd unit belongs to the exact prior generation, and the acti
 reconstruct provider paths/settings from a mutable catalog. The accepted
 [provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md) requires a
 generation-pinned recovery capsule and an exact durable process-use intent before every scope
-launch. Implementation and fixed-child wiring remain gated on the protocol's staged acceptance
-evidence.
+launch. At baseline `d5f7785`, capsule retention, launch journaling and the standalone profile
+recovery coordinator have accepted offline evidence (MASTER_PLAN sections 132-158). The
+`CODEX_PROCESS_BOUND_V1` owner contract exists, but startup still selects `FIXED_FAKE_V1`.
+Typed Runtime recovery authority, fixed-child provider composition and installed restart acceptance
+remain open in M2-P1 through M2-P3; standalone evidence does not grant Runtime authority.
 This adds a recovery-only exception to D5: after fresh proof that the prior Runtime owner is absent,
 the recovery child may stop the exact journaled old scope under the Runtime owner lock even while
 that scope holds its profile lock, then prove the cgroup empty and acquire the profile lock. Normal
