@@ -162,39 +162,21 @@ class ProcessScopeSupervisor:
             raise TypeError("scope cleanup requires an exact provider-layer resolution request")
         if request.request_id != self._request_id or request.result_id != self._result_id:
             raise ValueError("scope resolution request does not match this launch result")
-        cancelled = False
         if self._completion is None:
             if self._start_task is None:
                 raise RuntimeError("process supervisor has not started")
-            while not self._start_task.done():
-                try:
-                    await asyncio.shield(self._start_task)
-                except asyncio.CancelledError:
-                    cancelled = True
-            try:
-                self._start_task.result()
-            except BaseException:
-                await self._cancel_join_watcher()
-                result = LifecycleResult(
-                    Resolution.UNRESOLVED, reason="scoped launch did not settle successfully"
-                )
-                if cancelled:
-                    raise asyncio.CancelledError
-                return result
-            if self._scope is None or self._lock is None:
-                result = LifecycleResult(
-                    Resolution.UNRESOLVED, reason="scoped launch pins are unavailable"
-                )
-                if cancelled:
-                    raise asyncio.CancelledError
-                return result
             self._resolution_request = request
             self._completion = asyncio.create_task(
-                self._resolve(request.resolution), name="codex-scope-parent-cleanup"
+                self._resolve_after_start(request), name="codex-scope-parent-cleanup"
             )
         elif request != self._resolution_request:
             raise ValueError("scope resolution was already requested with another identity or kind")
         task = self._completion
+        result = await self._await_completion(task)
+        return result
+
+    async def _await_completion(self, task: asyncio.Task[LifecycleResult]) -> LifecycleResult:
+        cancelled = False
         while not task.done():
             try:
                 await asyncio.shield(task)
@@ -204,6 +186,35 @@ class ProcessScopeSupervisor:
         if cancelled:
             raise asyncio.CancelledError
         return result
+
+    async def _resolve_after_start(self, request: ScopeResolutionRequest) -> LifecycleResult:
+        start_task = self._start_task
+        if start_task is None:
+            return LifecycleResult(Resolution.UNRESOLVED, reason="scoped launch was not started")
+        while not start_task.done():
+            try:
+                await asyncio.shield(start_task)
+            except asyncio.CancelledError:
+                if start_task.done():
+                    break
+            except BaseException:
+                if start_task.done():
+                    break
+                raise
+        try:
+            start_task.result()
+        except BaseException:
+            await self._close_stdin()
+            await self._cancel_join_watcher()
+            return LifecycleResult(
+                Resolution.UNRESOLVED, reason="scoped launch did not settle successfully"
+            )
+        if self._scope is None or self._lock is None:
+            await self._cancel_join_watcher()
+            return LifecycleResult(
+                Resolution.UNRESOLVED, reason="scoped launch pins are unavailable"
+            )
+        return await self._resolve(request.resolution)
 
     async def _close_stdin(self) -> bool:
         process = self._process

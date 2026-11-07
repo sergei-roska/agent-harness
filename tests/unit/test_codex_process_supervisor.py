@@ -17,6 +17,7 @@ from agent_harness.providers.codex.client import (
     LaunchSpec,
 )
 from agent_harness.providers.codex.launch import (
+    LaunchBoundaryUnavailableError,
     ProfileLockDuplicate,
     ScopeLaunch,
     ScopeSettings,
@@ -300,6 +301,86 @@ async def test_completion_waits_for_inflight_spawn_before_resolving(
     assert result.resolution is Resolution.UNRESOLVED
     assert duplicate.held
     assert cast(Any, supervisor._process) is process
+    source.release()
+    duplicate.release()
+
+
+async def test_concurrent_identical_completion_requests_share_one_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor, source, duplicate, _scope = _build(tmp_path)
+    process = _Process()
+    monkeypatch.setattr(
+        supervisor_module, "spawn_scoped", lambda *_args, **_kwargs: _resolved(process)
+    )
+    await supervisor.start()
+    gate = asyncio.Event()
+    process.stdin.close_gate = gate
+    request = _request("FINISH")
+    first = asyncio.create_task(supervisor.finish(request))
+    await asyncio.sleep(0)
+    completion = supervisor._completion
+    assert completion is not None
+    second = asyncio.create_task(supervisor.finish(request))
+    await asyncio.sleep(0)
+    assert supervisor._completion is completion
+    assert not first.done() and not second.done()
+    assert duplicate.held
+    process.exit()
+    gate.set()
+    first_result, second_result = await asyncio.gather(first, second)
+    assert first_result == second_result
+    assert first_result.resolution is Resolution.UNRESOLVED
+    assert duplicate.held
+    source.release()
+    duplicate.release()
+
+
+async def test_conflicting_concurrent_completion_request_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor, source, duplicate, _scope = _build(tmp_path)
+    process = _Process()
+    monkeypatch.setattr(
+        supervisor_module, "spawn_scoped", lambda *_args, **_kwargs: _resolved(process)
+    )
+    await supervisor.start()
+    gate = asyncio.Event()
+    process.stdin.close_gate = gate
+    first = asyncio.create_task(supervisor.finish(_request("FINISH")))
+    await asyncio.sleep(0)
+    with pytest.raises(ValueError, match="another identity or kind"):
+        await supervisor.abort(_request("ABORT"))
+    assert not first.done()
+    assert duplicate.held
+    process.exit()
+    gate.set()
+    result = await first
+    assert result.resolution is Resolution.UNRESOLVED
+    assert duplicate.held
+    source.release()
+    duplicate.release()
+
+
+async def test_partial_start_failure_joins_watcher_and_retains_process_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor, source, duplicate, _scope = _build(tmp_path)
+    process = _Process()
+    process.stdout = cast(Any, None)
+    monkeypatch.setattr(
+        supervisor_module, "spawn_scoped", lambda *_args, **_kwargs: _resolved(process)
+    )
+    with pytest.raises(LaunchBoundaryUnavailableError, match="all stdio pipes"):
+        await supervisor.start()
+    watcher = supervisor._watcher
+    assert watcher is not None and not watcher.done()
+    result = await supervisor.abort(_request())
+    assert result.resolution is Resolution.UNRESOLVED
+    assert process.stdin.closed and process.stdin.waited
+    assert watcher.done()
+    assert cast(Any, supervisor._process) is process
+    assert duplicate.held
     source.release()
     duplicate.release()
 
