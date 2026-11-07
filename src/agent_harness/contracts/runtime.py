@@ -57,6 +57,7 @@ RuntimeState = Literal[
 ]
 RuntimeCommandOperation = Literal["START", "STOP"]
 RuntimeCommandOutcome = Literal["PENDING", "SUCCEEDED", "REJECTED", "FAILED", "UNKNOWN"]
+RuntimeExecutionBasis = Literal["FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1"]
 RuntimeReason = Annotated[
     str,
     StringConstraints(strict=True, min_length=1, max_length=1024),
@@ -109,7 +110,7 @@ class RuntimeOwnerRecord(ContractModel):
     reason: RuntimeReason | None = None
     resource_digest: ProductResourceDigest | None = None
     provider_recovery_capsule_digest: ProviderRecoveryCapsuleDigest | None = None
-    execution_basis: Literal["FIXED_FAKE_V1"] | None = None
+    execution_basis: RuntimeExecutionBasis | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_resource_digest(
@@ -139,6 +140,10 @@ class RuntimeOwnerRecord(ContractModel):
             raise ValueError("nonterminal owner states must not have finished_at")
         if self.state in ("FAILED", "RECOVERY_REQUIRED") and self.reason is None:
             raise ValueError("FAILED and RECOVERY_REQUIRED owner states require reason")
+        if self.execution_basis == "CODEX_PROCESS_BOUND_V1" and (
+            self.provider_recovery_capsule_digest is None
+        ):
+            raise ValueError("CODEX_PROCESS_BOUND_V1 owners require a recovery capsule digest")
         return self
 
 
@@ -236,6 +241,7 @@ __all__ = [
     "RuntimeOwnerRecord",
     "ProductResourceDigest",
     "ProviderRecoveryCapsuleDigest",
+    "RuntimeExecutionBasis",
     "RuntimeOwnerToken",
     "RuntimeState",
 ]

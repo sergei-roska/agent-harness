@@ -2375,3 +2375,19 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The tests establish the delayed-launch lock fence and durable duplicate-ID refusal for the
   standalone offline APIs; they do not wire recovery into Product Runtime or grant its authority.
 - Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).
+
+## 158. M2 Codex process-bound execution basis contract added offline (2026-11-07)
+
+- Extended the durable Product owner and control-operation contracts with
+  `CODEX_PROCESS_BOUND_V1`, alongside `FIXED_FAKE_V1`. The process-bound basis requires an exact
+  retained RecoveryCapsuleV2 digest; Product CLAIM_START rejects it without one. Recovery writes
+  preserve and match the retained basis and capsule digest exactly.
+- Tests prove a process-bound claim with a capsule is retained, missing capsule data is rejected,
+  and recovery refuses mismatched basis or digest. Existing fixed-fake behavior and non-Product
+  canonical bytes remain unchanged.
+- Current Product startup continues to select only `FIXED_FAKE_V1`. The new basis is not activated,
+  does not wire the recovery coordinator, and grants no provider, action, or spending authority.
+  Product recovery may continue to fail closed for it until its separate wiring task.
+- Focused SQLite runtime-control tests, scoped Ruff/format, full mypy, diff and ASCII checks pass.
+  The full repository suite was not run.
+- Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).

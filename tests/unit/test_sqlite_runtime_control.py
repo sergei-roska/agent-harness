@@ -1023,6 +1023,124 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
             store.get_receipt("write.recover.product.complete")
 
 
+def test_codex_process_bound_basis_requires_and_retains_exact_capsule_digest(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "process-bound.sqlite",
+        "runtime.test",
+        mode="PRODUCT_DISPATCH",
+        clock=lambda: now,
+    )
+    start = command()
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.process-bound",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=start),
+        )
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="a" * 64)
+    process = LocalProcessIdentity(
+        boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=8, start_time_ticks=1
+    )
+    with pytest.raises(ValidationError, match="requires a recovery capsule digest"):
+        ClaimStart(
+            command_id=start.command_id,
+            owner_identity=identity,
+            process_identity=process,
+            resource_digest=_RESOURCE_DIGEST,
+            execution_basis="CODEX_PROCESS_BOUND_V1",
+        )
+
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim.process-bound",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id=start.command_id,
+                owner_identity=identity,
+                process_identity=process,
+                resource_digest=_RESOURCE_DIGEST,
+                provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                execution_basis="CODEX_PROCESS_BOUND_V1",
+            ),
+        )
+    )
+    owner = store.get_head().owner
+    assert owner is not None
+    assert owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    assert owner.provider_recovery_capsule_digest == _CAPSULE_DIGEST
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.ready.process-bound",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=Ready(command_id=start.command_id, owner_identity=identity),
+        )
+    )
+    observer = LocalProcessIdentity(
+        boot_id="fedcba98-7654-3210-fedc-ba9876543210", pid=9, start_time_ticks=2
+    )
+
+    with pytest.raises(RuntimeControlStoreConflict, match="execution basis"):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.recover.process-bound.wrong-basis",
+                runtime_id="runtime.test",
+                expected_revision=3,
+                operation=RecoverAbandoned(
+                    expected_owner_identity=identity,
+                    observer_process=observer,
+                    state="RECOVERY_REQUIRED",
+                    reason="basis mismatch",
+                    resource_digest=_RESOURCE_DIGEST,
+                    provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                    execution_basis="FIXED_FAKE_V1",
+                ),
+            )
+        )
+    with pytest.raises(RuntimeControlStoreConflict, match="capsule digest"):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.recover.process-bound.wrong-capsule",
+                runtime_id="runtime.test",
+                expected_revision=3,
+                operation=RecoverAbandoned(
+                    expected_owner_identity=identity,
+                    observer_process=observer,
+                    state="RECOVERY_REQUIRED",
+                    reason="capsule mismatch",
+                    resource_digest=_RESOURCE_DIGEST,
+                    provider_recovery_capsule_digest="c" * 64,
+                    execution_basis="CODEX_PROCESS_BOUND_V1",
+                ),
+            )
+        )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.recover.process-bound",
+            runtime_id="runtime.test",
+            expected_revision=3,
+            operation=RecoverAbandoned(
+                expected_owner_identity=identity,
+                observer_process=observer,
+                state="FAILED",
+                reason="reconciled",
+                resource_digest=_RESOURCE_DIGEST,
+                provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                execution_basis="CODEX_PROCESS_BOUND_V1",
+            ),
+        )
+    )
+    owner = store.get_head().owner
+    assert owner is not None and owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    assert owner.provider_recovery_capsule_digest == _CAPSULE_DIGEST
+
+
 def test_absent_capsule_digest_keeps_owner_and_request_json_bytes(tmp_path: Path) -> None:
     now = datetime(2026, 10, 25, tzinfo=UTC)
     identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="a" * 64)
@@ -1218,6 +1336,21 @@ def test_non_product_modes_reject_capsule_digest(tmp_path: Path) -> None:
         with pytest.raises(RuntimeControlStoreConflict, match="reserved for Product Runtime"):
             store.apply(
                 RuntimeControlWriteRequest(
+                    write_id=f"write.claim.process-bound.{mode.lower()}",
+                    runtime_id="runtime.test",
+                    expected_revision=0,
+                    operation=ClaimStart(
+                        command_id="command.start",
+                        owner_identity=identity,
+                        process_identity=process,
+                        provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                        execution_basis="CODEX_PROCESS_BOUND_V1",
+                    ),
+                )
+            )
+        with pytest.raises(RuntimeControlStoreConflict, match="reserved for Product Runtime"):
+            store.apply(
+                RuntimeControlWriteRequest(
                     write_id=f"write.recover.{mode.lower()}",
                     runtime_id="runtime.test",
                     expected_revision=0,
@@ -1227,6 +1360,22 @@ def test_non_product_modes_reject_capsule_digest(tmp_path: Path) -> None:
                         state="FAILED",
                         reason="unsupported mode digest",
                         provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                    ),
+                )
+            )
+        with pytest.raises(RuntimeControlStoreConflict, match="reserved for Product Runtime"):
+            store.apply(
+                RuntimeControlWriteRequest(
+                    write_id=f"write.recover.process-bound.{mode.lower()}",
+                    runtime_id="runtime.test",
+                    expected_revision=0,
+                    operation=RecoverAbandoned(
+                        expected_owner_identity=identity,
+                        observer_process=process.model_copy(update={"pid": 9}),
+                        state="FAILED",
+                        reason="unsupported mode basis",
+                        provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                        execution_basis="CODEX_PROCESS_BOUND_V1",
                     ),
                 )
             )

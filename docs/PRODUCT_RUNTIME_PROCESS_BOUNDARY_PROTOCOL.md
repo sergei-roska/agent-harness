@@ -1,11 +1,13 @@
 # Product Runtime provider process-boundary protocol
 
-Status: accepted offline design. Product owner history now records the code-owned
-`FIXED_FAKE_V1` execution basis for every new fixed Product generation, with or without provider
-settings. A configured generation also retains its exact RecoveryCapsuleV2 digest. This basis
-proves only that the fixed Product composition used FakeProviderAdapter and fake quota observation;
-it grants no Codex adapter, systemd, provider, model, account, paid, or external-action authority.
-Legacy Product owners without the marker remain fenced.
+Status: accepted offline design. Product owner history supports `FIXED_FAKE_V1` and
+`CODEX_PROCESS_BOUND_V1`. Current startup selects only `FIXED_FAKE_V1` for every new fixed Product
+generation, with or without provider settings. A configured generation also retains its exact
+RecoveryCapsuleV2 digest. The fixed-fake basis proves only that the fixed Product composition used
+FakeProviderAdapter and fake quota observation; it grants no Codex adapter, systemd, provider,
+model, account, paid, or external-action authority. The process-bound basis requires a retained
+RecoveryCapsuleV2 digest but is not selected or wired to Product recovery. Legacy Product owners
+without a basis remain fenced.
 
 ## Problem
 
@@ -67,15 +69,18 @@ The owner-control serialization change is Product-only. Existing `EMPTY_OWNER_ON
 size, profile-count, path, owner, mode, inode, and digest bounds must be enforced before the
 capsule can be retained or a generation claimed.
 
-The owner-history contract also has an optional Product-only `execution_basis` field whose sole
-supported value is `FIXED_FAKE_V1`. New Product claims must set it atomically; older Product owner
-records may decode without it but cannot be recovered. `EMPTY_OWNER_ONLY` and `FIXTURE_DISPATCH`
-reject it while preserving their prior serialized bytes. RecoverAbandoned carries the exact retained
-basis and capsule digest, including an absent digest. Before a recovery write or Task scan, Product
-recovery loads any retained capsule by exact digest and validates its canonical bytes, type, Runtime
-ID, and generation. It never rebuilds that capsule from current settings. A generation with no
-capsule digest does not load or create one. Provider-unit journaling, process-boundary recovery for
-Codex, live execution, and M2 exit remain open.
+The owner-history contract has an optional Product-only `execution_basis` field. `FIXED_FAKE_V1`
+and `CODEX_PROCESS_BOUND_V1` are supported values. New Product claims must set a basis atomically;
+older Product owner records may decode without it but cannot be recovered. The process-bound basis
+requires a retained RecoveryCapsuleV2 digest. `EMPTY_OWNER_ONLY` and `FIXTURE_DISPATCH` reject
+Product execution provenance while preserving their prior serialized bytes. RecoverAbandoned
+carries the exact retained basis and capsule digest, including an absent digest for the fixed-fake
+basis. Current startup still selects only `FIXED_FAKE_V1`; the process-bound basis is not activated
+or wired to Product recovery. Before a recovery write or Task scan, Product recovery loads any
+retained capsule by exact digest and validates its canonical bytes, type, Runtime ID, and generation.
+It never rebuilds that capsule from current settings. A generation with no capsule digest does not
+load or create one. Provider-unit journaling, process-boundary recovery for Codex, live execution,
+and M2 exit remain open.
 
 ### Codex recovery capsule v1 contract
 

@@ -20,6 +20,7 @@ from agent_harness.contracts.runtime import (
     ProviderRecoveryCapsuleDigest,
     RuntimeCommand,
     RuntimeCommandRecord,
+    RuntimeExecutionBasis,
     RuntimeOwnerIdentity,
     RuntimeOwnerRecord,
 )
@@ -42,7 +43,7 @@ class ClaimStart(ContractModel):
     process_identity: LocalProcessIdentity
     resource_digest: ProductResourceDigest | None = None
     provider_recovery_capsule_digest: ProviderRecoveryCapsuleDigest | None = None
-    execution_basis: Literal["FIXED_FAKE_V1"] | None = None
+    execution_basis: RuntimeExecutionBasis | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_resource_digest(
@@ -58,6 +59,14 @@ class ClaimStart(ContractModel):
         if self.execution_basis is None:
             value.pop("execution_basis", None)
         return value
+
+    @model_validator(mode="after")
+    def validate_execution_basis(self) -> ClaimStart:
+        if self.execution_basis == "CODEX_PROCESS_BOUND_V1" and (
+            self.provider_recovery_capsule_digest is None
+        ):
+            raise ValueError("CODEX_PROCESS_BOUND_V1 requires a recovery capsule digest")
+        return self
 
 
 class Ready(ContractModel):
@@ -111,7 +120,7 @@ class RecoverAbandoned(ContractModel):
     reason: str = Field(strict=True, min_length=1, max_length=1024)
     resource_digest: ProductResourceDigest | None = None
     provider_recovery_capsule_digest: ProviderRecoveryCapsuleDigest | None = None
-    execution_basis: Literal["FIXED_FAKE_V1"] | None = None
+    execution_basis: RuntimeExecutionBasis | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_resource_digest(
@@ -127,6 +136,14 @@ class RecoverAbandoned(ContractModel):
         if self.execution_basis is None:
             value.pop("execution_basis", None)
         return value
+
+    @model_validator(mode="after")
+    def validate_execution_basis(self) -> RecoverAbandoned:
+        if self.execution_basis == "CODEX_PROCESS_BOUND_V1" and (
+            self.provider_recovery_capsule_digest is None
+        ):
+            raise ValueError("CODEX_PROCESS_BOUND_V1 requires a recovery capsule digest")
+        return self
 
 
 RuntimeControlOperation = Annotated[

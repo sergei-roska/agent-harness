@@ -846,9 +846,19 @@ class SQLiteRuntimeControlStore:
                         raise RuntimeControlStoreConflict(
                             "Product START requires a fixed resource digest"
                         )
-                    if op.execution_basis != "FIXED_FAKE_V1":
+                    if op.execution_basis not in (
+                        "FIXED_FAKE_V1",
+                        "CODEX_PROCESS_BOUND_V1",
+                    ):
                         raise RuntimeControlStoreConflict(
-                            "Product START requires the fixed fake execution basis"
+                            "Product START requires a supported execution basis"
+                        )
+                    if (
+                        op.execution_basis == "CODEX_PROCESS_BOUND_V1"
+                        and op.provider_recovery_capsule_digest is None
+                    ):
+                        raise RuntimeControlStoreConflict(
+                            "CODEX_PROCESS_BOUND_V1 requires a recovery capsule digest"
                         )
                 elif op.resource_digest is not None:
                     raise RuntimeControlStoreConflict(
