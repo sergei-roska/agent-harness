@@ -58,7 +58,9 @@ class ProcessScopeSupervisor:
             scope, self._launch_spec.argv, self._launch_spec.env, self._launch_spec.cwd
         )
         self._process = process
-        self._watcher = asyncio.create_task(process.wait(), name="codex-scope-process-watcher")
+        self._watcher = asyncio.create_task(
+            self._watch_process(process), name="codex-scope-process-watcher"
+        )
         if process.stdin is None or process.stdout is None or process.stderr is None:
             raise LaunchBoundaryUnavailableError("scoped process did not provide all stdio pipes")
         self._streams = AppServerStreams.from_asyncio_streams(
@@ -139,20 +141,33 @@ class ProcessScopeSupervisor:
         try:
             process.stdin.close()
             self._stdin_closed = True
-            await process.stdin.wait_closed()
+            assert self._scope is not None
+            async with asyncio.timeout(self._scope.settings.command_timeout):
+                await process.stdin.wait_closed()
             return True
-        except (OSError, RuntimeError, asyncio.CancelledError):
+        except (OSError, RuntimeError, TimeoutError, asyncio.CancelledError):
             return False
+
+    @staticmethod
+    async def _watch_process(process: asyncio.subprocess.Process) -> int:
+        """Observe child exit without waiting for pipe transports to reach EOF."""
+        while True:
+            returncode = process.returncode
+            if returncode is not None:
+                return returncode
+            await asyncio.sleep(0.01)
 
     async def _resolve(self, kind: str) -> LifecycleResult:
         assert self._scope is not None and self._lock is not None
         process = self._process
-        if not await self._close_stdin():
-            return LifecycleResult(Resolution.UNRESOLVED, reason="stdin release is unproven")
+        stdin_released = await self._close_stdin()
 
         if kind == "FINISH" and self._watcher is not None:
             try:
-                await asyncio.shield(self._watcher)
+                async with asyncio.timeout(self._scope.settings.command_timeout):
+                    await asyncio.shield(self._watcher)
+            except TimeoutError:
+                pass
             except BaseException:
                 return LifecycleResult(Resolution.UNRESOLVED, reason="process watcher did not join")
 
@@ -165,19 +180,25 @@ class ProcessScopeSupervisor:
 
         if self._watcher is not None and not self._watcher.done():
             try:
-                await asyncio.shield(self._watcher)
+                async with asyncio.timeout(self._scope.settings.stop_timeout):
+                    await asyncio.shield(self._watcher)
+            except TimeoutError:
+                return LifecycleResult(Resolution.UNRESOLVED, reason="process watcher did not join")
             except BaseException:
                 return LifecycleResult(Resolution.UNRESOLVED, reason="process watcher did not join")
         if process is not None:
             try:
                 # Process.wait() joins the asyncio subprocess transport and its pipe endpoints.
-                returncode = await process.wait()
+                async with asyncio.timeout(self._scope.settings.stop_timeout):
+                    returncode = await process.wait()
             except BaseException:
                 return LifecycleResult(
                     Resolution.UNRESOLVED, reason="process pipes did not release"
                 )
         else:
             returncode = None
+        if not stdin_released:
+            return LifecycleResult(Resolution.UNRESOLVED, reason="stdin release is unproven")
 
         try:
             self._lock.release()

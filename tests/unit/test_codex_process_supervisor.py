@@ -76,10 +76,13 @@ class _Process:
         self.exited = asyncio.Event()
         self.wait_calls = 0
 
+    def exit(self) -> None:
+        self.returncode = 0
+        self.exited.set()
+
     async def wait(self) -> int:
         self.wait_calls += 1
         await self.exited.wait()
-        self.returncode = 0
         return 0
 
 
@@ -130,7 +133,7 @@ async def test_child_receives_only_exact_restricted_stream_wrappers(
     assert type(streams.stderr) is AppServerReader
     assert not any(hasattr(streams, name) for name in ("process", "scope", "fd", "stop", "kill"))
     assert not any(hasattr(streams.stdin, name) for name in ("transport", "process", "close", "fd"))
-    process.exited.set()
+    process.exit()
     monkeypatch.setattr(supervisor_module, "stop_unit_and_prove_empty", _empty)
     assert (await supervisor.finish(session_joined=True)).resolution is Resolution.RESOLVED
     assert not duplicate.held
@@ -178,7 +181,7 @@ async def test_finish_joins_process_and_stops_exact_unit_before_release(
         return True
 
     monkeypatch.setattr(supervisor_module, "stop_unit_and_prove_empty", stop)
-    process.exited.set()
+    process.exit()
     result = await supervisor.finish(session_joined=True)
     assert result.resolution is Resolution.RESOLVED
     assert result.returncode == 0
@@ -232,7 +235,7 @@ async def test_caller_cancellation_waits_for_parent_cleanup(
 
     async def stop(_settings: ScopeSettings, _unit: str) -> bool:
         await gate.wait()
-        process.exited.set()
+        process.exit()
         return True
 
     monkeypatch.setattr(supervisor_module, "stop_unit_and_prove_empty", stop)
@@ -260,9 +263,12 @@ async def test_blocked_watcher_prevents_terminal_result_and_release(
     await supervisor.start()
     stop_called = False
 
+    gate = asyncio.Event()
+
     async def stop(_settings: ScopeSettings, _unit: str) -> bool:
         nonlocal stop_called
         stop_called = True
+        await gate.wait()
         return True
 
     monkeypatch.setattr(supervisor_module, "stop_unit_and_prove_empty", stop)
@@ -271,6 +277,7 @@ async def test_blocked_watcher_prevents_terminal_result_and_release(
     assert not completion.done()
     assert not stop_called
     assert duplicate.held
-    process.exited.set()
+    process.exit()
+    gate.set()
     assert (await completion).resolution is Resolution.RESOLVED
     source.release()
