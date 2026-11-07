@@ -1762,9 +1762,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   3. Existing format 3 stores open directly. Other database formats are not changed.
 - ProductRunner passes an Attempt-scoped session-binding journal to adapters that declare the hook.
   Codex calls it after `thread/start` returns a valid ID and effective settings pass, before any
-  `turn/start`. A callback failure prevents `turn/start`. Bindings are idempotent for the same
-  reference, reject conflicts and terminal invocations, and retained terminal references must agree
-  with any pre-turn binding. A response without a session reference does not erase a prior binding.
+  `turn/start`. With `GenerationDispatchHandoff`, binding is allowed while the invocation is
+  PLANNED; the owner dispatch marker remains fenced at the actual `turn/start` send. A callback
+  failure prevents `turn/start`. Bindings are idempotent for the same reference, reject conflicts
+  and terminal invocations, and retained terminal references must agree with any pre-turn binding.
+  A response without a session reference does not erase a prior binding.
 - This is only the offline persistence and pre-turn binding foundation. `thread/resume` remains
   unsupported, Developer-mediated `thread/resume` remains denied, and integrated M2-07/08, real
   provider owner integration, live checks, Reviewer/Tester workflow, account UI, release workflows

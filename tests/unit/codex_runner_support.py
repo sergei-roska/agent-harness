@@ -80,6 +80,8 @@ def build_codex_env(
     developer_control_enabled: bool = False,
     developer_file_policy: WorkspaceFilePolicy | None = None,
     developer_commands: tuple[CommandSpec, ...] = (),
+    dispatch_handoff: Any = None,
+    dispatch_generation: str | None = None,
 ) -> CodexRunnerEnv:
     base = tmp_path / "codex-product"
     base.mkdir()
@@ -228,6 +230,8 @@ def build_codex_env(
         process_boundary=composition.process_boundary,
         settings=composition.runner_settings,
         authorizer=allow_action,
+        dispatch_handoff=dispatch_handoff,
+        dispatch_generation=dispatch_generation,
     )
     return CodexRunnerEnv(
         base=base,

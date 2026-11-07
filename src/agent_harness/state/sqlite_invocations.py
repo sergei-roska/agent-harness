@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -256,7 +257,7 @@ class SQLiteProviderInvocationStore(
             return receipt
 
     def bind_provider_session(self, key: ProviderInvocationKey, provider_session_ref: str) -> str:
-        """Bind the exact dispatched invocation before a turn can start."""
+        """Bind the exact open invocation before a turn can start."""
         self._require_key(key)
         ref = _validate_session_ref(provider_session_ref)
         if self._format_version < 3:
@@ -265,10 +266,9 @@ class SQLiteProviderInvocationStore(
             record = self._load_key(connection, key)
             if record is None:
                 raise InvocationStoreConflict("provider invocation plan is missing")
-            if record.phase != "DISPATCHED":
-                raise InvocationStoreConflict(
-                    "session binding requires an open dispatched invocation"
-                )
+            self._validate_references(record.plan, stored=True)
+            if record.phase not in ("PLANNED", "DISPATCHED"):
+                raise InvocationStoreConflict("session binding requires an open invocation")
             existing = self._session_ref(connection, key)
             receipt_ref = _receipt_session_ref(record)
             if receipt_ref is not None and receipt_ref != ref:
@@ -311,7 +311,9 @@ class SQLiteProviderInvocationStore(
             if record is None or (receipt_ref is not None and ref != receipt_ref):
                 raise StorageCorruptionError("provider session column conflicts with receipt")
             connection.commit()
-            return ref
+        if record is not None:
+            self._validate_references(record.plan, stored=True)
+        return ref
 
     def _session_ref(
         self, connection: sqlite3.Connection, key: ProviderInvocationKey
@@ -386,9 +388,10 @@ class SQLiteProviderInvocationStore(
                 raise StorageCorruptionError(
                     "stored provider invocation request ID is invalid"
                 ) from error
-            record = self._decode_row(row, stored_key)
-            self._verify_journal(connection, record)
+            record = self._load_key(connection, stored_key)
             connection.commit()
+        if record is None:
+            raise StorageCorruptionError("provider invocation disappeared during scoped lookup")
         self._validate_references(record.plan, stored=True)
         return record
 
@@ -909,15 +912,19 @@ def migrate_provider_invocation_store_v2_to_v3(
     if not isinstance(path, Path) or not path.is_absolute():
         raise ValueError("migration path must be an absolute pathlib.Path")
     try:
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("migration path must be an existing regular file")
+        details = path.lstat()
+        resolved = path.resolve(strict=True)
+    except FileNotFoundError as error:
+        raise ValueError("migration database must already exist") from error
     except OSError as error:
-        raise StorageUnavailable("provider invocation migration path is unavailable") from error
+        raise StorageUnavailable("provider invocation database is busy or unavailable") from error
+    if path != resolved or stat.S_ISLNK(details.st_mode) or not stat.S_ISREG(details.st_mode):
+        raise ValueError("migration path must be a canonical regular database file")
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:
         raise ValueError("timeout must be finite and between 0 and 30 seconds")
     validator = object.__new__(SQLiteProviderInvocationStore)
     validator._format_version = 2
-    validator._path = path.resolve(strict=True)
+    validator._path = resolved
     validator._timeout = float(timeout)
     validator._execution_store = execution_store
     migrated = 0

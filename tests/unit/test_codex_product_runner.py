@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from codex_runner_support import (
@@ -15,6 +16,7 @@ from product_runner_support import reading
 from scope_support import USER_MANAGER_AVAILABLE, stop_units
 
 from agent_harness.contracts import RunScope
+from agent_harness.core.product_dispatch import GenerationDispatchHandoff
 from agent_harness.core.product_runner_types import QuotaReading
 from agent_harness.core.product_snapshot import SnapshotTestOnlyRefused
 from agent_harness.core.workspaces import workspace_ref
@@ -68,6 +70,77 @@ async def test_product_runner_accepts_real_adapter_path_with_fake_server(tmp_pat
         lock = try_lock_profile(env.profiles_root, env.profile_id)
         assert lock is not None
         lock.release()
+    finally:
+        stop_units(env.profile_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not USER_MANAGER_AVAILABLE, reason="no disposable systemd user manager")
+async def test_generation_handoff_binds_codex_thread_before_fenced_turn_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handoff = GenerationDispatchHandoff("generation.codex", handoff_timeout_seconds=5)
+    env = build_codex_env(
+        tmp_path,
+        dispatch_handoff=handoff,
+        dispatch_generation="generation.codex",
+    )
+    env.scenario_path.write_text(
+        json.dumps(
+            {
+                "effective": {
+                    "sandbox": {
+                        "type": "workspaceWrite",
+                        "networkAccess": False,
+                        "excludeSlashTmp": True,
+                        "excludeTmpdirEnvVar": True,
+                    }
+                },
+                "turn": [{"op": "complete", "status": "completed"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    observations: list[str] = []
+    bind = env.invocation_store.bind_provider_session
+
+    def observe_binding(key: Any, provider_session_ref: str) -> str:
+        methods = [
+            json.loads(line).get("method") for line in env.received_log.read_text().splitlines()
+        ]
+        assert "thread/start" in methods
+        assert "turn/start" not in methods
+        invocation = env.invocation_store.get_invocation(key)
+        assert invocation is not None and invocation.phase == "PLANNED"
+        value = bind(key, provider_session_ref)
+        assert (
+            env.invocation_store.get_provider_session_ref(key.scope, key.attempt_id)
+            == provider_session_ref
+        )
+        observations.append(provider_session_ref)
+        return value
+
+    monkeypatch.setattr(env.invocation_store, "bind_provider_session", observe_binding)
+    try:
+        key = await env.runner.submit(
+            task_id="task.codex-handoff",
+            goal="Complete one offline provider Attempt.",
+            acceptance_criteria=("The fake turn completes.",),
+            snapshot_id="snapshot.codex-runner",
+        )
+        await env.runner.run(key)
+        scope = RunScope(project_id=PROJECT, task_id=key.task_id, run_id="run.1")
+        stored = env.execution_store.get_run_bundle(scope)
+        assert stored is not None
+        assert len(stored.bundle.attempts) == 1
+        assert stored.bundle.attempts[0].outcome == "SUCCEEDED"
+        assert env.invocation_store.get_provider_session_ref(scope, "attempt.1.1") == "thr-1"
+        methods = [
+            json.loads(line).get("method") for line in env.received_log.read_text().splitlines()
+        ]
+        assert methods.count("thread/start") == 1
+        assert methods.count("turn/start") == 1
+        assert observations == ["thr-1"]
     finally:
         stop_units(env.profile_id)
 

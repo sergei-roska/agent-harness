@@ -360,8 +360,84 @@ def test_session_binding_scope_conflicts_and_terminal_rules(tmp_path: Path) -> N
         store.get_provider_session_ref(live_plan.request.scope, live_plan.request.attempt_id)
         == "thread.one"
     )
-    with pytest.raises(InvocationStoreConflict, match="open dispatched"):
+    with pytest.raises(InvocationStoreConflict, match="open invocation"):
         store.bind_provider_session(live_plan.key, "thread.one")
+
+
+def test_v3_reads_reject_session_column_receipt_corruption(tmp_path: Path) -> None:
+    live_plan, _, _ = live_setup(tmp_path)
+    config = SQLiteConfigurationStore(tmp_path / "config.sqlite")
+    execution = SQLiteExecutionStore(tmp_path / "execution.sqlite", config)
+    path = tmp_path / "session.sqlite"
+    store = SQLiteProviderInvocationStore(path, execution, format_version=3)
+    store.register_invocation(live_plan)
+    store.mark_dispatched(live_plan.key)
+    store.bind_provider_session(live_plan.key, "thread.bound")
+    result = ProviderExecutionResult(
+        request_id=live_plan.request.request_id,
+        scope=live_plan.request.scope,
+        attempt_id=live_plan.request.attempt_id,
+        outcome="UNKNOWN",
+        observed_at=NOW,
+        effects="UNKNOWN",
+        provider_session_ref="thread.bound",
+    )
+    store.record_response(
+        live_plan.key,
+        ProviderAdapterResult(
+            exchange=ProviderEventBatch(request=live_plan.request, result=result)
+        ),
+    )
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE invocations SET provider_session_ref='thread.corrupt'")
+    with pytest.raises(StorageCorruptionError, match="session column"):
+        store.get_invocation(live_plan.key)
+    with pytest.raises(StorageCorruptionError, match="session column"):
+        store.get_invocation_for_attempt(live_plan.request.scope, live_plan.request.attempt_id)
+    with pytest.raises(StorageCorruptionError, match="session column"):
+        store.get_provider_session_ref(live_plan.request.scope, live_plan.request.attempt_id)
+
+
+def test_provider_session_query_requires_retained_run_lineage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live_plan, _, _ = live_setup(tmp_path)
+    config = SQLiteConfigurationStore(tmp_path / "config.sqlite")
+    execution = SQLiteExecutionStore(tmp_path / "execution.sqlite", config)
+    store = SQLiteProviderInvocationStore(tmp_path / "session.sqlite", execution, format_version=3)
+    store.register_invocation(live_plan)
+    store.mark_dispatched(live_plan.key)
+    store.bind_provider_session(live_plan.key, "thread.bound")
+    monkeypatch.setattr(execution, "get_run_bundle", lambda scope: None)
+    with pytest.raises(StorageCorruptionError, match="Run bundle"):
+        store.get_provider_session_ref(live_plan.request.scope, live_plan.request.attempt_id)
+
+
+def test_provider_session_bind_requires_retained_run_lineage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live_plan, _, _ = live_setup(tmp_path)
+    config = SQLiteConfigurationStore(tmp_path / "config.sqlite")
+    execution = SQLiteExecutionStore(tmp_path / "execution.sqlite", config)
+    path = tmp_path / "session.sqlite"
+    store = SQLiteProviderInvocationStore(path, execution, format_version=3)
+    store.register_invocation(live_plan)
+    store.mark_dispatched(live_plan.key)
+    monkeypatch.setattr(execution, "get_run_bundle", lambda scope: None)
+    with pytest.raises(StorageCorruptionError, match="Run bundle"):
+        store.bind_provider_session(live_plan.key, "thread.orphan")
+    assert raw_rows(path, "SELECT provider_session_ref FROM invocations") == [(None,)]
+
+
+def test_invocation_migration_refuses_aliased_ancestor_path(tmp_path: Path) -> None:
+    _, _, _ = live_setup(tmp_path)
+    config = SQLiteConfigurationStore(tmp_path / "config.sqlite")
+    execution = SQLiteExecutionStore(tmp_path / "execution.sqlite", config)
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ValueError, match="canonical regular"):
+        migrate_provider_invocation_store_v2_to_v3(alias / "live.sqlite", execution)
+    assert raw_rows(tmp_path / "live.sqlite", "PRAGMA user_version") == [(2,)]
 
 
 def test_v1_store_refuses_a_live_plan_and_has_no_journal(tmp_path: Path) -> None:
