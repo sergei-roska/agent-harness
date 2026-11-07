@@ -108,6 +108,26 @@ file ASCII scan passed. Two additional tests for absent and mismatched durable S
 also passed. Independent Sol review approved the implementation with no blocking findings. No Codex
 adapter/quota modules or live/systemd/provider/account/model/paid actions.
 
+#### M2-P2b. Define the active-generation Task/quota process-use gate
+
+Status: PROPOSED; not accepted and not an implementation authorization. See the proposed
+[active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#proposed-m2-p2b-active-generation-process-use-gate).
+Prerequisites: accepted M2-P1, accepted M2-P2 design, and accepted P2a. Independent Sol review of
+this contract is required before any runner implementation.
+Objective: specify active `RUNNING` owner authority and one exclusive generation gate for complete
+Task/quota process-use lifetimes and active process-use recovery.
+Boundary: generation authority, ProjectRunner Task and quota entry points, GenerationDispatchHandoff,
+Codex process-use launch/recovery, exact journal membership, and proof consumption. Proposal only;
+no source behavior is claimed.
+Proposed acceptance evidence: concurrent Task/quota launch and recovery races prove one gate and no
+late work; lock-order and STOP/cancel tests prove no inversion and preserve durable fence, drain,
+owner `STOPPED` while alive, and parent exit/lock confirmation. Exact current-generation pages,
+full Task invocation keys, quota observation IDs, exact-unit stopping, proof one-use through Task
+consumption, and unchanged journal membership are checked. Busy locks, ambiguous writes, unknown
+units/observations, changed pins, cancellation that will not drain, and stale proofs produce no
+Task mutation, launch, or proof. Use disposable fake app-server/profile fixtures only. Keep P2a
+unchanged; Codex startup selection and M2-S1/M2-S2/live authority remain closed.
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.

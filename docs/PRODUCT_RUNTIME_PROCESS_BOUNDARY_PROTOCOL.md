@@ -78,6 +78,70 @@ This offline design is independently accepted. P2a is implemented and accepted o
 remaining P2 composition slices must preserve these selection, recovery, and live-admission
 boundaries.
 
+## Proposed M2-P2b active-generation process-use gate
+
+Status: PROPOSED, not accepted. This contract requires independent Sol review before any runner
+implementation. It defines a future process-bound composition only; current startup remains
+`FIXED_FAKE_V1`, and this proposal grants no Codex, provider, account, model, paid, or live-action
+authority.
+
+### Authority, gate, and lock order
+
+The active authority is minted by the claimed `ProductRuntimeGeneration` only while it holds the
+owner lock and revalidates the exact identity/generation, `RUNNING` non-recovery-only head,
+resource and provider-runtime digests, and retained `RecoveryCapsuleV2` digest. It is distinct from
+prior-owner recovery authority, which requires a recovery-only fence. Pass it explicitly to all
+Project Task and quota runners, launchers, and active recovery. A single exclusive generation gate
+covers each process-use from intent/readback through spawn, join, full provider/quota operation,
+cancellation, termination/join, and observation append/readback. It arbitrates every Project and
+profile. Recovery cannot stop a use while its authorized lease can still act; it waits for that
+lease to drain or recovery is refused.
+
+Lock order for Task work is per-Task runner lock, generation gate, capsule-pinned profile lock,
+then scoped launcher/join. Quota visits use the Task lock and same generation gate. The launcher's
+inherited descriptor is this profile lock; no separate launcher mutex exists in the current path.
+Recovery takes the generation gate, then stops/observes only exact recorded units after launch
+leases and their profile locks have ended, and then acquires the profile recovery lock for final
+observations and proof append. Launch and recovery use the same pinned `profile.lock` and never
+hold both guards together. Gate-held recovery takes no other Task lock; a Task proof returns only
+to the runner already holding that Task's lock.
+
+`GenerationDispatchHandoff` remains the short Task request-send/STOP fence. A launch may enter it
+under the Task lock, generation gate, and profile lock. STOP acquires that handoff only to commit
+`BEGIN_STOP`, releases it, then signals cancellation and waits for the owner visit and process-use
+lease to drain. STOP must not wait for the generation gate while holding the dispatch handoff.
+Quota launch also uses the generation gate. Accepted STOP semantics remain: drain, owner writes
+`STOPPED` while alive only after proof of drain, child exits, and parent confirms exit and lock
+release. An unjoined lease cannot confirm `STOPPED`.
+
+### Exact evidence and fail-closed outcomes
+
+Before intent persistence and spawn, after scope join, and before accepting observations, the lease
+revalidates owner, cancellation, settings, capsule, profile, and provider-runtime pins. A Task
+record must match the full `ProviderInvocationKey` (`scope`, `attempt_id`, `request_id`), retained
+invocation plan, exact Attempt, provider, and profile. A quota record has its own exact
+quota-observation ID and cannot satisfy a Task proof. The record also binds owner Runtime,
+generation, capsule digest, and exact unit.
+
+Recovery snapshots every page of the current generation/capsule journal and rejects duplicates,
+page gaps, changed membership, or unmatched records. It stops only the exact unit of a validated
+record; unknown units are untouched. Following the coordinator's existing order, it checks the
+exact unit and initial cgroup snapshot, then takes the capsule-pinned profile recovery lock for
+fresh final unit/cgroup/manager observations, inventory, stable-journal validation, and exact
+`PROVEN_EMPTY` append/readback. Revalidate owner, settings, capsule, and journal membership before
+proof append and again before consumption. A Task proof is one-use, tied to the active gate pass,
+exact invocation key, record, and unit. ProductRunner re-reads and validates them and consumes the
+proof under the Task lock and gate before any proof-dependent Task mutation; the gate remains held
+through those durable writes. It cannot be cached, replayed, or reused after lease release.
+
+STOP closes admission and cancellation drains an admitted lease; a later launch must neither write
+intent nor spawn. Busy locks, partial/ambiguous journal writes, late launches, unknown units or OS
+observations, incomplete membership, changed pins, or stale proof produce no proof and no Task
+mutation or new launch. Close the gate; if exact drain or revalidation is unavailable, keep the
+owner recovery-fenced without a recovery-completion or `STOPPED` claim. No profile-only fallback,
+stale proof reuse, or Codex startup selection is allowed. A later child uses only the prior owner's
+retained capsule and journal. M2-S1/M2-S2 and live/provider authority remain closed.
+
 ## Problem
 
 The Product recovery coordinator currently accepts a `ProcessBoundary(profile_id)` callback, while
