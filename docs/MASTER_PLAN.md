@@ -2039,3 +2039,18 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   model or account operation was run.
 - Focused tests and scoped Ruff, format, strict mypy, diff and ASCII checks passed; full-suite
   verification was not run.
+
+## 143. M2 Codex active exact-unit observation implemented offline (2026-11-07)
+
+- Extended the read-only exact-unit observer with a strict `PRESENT_ACTIVE` result for exactly
+  `loaded/active/running`, zero Job, nonzero InvocationID, exact Id/name, intent-bound Description,
+  `codex.slice`, and the exact nonempty intent ControlGroup. Invalid, transitional, or mismatched
+  states remain unresolved.
+- `PRESENT_ACTIVE` is a read-only identity candidate only. The structural `PROVEN_EMPTY` model
+  rejects it explicitly; this slice does not stop, signal, adopt, journal, enumerate, wire Runtime,
+  or authorize recovery. Existing stopped/absent variants and payload formats are unchanged.
+- Offline fake-executable tests cover exact active identity, active state/substate, empty or
+  mismatched ControlGroup, pending Job, and rejection from `PROVEN_EMPTY`. No host service,
+  provider, model, account, paid or external operation was run.
+- Focused tests and scoped Ruff check/format, strict mypy, diff and ASCII checks passed; the full
+  repository suite was not run.

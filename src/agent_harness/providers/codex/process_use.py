@@ -349,8 +349,37 @@ class UnitPresentStoppedPrunedObservation(_UnitPresentStoppedBase):
     control_group: Literal[""]
 
 
+class UnitPresentActiveObservation(ContractModel):
+    """Exact active/running unit identity candidate; it grants no action authority."""
+
+    status: Literal["PRESENT_ACTIVE"]
+    unit_id: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
+    unit_name: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
+    description: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=512)]
+    slice: Literal["codex.slice"]
+    invocation_id: _InvocationID
+    load_state: Literal["loaded"]
+    active_state: Literal["active"]
+    sub_state: Literal["running"]
+    job_id: _ExactZero
+    job_path: Literal["/"]
+    control_group: _CanonicalCgroupPathText
+    observed_at: AwareUtcTimestamp
+
+    @model_validator(mode="after")
+    def validate_active_unit_identity(self) -> UnitPresentActiveObservation:
+        if self.unit_id != self.unit_name:
+            raise ValueError("active unit ID and name must identify the same exact unit")
+        if self.invocation_id == "0" * 32:
+            raise ValueError("active unit InvocationID must be nonzero")
+        return self
+
+
 type UnitObservation = Annotated[
-    UnitAbsentObservation | UnitPresentStoppedObservation | UnitPresentStoppedPrunedObservation,
+    UnitAbsentObservation
+    | UnitPresentStoppedObservation
+    | UnitPresentStoppedPrunedObservation
+    | UnitPresentActiveObservation,
     Field(discriminator="status"),
 ]
 _UNIT_OBSERVATION_ADAPTER: TypeAdapter[UnitObservation] = TypeAdapter(cast(Any, UnitObservation))
@@ -514,6 +543,8 @@ class CodexProvenEmptyProcessUse(ContractModel):
             raise ValueError("exact-unit observations do not bracket the filesystem check")
         before_unit = self.unit_observation_before
         after_unit = self.unit_observation_after
+        if before_unit.status == "PRESENT_ACTIVE" or after_unit.status == "PRESENT_ACTIVE":
+            raise ValueError("active unit observations cannot establish PROVEN_EMPTY")
         if (
             isinstance(before_unit, UnitPresentStoppedPrunedObservation)
             or isinstance(after_unit, UnitPresentStoppedPrunedObservation)
@@ -1024,6 +1055,10 @@ def validate_proven_empty_process_use(
     checked_capsule = _validate_capsule(capsule)
     if not isinstance(evidence, CodexProvenEmptyProcessUse):
         raise TypeError("evidence must be a CodexProvenEmptyProcessUse")
+    if isinstance(evidence.unit_observation_before, UnitPresentActiveObservation) or isinstance(
+        evidence.unit_observation_after, UnitPresentActiveObservation
+    ):
+        raise ValueError("active unit observations cannot establish PROVEN_EMPTY")
     try:
         checked_evidence = _PROVEN_EMPTY_ADAPTER.validate_python(_copied_model_data(evidence))
     except (ValidationError, TypeError, ValueError) as error:

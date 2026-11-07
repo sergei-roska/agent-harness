@@ -426,6 +426,15 @@ ABSENT. The present case requires strict typed JSON signatures, exact unit and e
 `Job == (0, "/")`, and the exact locator ControlGroup. Empty ControlGroup may return the existing
 pruned-stopped variant without claiming why it was pruned.
 
+The read-only identity-candidate extension also returns `PRESENT_ACTIVE` only for exactly
+`LoadState=loaded`, `ActiveState=active`, `SubState=running`, a zero/no pending Job, a nonzero
+16-byte InvocationID, exact Id/unit name, intent-bound Description, `codex.slice`, and the exact
+nonempty intent ControlGroup. Transitional or other active states, empty/mismatched ControlGroup,
+malformed signatures, or any other D-Bus error remain unresolved. `PRESENT_ACTIVE` is not a stopped
+observation and is explicitly rejected by structural `PROVEN_EMPTY` validation. It identifies a
+possible exact target for a separately designed stop operation; this observer does not stop,
+signal, adopt, journal, enumerate, or authorize recovery.
+
 These are non-atomic read-only observations across separate D-Bus calls. They do not establish
 process absence, nested-cgroup safety, lock ownership, freshness, PROVEN_EMPTY, process containment,
 or recovery authority. Any other bus error, missing error notification, foreign or malformed

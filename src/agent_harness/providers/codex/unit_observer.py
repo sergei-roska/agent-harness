@@ -27,6 +27,7 @@ from agent_harness.providers.codex.process_use import (
     TaskAttemptProcessUseIntentV2,
     UnitAbsentObservation,
     UnitObservation,
+    UnitPresentActiveObservation,
     UnitPresentStoppedObservation,
     UnitPresentStoppedPrunedObservation,
     expected_unit_description,
@@ -499,6 +500,16 @@ async def observe_exact_unit(
         if type(control_group) is not str:
             raise _fail("unit ControlGroup has the wrong type")
         await anchor.revalidate()
+        if common["active_state"] == "active" and common["sub_state"] == "running":
+            if control_group != checked.expected_control_group:
+                raise _fail("active unit ControlGroup does not match the exact locator")
+            return UnitPresentActiveObservation.model_validate(
+                {
+                    **common,
+                    "status": "PRESENT_ACTIVE",
+                    "control_group": control_group,
+                }
+            )
         if control_group == "":
             return UnitPresentStoppedPrunedObservation.model_validate(
                 {**common, "status": "PRESENT_STOPPED_PRUNED", "control_group": ""}

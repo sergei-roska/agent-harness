@@ -29,10 +29,12 @@ ABSENT subtree result. The contracts do not establish fresh OS observations or a
 boundary. The bounded offline exact-user-unit observer now runs only the v2 capsule-pinned
 `busctl` snapshot and queries `GetUnit` plus explicit controlled `Properties.Get` calls inside a
 manager anchor bound to the exact capsule digest; it does not provide Runtime wiring or recovery
-authority. Process wiring, fixed-child composition and
-Runtime recovery remain open. No live bus query or provider execution is authorized. Restart
-recovery and M2 exit remain open. See [MASTER_PLAN section
-141](docs/MASTER_PLAN.md#141-m2-codex-exact-user-unit-observer-implemented-offline-2026-11-07).
+authority. Process wiring, fixed-child composition and Runtime recovery remain open. The observer
+can now return a strictly verified exact `PRESENT_ACTIVE` identity candidate for `active/running`;
+this remains read-only, cannot satisfy `PROVEN_EMPTY`, and enables no stop or recovery action. No
+live bus query or provider execution is authorized. Restart recovery and M2 exit remain open. See
+[MASTER_PLAN section
+143](docs/MASTER_PLAN.md#143-m2-codex-active-unit-observation-implemented-offline-2026-11-07).
 
 An offline Codex recovery-lock primitive now opens and exclusively locks only the exact pre-existing
 profile lock pinned by a validated v1/v2 recovery capsule. It detects contention and path/identity

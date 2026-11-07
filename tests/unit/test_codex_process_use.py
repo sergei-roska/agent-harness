@@ -24,6 +24,7 @@ from agent_harness.providers.codex.process_use import (
     TaskAttemptProcessUseIntent,
     TaskAttemptProcessUseIntentV2,
     UnitAbsentObservation,
+    UnitPresentActiveObservation,
     UnitPresentStoppedObservation,
     UnitPresentStoppedPrunedObservation,
     _validate_capsule,
@@ -517,6 +518,37 @@ def test_proven_empty_supports_direct_and_observed_followup_round_trips(
         ).subtree_result.status
         == "ABSENT"
     )
+
+
+def test_proven_empty_rejects_active_exact_unit_observation(tmp_path: Path) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    active = UnitPresentActiveObservation.model_validate(
+        {
+            "status": "PRESENT_ACTIVE",
+            "unit_id": intent.unit_name,
+            "unit_name": intent.unit_name,
+            "description": expected_unit_description(
+                intent.process_use_id, intent.launch_token, intent.capsule_digest
+            ),
+            "slice": "codex.slice",
+            "invocation_id": "0123456789abcdef0123456789abcdef",
+            "load_state": "loaded",
+            "active_state": "active",
+            "sub_state": "running",
+            "job_id": 0,
+            "job_path": "/",
+            "control_group": intent.expected_control_group,
+            "observed_at": NOW,
+        }
+    )
+    invalid_evidence = _empty_evidence(intent, capsule).model_copy(
+        update={"unit_observation_before": active}
+    )
+
+    with pytest.raises(ValueError, match="active unit observations"):
+        validate_proven_empty_process_use(invalid_evidence, parent, intent, capsule, None)
 
 
 @pytest.mark.parametrize(

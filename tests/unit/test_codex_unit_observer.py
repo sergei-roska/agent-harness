@@ -22,6 +22,7 @@ import agent_harness.providers.codex.unit_observer as observer_module
 from agent_harness.providers.codex.manager_context import PinnedManagerAnchor
 from agent_harness.providers.codex.process_use import (
     UnitAbsentObservation,
+    UnitPresentActiveObservation,
     UnitPresentStoppedObservation,
     expected_unit_description,
 )
@@ -283,6 +284,53 @@ async def test_observer_queries_only_exact_user_unit_and_returns_stopped(tmp_pat
     assert all(
         set(item["environment"]) == {"XDG_RUNTIME_DIR", "LC_ALL", "NOTIFY_SOCKET"} for item in log
     )
+
+
+@pytest.mark.asyncio
+async def test_observer_returns_exact_active_running_identity(tmp_path: Path) -> None:
+    capsule, intent, parent, anchor = _prepare_observer(tmp_path, {"mode": "normal"})
+    response_path = Path(capsule.runtime_dir.path) / "fake-response.json"
+    properties = json.loads(response_path.read_text())
+    properties["ActiveState"]["data"] = "active"
+    properties["SubState"]["data"] = "running"
+    response_path.write_text(json.dumps(properties))
+
+    result = await observe_exact_unit(intent, parent, capsule, anchor)
+
+    assert isinstance(result, UnitPresentActiveObservation)
+    assert result.status == "PRESENT_ACTIVE"
+    assert result.unit_id == result.unit_name == intent.unit_name
+    assert result.description == expected_unit_description(
+        intent.process_use_id, intent.launch_token, intent.capsule_digest
+    )
+    assert result.control_group == intent.expected_control_group
+    assert result.invocation_id == "1234567890abcdef1234567890abcdef"
+
+
+@pytest.mark.parametrize(
+    ("property_name", "replacement"),
+    [
+        ("ActiveState", {"type": "s", "data": "inactive"}),
+        ("SubState", {"type": "s", "data": "start"}),
+        ("ControlGroup", {"type": "s", "data": ""}),
+        ("ControlGroup", {"type": "s", "data": "/other/cgroup"}),
+        ("Job", {"type": "(uo)", "data": [1, "/job/1"]}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_invalid_active_unit_properties_fail_closed(
+    tmp_path: Path, property_name: str, replacement: dict[str, Any]
+) -> None:
+    capsule, intent, parent, anchor = _prepare_observer(tmp_path, {"mode": "normal"})
+    response_path = Path(capsule.runtime_dir.path) / "fake-response.json"
+    properties = json.loads(response_path.read_text())
+    properties["ActiveState"]["data"] = "active"
+    properties["SubState"]["data"] = "running"
+    properties[property_name] = replacement
+    response_path.write_text(json.dumps(properties))
+
+    with pytest.raises(ExactUnitObservationError):
+        await observe_exact_unit(intent, parent, capsule, anchor)
 
 
 @pytest.mark.asyncio
