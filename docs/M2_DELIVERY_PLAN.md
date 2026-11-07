@@ -68,10 +68,10 @@ end-to-end restart acceptance remain open.
 
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
-Status: planned; re-review resolved the selection ambiguity and found one blocking STOPPED-ordering
-issue. The revised contract awaits independent re-review. No P2 implementation is accepted yet.
-Depends on: P1 accepted and the proposed [fixed-child composition contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#proposed-m2-p2-fixed-child-composition-and-selection-contract)
-independently reviewed. Boundary: `runtime/product_resources.py`, `product_startup.py`,
+Status: design accepted offline after independent Sol review on 2026-11-07; implementation has not
+started, and startup remains `FIXED_FAKE_V1`.
+Depends on: P1 accepted and the accepted [fixed-child composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design).
+Boundary: `runtime/product_resources.py`, `product_startup.py`,
 `product_generation.py`, `product_owner_process.py`, and Codex runner/launcher/quota composition.
 Result: every Project runner and the child use the same immutable configuration, capsule and typed
 boundary. Task and quota launches retain intent before spawn and exact observation after join.

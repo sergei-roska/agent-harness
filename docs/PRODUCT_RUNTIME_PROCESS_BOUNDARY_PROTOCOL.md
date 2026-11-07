@@ -15,12 +15,12 @@ separate routing test verifies the typed port reaches ProductRunner. Fixed-child
 end-to-end Codex Task restart acceptance remain open.
 Legacy Product owners without a basis remain fenced.
 
-## Proposed M2-P2 fixed-child composition and selection contract
+## Accepted M2-P2 fixed-child composition and selection design
 
-Status: proposed; re-review resolved the selection ambiguity and found one blocking STOPPED-ordering
-issue. This revision awaits independent re-review. The proposal is not accepted or implemented. It
-narrows the fixed-child composition stage already required by M2-P2 and does not change current
-startup or grant provider authority.
+Status: accepted offline design after independent Sol review on 2026-11-07, with no blocking
+findings. Implementation has not started, and startup remains `FIXED_FAKE_V1`. This design narrows
+the fixed-child composition stage already required by M2-P2; it does not change current startup or
+grant provider authority.
 
 The ordinary Product control API and command service always record `FIXED_FAKE_V1`, regardless of
 provider-runtime settings. The presence of settings, a retained capsule, or a child command-line or
@@ -74,7 +74,8 @@ Implementation and installed-child acceptance must use a disposable fake app-ser
 profile resources with no provider account or model turn. The fake-server path must not be selectable
 by ordinary startup and cannot activate a Product Role or authorize a live provider call. M2-S1 and
 M2-S2 admission and live-evidence gates remain separate prerequisites for any live execution.
-Independent review must resolve this proposal before P2 implementation begins.
+This offline design is independently accepted; P2 implementation remains unstarted and must
+preserve these selection, recovery, and live-admission boundaries.
 
 ## Problem
 
