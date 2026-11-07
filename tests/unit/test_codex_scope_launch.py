@@ -271,6 +271,82 @@ def test_busy_lock_returns_none_and_release_frees_it(root: Path) -> None:
     again.release()
 
 
+def test_supervisor_duplicates_share_the_acquired_flock_until_last_release(root: Path) -> None:
+    lock = try_lock_profile(root, "p1")
+    assert lock is not None
+    first = lock.duplicate_for_supervisor()
+    second = lock.duplicate_for_supervisor()
+    assert first.held and second.held
+    first.revalidate()
+    second.revalidate()
+
+    lock.release()
+    assert try_lock_profile(root, "p1") is None
+    first.release()
+    assert try_lock_profile(root, "p1") is None
+    second.revalidate()
+    second.release()
+
+    reacquired = try_lock_profile(root, "p1")
+    assert reacquired is not None
+    reacquired.release()
+
+
+def test_raw_profile_lock_descriptor_cannot_mint_supervisor_capability(root: Path) -> None:
+    acquired = try_lock_profile(root, "p1")
+    assert acquired is not None
+    borrowed_fd = acquired.fd
+    uncredentialed = ProfileLock(borrowed_fd, "p1", acquired.path)
+    with pytest.raises(ValueError, match="acquisition capability"):
+        uncredentialed.duplicate_for_supervisor()
+    acquired.release()
+
+
+def test_released_profile_lock_cannot_be_duplicated(root: Path) -> None:
+    lock = try_lock_profile(root, "p1")
+    assert lock is not None
+    lock.release()
+    with pytest.raises(ValueError, match="active acquisition capability"):
+        lock.duplicate_for_supervisor()
+
+
+def test_profile_lock_duplicate_refuses_invalid_and_reused_descriptor(root: Path) -> None:
+    lock = try_lock_profile(root, "p1")
+    assert lock is not None
+    fd = lock.fd
+    os.close(fd)
+    with pytest.raises(ValueError, match="descriptor is invalid"):
+        lock.duplicate_for_supervisor()
+    lock.release()
+
+    lock = try_lock_profile(root, "p1")
+    assert lock is not None
+    fd = lock.fd
+    os.close(fd)
+    opened_fd = os.open(lock.path, os.O_RDWR | os.O_CLOEXEC)
+    if opened_fd != fd:
+        os.dup2(opened_fd, fd)
+        os.close(opened_fd)
+    reused_fd = fd
+    try:
+        with pytest.raises(ValueError, match="flock acquisition"):
+            lock.duplicate_for_supervisor()
+        lock.release()
+        os.fstat(reused_fd)  # release must not close the unrelated replacement descriptor
+    finally:
+        os.close(reused_fd)
+
+
+def test_profile_lock_duplicate_refuses_changed_path_identity(root: Path) -> None:
+    lock = try_lock_profile(root, "p1")
+    assert lock is not None
+    lock.path.unlink()
+    lock.path.touch(mode=0o600)
+    with pytest.raises(ValueError, match="path identity changed"):
+        lock.duplicate_for_supervisor()
+    lock.release()
+
+
 def test_lock_repairs_a_loose_mode(root: Path) -> None:
     prepare_profile_home(root, "p1")
     (root / "p1" / LOCK_NAME).touch(mode=0o666)

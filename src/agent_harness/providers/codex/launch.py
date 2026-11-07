@@ -37,6 +37,7 @@ UNIT_PREFIX = "agent-harness-"
 LOCK_NAME = "profile.lock"
 _LOCK_MODE = 0o600
 _SCOPE_SUFFIX = ".scope"
+_F_DUPFD_QUERY = getattr(fcntl, "F_DUPFD_QUERY", 1027)
 _BULLET = chr(0x25CF)  # systemctl marks failed units with a bullet
 _ID = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$")
 _LAUNCH_ID = re.compile(r"^[a-z][a-z0-9]*(?:[._][a-z0-9]+)*$")
@@ -168,13 +169,168 @@ def split_unit_name(unit: str) -> tuple[str, str] | None:
 # ---- profile lock ---------------------------------------------------------------------------
 
 
+def _lock_identity(info: os.stat_result, *, include_links: bool = True) -> tuple[int, ...]:
+    identity = (
+        info.st_dev,
+        info.st_ino,
+        info.st_uid,
+        stat.S_IFMT(info.st_mode),
+        stat.S_IMODE(info.st_mode),
+    )
+    return (*identity, info.st_nlink) if include_links else identity
+
+
+def _same_open_file_description(left: int, right: int) -> bool | None:
+    try:
+        return fcntl.fcntl(left, _F_DUPFD_QUERY, right) == 1
+    except OSError as exc:
+        if exc.errno in (errno.EINVAL, errno.ENOSYS):
+            return None
+        return False
+
+
+def _open_directory_path_nofollow(path: Path) -> int:
+    if not path.is_absolute() or ".." in path.parts:
+        raise OSError(errno.EINVAL, "unsafe directory path")
+    directory_fd = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        for component in path.parts[1:]:
+            next_fd = os.open(
+                component,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                dir_fd=directory_fd,
+            )
+            os.close(directory_fd)
+            directory_fd = next_fd
+        return directory_fd
+    except BaseException:
+        os.close(directory_fd)
+        raise
+
+
+class _ProfileLockAcquisition:
+    """Private witness created only after successful profile flock acquisition."""
+
+    __slots__ = (
+        "witness_fd",
+        "root_path",
+        "root_identity",
+        "profile_id",
+        "profile_identity",
+        "lock_path",
+        "lock_identity",
+    )
+
+    def __init__(
+        self,
+        witness_fd: int,
+        root_path: Path,
+        root_identity: tuple[int, ...],
+        profile_id: str,
+        profile_identity: tuple[int, ...],
+        lock_path: Path,
+        lock_identity: tuple[int, ...],
+    ) -> None:
+        self.witness_fd: int | None = witness_fd
+        self.root_path = root_path
+        self.root_identity = root_identity
+        self.profile_id = profile_id
+        self.profile_identity = profile_identity
+        self.lock_path = lock_path
+        self.lock_identity = lock_identity
+
+    def validate(self, fd: int) -> None:
+        witness_fd = self.witness_fd
+        if witness_fd is None:
+            raise ValueError("profile lock acquisition capability was released")
+        self._validate_path_identity()
+        try:
+            fd_identity = _lock_identity(os.fstat(fd))
+            witness_identity = _lock_identity(os.fstat(witness_fd))
+        except OSError as exc:
+            raise ValueError("profile lock descriptor is invalid") from exc
+        if (
+            fd_identity != self.lock_identity
+            or witness_identity != self.lock_identity
+            or _same_open_file_description(fd, witness_fd) is not True
+        ):
+            raise ValueError("profile lock descriptor no longer matches its flock acquisition")
+
+    def _validate_path_identity(self) -> None:
+        root_fd: int | None = None
+        profile_fd: int | None = None
+        lock_fd: int | None = None
+        try:
+            root_fd = _open_directory_path_nofollow(self.root_path)
+            if _lock_identity(os.fstat(root_fd), include_links=False) != self.root_identity:
+                raise ValueError("profile root identity changed")
+            profile_fd = os.open(
+                self.profile_id,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                dir_fd=root_fd,
+            )
+            if _lock_identity(os.fstat(profile_fd), include_links=False) != self.profile_identity:
+                raise ValueError("profile directory identity changed")
+            lock_fd = os.open(
+                LOCK_NAME,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                dir_fd=profile_fd,
+            )
+            if _lock_identity(os.fstat(lock_fd)) != self.lock_identity:
+                raise ValueError("profile lock path identity changed")
+        except ValueError:
+            raise
+        except OSError as exc:
+            raise ValueError("profile lock path is unavailable or changed") from exc
+        finally:
+            for fd in (lock_fd, profile_fd, root_fd):
+                if fd is not None:
+                    os.close(fd)
+
+    def close(self) -> None:
+        witness_fd, self.witness_fd = self.witness_fd, None
+        if witness_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(witness_fd)
+
+
+def _close_if_same_description(fd: int, acquisition: _ProfileLockAcquisition | None) -> None:
+    if acquisition is None:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        return
+    witness_fd = acquisition.witness_fd
+    if witness_fd is None:
+        return
+    same_description = _same_open_file_description(fd, witness_fd)
+    if same_description is True:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    elif same_description is None:
+        try:
+            same_file = _lock_identity(os.fstat(fd)) == acquisition.lock_identity
+        except OSError:
+            same_file = False
+        if same_file:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
 class ProfileLock:
     """An exclusively locked `profile.lock` descriptor. Release closes it (idempotent)."""
 
-    def __init__(self, fd: int, profile_id: str, path: Path) -> None:
+    def __init__(
+        self,
+        fd: int,
+        profile_id: str,
+        path: Path,
+        *,
+        _acquisition: _ProfileLockAcquisition | None = None,
+    ) -> None:
         self._fd: int | None = fd
         self.profile_id = profile_id
         self.path = path
+        self._acquisition = _acquisition
 
     @property
     def held(self) -> bool:
@@ -186,12 +342,101 @@ class ProfileLock:
             raise ValueError("profile lock was released")
         return self._fd
 
+    def validate_for_supervisor(self) -> None:
+        """Validate this descriptor against its successful flock acquisition and path."""
+        acquisition = self._acquisition
+        fd = self._fd
+        if acquisition is None or fd is None:
+            raise ValueError("profile lock has no active acquisition capability")
+        if self.profile_id != acquisition.profile_id or self.path != acquisition.lock_path:
+            raise ValueError("profile lock identity changed")
+        acquisition.validate(fd)
+
+    def duplicate_for_supervisor(self) -> ProfileLockDuplicate:
+        """Duplicate the held flock as a capability suitable for parent-owned scope launch."""
+        self.validate_for_supervisor()
+        acquisition = self._acquisition
+        fd = self._fd
+        assert acquisition is not None and fd is not None
+        duplicate_fd = os.dup(fd)
+        witness_fd: int | None = None
+        try:
+            witness_fd = os.dup(duplicate_fd)
+            duplicate_acquisition = _ProfileLockAcquisition(
+                witness_fd,
+                acquisition.root_path,
+                acquisition.root_identity,
+                acquisition.profile_id,
+                acquisition.profile_identity,
+                acquisition.lock_path,
+                acquisition.lock_identity,
+            )
+            duplicate = ProfileLockDuplicate(duplicate_fd, duplicate_acquisition)
+            duplicate.revalidate()
+            return duplicate
+        except BaseException:
+            if witness_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(witness_fd)
+            with contextlib.suppress(OSError):
+                os.close(duplicate_fd)
+            raise
+
     def release(self) -> None:
         fd, self._fd = self._fd, None
+        acquisition, self._acquisition = self._acquisition, None
         if fd is not None:
-            os.close(fd)
+            _close_if_same_description(fd, acquisition)
+        if acquisition is not None:
+            acquisition.close()
 
     def __enter__(self) -> ProfileLock:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.release()
+
+
+class ProfileLockDuplicate:
+    """A validated duplicate of an acquired profile flock for parent-owned launch."""
+
+    def __init__(self, fd: int, acquisition: _ProfileLockAcquisition) -> None:
+        self._fd: int | None = fd
+        self._acquisition: _ProfileLockAcquisition | None = acquisition
+
+    @property
+    def held(self) -> bool:
+        return self._fd is not None and self._acquisition is not None
+
+    @property
+    def fd(self) -> int:
+        fd = self._fd
+        if fd is None:
+            raise ValueError("profile lock duplicate was released")
+        self.revalidate()
+        return fd
+
+    def revalidate(self) -> None:
+        fd = self._fd
+        acquisition = self._acquisition
+        if fd is None or acquisition is None:
+            raise ValueError("profile lock duplicate was released")
+        acquisition.validate(fd)
+
+    def release(self) -> None:
+        fd, self._fd = self._fd, None
+        acquisition, self._acquisition = self._acquisition, None
+        if fd is not None:
+            _close_if_same_description(fd, acquisition)
+        if acquisition is not None:
+            acquisition.close()
+
+    def __enter__(self) -> ProfileLockDuplicate:
         return self
 
     def __exit__(
@@ -215,6 +460,7 @@ def try_lock_profile(profiles_root: Path, profile_id: str) -> ProfileLock | None
     except OSError as exc:
         raise ProfileLockPathError("profiles root cannot be opened") from exc
     try:
+        root_identity = _lock_identity(os.fstat(root_fd), include_links=False)
         try:
             profile_fd = os.open(
                 profile_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd
@@ -222,6 +468,7 @@ def try_lock_profile(profiles_root: Path, profile_id: str) -> ProfileLock | None
         except OSError as exc:
             raise ProfileLockPathError("profile directory cannot be opened") from exc
         try:
+            profile_identity = _lock_identity(os.fstat(profile_fd), include_links=False)
             try:
                 fd = os.open(
                     LOCK_NAME,
@@ -252,7 +499,32 @@ def try_lock_profile(profiles_root: Path, profile_id: str) -> ProfileLock | None
         with contextlib.suppress(OSError):
             os.close(fd)
         raise
-    return ProfileLock(fd, profile_id, layout.profile_dir / LOCK_NAME)
+    witness_fd: int | None = None
+    try:
+        lock_identity = _lock_identity(os.fstat(fd))
+        witness_fd = os.dup(fd)
+        acquisition = _ProfileLockAcquisition(
+            witness_fd,
+            profiles_root,
+            root_identity,
+            profile_id,
+            profile_identity,
+            layout.profile_dir / LOCK_NAME,
+            lock_identity,
+        )
+    except BaseException:
+        if witness_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(witness_fd)
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
+    return ProfileLock(
+        fd,
+        profile_id,
+        layout.profile_dir / LOCK_NAME,
+        _acquisition=acquisition,
+    )
 
 
 @dataclass(frozen=True)
