@@ -8,7 +8,10 @@ FakeProviderAdapter and fake quota observation; it grants no Codex adapter, syst
 model, account, paid, or external-action authority. The process-bound basis requires a retained
 RecoveryCapsuleV2 digest. An existing owner with this basis now has recovery-only wiring through
 the retained capsule and Codex process-use coordinator; current startup still does not select the
-basis or enable Codex dispatch. Legacy Product owners without a basis remain fenced.
+basis or enable Codex dispatch. This gate proves profile process-use boundaries before Project
+scanning, but does not pass a Codex `ProcessBoundary` to `_scan_projects` or Task reconciliation.
+The focused Product recovery test mocks the scan, so Codex Task restart acceptance remains open.
+Legacy Product owners without a basis remain fenced.
 
 ## Problem
 
@@ -565,8 +568,10 @@ reconstructs a context with an already-retained process-use ID and verifies refu
 spawn. These are offline failure-evidence tests. Independent review approved the coordinator and
 evidence on 2026-11-07. Recovery-only Product wiring invokes the coordinator for an existing
 `CODEX_PROCESS_BOUND_V1` owner after the durable recovery fence and before Project scans; it does
-not reacquire the LocalOwnerLock. New startup claims remain fixed-fake-only, and no Codex dispatch,
-live provider execution, or action authority is implemented.
+not reacquire the LocalOwnerLock. This gate does not pass a Codex `ProcessBoundary` to
+`_scan_projects` or Task reconciliation, and the focused Product recovery test mocks the scan.
+Codex Task restart acceptance remains open. New startup claims remain fixed-fake-only, and no Codex
+dispatch, live provider execution, or action authority is implemented.
 
 ## Accepted capsule-bound profile scope inventory protocol (offline scanner implemented)
 

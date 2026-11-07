@@ -2405,6 +2405,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   lock and exact owner/basis/capsule identity without reacquiring the owner lock. All profile
   coordinators complete before Project scans; coordinator, journal, capsule or owner uncertainty
   returns GLOBAL_UNSAFE and prevents scan and recovery completion.
+- This gate proves profile process-use boundaries before scanning, but does not pass a Codex
+  `ProcessBoundary` to `_scan_projects` or Task reconciliation. The focused test mocks the scan, so
+  Codex Task restart acceptance remains open.
 - New Product startup claims remain `FIXED_FAKE_V1`; this slice does not change startup selection,
   fake adapter dispatch, child composition, Codex launch, live execution, action authority or
   spending. ProductRecovery remains recovery-only for existing process-bound owners.

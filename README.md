@@ -8,10 +8,13 @@ M2 work resumed on 2026-11-06. ProductRunner has accepted bounded TaskStore page
 
 The durable Product owner contract also accepts `CODEX_PROCESS_BOUND_V1`, which requires a retained
 RecoveryCapsuleV2 digest and must be preserved exactly during abandoned-generation recovery. Current
-startup still selects only `FIXED_FAKE_V1`; the new basis is not activated, wired to recovery, or an
-authorization for provider execution or external actions. See [MASTER_PLAN section 158](docs/MASTER_PLAN.md#158-m2-codex-process-bound-execution-basis-contract-added-offline-2026-11-07).
+startup still selects only `FIXED_FAKE_V1`. Existing owners with the process-bound basis now have a
+recovery-only coordinator gate before Product Project scanning; this does not inject a Codex
+`ProcessBoundary` into Task reconciliation, so Codex Task restart acceptance remains open. The basis
+does not authorize provider execution or external actions. See [MASTER_PLAN sections 158 and
+159](docs/MASTER_PLAN.md#159-m2-product-recovery-only-wiring-for-codex-process-bound-owners-2026-11-07).
 
-The M1 fake-provider end-to-end milestone is accepted. M2 remains in progress: the library path has Codex composition, recovery, quota waiting and profile switching foundations, plus existing-only Product START/STOP registration, the child START handshake, fake-only scheduling with STOP/drain confirmation, a fixed child process entrypoint, and a parent process controller. The accepted [Product Runtime process controller protocol](docs/PRODUCT_RUNTIME_PROCESS_CONTROLLER_PROTOCOL.md) governs the implementation. A recovery-only abandoned-generation scan now gates CLAIM_START, but full process-boundary integration and restart acceptance remain open. Live process containment, live acceptance, account UI, and release-candidate review remain open. See [MASTER_PLAN section 123](docs/MASTER_PLAN.md#123-m2-product-runtime-parent-process-controller-implemented-2026-11-06).
+The M1 fake-provider end-to-end milestone is accepted. M2 remains in progress: the library path has Codex composition, recovery, quota waiting and profile switching foundations, plus existing-only Product START/STOP registration, the child START handshake, fake-only scheduling with STOP/drain confirmation, a fixed child process entrypoint, and a parent process controller. The accepted [Product Runtime process controller protocol](docs/PRODUCT_RUNTIME_PROCESS_CONTROLLER_PROTOCOL.md) governs the implementation. Recovery of existing process-bound owners now proves profile process-use boundaries before Project scans, but full ProcessBoundary-to-Task integration and Codex Task restart acceptance remain open; live provider child wiring also remains open. Live process containment, live acceptance, account UI, and release-candidate review remain open. See [MASTER_PLAN sections 123 and 159](docs/MASTER_PLAN.md#159-m2-product-recovery-only-wiring-for-codex-process-bound-owners-2026-11-07).
 
 The user-approved Developer v1 now has an independently reviewed offline command/file control path. The locked tool checks, full offline suite and focused installed-wheel checks passed; evidence and limits are in [MASTER_PLAN section 106](docs/MASTER_PLAN.md) and the [control handoff](docs/DEVELOPER_CONTROL_HANDOFF.md). Developer v1 is not active in the Harness product catalog. No live provider Task or account mutation was performed.
 
@@ -23,8 +26,10 @@ A standalone Codex scope-launch path can opt into a retained V2 capsule and proc
 It records Task or quota intent before `systemd-run`, then appends the exact observed unit
 after confirmed scope join. Journaled launches acquire only the profile lock, inventory existing
 profile scopes read-only, and refuse to launch if any are present. Context-free standalone calls
-retain their prior cleanup behavior. Product Runtime does not pass this context and remains
-fake-only; its provider ProcessBoundary, recovery proof and child wiring remain open. The accepted
+retain their prior cleanup behavior. Product Runtime does not pass this launch context and remains
+fake-only. Existing process-bound owners have a recovery-only coordinator gate before Project
+scans, but that gate does not inject a Codex `ProcessBoundary` into Task reconciliation; Codex Task
+restart acceptance and child wiring remain open. The accepted
 [provider process-boundary design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
 requires a generation-pinned recovery capsule and exact durable scope-unit intents before any
 Product Runtime provider scope launch. The isolated Codex capsule contract/capture, Product invocation-store v4
@@ -38,8 +43,9 @@ or explicitly pruned stopped-unit snapshots. Cgroup pruning is accepted only wit
 ABSENT subtree result. The contracts do not establish fresh OS observations or an empty process
 boundary. The bounded offline exact-user-unit observer now runs only the v2 capsule-pinned
 `busctl` snapshot and queries `GetUnit` plus explicit controlled `Properties.Get` calls inside a
-manager anchor bound to the exact capsule digest; it does not provide Runtime wiring or recovery
-authority. Process wiring, fixed-child composition and Runtime recovery remain open. The observer
+manager anchor bound to the exact capsule digest; the observer itself does not provide Runtime
+wiring or recovery authority. ProcessBoundary-to-Task integration, fixed-child composition and
+Codex Task restart acceptance remain open. The observer
 can now return a strictly verified exact `PRESENT_ACTIVE` identity candidate for `active/running`;
 this remains read-only, cannot satisfy `PROVEN_EMPTY`, and enables no stop or recovery action. No
 live bus query or provider execution is authorized. A standalone offline profile recovery
@@ -51,7 +57,10 @@ Runtime authority. Recovery-only Product wiring now runs this coordinator for an
 `CODEX_PROCESS_BOUND_V1` owner before Project scans, validates every generation journal page against
 the retained capsule's profile set, and fails closed if any capsule profile has no record. New
 startup claims still select only `FIXED_FAKE_V1`; provider dispatch, live recovery and M2 exit remain
-open. See [MASTER_PLAN sections 157 and 159](docs/MASTER_PLAN.md#159-m2-product-recovery-only-wiring-for-codex-process-bound-owners-2026-11-07).
+open. This coordinator gate precedes Product Task scanning but does not supply a Codex
+`ProcessBoundary` to Task reconciliation; the focused Product recovery test mocks the scan, so Codex
+Task restart acceptance remains open. See [MASTER_PLAN sections 157 and
+159](docs/MASTER_PLAN.md#159-m2-product-recovery-only-wiring-for-codex-process-bound-owners-2026-11-07).
 
 The accepted [Product provider-runtime configuration design](docs/PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md)
 now has a strict offline loader, separate ABSENT-or-SHA-256 parent-child launch binding, required
