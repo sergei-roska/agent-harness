@@ -2385,9 +2385,31 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Tests prove a process-bound claim with a capsule is retained, missing capsule data is rejected,
   and recovery refuses mismatched basis or digest. Existing fixed-fake behavior and non-Product
   canonical bytes remain unchanged.
-- Current Product startup continues to select only `FIXED_FAKE_V1`. The new basis is not activated,
-  does not wire the recovery coordinator, and grants no provider, action, or spending authority.
-  Product recovery may continue to fail closed for it until its separate wiring task.
+- Current Product startup continues to select only `FIXED_FAKE_V1`. The process-bound basis grants
+  no provider-dispatch, action, or spending authority; its existing-owner recovery-only wiring is
+  recorded in section 159.
 - Focused SQLite runtime-control tests, scoped Ruff/format, full mypy, diff and ASCII checks pass.
   The full repository suite was not run.
+- Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).
+
+## 159. M2 Product recovery-only wiring for Codex process-bound owners (2026-11-07)
+
+- Product recovery now accepts an existing `CODEX_PROCESS_BOUND_V1` owner only with its exact
+  retained RecoveryCapsuleV2 and provider invocation journal. It preflights the complete bounded
+  generation journal, requiring stable cursor watermarks, unique IDs, exact Runtime/generation and
+  capsule digest identity, Codex provider identity, and profile membership limited to the capsule.
+  Every capsule profile must have at least one process-use record; no empty-boundary proof is
+  inferred from absent history.
+- Before each per-profile coordinator call, Product holds the existing LocalOwnerLock and durable
+  recovery-only owner identity. Its RecoveryOwnerFence and RecoveryStopGuard revalidate that same
+  lock and exact owner/basis/capsule identity without reacquiring the owner lock. All profile
+  coordinators complete before Project scans; coordinator, journal, capsule or owner uncertainty
+  returns GLOBAL_UNSAFE and prevents scan and recovery completion.
+- New Product startup claims remain `FIXED_FAKE_V1`; this slice does not change startup selection,
+  fake adapter dispatch, child composition, Codex launch, live execution, action authority or
+  spending. ProductRecovery remains recovery-only for existing process-bound owners.
+- `uv run --locked pytest -q tests/unit/test_product_runtime_recovery.py` passes 13 tests, including
+  coordinator order, exact capsule/journal binding, failure and empty-profile refusal, foreign
+  journal-profile refusal, and unchanged fixed-fake behavior. Scoped Ruff/format, full mypy, diff
+  and ASCII checks pass. The full suite was not run.
 - Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).

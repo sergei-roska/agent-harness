@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
 from product_runner_support import GLOBAL, PROJECT, ROLE, make_env, raw_git, submit
 from recovery_support import ProcessDied
+from test_codex_recovery_capsule import _make_v2_capsule
 
 from agent_harness.contracts import AccountProfile, AgentDefinition
 from agent_harness.contracts.execution import TaskRecord
@@ -19,6 +21,7 @@ from agent_harness.contracts.runtime import (
 from agent_harness.core.product_runner_types import BoundaryProof, RecoveryOutcome
 from agent_harness.core.product_snapshot import build_product_snapshot
 from agent_harness.core.workspaces import workspace_ref
+from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2, capsule_sha256
 from agent_harness.runtime import product_recovery
 from agent_harness.runtime.product_recovery import (
     ProductRecoveryAssessment,
@@ -26,6 +29,11 @@ from agent_harness.runtime.product_recovery import (
     recover_abandoned_product_generation,
 )
 from agent_harness.runtime.product_scheduler import ProductProjectBinding
+from agent_harness.state.invocations import (
+    ProviderProcessUseIntent,
+    ProviderProcessUsePage,
+    ProviderProcessUseRecord,
+)
 from agent_harness.state.product_catalog import CatalogAgent, CatalogProfile
 from agent_harness.state.runtime_control import (
     RecoverAbandoned,
@@ -180,7 +188,7 @@ def test_recovery_scan_rejects_nonadvancing_cursor() -> None:
     assert visited == ["task.alpha.two"]
 
 
-def _owner(execution_basis: str | None) -> RuntimeOwnerRecord:
+def _owner(execution_basis: str | None, *, capsule_digest: str | None = None) -> RuntimeOwnerRecord:
     return RuntimeOwnerRecord(
         identity=RuntimeOwnerIdentity(
             runtime_id="runtime.test", generation=1, owner_token="a" * 64
@@ -192,6 +200,7 @@ def _owner(execution_basis: str | None) -> RuntimeOwnerRecord:
         created_at=_NOW,
         updated_at=_NOW,
         resource_digest="b" * 64,
+        provider_recovery_capsule_digest=capsule_digest,
         execution_basis=execution_basis,  # type: ignore[arg-type]
     )
 
@@ -249,6 +258,7 @@ def _resources(
             "root_device": 1,
             "root_inode": 2,
             "control": control,
+            "invocations": object(),
             "validate": lambda _self: None,
             "validate_retained_provider_recovery_capsule": (
                 lambda _self, generation, digest: validate_capsule(generation, digest)
@@ -256,6 +266,81 @@ def _resources(
         },
     )()
     return resources, control, validations
+
+
+def _process_bound_resources(tmp_path: Any) -> tuple[Any, Any, RecoveryCapsuleV2, str]:
+    capsule = _make_v2_capsule(tmp_path).model_copy(
+        update={"runtime_id": "runtime.test", "candidate_generation": 1}
+    )
+    digest = capsule_sha256(capsule)
+    owner = _owner("CODEX_PROCESS_BOUND_V1", capsule_digest=digest)
+    resources, control, _validations = _resources(owner)
+    return resources, control, capsule, digest
+
+
+def _patch_process_bound_capsule(
+    monkeypatch: Any,
+    resources: Any,
+    capsule: RecoveryCapsuleV2,
+    digest: str,
+) -> None:
+    def load_capsule(
+        store: Any,
+        runtime_id: str,
+        generation: int,
+        *,
+        expected_sha256: str | None = None,
+    ) -> RecoveryCapsuleV2:
+        assert store is resources.invocations
+        assert runtime_id == capsule.runtime_id
+        assert generation == capsule.candidate_generation
+        assert expected_sha256 == digest
+        return capsule
+
+    monkeypatch.setattr(product_recovery, "load_recovery_capsule", load_capsule)
+
+
+class _ProcessUseJournal:
+    def __init__(self, records: tuple[ProviderProcessUseRecord, ...]) -> None:
+        self.records = records
+        self.calls: list[tuple[str, int, int, object]] = []
+
+    def list_process_uses(
+        self,
+        runtime_id: str,
+        owner_generation: int,
+        *,
+        limit: int = 64,
+        cursor: object = None,
+    ) -> ProviderProcessUsePage:
+        self.calls.append((runtime_id, owner_generation, limit, cursor))
+        if cursor is not None:
+            return ProviderProcessUsePage(records=())
+        return ProviderProcessUsePage(records=self.records)
+
+
+def _process_use_record(
+    capsule: RecoveryCapsuleV2,
+    digest: str,
+    *,
+    profile_id: str = "alpha",
+) -> ProviderProcessUseRecord:
+    intent = ProviderProcessUseIntent(
+        process_use_id="codex.process-use." + "a" * 32,
+        runtime_id=capsule.runtime_id,
+        owner_generation=capsule.candidate_generation,
+        capsule_digest=digest,
+        provider_id="provider.codex",
+        profile_id=profile_id,
+        unit_name=f"agent-harness-{profile_id}-attempt.scope",
+        intent_payload=b"injected test intent",
+        intent_at=_NOW,
+    )
+    return ProviderProcessUseRecord(
+        intent=intent,
+        intent_digest=hashlib.sha256(intent.intent_payload).hexdigest(),
+        events=(),
+    )
 
 
 def _interrupted_generation(
@@ -513,6 +598,221 @@ def test_digestless_fixed_fake_recovery_uses_proof_and_retains_basis_in_both_wri
         None,
         None,
     ]
+
+
+def test_process_bound_recovery_orders_coordinator_before_scan_and_completion(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    resources, control, capsule, digest = _process_bound_resources(tmp_path)
+    journal = _ProcessUseJournal((_process_use_record(capsule, digest),))
+    resources.invocations = journal
+    _patch_process_bound_capsule(monkeypatch, resources, capsule, digest)
+    events: list[str] = []
+    owner = control.head.owner
+    assert owner is not None
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda _identity: type("Observation", (), {"status": "ABSENT"})(),
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: owner.process.model_copy(update={"pid": 101}),
+    )
+    original_apply = control.apply
+
+    def apply(request: RuntimeControlWriteRequest) -> None:
+        operation = cast(RecoverAbandoned, request.operation)
+        events.append(
+            "recovery-fence-write" if operation.state == "RECOVERY_REQUIRED" else "completion"
+        )
+        original_apply(request)
+
+    control.apply = apply
+    owner_lock = type(
+        "HeldOwnerLock",
+        (),
+        {"validate_for_root": lambda *_args: events.append("owner-lock-revalidated")},
+    )()
+
+    async def coordinator(
+        runtime_id: str,
+        generation: int,
+        profile_id: str,
+        retained_capsule: RecoveryCapsuleV2,
+        process_journal: _ProcessUseJournal,
+        *,
+        recovery_fence: Any,
+        stop_guard: Any,
+    ) -> None:
+        assert runtime_id == capsule.runtime_id
+        assert generation == capsule.candidate_generation
+        assert retained_capsule is capsule
+        assert profile_id == "alpha"
+        assert process_journal is journal
+        events.append("profile-coordinator")
+        async with recovery_fence:
+            events.append("recovery-fence-validated")
+            async with stop_guard.hold_stop(
+                runtime_id=runtime_id,
+                owner_generation=generation,
+                capsule_digest=digest,
+                process_use_id=journal.records[0].intent.process_use_id,
+            ):
+                events.append("stop-guard-validated")
+
+    async def scan(_resources: Any, _boundary: Any) -> ProductRecoveryAssessment:
+        events.append("project-scan")
+        return ProductRecoveryAssessment("READY")
+
+    monkeypatch.setattr(product_recovery, "recover_profile_process_uses", coordinator)
+    monkeypatch.setattr(product_recovery, "_scan_projects", scan)
+    result = recover_abandoned_product_generation(
+        resources,
+        owner_lock,
+        expected_resource_digest="b" * 64,
+    )
+
+    assert result.status == "READY"
+    required_order = [
+        "recovery-fence-write",
+        "profile-coordinator",
+        "recovery-fence-validated",
+        "stop-guard-validated",
+        "project-scan",
+        "completion",
+    ]
+    positions = [events.index(item) for item in required_order]
+    assert positions == sorted(positions)
+    assert len(control.writes) == 2
+    assert journal.calls == [(capsule.runtime_id, 1, 64, None)]
+
+
+def test_process_bound_coordinator_failure_blocks_project_scan_and_completion(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    resources, control, capsule, digest = _process_bound_resources(tmp_path)
+    journal = _ProcessUseJournal((_process_use_record(capsule, digest),))
+    resources.invocations = journal
+    _patch_process_bound_capsule(monkeypatch, resources, capsule, digest)
+    owner = control.head.owner
+    assert owner is not None
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda _identity: type("Observation", (), {"status": "ABSENT"})(),
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: owner.process.model_copy(update={"pid": 101}),
+    )
+    coordinator_calls: list[str] = []
+
+    async def failed_coordinator(*_args: Any, **_kwargs: Any) -> None:
+        coordinator_calls.append("called")
+        raise ValueError("injected process-bound recovery failure")
+
+    async def fail_scan(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("failed process recovery must block the Project scan")
+
+    monkeypatch.setattr(product_recovery, "recover_profile_process_uses", failed_coordinator)
+    monkeypatch.setattr(product_recovery, "_scan_projects", fail_scan)
+    owner_lock = type("HeldOwnerLock", (), {"validate_for_root": lambda *_args: None})()
+
+    result = recover_abandoned_product_generation(
+        resources, owner_lock, expected_resource_digest="b" * 64
+    )
+
+    assert result.status == "GLOBAL_UNSAFE"
+    assert "process-use" in result.detail and "failed" in result.detail
+    assert coordinator_calls == ["called"]
+    assert len(control.writes) == 1
+    assert control.head.recovery_only
+    assert control.head.owner is not None
+    assert control.head.owner.state == "RECOVERY_REQUIRED"
+
+
+def test_process_bound_empty_capsule_profile_history_fails_before_coordinator_or_scan(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    resources, control, capsule, digest = _process_bound_resources(tmp_path)
+    journal = _ProcessUseJournal(())
+    resources.invocations = journal
+    _patch_process_bound_capsule(monkeypatch, resources, capsule, digest)
+    owner = control.head.owner
+    assert owner is not None
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda _identity: type("Observation", (), {"status": "ABSENT"})(),
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: owner.process.model_copy(update={"pid": 101}),
+    )
+
+    async def fail_coordinator(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("empty profile history must fail before coordinator invocation")
+
+    async def fail_scan(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("empty profile history must block Project scan")
+
+    monkeypatch.setattr(product_recovery, "recover_profile_process_uses", fail_coordinator)
+    monkeypatch.setattr(product_recovery, "_scan_projects", fail_scan)
+    owner_lock = type("HeldOwnerLock", (), {"validate_for_root": lambda *_args: None})()
+
+    result = recover_abandoned_product_generation(
+        resources, owner_lock, expected_resource_digest="b" * 64
+    )
+
+    assert result.status == "GLOBAL_UNSAFE"
+    assert "journal" in result.detail
+    assert journal.calls == [(capsule.runtime_id, 1, 64, None)]
+    assert len(control.writes) == 1
+    assert control.head.recovery_only
+
+
+def test_process_bound_journal_profile_outside_capsule_fails_closed(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    resources, control, capsule, digest = _process_bound_resources(tmp_path)
+    journal = _ProcessUseJournal((_process_use_record(capsule, digest, profile_id="foreign"),))
+    resources.invocations = journal
+    _patch_process_bound_capsule(monkeypatch, resources, capsule, digest)
+    owner = control.head.owner
+    assert owner is not None
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda _identity: type("Observation", (), {"status": "ABSENT"})(),
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: owner.process.model_copy(update={"pid": 101}),
+    )
+
+    async def fail_coordinator(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("unmatched journal profile must fail before coordinator")
+
+    async def fail_scan(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("unmatched journal profile must block Project scan")
+
+    monkeypatch.setattr(product_recovery, "recover_profile_process_uses", fail_coordinator)
+    monkeypatch.setattr(product_recovery, "_scan_projects", fail_scan)
+    owner_lock = type("HeldOwnerLock", (), {"validate_for_root": lambda *_args: None})()
+
+    result = recover_abandoned_product_generation(
+        resources, owner_lock, expected_resource_digest="b" * 64
+    )
+
+    assert result.status == "GLOBAL_UNSAFE"
+    assert "journal" in result.detail
+    assert len(control.writes) == 1
+    assert control.head.recovery_only
 
 
 def test_marked_owner_with_invalid_retained_capsule_stays_unmodified_before_scan(

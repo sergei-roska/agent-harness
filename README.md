@@ -47,9 +47,11 @@ coordinator now pages and validates one generation's complete process-use histor
 verified active exact units through a caller-supplied guard, observes the empty cgroup subtree,
 then holds the exact profile lock through final per-record observations, full profile inventory,
 and `PROVEN_EMPTY` appends. The caller must hold the Runtime recovery fence; this code grants no
-Runtime authority. Product Runtime remains unwired and fixed-fake-only. Restart acceptance, live
-recovery, provider wiring and M2 exit remain open. See [MASTER_PLAN section
-157](docs/MASTER_PLAN.md#157-m2-standalone-codex-profile-recovery-coordinator-implemented-offline-2026-11-07).
+Runtime authority. Recovery-only Product wiring now runs this coordinator for an existing
+`CODEX_PROCESS_BOUND_V1` owner before Project scans, validates every generation journal page against
+the retained capsule's profile set, and fails closed if any capsule profile has no record. New
+startup claims still select only `FIXED_FAKE_V1`; provider dispatch, live recovery and M2 exit remain
+open. See [MASTER_PLAN sections 157 and 159](docs/MASTER_PLAN.md#159-m2-product-recovery-only-wiring-for-codex-process-bound-owners-2026-11-07).
 
 The accepted [Product provider-runtime configuration design](docs/PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md)
 now has a strict offline loader, separate ABSENT-or-SHA-256 parent-child launch binding, required
