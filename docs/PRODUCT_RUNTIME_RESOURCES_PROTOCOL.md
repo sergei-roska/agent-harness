@@ -17,8 +17,8 @@ the fixed Product child remains fake-only.
 
 The accepted [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md)
 defines a separate optional Codex settings file. Its strict offline loader, parent-child digest
-binding, and active-generation handoff revalidation are implemented; independent implementation
-review is pending. The binding does not change the v1 manifest or enable live composition. A
+binding, and active-generation handoff revalidation are implemented and independently reviewed.
+The binding does not change the v1 manifest or enable live composition. A
 configuration mismatch fences the generation, cancels and drains current work, and retains
 `RECOVERY_REQUIRED`; it does not claim `STOPPED`. The fixed Product child remains fake-only.
 

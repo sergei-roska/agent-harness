@@ -1,8 +1,8 @@
 # Product provider-runtime configuration protocol
 
 Status: accepted design after independent architecture review on 2026-11-07. The strict loader,
-parent-child binding, and active-generation revalidation are implemented offline; independent
-implementation review is pending. This design does not enable Codex adapter construction, provider
+parent-child binding, and active-generation revalidation are implemented and independently
+reviewed offline on 2026-11-07. This design does not enable Codex adapter construction, provider
 dispatch, or any live provider, model, account, paid, or external action. The fixed Product child
 remains fake-only.
 
