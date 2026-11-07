@@ -540,10 +540,15 @@ attempt; ambiguous launches must never be replayed; every cooperating or delayed
 create the reserved unit name must be fenced before the final observation and stop; every new launch
 must use fresh process-use IDs and unit names; and retained journal history must be fully validated.
 The initial read is only a stop-target candidate (or a no-stop hint), and `NO_STOP` never authorizes
-recovery. The typed caller-guard protocol has no production implementation in this slice. Runtime
-wiring remains prohibited until the recovery coordinator enforces these conditions and offline
-delayed-launch and duplicate-launch failure tests prove them. No live systemd bus, provider
-execution, dispatch, Runtime wiring, or recovery authority is implemented.
+recovery. The typed caller-guard protocol still has no production implementation. A standalone
+profile coordinator with offline injected tests now pages and validates the retained generation
+history, stops only verified active exact units through that caller guard, observes initial and
+final empty cgroup snapshots, holds the exact profile lock through final per-record checks and full
+profile inventory, then appends validated `PROVEN_EMPTY` events. Its injected lock-contention tests
+cover the inherited launcher-lock fence; it is not wired to Product Runtime and grants no Runtime
+authority. Runtime wiring remains gated on independent review and remaining delayed-launch and
+duplicate-launch failure evidence. No live systemd bus, provider execution, dispatch, Runtime
+wiring, or recovery authority is implemented.
 
 ## Accepted capsule-bound profile scope inventory protocol (offline scanner implemented)
 

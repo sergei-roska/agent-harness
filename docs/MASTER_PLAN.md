@@ -2333,12 +2333,39 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   and scope validation. Any existing scope refuses the new launch without stopping it or writing a
   new intent. Context-free standalone paths retain their prior cleanup behavior.
 - This slice is opt-in at standalone Codex composition. Product Runtime still supplies
-  no process-use context and remains fixed-fake-only. Product ProcessBoundary, PROVEN_EMPTY,
-  recovery authority, provider child wiring, and live-provider acceptance remain open.
+  no process-use context and remains fixed-fake-only. The standalone profile recovery coordinator
+  and `PROVEN_EMPTY` composition are implemented in section 157; Product ProcessBoundary,
+  Runtime recovery authority, provider child wiring, and live-provider acceptance remain open.
 - The focused change selection passes 247 tests; scoped Ruff and format checks, strict mypy on
   254 source/test files, diff and ASCII checks pass. Importing the selected adapter/quota test
   modules triggers their existing systemd capability probe, so that selection is not wholly
   offline. A broader combined selection included real-systemd scope tests and had failures under
   overlapping test runs; the four reported test IDs passed when rerun serially. No further
   systemd-backed checks were run. The full repository suite was not run.
+- Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).
+
+## 157. M2 standalone Codex profile recovery coordinator implemented offline (2026-11-07)
+
+- Added a standalone profile-scoped coordinator that pages the complete Runtime/generation process
+  journal, validates every selected-profile V2 intent and complete event history, and accepts only
+  a caller-supplied Runtime recovery fence plus explicit `RecoveryStopGuard`. It grants no Product
+  Runtime authority and is not wired into Product Runtime.
+- For unresolved records it observes each exact unit and requests stop only for a verified active
+  unit. It requires an initial complete empty cgroup snapshot for every unresolved intent before
+  acquiring the exact pre-existing profile lock once. Lock contention, mismatched or active units,
+  nonempty/incomplete cgroups, changed mount identity, malformed histories, or unknown profile
+  scope directories leave all not-yet-appended records unresolved. No wildcard stop, PID action,
+  unit adoption or intent replay is performed.
+- With the profile lock and caller fence held, it freshly checks every record, including already
+  terminal records from a prior partial append. Terminal proofs are validated and idempotently
+  skipped; terminal units are never stopped or rewritten. The final complete profile inventory
+  must be a subset of the known intent unit names. Valid unresolved histories receive the exact
+  next `PROVEN_EMPTY` event, which is acknowledged and read back before the lock is released.
+- Twelve offline injected tests cover guarded stop ordering, unknown-scope refusal, inherited-lock
+  contention, full history validation, paginated two-record recovery, terminal fresh checks and
+  idempotent continuation after a partial append. No host systemd, bus, provider, account, model,
+  network or Product Runtime operation was used.
+- `uv run --locked pytest -q tests/unit/test_codex_process_use_recovery.py` passes 12 tests. Scoped
+  Ruff lint/format, full `uv run --locked mypy src tests` (256 files), diff and ASCII checks pass.
+  The full repository suite was not run; independent review remains required.
 - Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).

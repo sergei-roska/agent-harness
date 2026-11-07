@@ -1,0 +1,600 @@
+"""Offline-composable recovery coordinator for Codex V2 profile process uses."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, ExitStack
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Protocol
+
+from agent_harness.providers.codex.cgroup_v2 import (
+    CgroupV2ProfileScopeInventory,
+    CgroupV2SubtreeSnapshot,
+    observe_cgroup_v2_profile_scope_inventory,
+    observe_cgroup_v2_subtree_snapshot,
+)
+from agent_harness.providers.codex.manager_context import (
+    ManagerAnchorSnapshot,
+    PinnedManagerAnchor,
+    pinned_manager_anchor,
+)
+from agent_harness.providers.codex.process_use import (
+    CodexObservedProcessUseV2,
+    CodexProcessUseIntentV2,
+    CodexProvenEmptyProcessUse,
+    QuotaObservationProcessUseIntentV2,
+    TaskAttemptProcessUseIntentV2,
+    UnitAbsentObservation,
+    UnitObservation,
+    UnitPresentActiveObservation,
+    UnitPresentStoppedObservation,
+    UnitPresentStoppedPrunedObservation,
+    decode_observed_process_use_v2,
+    decode_process_use_intent_v2,
+    decode_proven_empty_process_use,
+    proven_empty_event_input,
+    validate_proven_empty_process_use,
+)
+from agent_harness.providers.codex.profile_recovery_lock import (
+    HeldProfileRecoveryLock,
+    acquire_profile_recovery_lock,
+)
+from agent_harness.providers.codex.recovery_capsule import (
+    RecoveryCapsuleV2,
+    capsule_sha256,
+    verify_capsule_physical_identities,
+)
+from agent_harness.providers.codex.unit_observer import observe_exact_unit
+from agent_harness.providers.codex.unit_stopper import (
+    RecoveryStopGuard,
+    UnitStopResult,
+    request_stop_exact_unit,
+)
+from agent_harness.state.invocations import (
+    ProcessUseJournalStore,
+    ProviderProcessUseCursor,
+    ProviderProcessUseEvent,
+    ProviderProcessUseEventInput,
+    ProviderProcessUseIntent,
+    ProviderProcessUseRecord,
+)
+
+
+class ProcessUseRecoveryError(RuntimeError):
+    """One profile's process-use set could not be safely recovered."""
+
+
+class RecoveryOwnerFence(Protocol):
+    """Caller-owned Runtime generation fence held for the entire recovery operation."""
+
+    async def __aenter__(self) -> None: ...
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None: ...
+
+
+@dataclass(frozen=True)
+class ProcessUseRecoveryResult:
+    """Journal events appended in this pass and already completed records in the profile."""
+
+    events: tuple[ProviderProcessUseEvent, ...]
+    recovered_process_use_ids: tuple[str, ...]
+    already_proven_empty_ids: tuple[str, ...]
+    profile_inventory: CgroupV2ProfileScopeInventory
+
+
+@dataclass(frozen=True)
+class _ValidatedRecord:
+    record: ProviderProcessUseRecord
+    parent: ProviderProcessUseIntent
+    intent: CodexProcessUseIntentV2
+    previous_observed: CodexObservedProcessUseV2 | None
+    previous_proven_empty: CodexProvenEmptyProcessUse | None
+    terminal: bool
+
+
+_ManagerFactory = Callable[..., AbstractAsyncContextManager[PinnedManagerAnchor]]
+_UnitObserver = Callable[..., Awaitable[UnitObservation]]
+_SubtreeObserver = Callable[..., CgroupV2SubtreeSnapshot]
+_InventoryObserver = Callable[..., CgroupV2ProfileScopeInventory]
+_LockAcquirer = Callable[[RecoveryCapsuleV2, str], HeldProfileRecoveryLock]
+_Stopper = Callable[..., Awaitable[UnitStopResult]]
+
+
+def _validate_record(
+    record: ProviderProcessUseRecord,
+    capsule: RecoveryCapsuleV2,
+    runtime_id: str,
+    owner_generation: int,
+    profile_id: str,
+) -> _ValidatedRecord:
+    parent = record.intent
+    if (
+        record.intent_digest != hashlib.sha256(parent.intent_payload).hexdigest()
+        or parent.runtime_id != runtime_id
+        or parent.owner_generation != owner_generation
+        or parent.capsule_digest != capsule_sha256(capsule)
+        or parent.provider_id != "provider.codex"
+        or parent.profile_id != profile_id
+    ):
+        raise ProcessUseRecoveryError("retained process-use identity is inconsistent")
+    try:
+        intent = decode_process_use_intent_v2(parent.intent_payload, parent, capsule)
+        if type(intent) not in (TaskAttemptProcessUseIntentV2, QuotaObservationProcessUseIntentV2):
+            raise ValueError("process-use purpose is unsupported")
+        previous_recorded_at = parent.intent_at
+        previous_observed: CodexObservedProcessUseV2 | None = None
+        previous_proven_empty: CodexProvenEmptyProcessUse | None = None
+        terminal = False
+        for sequence, event in enumerate(record.events, start=1):
+            if terminal:
+                raise ValueError("process-use history contains an event after terminal proof")
+            if (
+                event.process_use_id != parent.process_use_id
+                or event.sequence != sequence
+                or event.recorded_at < previous_recorded_at
+                or event.event_digest != hashlib.sha256(event.event_payload).hexdigest()
+            ):
+                raise ValueError("process-use event sequence or digest is invalid")
+            if event.event_kind == "OBSERVED" and sequence == 1:
+                previous_observed = decode_observed_process_use_v2(
+                    event.event_payload, parent, intent, capsule
+                )
+            elif event.event_kind == "PROVEN_EMPTY":
+                if sequence == 2 and previous_observed is None:
+                    raise ValueError("OBSERVED-to-PROVEN_EMPTY transition has no OBSERVED event")
+                evidence = decode_proven_empty_process_use(
+                    event.event_payload, parent, intent, capsule, previous_observed
+                )
+                if event.recorded_at < max(
+                    evidence.unit_observation_after.observed_at,
+                    evidence.filesystem_check_completed_at,
+                ):
+                    raise ValueError("PROVEN_EMPTY event predates its source evidence")
+                terminal = True
+                previous_proven_empty = evidence
+            else:
+                raise ValueError("process-use history contains an unsupported transition")
+            previous_recorded_at = event.recorded_at
+        return _ValidatedRecord(
+            record, parent, intent, previous_observed, previous_proven_empty, terminal
+        )
+    except (TypeError, ValueError) as error:
+        if isinstance(error, ProcessUseRecoveryError):
+            raise
+        raise ProcessUseRecoveryError("process-use history is invalid") from error
+
+
+def _read_profile_records(
+    journal: ProcessUseJournalStore,
+    capsule: RecoveryCapsuleV2,
+    runtime_id: str,
+    owner_generation: int,
+    profile_id: str,
+) -> tuple[_ValidatedRecord, ...]:
+    cursor: ProviderProcessUseCursor | None = None
+    watermark: int | None = None
+    seen_ids: set[str] = set()
+    selected: list[_ValidatedRecord] = []
+    while True:
+        page = journal.list_process_uses(runtime_id, owner_generation, limit=64, cursor=cursor)
+        for record in page.records:
+            parent = record.intent
+            if parent.runtime_id != runtime_id or parent.owner_generation != owner_generation:
+                raise ProcessUseRecoveryError("process-use page crossed its generation boundary")
+            if parent.process_use_id in seen_ids:
+                raise ProcessUseRecoveryError("process-use pagination repeated an identity")
+            seen_ids.add(parent.process_use_id)
+            if parent.profile_id == profile_id:
+                selected.append(
+                    _validate_record(record, capsule, runtime_id, owner_generation, profile_id)
+                )
+        next_cursor = page.next_cursor
+        if next_cursor is None:
+            break
+        if (
+            next_cursor.runtime_id != runtime_id
+            or next_cursor.owner_generation != owner_generation
+            or (
+                cursor is not None
+                and next_cursor.after_process_use_id <= cursor.after_process_use_id
+            )
+            or (watermark is not None and next_cursor.snapshot_rowid != watermark)
+        ):
+            raise ProcessUseRecoveryError("process-use pagination cursor is inconsistent")
+        watermark = next_cursor.snapshot_rowid
+        cursor = next_cursor
+    if not selected:
+        raise ProcessUseRecoveryError("profile has no retained process-use records")
+    roots = {
+        (item.intent.manager_control_group_root, item.intent.manager_control_group_root_identity)
+        for item in selected
+    }
+    if len(roots) != 1:
+        raise ProcessUseRecoveryError("profile process-use records have mismatched manager roots")
+    return tuple(selected)
+
+
+def _check_unit_observation(
+    observation: UnitObservation,
+    intent: CodexProcessUseIntentV2,
+) -> None:
+    if (
+        not isinstance(
+            observation,
+            (
+                UnitAbsentObservation,
+                UnitPresentStoppedObservation,
+                UnitPresentStoppedPrunedObservation,
+            ),
+        )
+        or observation.unit_name != intent.unit_name
+    ):
+        raise ProcessUseRecoveryError("exact unit is active, mismatched, or unresolved")
+
+
+def _check_empty_snapshot(
+    snapshot: CgroupV2SubtreeSnapshot,
+    intent: CodexProcessUseIntentV2,
+    capsule: RecoveryCapsuleV2,
+) -> None:
+    observation = snapshot.observation
+    if (
+        observation.control_group != intent.expected_control_group
+        or observation.status not in {"ABSENT", "POPULATED"}
+        or (observation.status == "POPULATED" and getattr(observation, "populated", None) != 0)
+        or snapshot.cgroup2_mount_point_identity != capsule.cgroup_root
+    ):
+        raise ProcessUseRecoveryError("exact cgroup subtree is not completely empty")
+
+
+def _same_manager(before: ManagerAnchorSnapshot, after: ManagerAnchorSnapshot) -> bool:
+    return before.model_dump(exclude={"observed_at"}) == after.model_dump(exclude={"observed_at"})
+
+
+def _check_observation_bracket(
+    before: UnitObservation,
+    filesystem: CgroupV2SubtreeSnapshot,
+    after: UnitObservation,
+) -> None:
+    if (
+        before.observed_at > filesystem.started_at
+        or filesystem.started_at > filesystem.completed_at
+        or filesystem.completed_at > after.observed_at
+    ):
+        raise ProcessUseRecoveryError("unit observations do not bracket the cgroup snapshot")
+
+
+def _build_evidence(
+    *,
+    item: _ValidatedRecord,
+    capsule: RecoveryCapsuleV2,
+    manager_before: ManagerAnchorSnapshot,
+    manager_after: ManagerAnchorSnapshot,
+    unit_before: UnitObservation,
+    filesystem: CgroupV2SubtreeSnapshot,
+    unit_after: UnitObservation,
+) -> CodexProvenEmptyProcessUse:
+    parent = item.parent
+    intent = item.intent
+    service_name = f"user@{capsule.runtime_uid}.service"
+    return CodexProvenEmptyProcessUse.model_validate(
+        {
+            "process_use_id": parent.process_use_id,
+            "runtime_id": parent.runtime_id,
+            "owner_generation": parent.owner_generation,
+            "capsule_digest": parent.capsule_digest,
+            "provider_id": parent.provider_id,
+            "profile_id": parent.profile_id,
+            "unit_name": parent.unit_name,
+            "manager_namespace": intent.manager_namespace,
+            "intent_payload_version": intent.payload_version,
+            "resolver_version": intent.resolver_version,
+            "unit_slice": intent.unit_slice,
+            "manager_control_group_root": intent.manager_control_group_root,
+            "manager_control_group_root_identity_before": (
+                manager_before.manager_control_group_root_identity
+            ),
+            "manager_control_group_root_identity_after": (
+                manager_after.manager_control_group_root_identity
+            ),
+            "unit_component": intent.unit_component,
+            "expected_control_group": intent.expected_control_group,
+            "transition": (
+                "OBSERVED_TO_PROVEN_EMPTY"
+                if item.previous_observed is not None
+                else "INTENT_TO_PROVEN_EMPTY"
+            ),
+            "manager_endpoint": "local-system-manager",
+            "manager_user_unit_name": service_name,
+            "user_service_unit_name": manager_before.user_service_unit_name,
+            "manager_control_group": manager_before.manager_control_group,
+            "user_service_control_group": manager_before.user_service_control_group,
+            "user_service_main_pid": manager_before.user_service_main_pid,
+            "main_pid_before": manager_before.user_service_main_pid,
+            "main_pid_after": manager_after.user_service_main_pid,
+            "main_pid_start_time_before": manager_before.main_pid_start_time,
+            "main_pid_start_time_after": manager_after.main_pid_start_time,
+            "proc_main_pid_cgroup": manager_before.proc_main_pid_cgroup,
+            "manager_cgroup_namespace": manager_before.manager_cgroup_namespace,
+            "observer_cgroup_namespace": manager_before.observer_cgroup_namespace,
+            "manager_mount_namespace": manager_before.manager_mount_namespace,
+            "observer_mount_namespace": manager_before.observer_mount_namespace,
+            "cgroup2_filesystem": "cgroup2",
+            "cgroup2_mount_root": "/",
+            "cgroup2_mount_id": filesystem.cgroup2_mount_id,
+            "cgroup2_mount_point_identity": filesystem.cgroup2_mount_point_identity,
+            "pinned_cgroup_root_identity": capsule.cgroup_root,
+            "unit_observation_before": unit_before,
+            "filesystem_check_started_at": filesystem.started_at,
+            "filesystem_check_completed_at": filesystem.completed_at,
+            "subtree_result": filesystem.observation,
+            "unit_observation_after": unit_after,
+            "previous_observed_invocation_id": (
+                item.previous_observed.invocation_id if item.previous_observed is not None else None
+            ),
+            "previous_observed_control_group": (
+                item.previous_observed.control_group if item.previous_observed is not None else None
+            ),
+        }
+    )
+
+
+def _validate_direct_terminal_identity(
+    evidence: CodexProvenEmptyProcessUse,
+    previous: CodexProvenEmptyProcessUse,
+) -> None:
+    previous_unit = previous.unit_observation_after
+    fresh_units = (evidence.unit_observation_before, evidence.unit_observation_after)
+
+    def same_present_identity(left: UnitObservation, right: UnitObservation) -> bool:
+        return (
+            isinstance(left, (UnitPresentStoppedObservation, UnitPresentStoppedPrunedObservation))
+            and isinstance(
+                right, (UnitPresentStoppedObservation, UnitPresentStoppedPrunedObservation)
+            )
+            and left.unit_id == right.unit_id
+            and left.unit_name == right.unit_name
+            and left.description == right.description
+            and left.slice == right.slice
+            and left.invocation_id == right.invocation_id
+        )
+
+    for fresh_unit in fresh_units:
+        if isinstance(previous_unit, UnitAbsentObservation):
+            if not isinstance(fresh_unit, UnitAbsentObservation):
+                raise ValueError("exact unit appeared after retained ABSENT proof")
+        elif isinstance(previous_unit, UnitPresentStoppedPrunedObservation):
+            if isinstance(fresh_unit, UnitAbsentObservation):
+                previous_unit = fresh_unit
+            elif isinstance(
+                fresh_unit, UnitPresentStoppedPrunedObservation
+            ) and same_present_identity(previous_unit, fresh_unit):
+                previous_unit = fresh_unit
+            else:
+                raise ValueError("pruned exact unit differs from retained PROVEN_EMPTY identity")
+        elif isinstance(previous_unit, UnitPresentStoppedObservation):
+            if isinstance(fresh_unit, UnitAbsentObservation):
+                previous_unit = fresh_unit
+            elif (
+                isinstance(fresh_unit, UnitPresentStoppedObservation)
+                and same_present_identity(previous_unit, fresh_unit)
+                and previous_unit.control_group == fresh_unit.control_group
+            ):
+                previous_unit = fresh_unit
+            elif isinstance(
+                fresh_unit, UnitPresentStoppedPrunedObservation
+            ) and same_present_identity(previous_unit, fresh_unit):
+                previous_unit = fresh_unit
+            else:
+                raise ValueError("exact unit differs from retained PROVEN_EMPTY identity")
+
+
+async def recover_profile_process_uses(
+    runtime_id: str,
+    owner_generation: int,
+    profile_id: str,
+    capsule: RecoveryCapsuleV2,
+    journal: ProcessUseJournalStore,
+    *,
+    recovery_fence: AbstractAsyncContextManager[None],
+    stop_guard: RecoveryStopGuard,
+    _manager_factory: Callable[..., AbstractAsyncContextManager[PinnedManagerAnchor]] = (
+        pinned_manager_anchor
+    ),
+    _lock_acquirer: Callable[..., HeldProfileRecoveryLock] = acquire_profile_recovery_lock,
+    _stopper: Callable[..., Awaitable[UnitStopResult]] = request_stop_exact_unit,
+    _unit_observer: Callable[..., Awaitable[UnitObservation]] = observe_exact_unit,
+    _subtree_observer: Callable[..., CgroupV2SubtreeSnapshot] = (
+        observe_cgroup_v2_subtree_snapshot
+    ),
+    _inventory_observer: Callable[..., CgroupV2ProfileScopeInventory] = (
+        observe_cgroup_v2_profile_scope_inventory
+    ),
+    _clock: Callable[[], datetime] | None = None,
+) -> ProcessUseRecoveryResult:
+    """Recover every retained V2 process use for one profile under caller-owned fences.
+
+    The caller supplies and holds the Runtime recovery fence. This coordinator grants no Product
+    Runtime authority. Exact stop also requires the caller's RecoveryStopGuard. Valid terminal
+    records are idempotently retained; unresolved records are handled as one profile batch.
+    """
+    if type(capsule) is not RecoveryCapsuleV2:
+        raise ProcessUseRecoveryError("recovery requires an exact V2 capsule")
+    if (
+        runtime_id != capsule.runtime_id
+        or owner_generation != capsule.candidate_generation
+        or recovery_fence is None
+        or stop_guard is None
+    ):
+        raise ProcessUseRecoveryError("recovery identity, caller fence, or stop guard is invalid")
+    clock: Callable[[], datetime] = (lambda: datetime.now(UTC)) if _clock is None else _clock
+
+    async with recovery_fence:
+        verify_capsule_physical_identities(capsule)
+        records = _read_profile_records(journal, capsule, runtime_id, owner_generation, profile_id)
+        pending = tuple(item for item in records if not item.terminal)
+        known_units = {item.intent.unit_name for item in records}
+        initial_snapshots: dict[str, CgroupV2SubtreeSnapshot] = {}
+
+        # Stop every known active unit, then establish an initial complete empty snapshot for
+        # every unresolved record before contending on the inherited profile lock.
+        for item in pending:
+            async with _manager_factory(item.intent, item.parent, capsule) as anchor:
+                initial_unit = await _unit_observer(item.intent, item.parent, capsule, anchor)
+                if isinstance(initial_unit, UnitPresentActiveObservation):
+                    stop_result = await _stopper(
+                        item.intent,
+                        item.parent,
+                        capsule,
+                        anchor,
+                        stop_guard,
+                        item.previous_observed,
+                    )
+                    if stop_result.unit_name != item.intent.unit_name:
+                        raise ProcessUseRecoveryError("exact stopper returned a mismatched unit")
+                post_stop = await _unit_observer(item.intent, item.parent, capsule, anchor)
+                _check_unit_observation(post_stop, item.intent)
+                initial = _subtree_observer(item.intent, item.parent, capsule)
+                _check_empty_snapshot(initial, item.intent, capsule)
+                if post_stop.observed_at > initial.started_at:
+                    raise ProcessUseRecoveryError(
+                        "post-stop unit observation follows the initial cgroup snapshot"
+                    )
+                initial_snapshots[item.intent.process_use_id] = initial
+
+        appended: list[ProviderProcessUseEvent] = []
+        evidences: dict[str, CodexProvenEmptyProcessUse] = {}
+        final_snapshots: dict[str, CgroupV2SubtreeSnapshot] = {}
+        with ExitStack() as resources:
+            profile_lock = resources.enter_context(_lock_acquirer(capsule, profile_id))
+            profile_lock.revalidate()
+            for item in records:
+                async with _manager_factory(item.intent, item.parent, capsule) as anchor:
+                    manager_before = await anchor.revalidate()
+                    before = await _unit_observer(item.intent, item.parent, capsule, anchor)
+                    _check_unit_observation(before, item.intent)
+                    filesystem = _subtree_observer(item.intent, item.parent, capsule)
+                    _check_empty_snapshot(filesystem, item.intent, capsule)
+                    prior_snapshot = initial_snapshots.get(item.intent.process_use_id)
+                    if prior_snapshot is not None and (
+                        filesystem.cgroup2_mount_id != prior_snapshot.cgroup2_mount_id
+                        or filesystem.cgroup2_mount_point_identity
+                        != prior_snapshot.cgroup2_mount_point_identity
+                    ):
+                        raise ProcessUseRecoveryError(
+                            "cgroup mount identity changed between snapshots"
+                        )
+                    after = await _unit_observer(item.intent, item.parent, capsule, anchor)
+                    _check_unit_observation(after, item.intent)
+                    _check_observation_bracket(before, filesystem, after)
+                    manager_after = await anchor.revalidate()
+                    if not _same_manager(manager_before, manager_after):
+                        raise ProcessUseRecoveryError(
+                            "manager identity changed during final checks"
+                        )
+                if anchor.after is not None:
+                    if not _same_manager(manager_after, anchor.after):
+                        raise ProcessUseRecoveryError("manager identity changed before proof build")
+                    manager_after = anchor.after
+                final_snapshots[item.intent.process_use_id] = filesystem
+                try:
+                    evidence = _build_evidence(
+                        item=item,
+                        capsule=capsule,
+                        manager_before=manager_before,
+                        manager_after=manager_after,
+                        unit_before=before,
+                        filesystem=filesystem,
+                        unit_after=after,
+                    )
+                    evidence = validate_proven_empty_process_use(
+                        evidence,
+                        item.parent,
+                        item.intent,
+                        capsule,
+                        item.previous_observed,
+                    )
+                    if item.terminal and item.previous_observed is None:
+                        if item.previous_proven_empty is None:
+                            raise ValueError(
+                                "terminal history has no retained PROVEN_EMPTY evidence"
+                            )
+                        _validate_direct_terminal_identity(evidence, item.previous_proven_empty)
+                except (TypeError, ValueError) as error:
+                    raise ProcessUseRecoveryError(
+                        "fresh profile observations do not match retained process-use history"
+                    ) from error
+                evidences[item.intent.process_use_id] = evidence
+
+            inventory_intent = records[0]
+            async with _manager_factory(
+                inventory_intent.intent, inventory_intent.parent, capsule
+            ) as inventory_anchor:
+                await inventory_anchor.revalidate()
+                inventory = _inventory_observer(
+                    inventory_intent.intent, inventory_intent.parent, capsule
+                )
+                await inventory_anchor.revalidate()
+            if inventory.profile_id != profile_id or any(
+                entry.unit_name not in known_units for entry in inventory.entries
+            ):
+                raise ProcessUseRecoveryError(
+                    "profile scope inventory contains an unknown or unmatched unit"
+                )
+            for filesystem in final_snapshots.values():
+                if (
+                    inventory.cgroup2_mount_id != filesystem.cgroup2_mount_id
+                    or inventory.cgroup2_mount_point_identity
+                    != filesystem.cgroup2_mount_point_identity
+                ):
+                    raise ProcessUseRecoveryError("profile inventory mount differs from snapshots")
+
+            # Ensure no history changed after the initial full-page validation. Terminal records
+            # stay terminal; newly appended proofs are re-read and validated on the next pass.
+            latest_records = _read_profile_records(
+                journal, capsule, runtime_id, owner_generation, profile_id
+            )
+            if latest_records != records:
+                raise ProcessUseRecoveryError("profile process-use history changed during recovery")
+
+            for item in pending:
+                process_use_id = item.intent.process_use_id
+                event_input: ProviderProcessUseEventInput = proven_empty_event_input(
+                    item.record,
+                    item.parent,
+                    item.intent,
+                    capsule,
+                    evidences[process_use_id],
+                    clock(),
+                )
+                profile_lock.revalidate()
+                stored = journal.append_process_use_event(event_input)
+                if (
+                    stored.process_use_id != event_input.process_use_id
+                    or stored.sequence != event_input.sequence
+                    or stored.event_kind != "PROVEN_EMPTY"
+                    or stored.event_payload != event_input.event_payload
+                    or stored.recorded_at != event_input.recorded_at
+                    or stored.event_digest != hashlib.sha256(event_input.event_payload).hexdigest()
+                ):
+                    raise ProcessUseRecoveryError("PROVEN_EMPTY append acknowledgement differs")
+                readback = journal.get_process_use(process_use_id)
+                if (
+                    readback is None
+                    or readback.intent != item.parent
+                    or len(readback.events) != len(item.record.events) + 1
+                    or readback.events[-1] != stored
+                ):
+                    raise ProcessUseRecoveryError("PROVEN_EMPTY append readback differs")
+                appended.append(stored)
+
+        return ProcessUseRecoveryResult(
+            events=tuple(appended),
+            recovered_process_use_ids=tuple(event.process_use_id for event in appended),
+            already_proven_empty_ids=tuple(
+                item.intent.process_use_id for item in records if item.terminal
+            ),
+            profile_inventory=inventory,
+        )

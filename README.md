@@ -37,12 +37,14 @@ manager anchor bound to the exact capsule digest; it does not provide Runtime wi
 authority. Process wiring, fixed-child composition and Runtime recovery remain open. The observer
 can now return a strictly verified exact `PRESENT_ACTIVE` identity candidate for `active/running`;
 this remains read-only, cannot satisfy `PROVEN_EMPTY`, and enables no stop or recovery action. No
-live bus query or provider execution is authorized. A standalone recovery-only exact-unit stop
-request reobserves the active identity twice and can run only the fixed exact-unit command through
-the pinned manager anchor. Its typed caller guard is a contract only; no production guard, Runtime
-wiring, dispatch, stopped-state proof or recovery authority is provided. Restart recovery and M2
-exit remain open. See [MASTER_PLAN section
-144](docs/MASTER_PLAN.md#144-m2-codex-exact-unit-stop-request-implemented-offline-2026-11-07).
+live bus query or provider execution is authorized. A standalone offline profile recovery
+coordinator now pages and validates one generation's complete process-use histories, stops only
+verified active exact units through a caller-supplied guard, observes the empty cgroup subtree,
+then holds the exact profile lock through final per-record observations, full profile inventory,
+and `PROVEN_EMPTY` appends. The caller must hold the Runtime recovery fence; this code grants no
+Runtime authority. Product Runtime remains unwired and fixed-fake-only. Restart acceptance, live
+recovery, provider wiring and M2 exit remain open. See [MASTER_PLAN section
+157](docs/MASTER_PLAN.md#157-m2-standalone-codex-profile-recovery-coordinator-implemented-offline-2026-11-07).
 
 The accepted [Product provider-runtime configuration design](docs/PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md)
 now has a strict offline loader, separate ABSENT-or-SHA-256 parent-child launch binding, required
