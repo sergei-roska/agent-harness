@@ -174,7 +174,7 @@ class WorkspaceRecord:
 
 @dataclass(frozen=True)
 class WorkspaceInspection:
-    """Bounded view of a workspace: status, commits since base and diff stat against base."""
+    """Bounded view of a workspace, including its diff against the base."""
 
     task_id: str
     branch: str
@@ -183,9 +183,11 @@ class WorkspaceInspection:
     status: str
     commits: str
     diff_stat: str
+    diff: str
     status_truncated: bool
     commits_truncated: bool
     diff_stat_truncated: bool
+    diff_truncated: bool
 
 
 @dataclass(frozen=True)
@@ -512,7 +514,7 @@ class WorkspaceManager:
             return head
 
     def inspect(self, task_id: str) -> WorkspaceInspection:
-        """Return status, commits since base and a diff stat against base, each bounded."""
+        """Return bounded status, commits, diff stat and patch against the base."""
         record = self._active(task_id)
         cap = self._settings.inspect_max_bytes
         base = self._base(record)
@@ -536,6 +538,17 @@ class WorkspaceManager:
                 record.base_commit,
             ],
         )
+        diff_result = self._git_capped(
+            base,
+            [
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=all",
+                record.base_commit,
+            ],
+        )
         return WorkspaceInspection(
             task_id=task_id,
             branch=record.branch,
@@ -544,9 +557,11 @@ class WorkspaceManager:
             status=_decode(status[0][:cap]),
             commits=_decode(commits[0][:cap]),
             diff_stat=_decode(stat_result[0][:cap]),
+            diff=_decode(diff_result[0][:cap]),
             status_truncated=status[1] or len(status[0]) > cap,
             commits_truncated=commits[1] or len(commits[0]) > cap,
             diff_stat_truncated=stat_result[1] or len(stat_result[0]) > cap,
+            diff_truncated=diff_result[1] or len(diff_result[0]) > cap,
         )
 
     def remove(self, task_id: str) -> None:

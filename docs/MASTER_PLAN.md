@@ -1777,3 +1777,18 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   formatting, strict mypy (`src tests`), diff and ASCII checks passed. Independent Sol review approved
   the implementation and rechecked the handoff, lineage, column/receipt consistency, and migration
   path failure cases.
+
+## 130. M2 D9 checkpoint continuation implemented offline (2026-11-07)
+
+- ProductRunner now fails closed when a later Attempt cannot inspect its Task workspace. The
+  sanitized conflict occurs before invocation registration and adapter dispatch.
+- Workspace inspection returns a bounded actual diff against the recorded base in addition to
+  status, commits and diff stat. Later Attempts receive this diff and the previous final message
+  when recorded, with current pinned Task instructions.
+- Same-profile retries use a fresh Codex `thread/start`; the retained `provider_session_ref` remains
+  queryable audit evidence. No `thread/resume` is implemented, and session files are not copied or
+  linked between profiles.
+- Focused unit tests cover diff content/bounds and fail-closed continuation. Offline Codex fake-server
+  integration coverage checks two fresh thread starts, two retained session references and no resume.
+  This slice does not claim native resume, live execution or M2 completion. No provider, model or
+  account operation occurred.

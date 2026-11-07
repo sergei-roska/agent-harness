@@ -18,7 +18,8 @@ from product_runner_support import (
     submit,
 )
 
-from agent_harness.core.product_runner_types import RunnerBusy, RunnerRefused
+from agent_harness.core.product_runner_types import RunnerBusy, RunnerConflict, RunnerRefused
+from agent_harness.core.workspaces import GitCommandError
 
 pytestmark = pytest.mark.filterwarnings("ignore")
 
@@ -236,6 +237,74 @@ async def test_quota_failure_with_nobody_else_waits_then_resumes_in_the_same_ste
     bundle = env.bundle()
     assert [a.attempt_id for a in bundle.attempts] == ["attempt.1.1", "attempt.1.2"]
     assert [s.state for s in bundle.steps] == ["COMPLETED"]
+
+
+async def test_same_profile_continuation_carries_checkpoint_diff_and_previous_message(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path, profiles=("alpha",))
+    await submit(env)
+    env.factory_queue.extend(
+        [
+            env.scripted(
+                outcome="QUOTA",
+                write={"checkpoint.txt": "safe checkpoint\n"},
+                message="Stopped at the quota boundary.",
+            ),
+            env.scripted(message="Continued from the checkpoint."),
+        ]
+    )
+    env.observer.default = reading("AVAILABLE")
+    waiting = await env.runner.run(env.key())
+    assert waiting.status == "WAITING_FOR_QUOTA"
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    bundle = env.bundle()
+    assert [attempt.attempt_id for attempt in bundle.attempts] == ["attempt.1.1", "attempt.1.2"]
+    second = env.invocation_store.get_invocation_for_attempt(bundle.run.scope, "attempt.1.2")
+    assert second is not None
+    instructions = second.plan.request.instructions
+    assert "Diff against the base:" in instructions
+    assert "+safe checkpoint" in instructions
+    assert "Stopped at the quota boundary." in instructions
+
+
+async def test_workspace_inspection_failure_prevents_invocation_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_inspection(task_id: str) -> Any:
+        raise GitCommandError("inspection unavailable")
+
+    env = make_env(tmp_path, profiles=("alpha",))
+    await submit(env)
+    env.factory_queue.append(env.scripted(outcome="QUOTA"))
+    env.observer.default = reading("AVAILABLE")
+    assert (await env.runner.run(env.key())).status == "WAITING_FOR_QUOTA"
+    env.factory_queue.append(env.fake("SUCCESS"))
+    built = env.runner._build_adapter
+    dispatches: list[str] = []
+
+    class DispatchSpy:
+        def __init__(self, wrapped: Any) -> None:
+            self._wrapped = wrapped
+            self.capabilities = wrapped.capabilities
+
+        async def execute(self, *args: Any, **kwargs: Any) -> Any:
+            dispatches.append("called")
+            return await self._wrapped.execute(*args, **kwargs)
+
+    monkeypatch.setattr(
+        env.runner,
+        "_build_adapter",
+        lambda *args: DispatchSpy(built(*args)),
+    )
+    monkeypatch.setattr(env.workspaces, "inspect", fail_inspection)
+    with pytest.raises(RunnerConflict, match="workspace checkpoint inspection failed"):
+        await env.runner.run(env.key())
+    bundle = env.bundle()
+    assert len(bundle.attempts) == 2
+    assert env.invocation_store.get_invocation_for_attempt(bundle.run.scope, "attempt.1.2") is None
+    assert dispatches == []
 
 
 async def test_unknown_billing_does_not_become_a_quota_wait(tmp_path: Path) -> None:

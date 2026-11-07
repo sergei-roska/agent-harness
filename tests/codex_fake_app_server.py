@@ -11,7 +11,7 @@ request method (`test/...`) so a test can drive every failure mode. Arguments:
   app-server, --strict-config, --listen URL are accepted and ignored (the real argv shape)
 
 Codex-mode scenario keys (all optional): user_agent (initialize userAgent), account (object
-or null), requires_auth, layers
+or null), thread_id (thread/start ID; defaults to thr-1), requires_auth, layers
 ("generated" | "project" | "extra_user"), account_read/thread_start/turn_start
 ("ok" | "error" | "hang" | "exit"), effective (thread/start echo overrides), turn (list of
 steps: notify, item, server_request, await_reply, sleep, wait_interrupt, error, complete,
@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 _WRITE_LOCK = threading.Lock()
-_STATE: dict[str, Any] = {"ignore_stdin_close": False}
+_STATE: dict[str, Any] = {"ignore_stdin_close": False, "thread_id": "thr-1"}
 DEFAULT_USER_AGENT = "codex_cli_rs/0.166.0 (Fake; x86_64) fake"
 _THREAD_ID = "thr-1"
 _TURN_ID = "turn-1"
@@ -154,7 +154,7 @@ def thread_start_result(params: dict[str, Any], scenario: dict[str, Any]) -> dic
             "createdAt": 1,
             "cwd": cwd,
             "ephemeral": False,
-            "id": _THREAD_ID,
+            "id": scenario.get("thread_id", _THREAD_ID),
             "modelProvider": "openai",
             "preview": "",
             "projectId": None,
@@ -178,7 +178,10 @@ def emit_turn_completed(status: str, error: Any = None) -> None:
     emit(
         {
             "method": "turn/completed",
-            "params": {"threadId": _THREAD_ID, "turn": turn_object(status, error)},
+            "params": {
+                "threadId": _STATE.get("thread_id", _THREAD_ID),
+                "turn": turn_object(status, error),
+            },
         }
     )
 
@@ -195,14 +198,18 @@ def run_turn_steps(steps: list[dict[str, Any]], scenario: dict[str, Any]) -> Non
                     "method": "item/started" if step["phase"] == "started" else "item/completed",
                     "params": {
                         "item": item,
-                        "threadId": _THREAD_ID,
+                        "threadId": _STATE.get("thread_id", _THREAD_ID),
                         "turnId": _TURN_ID,
                         "startedAtMs" if step["phase"] == "started" else "completedAtMs": 1,
                     },
                 }
             )
         elif op == "server_request":
-            params = {"threadId": _THREAD_ID, "turnId": _TURN_ID, "startedAtMs": 1}
+            params = {
+                "threadId": _STATE.get("thread_id", _THREAD_ID),
+                "turnId": _TURN_ID,
+                "startedAtMs": 1,
+            }
             params.update(expand_cwd(step.get("params", {})))
             emit({"id": step["id"], "method": step["method"], "params": params})
         elif op == "await_reply":
@@ -308,6 +315,7 @@ def handle_codex_request(
             respond_error(request_id, -32000, "thread refused")
         else:
             _STATE["cwd"] = params.get("cwd") or os.getcwd()
+            _STATE["thread_id"] = scenario.get("thread_id", _THREAD_ID)
             respond(request_id, thread_start_result(params, scenario))
     elif method == "turn/start":
         mode = scenario.get("turn_start", "ok")

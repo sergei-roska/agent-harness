@@ -528,7 +528,13 @@ def test_inspect_reports_status_commits_and_diff_stat(manager: WorkspaceManager)
     assert " M README.md" in report.status and "?? untracked.txt" in report.status
     assert report.commits.splitlines() == [f"{report.head_commit} first"]
     assert "a.txt" in report.diff_stat and "README.md" in report.diff_stat
-    assert not (report.status_truncated or report.commits_truncated or report.diff_stat_truncated)
+    assert "a.txt" in report.diff and "hello" in report.diff and "changed" in report.diff
+    assert not (
+        report.status_truncated
+        or report.commits_truncated
+        or report.diff_stat_truncated
+        or report.diff_truncated
+    )
 
 
 def test_inspect_output_is_bounded(state_root: Path, repository: Path) -> None:
@@ -536,11 +542,14 @@ def test_inspect_output_is_bounded(state_root: Path, repository: Path) -> None:
         state_root, repository, settings=WorkspaceSettings(path=PATH, inspect_max_bytes=256)
     )
     record = manager.create("task-1")
+    (record.workspace_path / "README.md").write_text("x" * 2000)
     for index in range(200):
         (record.workspace_path / f"file-{index:04d}.txt").write_text("x\n")
     report = manager.inspect("task-1")
     assert report.status_truncated
     assert len(report.status.encode()) <= 256
+    assert report.diff_truncated
+    assert len(report.diff.encode()) <= 256
 
 
 def test_remove_requires_clean_worktree_and_keeps_branch(

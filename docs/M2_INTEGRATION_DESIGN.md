@@ -179,11 +179,15 @@ draws credits. A pre-launch check alone never controls in-turn spending (Agent-H
 - Crash or restart: leftover units are stopped and proven empty (D5, D6); the interrupted Attempt is
   closed with UNKNOWN effects; live actions without an outcome stay UNKNOWN; the workspace is
   checkpointed before anything continues.
-- Same profile: the adapter gains `thread/resume` by stored thread id (M2-07 slice, with the same
-  echoed-settings checks as a new thread and a live check), then a continue turn. Other profile: a
-  new thread whose prompt carries the Task text, the workspace state (git log and diff against the
-  base) and the previous Attempt's final agent message when recorded. Session files are never copied
-  between homes.
+- Same profile: each later Attempt starts a fresh `thread/start` on its pinned profile. Native
+  `thread/resume` remains unsupported because Developer-mediated Codex resume cannot preserve the
+  accepted mediation/settings contract. The durable `provider_session_ref` remains audit evidence;
+  session files are never copied or linked between profiles.
+- Every later Attempt receives the current pinned Task instructions, bounded workspace commits and
+  the actual bounded diff against the workspace base, plus the previous Attempt's final message when
+  recorded. This applies to same-profile retries and profile switches. Failure to inspect the
+  workspace blocks the Attempt before invocation registration or provider dispatch; empty
+  continuation context is never substituted.
 - Quota wait: one observation at the reported reset time plus a small delay, not a polling timer; a
   reset time alone never proves availability; an unknown result backs off and shows as unknown.
 - Effects: with network off and the Developer authorizer denying push, deploy and out-of-workspace
@@ -215,3 +219,10 @@ three are accepted.
 - The credit switch's limit semantics (amount, period) are defined with the M2-02 Spending Guard.
 - Whether the Reviewer/Tester runs in the Developer's worktree or a read-only copy is decided with
   that Role (M2-09).
+
+### D9 checkpoint continuation implementation status (2026-11-07)
+
+The offline ProductRunner continuation now uses fresh Codex threads on the pinned profile, includes
+the actual bounded patch against the workspace base, and fails closed when workspace inspection
+fails. Focused fake-server coverage checks fresh thread starts, retained session references, and the
+absence of `thread/resume`. This does not implement native resume, live execution, or complete M2.

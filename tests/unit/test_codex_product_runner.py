@@ -76,6 +76,70 @@ async def test_product_runner_accepts_real_adapter_path_with_fake_server(tmp_pat
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not USER_MANAGER_AVAILABLE, reason="no disposable systemd user manager")
+async def test_same_profile_continuation_starts_fresh_codex_thread_with_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = build_codex_env(tmp_path)
+    first = successful_approval_scenario()
+    first["turn"] = [
+        *first["turn"][:-1],
+        {
+            "op": "complete",
+            "status": "failed",
+            "error": {"message": "usage limit", "codexErrorInfo": "usageLimitExceeded"},
+        },
+    ]
+    env.scenario_path.write_text(json.dumps(first), encoding="utf-8")
+    build_adapter = env.runner._build_adapter
+    builds = 0
+
+    def switch_second_attempt(key: Any, bundle: Any, agent: Any) -> Any:
+        nonlocal builds
+        builds += 1
+        if builds == 2:
+            second = successful_approval_scenario()
+            second["thread_id"] = "thr-2"
+            env.scenario_path.write_text(json.dumps(second), encoding="utf-8")
+        return build_adapter(key, bundle, agent)
+
+    monkeypatch.setattr(env.runner, "_build_adapter", switch_second_attempt)
+    try:
+        key = await env.runner.submit(
+            task_id="task.codex-continuation",
+            goal="Create continuation proof.",
+            acceptance_criteria=("The fake continuation completes.",),
+            snapshot_id="snapshot.codex-runner",
+        )
+        outcome = await env.runner.run(key)
+        assert outcome.status == "WAITING_FOR_APPROVAL"
+        scope = RunScope(project_id=PROJECT, task_id=key.task_id, run_id="run.1")
+        bundle = env.execution_store.get_run_bundle(scope)
+        assert bundle is not None
+        assert [item.attempt_id for item in bundle.bundle.attempts] == [
+            "attempt.1.1",
+            "attempt.1.2",
+        ]
+        first_invocation = env.invocation_store.get_invocation_for_attempt(scope, "attempt.1.1")
+        second_invocation = env.invocation_store.get_invocation_for_attempt(scope, "attempt.1.2")
+        assert first_invocation is not None and second_invocation is not None
+        assert env.invocation_store.get_provider_session_ref(scope, "attempt.1.1") == "thr-1"
+        assert env.invocation_store.get_provider_session_ref(scope, "attempt.1.2") == "thr-2"
+        instructions = second_invocation.plan.request.instructions
+        assert "Create continuation proof." in instructions
+        assert "Diff against the base:" in instructions and "+accepted" in instructions
+        assert "Created proof.txt." in instructions
+        methods = [
+            json.loads(line).get("method") for line in env.received_log.read_text().splitlines()
+        ]
+        assert methods.count("thread/start") == 2
+        assert methods.count("turn/start") == 2
+        assert "thread/resume" not in methods
+    finally:
+        stop_units(env.profile_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not USER_MANAGER_AVAILABLE, reason="no disposable systemd user manager")
 async def test_generation_handoff_binds_codex_thread_before_fenced_turn_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
