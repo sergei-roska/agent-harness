@@ -2117,8 +2117,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 
 ## 147. M2 capsule-bound profile scope inventory protocol accepted
 
-- State: independently accepted protocol; implementation, offline evidence collection, Runtime
-  wiring, and live queries remain open.
+- State: independently accepted protocol. The optional V2 capsule capability is implemented in
+  section 148; the cgroup directory scanner, offline evidence collection, Runtime wiring, and live
+  queries remain open.
 - `Manager.ListUnits` is not a safety or completeness inventory. It may be retained only as
   best-effort discovery; any unexpected name it returns can keep recovery fenced, but an empty or
   incomplete result can never prove absence or let recovery pass. The method reports loaded units,
@@ -2149,14 +2150,28 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   their existing canonical bytes and digests. Older strict V2 readers reject, rather than ignore,
   newly captured capability records containing this field. The exact `observer_protocol` remains
   `busctl-exact-user-unit-v1`.
-- Implementation acceptance must include byte-preservation tests showing that V2 capsules without
-  the optional field retain existing canonical bytes and digest, and that capsules with the field
-  serialize the exact literal, round-trip on new readers, and are rejected by old strict readers.
-  Capture and owner/process-use digest binding must remain explicit.
+- Section 148 records the optional field implementation and its byte-preservation, opt-in round-trip
+  and digest-binding checks. The scanner implementation must preserve explicit capture and owner/
+  process-use digest binding.
 - Primary-source validation remains required during implementation for cgroup-v2 directory
   enumeration and entry types, descriptor-relative race handling, and the systemd scope-to-
   `codex.slice` path mapping on supported managers. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
   describes child cgroups as directories and defines recursive `cgroup.events populated`; the
   [systemd `systemd-run` reference](https://www.freedesktop.org/software/systemd/man/262/systemd-run.html)
-  documents scope placement through `--slice`. Implementation and its tests require independent
-  review.
+  documents scope placement through `--slice`. Scanner implementation and its tests require
+  independent review.
+
+## 148. M2 profile-scope inventory capability in capsule V2 implemented offline (2026-11-07)
+
+- Added the optional V2 capsule field
+  `profile_scope_inventory_protocol: Literal["cgroup-v2-codex-slice-directory-inventory-v1"] | None`.
+  Capture remains opt-in and the existing exact-unit `observer_protocol` is unchanged.
+- Canonical capsule serialization omits the field when absent. Existing V2 bytes and digests remain
+  unchanged; an explicitly captured capability is serialized and included in the digest. Explicit
+  null is noncanonical, unsupported values fail validation, and newly captured records with this
+  field are rejected by older strict V2 readers.
+- Offline checks cover legacy byte preservation, explicit capability round-trip, digest binding,
+  invalid values and unknown fields. No cgroup directory scan, systemd query, journal write,
+  `PROVEN_EMPTY` composition, Runtime wiring or recovery authority is implemented.
+- Focused recovery-capsule tests and scoped Ruff, format, strict mypy, diff and ASCII checks passed;
+  the full repository suite was not run.

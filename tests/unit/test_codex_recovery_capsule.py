@@ -9,6 +9,7 @@ import json
 import os
 import stat
 from pathlib import Path
+from typing import Literal, cast
 
 import pytest
 from pydantic import ValidationError
@@ -176,7 +177,12 @@ def _make_v2_capsule(tmp_path: Path) -> RecoveryCapsuleV2:
     )
 
 
-def _recapture_v2(capsule: RecoveryCapsuleV2) -> RecoveryCapsuleV2:
+def _recapture_v2(
+    capsule: RecoveryCapsuleV2,
+    *,
+    profile_scope_inventory_protocol: Literal["cgroup-v2-codex-slice-directory-inventory-v1"]
+    | None = None,
+) -> RecoveryCapsuleV2:
     executables = {item.name: Path(item.identity.physical.path) for item in capsule.executables}
     return capture_recovery_capsule_v2(
         runtime_id=capsule.runtime_id,
@@ -213,6 +219,7 @@ def _recapture_v2(capsule: RecoveryCapsuleV2) -> RecoveryCapsuleV2:
             poll_interval=capsule.scope.poll_interval,
         ),
         client=ClientLimits(**capsule.client.model_dump()),
+        profile_scope_inventory_protocol=profile_scope_inventory_protocol,
     )
 
 
@@ -299,6 +306,91 @@ def test_v2_capture_pins_busctl_bytes_and_protocol(tmp_path: Path) -> None:
     busctl.write_bytes(b"changed busctl\n")
     with pytest.raises(ValueError, match="identity changed"):
         verify_capsule_physical_identities(capsule)
+
+
+def test_v2_optional_inventory_capability_preserves_legacy_bytes_and_digest(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    value = capsule.model_dump(mode="json")
+    assert value["profile_scope_inventory_protocol"] is None
+    value.pop("profile_scope_inventory_protocol")
+    legacy_bytes = json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("ascii")
+
+    payload = canonical_capsule_bytes(capsule)
+    assert payload == legacy_bytes
+    assert capsule_sha256(capsule) == hashlib.sha256(legacy_bytes).hexdigest()
+    assert decode_capsule(legacy_bytes) == capsule
+
+    explicit_null = dict(value)
+    explicit_null["profile_scope_inventory_protocol"] = None
+    with pytest.raises(ValueError, match="not canonical"):
+        decode_capsule(
+            json.dumps(
+                explicit_null, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            ).encode("ascii")
+        )
+
+
+def test_v2_inventory_capability_is_explicitly_captured_and_digest_bound(
+    tmp_path: Path,
+) -> None:
+    protocol: Literal["cgroup-v2-codex-slice-directory-inventory-v1"] = (
+        "cgroup-v2-codex-slice-directory-inventory-v1"
+    )
+    legacy = _make_v2_capsule(tmp_path)
+    opted_in = _recapture_v2(legacy, profile_scope_inventory_protocol=protocol)
+
+    payload = canonical_capsule_bytes(opted_in)
+    assert opted_in.profile_scope_inventory_protocol == protocol
+    assert json.loads(payload)["profile_scope_inventory_protocol"] == protocol
+    assert decode_capsule(payload) == opted_in
+    assert (
+        canonical_capsule_bytes(_recapture_v2(opted_in, profile_scope_inventory_protocol=protocol))
+        == payload
+    )
+    without_capability = json.loads(payload)
+    without_capability.pop("profile_scope_inventory_protocol")
+    assert json.dumps(
+        without_capability, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("ascii") == canonical_capsule_bytes(legacy)
+    assert capsule_sha256(opted_in) != capsule_sha256(legacy)
+    assert capsule_sha256(opted_in) == hashlib.sha256(payload).hexdigest()
+    assert verify_capsule_digest(payload, capsule_sha256(opted_in)) == opted_in
+    with pytest.raises(ValueError, match="digest mismatch"):
+        verify_capsule_digest(payload, capsule_sha256(legacy))
+
+
+def test_v2_inventory_capability_rejects_unsupported_and_unknown_fields(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    invalid_value = capsule.model_dump(mode="python")
+    invalid_value["profile_scope_inventory_protocol"] = "busctl-best-effort"
+    with pytest.raises(ValidationError):
+        RecoveryCapsuleV2.model_validate(invalid_value)
+
+    explicit_unknown = capsule.model_dump(mode="python")
+    explicit_unknown["profile_scope_inventory_protocol_future"] = "future-v1"
+    with pytest.raises(ValidationError):
+        RecoveryCapsuleV2.model_validate(explicit_unknown)
+
+    unsupported_protocol = cast(
+        Literal["cgroup-v2-codex-slice-directory-inventory-v1"], "busctl-best-effort"
+    )
+    with pytest.raises(ValidationError):
+        _recapture_v2(capsule, profile_scope_inventory_protocol=unsupported_protocol)
+
+    explicit_field = capsule.model_dump(mode="json")
+    explicit_field["future_inventory_protocol"] = "future-v1"
+    with pytest.raises(ValueError, match="malformed"):
+        decode_capsule(
+            json.dumps(
+                explicit_field, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            ).encode("ascii")
+        )
 
 
 def test_v2_codec_and_storage_keep_subtype_and_reject_invalid_schema(tmp_path: Path) -> None:

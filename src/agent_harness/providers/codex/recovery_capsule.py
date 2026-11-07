@@ -281,6 +281,9 @@ class RecoveryCapsuleV2(RecoveryCapsule):
     executables: tuple[NamedExecutable | NamedBusctlExecutable, ...]  # type: ignore[assignment]
     busctl_path: _CanonicalPath
     observer_protocol: Literal["busctl-exact-user-unit-v1"]
+    profile_scope_inventory_protocol: (
+        Literal["cgroup-v2-codex-slice-directory-inventory-v1"] | None
+    ) = None
 
     @model_validator(mode="after")
     def validate_v2_binding(self) -> RecoveryCapsuleV2:
@@ -349,9 +352,13 @@ def canonical_capsule_bytes(capsule: Capsule) -> bytes:
     if not isinstance(capsule, RecoveryCapsule):
         raise TypeError("capsule must be a RecoveryCapsule")
     capsule = _validate_capsule(capsule.model_dump(mode="python"))
-    payload = json.dumps(
-        capsule.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=True
-    ).encode("ascii")
+    value = capsule.model_dump(mode="json")
+    if type(capsule) is RecoveryCapsuleV2 and capsule.profile_scope_inventory_protocol is None:
+        # Preserve the pre-extension V2 canonical field set when the capability is absent.
+        value.pop("profile_scope_inventory_protocol")
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(
+        "ascii"
+    )
     if len(payload) > MAX_RECOVERY_CAPSULE_BYTES:
         raise ValueError("capsule payload exceeds the supported size")
     return payload
@@ -667,6 +674,9 @@ def capture_recovery_capsule_v2(
     scope: ScopeSettings,
     client: ClientLimits,
     observer_protocol: Literal["busctl-exact-user-unit-v1"] = "busctl-exact-user-unit-v1",
+    profile_scope_inventory_protocol: (
+        Literal["cgroup-v2-codex-slice-directory-inventory-v1"] | None
+    ) = None,
 ) -> RecoveryCapsuleV2:
     """Capture v1 resources plus the physical busctl identity required by exact-unit queries."""
     v1 = capture_recovery_capsule(
@@ -695,6 +705,7 @@ def capture_recovery_capsule_v2(
         format_version=2,
         busctl_path=_canonical_path(busctl_executable),
         observer_protocol=observer_protocol,
+        profile_scope_inventory_protocol=profile_scope_inventory_protocol,
         executables=(busctl, *v1.executables),
     )
     capsule = RecoveryCapsuleV2.model_validate(value)

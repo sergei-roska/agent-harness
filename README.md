@@ -47,10 +47,11 @@ precede the intent, retained predecessor, or final proof facts. The V2 OBSERVED 
 observation timestamp, so its journal time cannot be compared to the source read. See
 [MASTER_PLAN section 146](docs/MASTER_PLAN.md#146-m2-proven_empty-event-input-preparation-implemented-offline-2026-11-07).
 
-The capsule-bound `codex.slice` cgroup-directory inventory protocol is independently accepted, but
-not implemented. `Manager.ListUnits` is discovery-only: an empty result cannot establish inventory
-completeness or authorize recovery. Final exact-unit and recursive `cgroup.events` observations
-remain required. See [MASTER_PLAN section 147](docs/MASTER_PLAN.md#147-m2-capsule-bound-profile-scope-inventory-protocol-accepted).
+The capsule-bound `codex.slice` cgroup-directory inventory protocol is independently accepted. Its
+optional V2 capsule capability is implemented with legacy-byte preservation; the directory scanner,
+evidence collection and Runtime wiring are not. `Manager.ListUnits` is discovery-only: an empty
+result cannot establish inventory completeness or authorize recovery. Final exact-unit and
+recursive `cgroup.events` observations remain required. See [MASTER_PLAN sections 147 and 148](docs/MASTER_PLAN.md#148-m2-profile-scope-inventory-capability-in-capsule-v2-implemented-offline-2026-11-07).
 
 An offline Codex recovery-lock primitive now opens and exclusively locks only the exact pre-existing
 profile lock pinned by a validated v1/v2 recovery capsule. It detects contention and path/identity
