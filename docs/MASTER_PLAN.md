@@ -2481,7 +2481,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   Product recovery test invokes the resolver with a mocked scan; a separate construction test checks
   `_scan_projects` routes the typed port. Fixed-child Codex launch wiring and end-to-end Codex Task
   restart acceptance remain open.
-- `uv run --locked pytest -q tests/unit/test_product_runtime_recovery.py` passes 24 tests;
+- `uv run --locked pytest -q tests/unit/test_product_runtime_recovery.py` passes 25 tests;
   `uv run --locked pytest -q tests/unit/test_product_runner_recovery.py` passes 86 tests;
   `uv run --locked pytest -q tests/unit/test_codex_process_use_recovery.py` passes 13 tests.
   Scoped Ruff lint/format and full `uv run --locked mypy src tests` (256 files) pass. The full

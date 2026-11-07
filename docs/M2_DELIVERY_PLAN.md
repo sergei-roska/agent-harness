@@ -56,7 +56,7 @@ remain compatible.
 Accept: wrong basis/digest/generation/Attempt, missing intent, unknown unit, late launcher, lock
 contention and partially appended proofs stay fenced; terminal proof reuse still performs fresh
 observations. No profile-only legacy cleanup, forward dispatch or Task mutation before full proof.
-Checks: `test_product_runtime_recovery.py` (24 passed), `test_product_runner_recovery.py` (86 passed),
+Checks: `test_product_runtime_recovery.py` (25 passed), `test_product_runner_recovery.py` (86 passed),
 and `test_codex_process_use_recovery.py` (13 passed); scoped Ruff/format and full mypy (256 files)
 pass. Focused evidence includes exact request echo and request ID, current-pass membership, duplicate
 full-key refusal across profiles, missing/wrong-key/wrong-generation/quota/corrupt/nonterminal
