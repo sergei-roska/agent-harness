@@ -277,11 +277,13 @@ Split protocol close from scope teardown: child protocol completion sends a type
 request and waits for a terminal cleanup reply. The parent retains the actual process handle, waits
 for exact provider exit or performs the phase-authorized exact stop, then observes and proves the
 exact scope empty. On normal success and on a resolved abort, it closes its duplicated profile-lock
-fd before sending the terminal cleanup reply. The child keeps its original fd open through that
-reply, then closes it and exits; the owning coordinator joins the child. Only after that join and
-confirmation that every provider-inherited fd is gone may it acquire a profile recovery lock or
-append/consume recovery proof. The same fd ordering applies to success and failure; any unproven
-scope emptiness or uncertain descriptor identity remains unresolved with the fds retained.
+fd, any independently acquired parent-owned lock fd, and every redundant duplicate before sending
+the terminal cleanup reply. The child keeps its original fd open through that reply, then closes it
+and exits; the owning coordinator joins the child. Only after that join and confirmation that every
+provider-inherited fd and all parent-owned profile-lock descriptors are gone (including the
+independent-lock fallback) may it acquire a profile recovery lock or append/consume recovery proof.
+The same fd ordering applies to success and failure; any unproven scope emptiness or uncertain
+descriptor identity remains unresolved with the fds retained.
 
 The parent process supervisor owns and joins reader, stderr, watcher, teardown, and exact-unit
 cleanup tasks. Adapter-side cleanup subprocess/tasks must be structured and joined before the
@@ -290,7 +292,8 @@ launch, abort and cleanup task. A `RECOVERY_REQUIRED` fence may authorize extern
 validated exact scope, but it never permits releasing the local lifetime lease, Task lock, owner
 lock, or any child/cleanup task that has not joined. If local work remains unjoined, no proof or
 Task/Run write is allowed. Recovery-lock acquisition and proof append wait until all local tasks
-have joined and all inherited profile-lock descriptors are gone.
+have joined and all inherited and parent-owned profile-lock descriptors are gone, including an
+independent-lock fallback and every redundant duplicate.
 
 On cancellation before launch reply, the parent either rejects before intent or runs the exact
 bounded abort/observation path, closes its duplicate only after exact emptiness is proven, and then
