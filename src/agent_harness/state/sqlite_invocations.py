@@ -75,6 +75,33 @@ def _v3_migrated_invocations_ddl() -> str:
     return _DDL["invocations"][:-1] + f", {_SESSION_COLUMN_DDL})"
 
 
+def _normalize_sql_preserving_literals(sql: str) -> str:
+    """Fold SQL syntax case and spacing while preserving single-quoted values exactly."""
+    normalized: list[str] = []
+    in_literal = False
+    index = 0
+    while index < len(sql):
+        character = sql[index]
+        if in_literal:
+            normalized.append(character)
+            if character == "'":
+                if index + 1 < len(sql) and sql[index + 1] == "'":
+                    normalized.append("'")
+                    index += 1
+                else:
+                    in_literal = False
+        elif character == "'":
+            normalized.append(character)
+            in_literal = True
+        elif character.isspace():
+            if normalized and normalized[-1] != " ":
+                normalized.append(" ")
+        else:
+            normalized.append(character.upper())
+        index += 1
+    return "".join(normalized).strip()
+
+
 _TRIGGERS = {
     "invocation_live_actions_no_update": (
         "CREATE TRIGGER invocation_live_actions_no_update BEFORE UPDATE ON invocation_live_actions "
@@ -997,7 +1024,7 @@ class SQLiteProviderInvocationStore(
             expected = ddl
             if version == 4 and kind == "table" and name == "invocations":
                 allowed = {
-                    " ".join(value.split())
+                    _normalize_sql_preserving_literals(value)
                     for value in (_v3_invocations_ddl(), _v3_migrated_invocations_ddl())
                 }
             elif version >= 3 and kind == "table" and name == "invocations":
@@ -1006,12 +1033,15 @@ class SQLiteProviderInvocationStore(
                     for value in (_v3_invocations_ddl(), _v3_migrated_invocations_ddl())
                 }
             elif version == 4:
-                allowed = {" ".join(expected.split())}
+                allowed = {_normalize_sql_preserving_literals(expected)}
             else:
                 allowed = {" ".join(expected.split()).upper()}
-            actual_sql = " ".join(row[0].split()) if row is not None else None
-            if version != 4 and actual_sql is not None:
-                actual_sql = actual_sql.upper()
+            if row is None:
+                actual_sql = None
+            elif version == 4:
+                actual_sql = _normalize_sql_preserving_literals(row[0])
+            else:
+                actual_sql = " ".join(row[0].split()).upper()
             if row is None or actual_sql not in allowed:
                 raise UnsupportedStorageFormat("database table constraints are unsupported")
         if version == 4 and connection.execute("PRAGMA foreign_key_check").fetchone() is not None:

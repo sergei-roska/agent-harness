@@ -90,6 +90,21 @@ def test_v3_to_v4_migration_preserves_existing_invocation_and_action_bytes(
     SQLiteProviderInvocationStore(path, execution, format_version=4)
 
 
+def test_v3_to_v4_accepts_lowercase_sql_keywords_in_invocation_schema(
+    tmp_path: Path,
+) -> None:
+    path, execution = _make_v3_store(tmp_path)
+    with sqlite3.connect(path) as connection:
+        connection.execute("PRAGMA writable_schema=ON")
+        connection.execute(
+            "UPDATE sqlite_master SET sql=replace(sql, 'TEXT', 'text') "
+            "WHERE type='table' AND name='invocations'"
+        )
+    SQLiteProviderInvocationStore(path, execution, format_version=3)
+    migrate_provider_invocation_store_v3_to_v4(path, execution)
+    SQLiteProviderInvocationStore(path, execution, format_version=4)
+
+
 def test_v3_to_v4_failure_rolls_back_to_byte_identical_v3(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -155,6 +170,23 @@ def test_v4_schema_validation_preserves_event_kind_literal_case(tmp_path: Path) 
         connection.execute(
             "UPDATE sqlite_master SET sql=replace(sql, 'OBSERVED', 'observed') "
             "WHERE type='table' AND name='provider_process_use_events'"
+        )
+    mutated = path.read_bytes()
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteProviderInvocationStore(path, execution, format_version=4)
+    assert path.read_bytes() == mutated
+
+
+def test_v4_schema_validation_preserves_trigger_literal_whitespace(tmp_path: Path) -> None:
+    configuration = SQLiteConfigurationStore(tmp_path / "config.sqlite")
+    execution = SQLiteExecutionStore(tmp_path / "execution.sqlite", configuration)
+    path = tmp_path / "v4.sqlite"
+    SQLiteProviderInvocationStore(path, execution, format_version=4)
+    with sqlite3.connect(path) as connection:
+        connection.execute("PRAGMA writable_schema=ON")
+        connection.execute(
+            "UPDATE sqlite_master SET sql=replace(sql, 'is append-only', 'is  append-only') "
+            "WHERE type='trigger' AND name='generation_capsules_no_update'"
         )
     mutated = path.read_bytes()
     with pytest.raises(UnsupportedStorageFormat):
