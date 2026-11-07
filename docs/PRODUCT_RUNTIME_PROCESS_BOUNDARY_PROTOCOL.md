@@ -41,11 +41,14 @@ The versioned compact ASCII capsule records at least:
 The capsule contains no authentication bytes, provider session files, prompt content, Task data,
 ambient environment, or secret values. It is stored as immutable canonical bytes in the existing
 Product invocation store under a generation-qualified key. The store computes its SHA-256 digest.
-`CLAIM_START` atomically records that digest in the Product owner history. Every later owner
-transition retains it. An orphan capsule written before a failed claim grants no authority. A
-recovery child loads only the retained digest, verifies the exact bytes and all physical identities,
-and never rebuilds an old capsule from today's catalog or environment. The profile lock file and
-profile directories must be provisioned before claim; recovery never creates or replaces them.
+`CLAIM_START` validates that the capsule Runtime ID and candidate generation match the owner
+identity it is about to create, then atomically records that capsule's digest in the new Product
+owner history. Every later owner transition retains it. The prior generation's owner history keeps
+its own digest through recovery. An orphan capsule written before a failed claim grants no
+authority. A recovery child loads only the prior owner's retained digest, verifies the exact bytes
+and all physical identities, and never rebuilds an old capsule from today's catalog or environment.
+The profile lock file and profile directories must be provisioned before claim; recovery never
+creates or replaces them.
 
 The owner-control serialization change is Product-only. Existing `EMPTY_OWNER_ONLY` and
 `FIXTURE_DISPATCH` request, receipt, history, and database bytes remain unchanged. Capsule format,
@@ -109,20 +112,26 @@ Abandoned-generation recovery holds the Runtime owner lock and freshly proves th
    Recovery may stop only that exact verified unit, then must perform a fresh complete cgroup-tree
    emptiness check. An absent unit is accepted only after the manager and cgroup path are both
    freshly observed to contain no process. A missing or mismatched unit identity is not adopted.
-4. Verifies the exact profile lock and a fresh profile-unit inventory after stopping recorded
-   units. A lock holder not fully attributable to the exact recorded unit, or any unjournaled,
-   replaced, or otherwise unknown matching unit, leaves recovery globally unsafe. Unknown units
-   are never stopped by wildcard.
+4. After stopping recorded units, attempts to acquire the exact pre-existing profile lock with the
+   accepted no-follow rules and performs a fresh profile-unit inventory. A contended lock or any
+   unjournaled, replaced, or otherwise unknown matching unit leaves recovery globally unsafe.
+   Unknown units are never stopped by wildcard. Recovery does not inspect lock-holder PIDs or use
+   them as authority.
 5. Only after every affected profile has fresh empty-boundary evidence does the child run the
    existing complete recovery-only Project/Task scan. It may then write the completion marker and
-   claim the next generation using the same fixed-resource and capsule digests.
+   retain the old generation's recovery capsule digest. Before ClaimStart, it creates and validates
+   a new capsule for the candidate generation from that generation's explicit provider
+   configuration, then atomically claims START with the new capsule digest and current
+   fixed-resource digest. Recovery always uses the prior owner's retained capsule; it never reuses
+   that generation-specific digest for a new owner.
 
-The profile lock being held by the exact old provider scope is expected during recovery. Recovery
-does not wait for that lock before stopping the verified unit, since the scoped process inherits
-the lock descriptor. It may stop that one verified unit under the Runtime owner lock, then must
-prove the scope empty and acquire the pre-existing profile lock before completing the boundary
-check. If lock ownership cannot be tied to the recorded scope, recovery remains fenced. No process
-is signaled or adopted by PID; systemd operations use the saved exact unit and manager context.
+The profile lock being held during recovery is expected if the old provider scope inherited its
+descriptor. Recovery does not wait for that lock before stopping a verified exact unit; under the
+Runtime owner lock it first validates and stops only that recorded unit, proves its scope empty,
+and then attempts to acquire the pre-existing profile lock. If the lock remains contended after
+the exact unit is empty, recovery remains fenced without inspecting or acting on lock-holder PIDs.
+No process is signaled or adopted by PID; systemd operations use the saved exact unit and manager
+context.
 
 Any missing capsule, stale or replaced path, missing process-use record for an unresolved scope,
 unknown unit, busy or mismatched lock, failed systemd query, incomplete cgroup observation, or
@@ -162,9 +171,17 @@ Implement in this order:
 - Atomic Product owner capsule-digest retention and byte-compatible existing non-Product owner
   modes; explicit migration, corruption rollback, and preservation of invocation receipts, session
   references, action journals, and historical payloads.
+- ClaimStart rejects a capsule whose Runtime ID or candidate generation differs from the owner
+  identity being committed; a new generation's capsule digest is retained separately from the
+  prior generation's digest.
+- A failed format-3-to-format-4 migration rolls that stage back to a valid, byte-identical format-3
+  store. The accepted format-2-to-format-3 migration and the new format-3-to-format-4 migration are
+  individually atomic stages; a validated format-3 intermediate is supported and a later open may
+  retry only the second stage after complete store preflight.
 - Crash injection before intent commit, after intent and before spawn, after systemd creates the
   unit but before observation commit, after observation, during stop, and before fresh cgroup proof.
-- Exact-unit-only stop under the pinned capsule; profile-lock holder attribution; unknown units,
+- Exact-unit-only stop under the pinned capsule; profile-lock acquisition after the exact stop;
+  unknown units,
   prefix-only matches, stale manager context, partial cgroup reads, and absent journal records never
   authorize cleanup or ClaimStart.
 - Recovery includes `PLANNED` attempts with a persisted pre-turn session binding and quota
