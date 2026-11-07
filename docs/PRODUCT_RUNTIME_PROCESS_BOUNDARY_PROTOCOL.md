@@ -506,51 +506,67 @@ execution, dispatch, Runtime wiring, or recovery authority is implemented.
 ## Proposed capsule-bound profile scope inventory (not accepted)
 
 This is a design proposal only. It has not passed independent protocol review and no inventory
-implementation or live query exists. The current V2 capsule capability `busctl-exact-user-unit-v1`
-authorizes only the exact-unit query protocol described above; do not silently extend it to unit
-enumeration.
+implementation or live query exists.
 
-The proposal keeps the existing `observer_protocol` field set to
-`busctl-exact-user-unit-v1` and adds one optional `profile_scope_inventory_protocol` capsule field
-with the literal identity `busctl-profile-scope-inventory-v1`. The field is absent from older V2
-capsules and must be omitted from canonical serialization when absent, preserving existing V2 bytes
-and digests. Newly captured capsules that contain this field are not readable by older strict V2
-readers; those readers must reject the unknown field rather than ignore it. Inventory is available
-only to a newly captured capsule that explicitly contains this capability, and the owner and each
-process-use intent continue to pin that capsule digest. The exact-unit observer capability remains
-separately required for per-intent identity checks.
+`Manager.ListUnits` is not a safety or completeness inventory. The systemd v262 implementation may
+silently omit units that the caller cannot see. The [official D-Bus reference](https://www.freedesktop.org/software/systemd/man/262/org.freedesktop.systemd1.html)
+describes its result as the manager's currently loaded units; that does not establish complete
+visibility for this caller. If ever used, it is discovery-only: a returned unexpected name may
+keep recovery fenced, but an empty result or absence of an unknown name can never establish
+inventory completeness, prove absence, or let recovery pass. This proposal does not require a
+`ListUnits` query. A future discovery-only use needs its own explicit capsule capability and must
+not widen the current `observer_protocol` value `busctl-exact-user-unit-v1`.
 
-The inventory query uses the pinned `busctl` executable, the capsule-pinned user Runtime directory,
-`--user --no-pager --json=short --auto-start=no --allow-interactive-authorization=no
---expect-reply=yes`, the bounded D-Bus timeout, and an authenticated private error-notification
-socket. Its only method call is
-`org.freedesktop.systemd1.Manager.ListUnits()` at the exact local user manager object path. The
-reply must have the exact signature `a(ssssssouso)`: primary name, description, load state, active
-state, substate, followed unit, object path, job ID, job type, and job object path. The parser must
-validate the JSON type envelope, every structure and field type, unit-name and object-path syntax,
-bounded output, unique primary names, and the complete reply before filtering. Matching scope names
-must include the `.scope` suffix before the canonical Harness parser runs; two matching names that
-refer to the same object path are ambiguous and unresolved. Any malformed, truncated, oversized,
-duplicate, unauthenticated, or failed response remains unresolved.
+The proposed authoritative inventory enumerates direct child cgroup directories under the exact
+`codex.slice` rooted at the capsule-pinned cgroup2 mount and the intent-bound manager ControlGroup
+root. It reuses the accepted cgroup mount, physical identity, and manager-root checks, then opens
+each path component relative to held directory descriptors with no-follow directory flags. The
+implementation must obtain entries from the opened `codex.slice` descriptor, inspect each entry
+relative to that descriptor without following symlinks, retain and recheck the directory identities,
+and bracket the listing with fresh mountinfo and path-identity checks. A changed listing, replaced
+path, nested mount, incomplete read, or any unresolved entry type fails closed. Regular cgroup
+interface files are not child cgroups; symlinks, special entries, and unrecognized child directories
+are unresolved.
 
-The method returns all units currently loaded in the user manager, not a server-filtered profile
-set or a complete unit history. The implementation must strictly parse every returned tuple before
-filtering locally using the existing canonical Harness scope-name parser and exact profile ID from
-the validated capsule. A name in the reserved Harness prefix that is malformed or cannot be
-assigned to exactly one profile is unresolved; prefix matches alone are not ownership evidence.
-Every listed known name must map to a fully validated process-use intent and be rechecked through
-the exact-unit observer. Any unknown or mismatched reserved scope leaves recovery fenced and is
-never stopped or adopted. Inventory absence does not prove that the unit cgroup or process is
-absent; complete cgroup-tree observations remain mandatory.
+Direct child directories must be canonical Harness `.scope` names with the required suffix. The
+existing parser must assign each name to exactly one profile ID; malformed names, ambiguous profile
+parsing, duplicate entries, or unexpected nested `.slice` directories keep recovery fenced. The
+proposal supports only direct scope children of `codex.slice`; it does not recursively inventory a
+scope's descendants because its exact `cgroup.events` `populated` value covers its subtree. That
+recursive kernel behavior and the expected directory entry types still require review against the
+supported kernel interface and filesystems.
 
-The final inventory must be repeated while the prior Runtime owner is fenced, every one-shot and
-delayed launcher is quiesced, and the exact pre-existing profile lock is held. The known-intent
-inventory must match the validated journal and the exact-unit and cgroup observations must remain
-consistent. Inventory before that fence is only a discovery hint. A concurrent or delayed launch,
-unknown name, changed list, or lock contention leaves the generation fenced.
+Compare the selected profile's inventoried scope names with the fully validated prior-generation
+process-use journal. Every journaled intent still receives an exact user-manager `GetUnit` and
+controlled property observation, whether or not its cgroup directory is present. The exact observer
+continues to verify each known unit's intent-bound Description, Slice, InvocationID, state, Job, and
+ControlGroup. Only a known, exact active unit identity may be passed to the exact stop helper. Any
+unknown or mismatched selected-profile scope leaves recovery fenced and is never stopped or adopted.
+For every journaled intent, exact-unit observations and final per-intent `cgroup.events` subtree
+checks remain required. Inventory absence alone is never proof of process absence.
 
-`Manager.ListUnits` returns units currently loaded by the manager. This documented limitation means
-the inventory cannot establish absence for an unloaded unit, an unloaded unit file, or a cgroup
-left outside the manager's loaded-unit set. This proposal does not change the exact observer's
-no-enumeration behavior, stop units, write journal events, prove `PROVEN_EMPTY`, wire Runtime, or
-grant recovery authority. See the [official systemd D-Bus API reference](https://www.freedesktop.org/software/systemd/man/262/org.freedesktop.systemd1.html).
+Take the initial directory inventory under the Runtime owner recovery lock and one-shot launch
+fence before recovery acts. After exact known-unit stops and the initial empty-scope checks, acquire
+the exact pre-existing profile lock and repeat the directory inventory while the owner and launch
+fences remain held. Keep the profile lock held through fresh exact-unit and per-intent cgroup
+observations and the final boundary decision. A new, unknown, changed, or invalid selected-profile
+directory, a delayed launch, or lock contention leaves the generation fenced.
+
+The proposal adds an optional capsule field `profile_scope_inventory_protocol` with literal value
+`cgroup-v2-codex-slice-directory-inventory-v1`. It is omitted when absent, preserving existing V2
+canonical bytes and digests. Older strict V2 readers must reject newly captured records containing
+this unknown field; they must not ignore it. The existing `observer_protocol` remains
+`busctl-exact-user-unit-v1`. Whether this is an additive optional V2 schema field or requires a new
+capsule format version remains an open versioning decision for independent protocol review. The new
+capability and capsule digest must be explicitly captured and pinned by the owner and each
+process-use intent before inventory is available.
+
+Primary-source validation is still required for cgroup v2 descriptor-relative enumeration and
+entry-type semantics, directory-listing race handling, and the precise systemd user-manager scope
+path under `codex.slice` for the supported versions. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+describes child cgroups as directories and `cgroup.events populated` as recursive over descendants;
+the [systemd `systemd-run` reference](https://www.freedesktop.org/software/systemd/man/262/systemd-run.html)
+documents `--slice` placement for scope units. These sources inform the proposal but do not replace
+independent review of the complete recovery protocol. No inventory implementation, live query,
+journal write, stop operation, `PROVEN_EMPTY` composition, Runtime wiring, or recovery authority is
+added by this proposal.
