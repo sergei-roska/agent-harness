@@ -46,6 +46,7 @@ from agent_harness.providers.codex.unit_observer import observe_exact_unit
 from agent_harness.state.invocations import (
     ProcessUseJournalStore,
     ProviderInvocationKey,
+    ProviderProcessUseEvent,
     ProviderProcessUseEventInput,
 )
 
@@ -335,8 +336,16 @@ async def journaled_spawn_scoped(
                 event_payload=payload,
                 recorded_at=datetime.now(UTC),
             )
+            expected_event = ProviderProcessUseEvent(
+                process_use_id=event.process_use_id,
+                sequence=event.sequence,
+                event_kind=event.event_kind,
+                event_payload=event.event_payload,
+                event_digest=hashlib.sha256(event.event_payload).hexdigest(),
+                recorded_at=event.recorded_at,
+            )
             stored = context.journal.append_process_use_event(event)
-            if stored.event_payload != payload or stored.event_kind != "OBSERVED":
+            if stored != expected_event:
                 raise ValueError("OBSERVED append acknowledgement differs from its payload")
             readback = context.journal.get_process_use(parent.process_use_id)
             if (
@@ -347,13 +356,7 @@ async def journaled_spawn_scoped(
             ):
                 raise ValueError("OBSERVED process-use readback differs from the expected record")
             observed = readback.events[0]
-            if (
-                observed.process_use_id != parent.process_use_id
-                or observed.sequence != 1
-                or observed.event_kind != "OBSERVED"
-                or observed.event_payload != payload
-                or observed.event_digest != hashlib.sha256(payload).hexdigest()
-            ):
+            if observed != expected_event:
                 raise ValueError("OBSERVED process-use readback differs from the expected event")
         except BaseException as error:
             await _kill_spawned_group(process, scope.settings.kill_wait)

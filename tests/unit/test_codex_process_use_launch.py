@@ -67,6 +67,7 @@ class _Journal:
         self.event: ProviderProcessUseEvent | None = None
         self.fail_create = False
         self.fail_append = False
+        self.append_ack_mutation: str | None = None
         self.post_append_readback: str | None = None
 
     def create_process_use_intent(
@@ -117,6 +118,11 @@ class _Journal:
         if mode == "event_digest":
             event = self.event.model_copy(update={"event_digest": "0" * 64})
             return record.model_copy(update={"events": (event,)})
+        if mode == "recorded_at":
+            event = self.event.model_copy(
+                update={"recorded_at": self.event.recorded_at.replace(year=2000)}
+            )
+            return record.model_copy(update={"events": (event,)})
         return record
 
     def list_process_uses(
@@ -137,21 +143,33 @@ class _Journal:
         if self.backing is not None:
             self.event = self.backing.append_process_use_event(event)
             self.record = self.backing.get_process_use(event.process_use_id)
-            return self.event
-        self.event = ProviderProcessUseEvent(
-            process_use_id=event.process_use_id,
-            sequence=event.sequence,
-            event_kind=event.event_kind,
-            event_payload=event.event_payload,
-            event_digest=hashlib.sha256(event.event_payload).hexdigest(),
-            recorded_at=event.recorded_at,
-        )
-        assert self.record is not None
-        self.record = ProviderProcessUseRecord(
-            intent=self.record.intent,
-            intent_digest=self.record.intent_digest,
-            events=(self.event,),
-        )
+        else:
+            self.event = ProviderProcessUseEvent(
+                process_use_id=event.process_use_id,
+                sequence=event.sequence,
+                event_kind=event.event_kind,
+                event_payload=event.event_payload,
+                event_digest=hashlib.sha256(event.event_payload).hexdigest(),
+                recorded_at=event.recorded_at,
+            )
+            assert self.record is not None
+            self.record = ProviderProcessUseRecord(
+                intent=self.record.intent,
+                intent_digest=self.record.intent_digest,
+                events=(self.event,),
+            )
+        if self.append_ack_mutation is not None:
+            updates: dict[str, object] = {
+                "process_use_id": "different-process-use",
+                "sequence": 2,
+                "event_kind": "PROVEN_EMPTY",
+                "event_payload": b"{}",
+                "event_digest": "0" * 64,
+                "recorded_at": self.event.recorded_at.replace(year=2000),
+            }
+            return self.event.model_copy(
+                update={self.append_ack_mutation: updates[self.append_ack_mutation]}
+            )
         return self.event
 
 
@@ -517,27 +535,38 @@ async def test_observed_append_failure_leaves_exact_intent_unresolved(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "failure",
+    "source, corruption",
     [
-        "missing",
-        "sequence",
-        "kind",
-        "payload",
-        "intent",
-        "intent_digest",
-        "event_digest",
-        "exception",
+        ("readback", "missing"),
+        ("readback", "sequence"),
+        ("readback", "kind"),
+        ("readback", "payload"),
+        ("readback", "intent"),
+        ("readback", "intent_digest"),
+        ("readback", "event_digest"),
+        ("readback", "recorded_at"),
+        ("readback", "exception"),
+        ("ack", "process_use_id"),
+        ("ack", "sequence"),
+        ("ack", "kind"),
+        ("ack", "payload"),
+        ("ack", "event_digest"),
+        ("ack", "recorded_at"),
     ],
 )
-async def test_observed_readback_failure_kills_spawn_and_refuses_reply(
+async def test_observed_confirmation_failure_kills_spawn_and_refuses_reply(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    failure: str,
+    source: str,
+    corruption: str,
 ) -> None:
     capsule = _make_v2_capsule(tmp_path)
     setup = _setup(tmp_path, capsule=capsule)
     journal = _Journal()
-    journal.post_append_readback = failure
+    if source == "ack":
+        journal.append_ack_mutation = corruption
+    else:
+        journal.post_append_readback = corruption
     context = new_task_launch_context(
         capsule, journal, _typed_intent_v2(capsule).invocation_key, "alpha"
     )
