@@ -145,7 +145,10 @@ class Rig:
         return client
 
     async def start_external(
-        self, *flags: str, limits: ClientLimits = FAST
+        self,
+        *flags: str,
+        limits: ClientLimits = FAST,
+        handler: ServerRequestHandler | None = None,
     ) -> tuple[ExternalAppServerClient, asyncio.subprocess.Process]:
         spec = self.spec(*flags)
         process = await asyncio.create_subprocess_exec(
@@ -163,8 +166,9 @@ class Rig:
         assert process.stderr is not None
         self.external_processes.append(process)
         client = AppServerClient.from_streams(
-            AppServerStreams(process.stdin, process.stdout, process.stderr),
+            AppServerStreams.from_asyncio_streams(process.stdin, process.stdout, process.stderr),
             check_outgoing=self.policy,
+            server_request_handler=handler,
             limits=limits,
             client_version="9.9.9",
         )
@@ -294,10 +298,15 @@ async def test_external_stream_session_runs_protocol_and_leaves_process_to_super
 ) -> None:
     client, process = await rig.start_external()
     await client.start()
-    await client.call("test/ignoreStdinClose")
     assert client.state is ClientState.READY
     assert client._spec is None
     assert client._process is None
+    assert client._streams is not None
+    for endpoint in (client._streams.stdin, client._streams.stdout, client._streams.stderr):
+        assert not hasattr(endpoint, "close")
+        assert not hasattr(endpoint, "get_extra_info")
+        assert not hasattr(endpoint, "transport")
+        assert not hasattr(endpoint, "fileno")
     assert await client.call("test/echo", {"external": True}) == {"external": True}
 
     def forbidden(*args: Any, **kwargs: Any) -> Any:
@@ -308,6 +317,31 @@ async def test_external_stream_session_runs_protocol_and_leaves_process_to_super
     monkeypatch.setattr(os, "killpg", forbidden)
     monkeypatch.setattr(client_module, "stop_unit_and_prove_empty", forbidden)
     await client.close()
+    assert client.termination is None
+    assert alive(process.pid)
+
+
+async def test_external_close_from_server_handler_does_not_wait_on_itself(rig: Rig) -> None:
+    clients: list[ExternalAppServerClient] = []
+    close_returned = asyncio.Event()
+
+    async def handler(request: JsonRpcRequest) -> Any:
+        assert clients
+        await clients[0].close()
+        close_returned.set()
+        return {"closed": True}
+
+    client, process = await rig.start_external(handler=handler)
+    clients.append(client)
+    await client.start()
+    assert await client.call(
+        "test/serverRequest", {"method": "item/commandExecution/requestApproval"}
+    ) == {"sent": True}
+    await asyncio.wait_for(close_returned.wait(), timeout=1.0)
+    await client.close()
+    async with asyncio.timeout(1.0):
+        while client._server_tasks:
+            await asyncio.sleep(0)
     assert client.termination is None
     assert alive(process.pid)
 

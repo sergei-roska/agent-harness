@@ -236,13 +236,65 @@ class LaunchSpec:
         object.__setattr__(self, "env", MappingProxyType(env))
 
 
+class AppServerStdin:
+    """Write-only stdin capability without access to its underlying transport."""
+
+    __slots__ = ("__writer",)
+
+    def __init__(self, writer: asyncio.StreamWriter) -> None:
+        self.__writer = writer
+
+    def write(self, data: bytes) -> None:
+        self.__writer.write(data)
+
+    async def drain(self) -> None:
+        await self.__writer.drain()
+
+
+class AppServerReader:
+    """Read-only stream capability without access to its underlying transport."""
+
+    __slots__ = ("__reader",)
+
+    def __init__(self, reader: asyncio.StreamReader) -> None:
+        self.__reader = reader
+
+    async def read(self, size: int = -1) -> bytes:
+        return await self.__reader.read(size)
+
+    async def readline(self) -> bytes:
+        return await self.__reader.readline()
+
+
 @dataclass(frozen=True)
 class AppServerStreams:
     """Restricted stdio endpoints supplied by an external process supervisor."""
 
-    stdin: asyncio.StreamWriter
-    stdout: asyncio.StreamReader
-    stderr: asyncio.StreamReader
+    stdin: AppServerStdin
+    stdout: AppServerReader
+    stderr: AppServerReader
+
+    @classmethod
+    def from_asyncio_streams(
+        cls,
+        stdin: asyncio.StreamWriter,
+        stdout: asyncio.StreamReader,
+        stderr: asyncio.StreamReader,
+    ) -> AppServerStreams:
+        """Wrap parent-owned asyncio streams as protocol-only capabilities."""
+        return cls(AppServerStdin(stdin), AppServerReader(stdout), AppServerReader(stderr))
+
+
+class _StdinEndpoint(Protocol):
+    def write(self, data: bytes) -> None: ...
+
+    async def drain(self) -> None: ...
+
+
+class _ReadEndpoint(Protocol):
+    async def read(self, size: int = -1) -> bytes: ...
+
+    async def readline(self) -> bytes: ...
 
 
 @dataclass(frozen=True)
@@ -375,7 +427,7 @@ class AppServerClient[CloseResultT]:
 
         self._state = ClientState.NEW
         self._process: asyncio.subprocess.Process | None = None
-        self._stdin: asyncio.StreamWriter | None = None
+        self._stdin: _StdinEndpoint | None = None
         self._write_lock = asyncio.Lock()
         self._next_id = 1
         self._pending: dict[int, asyncio.Future[Any]] = {}
@@ -567,8 +619,8 @@ class AppServerClient[CloseResultT]:
 
     def _start_protocol_tasks(
         self,
-        stdout: asyncio.StreamReader,
-        stderr: asyncio.StreamReader,
+        stdout: _ReadEndpoint,
+        stderr: _ReadEndpoint,
         *,
         watch_process: bool = False,
     ) -> None:
@@ -798,14 +850,13 @@ class AppServerClient[CloseResultT]:
         for task in self._tasks:
             if not task.done() and task is not self._external_cleanup_initiator:
                 task.cancel()
-        with contextlib.suppress(Exception):
-            streams.stdin.close()
-        tasks = [task for task in (*self._tasks, *self._server_tasks) if not task.done()]
+        tasks = [
+            task
+            for task in (*self._tasks, *self._server_tasks)
+            if not task.done() and task is not self._external_cleanup_initiator
+        ]
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        with contextlib.suppress(Exception):
-            async with asyncio.timeout(self._limits.exit_drain):
-                await streams.stdin.wait_closed()
         self._streams = None
         self._stdin = None
 
@@ -876,7 +927,8 @@ class AppServerClient[CloseResultT]:
         try:
             for task in list(self._server_tasks):
                 task.cancel()
-            stdin = self._stdin
+            stdin = process.stdin
+            assert stdin is not None
             if stdin is not None and not stdin.is_closing():
                 stdin.close()
             await self._wait_exit(limits.close_grace)
@@ -922,7 +974,7 @@ class AppServerClient[CloseResultT]:
 
     # ---- background tasks ---------------------------------------------------------------
 
-    async def _stderr_loop(self, stream: asyncio.StreamReader) -> None:
+    async def _stderr_loop(self, stream: _ReadEndpoint) -> None:
         cap = self._limits.stderr_ring_bytes
         try:
             while chunk := await stream.read(4096):
@@ -946,9 +998,7 @@ class AppServerClient[CloseResultT]:
         await asyncio.wait({stderr_task}, timeout=self._limits.exit_drain)
         self._fail(ProcessExitedError(exit_code, self.stderr_tail()))
 
-    async def _read_loop(
-        self, stream: asyncio.StreamReader, stderr_task: asyncio.Task[None]
-    ) -> None:
+    async def _read_loop(self, stream: _ReadEndpoint, stderr_task: asyncio.Task[None]) -> None:
         while True:
             try:
                 line = await stream.readline()
@@ -1089,8 +1139,17 @@ class ExternalAppServerClient(AppServerClient[None]):
         )
 
     async def close(self) -> None:
-        """Drain protocol work and close stdin without claiming process containment."""
+        """Drain protocol work without closing parent-owned endpoints or claiming containment."""
+        task = asyncio.current_task()
+        initiator = (
+            task
+            if task is not None and (task in self._tasks or task in self._server_tasks)
+            else None
+        )
         if self._failure is None:
             self._closed_by_caller = True
         self._finish(ClientClosedError("client closed"))
+        if initiator is not None:
+            self._ensure_external_teardown(initiator=initiator)
+            return
         await self._shutdown()
