@@ -15,6 +15,54 @@ separate routing test verifies the typed port reaches ProductRunner. Fixed-child
 end-to-end Codex Task restart acceptance remain open.
 Legacy Product owners without a basis remain fenced.
 
+## Proposed M2-P2 fixed-child composition and selection contract
+
+Status: proposed for independent review; not accepted or implemented. This proposal narrows the
+fixed-child composition stage already required by M2-P2. It does not change current startup or
+grant provider authority.
+
+Ordinary Product startup remains `FIXED_FAKE_V1`, whether provider-runtime settings are absent or
+present. The presence of settings, a retained capsule, or a child command-line value alone cannot
+select Codex. A future process-bound selection must be an explicit code-owned parent decision,
+included in the parent-child launch binding and revalidated by the child before `CLAIM_START`. The
+selection, fixed-resource digest, and exact provider-runtime digest must describe the same launch.
+Any absent, changed, invalid, or mismatched value refuses the claim; there is no fallback between
+the fixed-fake and process-bound bases.
+
+`CODEX_PROCESS_BOUND_V1` may be claimed only after the child opens the exact provider-runtime
+observation pinned by that launch, captures or reuses the immutable candidate-generation capsule,
+loads it back by digest from the invocation store, verifies that it is exactly `RecoveryCapsuleV2`
+for the Runtime and candidate generation, and rechecks its physical identities and complete
+Project/profile membership. The invocation store must support the complete format-4 capsule and
+process-use journal schema. An orphan capsule, incomplete membership, missing journal, or any
+validation failure grants no Codex authority and cannot be repaired from current catalog data.
+`CLAIM_START` must record the selected basis and exact capsule digest atomically after these checks.
+The child must continue to retain and use the owner-held lock through claim, recovery, and the
+handoff to its generation.
+
+Every Project runner in one process-bound generation must receive the same immutable Codex settings,
+retained capsule, invocation journal, and owner identity. The adapter factory, scoped quota
+observer, and launch/recovery boundary must be composed from that single pinned bundle. Task and
+quota scopes use the existing journaled launcher: retain and read back the exact typed intent before
+spawn, wait for the exact scope join, then retain the exact unit observation. A missing observation,
+duplicate process-use identity, or uncertain join leaves process evidence unresolved and the
+generation fenced. Product Attempt recovery continues to require the exact typed Task/Attempt
+request and proof bound to the owner generation and retained capsule; a profile-only Codex proof or
+fixed-fake proof is not a fallback.
+
+At each Task or quota handoff, revalidate the provider-runtime observation and owner fence before
+persisting launch intent and again after the exact scope join, before accepting the observed launch
+result. Changed settings, missing or invalid pins, cancellation, or uncertain process evidence close
+the generation handoff, cancel and drain in-flight work, and leave the owner in recovery; the
+handoff must not accept the Task or quota result. Recovery of a prior process-bound owner continues
+to use its prior retained capsule and complete journal, never a newly captured capsule.
+
+Implementation and installed-child acceptance must use a disposable fake app-server and fake
+profile resources with no provider account or model turn. The fake-server path must not be selectable
+by ordinary startup and cannot activate a Product Role or authorize a live provider call. M2-S1 and
+M2-S2 admission and live-evidence gates remain separate prerequisites for any live execution.
+Independent review must resolve this proposal before P2 implementation begins.
+
 ## Problem
 
 The Product recovery coordinator currently accepts a `ProcessBoundary(profile_id)` callback, while
