@@ -111,8 +111,9 @@ adapter/quota modules or live/systemd/provider/account/model/paid actions.
 
 #### M2-P2b. Define the active-generation Task/quota process-use gate
 
-Status: contract accepted offline after independent Sol review on 2026-11-07; implementation has not
-started. See the [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate).
+Status: contract and standalone P2b-1 gate primitive accepted offline after independent Sol review
+on 2026-11-07. Active-owner, Task/quota launch, STOP and recovery wiring remain open. See the
+[accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate).
 Prerequisites: accepted M2-P1, accepted M2-P2 design, and accepted P2a. The reviewed contract is
 the required basis for a separate runner implementation brief.
 Objective: specify active `RUNNING` owner authority, a short admission linearization primitive,
@@ -136,8 +137,9 @@ contract change is documentation-only; no implementation checks were run.
 
 ##### M2-P2b-1. Implement standalone generation process-use gate
 
-Status: implemented offline; independent acceptance pending. This is the first bounded code slice
-under the accepted P2b contract, not acceptance of the full gate or P2 composition.
+Status: accepted offline after independent Sol review on 2026-11-07. Source commits: `72a8239` and
+`638029d`. This is the first bounded code slice under the accepted P2b contract, not acceptance of
+the full gate or P2 composition.
 Scope: add a standalone async primitive with one exclusive lifetime lease for simulated Task and
 quota uses, a separate short admission section, and monotonic STOP admission closure that does not
 wait for a held lifetime lease. Bind all operations to one exact generation; reject new or queued
@@ -147,9 +149,11 @@ and close from within an admission section. Keep ProductGeneration, runners, Cod
 quota wiring, provider startup, systemd, and fixed-fake startup unchanged.
 Result: `src/agent_harness/runtime/product_process_use_gate.py` and its focused asyncio tests are
 implemented. The primitive owns synchronization only; it does not persist intent or invoke a
-provider. Focused acceptance: 9 tests pass in `tests/unit/test_product_process_use_gate.py`; scoped
-Ruff, format, and mypy checks pass. Overall P2 remains incomplete; independent review and subsequent
-composition slices are still required.
+provider. Leases are task-affine. The current Codex adapter creates child tasks for app-server
+startup and cleanup, so later composition must use owner-task-mediated admission or restructure
+lease ownership and prove child drain; a lease cannot be passed directly to those children. Focused
+acceptance: 9 tests pass in `tests/unit/test_product_process_use_gate.py`; scoped Ruff, format, and
+mypy checks pass. Product wiring, overall P2, and Codex dispatch remain open.
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

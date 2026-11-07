@@ -2548,3 +2548,30 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Source commits: `a1e2f4e` and `73cd93e`.
 - Source: [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate)
   and [M2 delivery map](M2_DELIVERY_PLAN.md).
+
+## 164. M2-P2b-1 standalone process-use gate implemented and accepted offline (2026-11-07)
+
+- Added `runtime/product_process_use_gate.py`, a standalone async primitive with one exclusive
+  generation lease shared by simulated Task and quota work, a separate short admission section,
+  and monotonic admission closure that does not wait on an active lifetime lease. New and queued
+  leases and post-close admissions refuse after closure. The primitive does not persist intent,
+  start a provider, or wire into ProductGeneration or Codex.
+- Leases are bound to their acquiring asyncio task. Cross-task admission/release, recursive
+  admission, and closing admission from inside its own section fail before waiting. The regression
+  caught during independent review is fixed: parent cancellation cannot mask cancellation or leave
+  the lifetime lock held. Cancellation and exceptions release both admission and lifetime locks.
+- Nine focused asyncio tests cover shared Task/quota exclusion, STOP closure versus admission and
+  lifetime, queued lease refusal, pre-close drain, exact-generation and foreign release refusal,
+  cancellation/exception cleanup, and recursive-operation refusal. `uv run --locked pytest -q
+  tests/unit/test_product_process_use_gate.py` passes 9 tests. Scoped Ruff, format, mypy, diff, and
+  ASCII checks pass; the full suite was not run.
+- Independent Sol review approved final commit `638029d` after a first review found and the follow-up
+  fixed a cross-task cancellation leak. The reviewer reran all nine focused tests. No Product or
+  provider integration was performed; startup remains `FIXED_FAKE_V1` and P2 remains incomplete.
+- Integration caveat: Codex adapter startup and cleanup currently use child asyncio tasks. A
+  task-affine lease cannot be passed directly into those children. Future Product runner wiring must
+  use owner-task-mediated admission or restructure lease ownership and prove child drain before
+  release. This is open implementation work, not evidence that current composition satisfies P2b.
+- Source commits: `72a8239` and `638029d`.
+- Source: [M2 delivery map](M2_DELIVERY_PLAN.md) and
+  [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate).
