@@ -18,9 +18,9 @@ Legacy Product owners without a basis remain fenced.
 ## Accepted M2-P2 fixed-child composition and selection design
 
 Status: accepted offline design after independent Sol review on 2026-11-07, with no blocking
-findings. Implementation has not started, and startup remains `FIXED_FAKE_V1`. This design narrows
-the fixed-child composition stage already required by M2-P2; it does not change current startup or
-grant provider authority.
+findings. P2a was implemented and independently approved offline. Overall P2 composition remains
+incomplete, and startup remains `FIXED_FAKE_V1`. This design narrows the fixed-child composition
+stage already required by M2-P2; it does not change current startup or grant provider authority.
 
 The ordinary Product control API and command service always record `FIXED_FAKE_V1`, regardless of
 provider-runtime settings. The presence of settings, a retained capsule, or a child command-line or

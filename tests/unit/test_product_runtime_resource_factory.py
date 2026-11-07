@@ -32,7 +32,11 @@ from agent_harness.contracts import (
     RoleDefinition,
     RunScope,
 )
-from agent_harness.contracts.runtime import RuntimeCommand, RuntimeOwnerIdentity
+from agent_harness.contracts.runtime import (
+    RuntimeCommand,
+    RuntimeExecutionBasis,
+    RuntimeOwnerIdentity,
+)
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import (
     AdapterContext,
@@ -1267,6 +1271,60 @@ def test_startup_binding_mismatch_refuses_before_claim(
     assert after.owner is None
     assert after.start_command is None
     assert record is not None and record.outcome == "PENDING"
+
+
+@pytest.mark.parametrize(
+    "persisted_basis",
+    [None, "CODEX_PROCESS_BOUND_V1"],
+    ids=["absent", "mismatched"],
+)
+def test_child_refuses_unverified_durable_start_basis_before_claim(
+    tmp_path: Path,
+    persisted_basis: RuntimeExecutionBasis | None,
+) -> None:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    now = datetime.now(UTC)
+    command = RuntimeCommand(
+        command_id="command.start.unverified-basis",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=0,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+        execution_basis=persisted_basis,
+    )
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+    )
+    head = control.get_head()
+    control.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.unverified-basis",
+            runtime_id=RUNTIME,
+            expected_revision=head.revision,
+            operation=RegisterCommand(command=command),
+        )
+    )
+    before = control.get_head()
+    record_before = control.get_command(command.command_id)
+    assert record_before is not None and record_before.outcome == "PENDING"
+
+    service = ProductRuntimeCommandService(root, RUNTIME)
+    binding = replace(service.pin_launch_binding(), execution_basis="FIXED_FAKE_V1")
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(
+            root,
+            RUNTIME,
+            command.command_id,
+            expected_launch_binding=binding,
+        )
+
+    assert control.get_head() == before
+    record_after = control.get_command(command.command_id)
+    assert record_after == record_before
 
 
 def test_codex_capsule_capture_binds_selected_membership_to_claim(tmp_path: Path) -> None:
