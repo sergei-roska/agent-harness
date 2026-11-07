@@ -31,6 +31,14 @@ remain open. No provider execution is authorized. Restart recovery and M2 exit r
 [MASTER_PLAN section
 137](docs/MASTER_PLAN.md#137-m2-codex-locator-and-proven-empty-evidence-contracts-implemented-offline-2026-11-07).
 
+A read-only descriptor-based cgroup v2 observer is implemented and pending independent code review.
+It validates the capsule-pinned root and cgroup2 mount, manager-root identity, and only the exact
+expected Codex subtree; absent paths and `cgroup.events` populated values are returned as typed local
+observations. Nested mounts below the pinned root remain unresolved. These observations do not prove
+systemd manager mapping, process absence, freshness, lock ownership, or recovery authority. No
+process-boundary wiring or live operation is added. See [MASTER_PLAN section
+138](docs/MASTER_PLAN.md#138-m2-read-only-cgroup-v2-subtree-observer-implemented-offline-2026-11-07).
+
 The Product owner-history contract now retains an optional provider recovery-capsule digest on
 ClaimStart and requires the exact retained digest for abandoned-owner recovery. This stores only
 the digest: capsule-byte validation at ClaimStart, fixed-child digest construction/wiring,

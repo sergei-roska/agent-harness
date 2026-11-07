@@ -217,6 +217,30 @@ after validating that no OBSERVED event precedes the evidence. No dispatch, proc
 recovery is wired; a coordinator must still validate every page and every typed evidence field
 before any process action.
 
+## Read-only cgroup v2 subtree observer
+
+The offline cgroup observer opens the capsule cgroup-root path component by component with
+no-follow directory descriptors. It strictly parses `/proc/self/mountinfo`, requires exactly one
+cgroup2 mount at that path with mount root `/` and a matching device, rejects any nested mount below
+the pinned root, and compares the mount identity across the observation bracket. Under the pinned
+root it opens the retained manager ControlGroup root, `codex.slice`, and exact unit component using
+no-follow descriptor-relative traversal. The manager root must match the V2 intent's complete
+`PhysicalIdentity`; its descriptors and the root descriptor are rechecked before return.
+
+If the manager root exists but the exact slice or unit directory is absent, the observer returns a
+typed `ABSENT` result for the retained expected path. Otherwise it reads only that unit's
+`cgroup.events` through a no-follow descriptor and accepts one bounded, strict `populated 0` or
+`populated 1` value. Populated zero becomes the typed exact-path empty observation; populated one
+becomes a separate nonempty observation that cannot satisfy `PROVEN_EMPTY`. Missing or replaced
+manager roots, symlinks, nested mounts, malformed or unreadable files, and any identity change remain
+unresolved.
+
+This observer establishes local cgroup filesystem facts only. It does not establish that the
+systemd manager's path maps to this mount, prove process absence or freshness, acquire or verify the
+profile lock, or authorize recovery. It does not query systemd, inspect `/proc/<pid>`, or compose with
+the typed `PROVEN_EMPTY` validator or a Runtime coordinator. The next operational slice must provide
+manager/namespace mapping and the coordinator checks before these observations can support recovery.
+
 ## Recovery ordering
 
 Abandoned-generation recovery holds the Runtime owner lock and freshly proves the prior owner is

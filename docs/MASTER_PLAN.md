@@ -1926,3 +1926,26 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This is structural validation only. No systemd/system-bus, `/proc`, mountinfo or cgroup probing,
   freshness checks, lock acquisition, process wiring, fixed-child composition or recovery authority
   was added. Fresh OS observations and all fail-closed operational checks remain open.
+
+## 138. M2 read-only cgroup v2 subtree observer implemented offline (2026-11-07)
+
+- Added a read-only descriptor-based cgroup v2 observer for the capsule-pinned root and the exact
+  manager-root/`codex.slice`/unit path retained by a locator-bearing intent. It validates complete
+  root and manager-root `PhysicalIdentity` values, parses the fixed production
+  `/proc/self/mountinfo` source strictly, requires one cgroup2 mount with root `/` and matching
+  device, rejects nested mounts below the pinned root, and compares mount and open-path identities
+  across the observation bracket.
+- Exact slice/unit absence returns a typed absent result. The exact unit's bounded `cgroup.events`
+  parser accepts one `populated` value; zero returns the existing typed exact-path populated-zero
+  result, while one returns a separate nonempty type that cannot satisfy PROVEN_EMPTY. Malformed,
+  replaced, missing, unreadable or ambiguous facts remain unresolved.
+- This slice is implemented and pending independent code review. It establishes local cgroup
+  filesystem facts only; it does not verify systemd manager mapping, process absence, freshness,
+  lock ownership, or recovery authority. No systemd queries, `/proc/<pid>` checks, Runtime wiring,
+  process execution, or live operations were added.
+- `uv run --locked pytest -q tests/unit/test_codex_cgroup_v2.py` passes 32 tests;
+  `uv run --locked ruff check src/agent_harness/providers/codex/cgroup_v2.py
+  tests/unit/test_codex_cgroup_v2.py`, `uv run --locked ruff format --check
+  src/agent_harness/providers/codex/cgroup_v2.py tests/unit/test_codex_cgroup_v2.py`, and
+  `uv run --locked mypy --strict src/agent_harness/providers/codex/cgroup_v2.py
+  tests/unit/test_codex_cgroup_v2.py` pass. Diff and ASCII checks pass. The full suite was not run.
