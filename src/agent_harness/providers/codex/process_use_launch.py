@@ -18,6 +18,7 @@ from agent_harness.providers.codex.launch import (
     ScopeLaunch,
     _await_join,
     build_scope_argv,
+    list_profile_units,
 )
 from agent_harness.providers.codex.manager_context import (
     PrelaunchManagerRoot,
@@ -220,6 +221,7 @@ async def journaled_spawn_scoped(
     _manager_capture: Callable[..., AbstractAsyncContextManager[PrelaunchManagerRoot]] = (
         prelaunch_manager_root
     ),
+    _unit_inventory: Callable[..., Awaitable[tuple[str, ...]]] | None = None,
     _unit_observer: Callable[..., Awaitable[object]] = observe_exact_unit,
     _spawn: Callable[..., Awaitable[asyncio.subprocess.Process]] = _spawn_without_stop_authority,
 ) -> asyncio.subprocess.Process:
@@ -236,6 +238,12 @@ async def journaled_spawn_scoped(
     _check_scope_context(scope, context, argv)
     capsule = context.capsule
     verify_capsule_physical_identities(capsule)
+    inventory = list_profile_units if _unit_inventory is None else _unit_inventory
+    existing_units = await inventory(scope.settings, scope.lock.profile_id)
+    if existing_units:
+        raise LaunchBoundaryUnavailableError(
+            "an existing profile scope prevents a journaled launch", contained=False
+        )
     now = datetime.now(UTC)
     async with _manager_capture(capsule) as manager_root:
         if not isinstance(manager_root, PrelaunchManagerRoot):

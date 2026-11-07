@@ -100,6 +100,7 @@ from agent_harness.providers.codex.launch import (
     ScopeLaunch,
     ScopeSettings,
     acquire_profile,
+    acquire_profile_lock_only,
 )
 from agent_harness.providers.codex.process_use_launch import (
     new_task_launch_context,
@@ -881,16 +882,22 @@ class CodexAppServerAdapter:
         )
 
     async def _acquire_profile(self, session: _Session) -> ProfileLock:
-        """Take the profile lock and clear leftover units; busy is a non-provider failure.
+        """Take the profile lock; journaled launches inventory units without stopping them.
 
         The lock is recorded on the session the moment it exists, so cleanup releases it even
-        if the stop event fires while the leftover units are still being cleared.
+        if the stop event fires while legacy leftover cleanup is running.
         """
         settings = self._settings
         profile_id = session.request.profile_id
 
         async def acquire() -> ProfileLock | ProfileBusy:
-            acquired = await acquire_profile(settings.scope, settings.profiles_root, profile_id)
+            if (
+                settings.process_use_capsule is not None
+                and settings.process_use_journal is not None
+            ):
+                acquired = acquire_profile_lock_only(settings.profiles_root, profile_id)
+            else:
+                acquired = await acquire_profile(settings.scope, settings.profiles_root, profile_id)
             if isinstance(acquired, ProfileLock):
                 session.lock = acquired  # no await between the lock and its record
             return acquired

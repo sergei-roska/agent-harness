@@ -16,6 +16,8 @@ import pytest
 from scope_support import profile_units_cleanup, requires_user_manager
 from test_codex_recovery_capsule import _make_v2_capsule
 
+import agent_harness.providers.codex.launch as launch_module
+import agent_harness.providers.codex.quota as quota_module
 from agent_harness.providers.codex.client import AppServerClient, ClientLimits, TerminationReport
 from agent_harness.providers.codex.launch import ScopeSettings, list_profile_units, try_lock_profile
 from agent_harness.providers.codex.profile_home import (
@@ -759,6 +761,73 @@ def test_scoped_quota_settings_pass_process_use_context(tmp_path: Path) -> None:
             "/usr/bin:/bin",
             process_use_capsule=capsule,
         )
+    with pytest.raises(ValueError, match="requires scope settings"):
+        CodexQuotaSettings(
+            Path("/bin/true"),
+            tmp_path,
+            "/usr/bin:/bin",
+            scope=None,
+            process_use_capsule=capsule,
+            process_use_journal=journal,
+        )
+
+
+async def test_journal_quota_acquisition_skips_legacy_prefix_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    journal = cast(ProcessUseJournalStore, object())
+    root = tmp_path / "profiles"
+    root.mkdir(exist_ok=True)
+    settings = CodexQuotaSettings(
+        Path("/bin/true"),
+        root,
+        "/usr/bin:/bin",
+        scope=ScopeSettings(),
+        process_use_capsule=capsule,
+        process_use_journal=journal,
+    )
+
+    async def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("journal-enabled acquisition must not use legacy unit cleanup")
+
+    async def observe_locked(
+        _settings: CodexQuotaSettings,
+        _profile_id: str,
+        _clock: Any,
+        lock: Any,
+    ) -> CodexQuotaResult:
+        assert lock is not None and lock.held
+        return cast(CodexQuotaResult, object())
+
+    monkeypatch.setattr(quota_module, "acquire_profile", forbidden)
+    monkeypatch.setattr(launch_module, "list_profile_units", forbidden)
+    monkeypatch.setattr(launch_module, "stop_unit_and_prove_empty", forbidden)
+    monkeypatch.setattr(quota_module, "_observe_locked", observe_locked)
+    result = await observe_codex_quota(settings, "profile.fixture")
+    assert result is not None
+    lock = try_lock_profile(root, "profile.fixture")
+    assert lock is not None
+    lock.release()
+
+
+async def test_quota_observer_defensively_rejects_unscoped_journal_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = object.__new__(CodexQuotaSettings)
+    object.__setattr__(settings, "codex_binary", Path("/bin/true"))
+    object.__setattr__(settings, "profiles_root", tmp_path)
+    object.__setattr__(settings, "path", "/usr/bin:/bin")
+    object.__setattr__(settings, "scope", None)
+    object.__setattr__(settings, "process_use_capsule", None)
+    object.__setattr__(settings, "process_use_journal", cast(ProcessUseJournalStore, object()))
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("unscoped journal settings must be refused before acquisition")
+
+    monkeypatch.setattr(quota_module, "acquire_profile_lock_only", forbidden)
+    with pytest.raises(CodexQuotaUnscopedError, match="requires scope settings"):
+        await observe_codex_quota(settings, "profile.fixture")
 
 
 async def test_scoped_entry_point_refuses_unscoped_settings_before_touching_anything(

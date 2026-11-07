@@ -18,11 +18,14 @@ from test_codex_process_use import _typed_intent_v2
 from test_codex_recovery_capsule import _make_v2_capsule
 from test_invocation_store_v4 import _v4_store
 
+import agent_harness.providers.codex.launch as launch_module
 import agent_harness.providers.codex.process_use_launch as process_use_launch_module
 from agent_harness.providers.codex.launch import (
     LaunchBoundaryUnavailableError,
+    ProfileHolder,
     ScopeLaunch,
     ScopeSettings,
+    acquire_profile_lock_only,
     build_scope_argv,
     try_lock_profile,
 )
@@ -133,6 +136,36 @@ def _sqlite_journal(tmp_path: Path, capsule: RecoveryCapsuleV2) -> _Journal:
     return _Journal(store)
 
 
+@pytest.mark.asyncio
+async def test_journal_profile_lock_acquisition_does_not_touch_systemd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profiles_root = tmp_path / "profiles"
+    profiles_root.mkdir()
+    monkeypatch.setattr(
+        launch_module,
+        "list_profile_units",
+        lambda *_args: pytest.fail("lock-only acquisition must not query systemd"),
+    )
+    monkeypatch.setattr(
+        launch_module,
+        "stop_unit_and_prove_empty",
+        lambda *_args: pytest.fail("lock-only acquisition must not stop units"),
+    )
+    monkeypatch.setattr(
+        launch_module,
+        "find_profile_holder",
+        lambda *_args: pytest.fail("busy lock must not query the configured systemctl"),
+    )
+    lock = acquire_profile_lock_only(profiles_root, "alpha")
+    assert not isinstance(lock, launch_module.ProfileBusy)
+    assert lock.held
+    busy = acquire_profile_lock_only(profiles_root, "alpha")
+    assert isinstance(busy, launch_module.ProfileBusy)
+    assert busy.holder == ProfileHolder()
+    lock.release()
+
+
 def _root_context(capsule: RecoveryCapsuleV2, setup: tuple[Any, ...]) -> Callable[..., Any]:
     @asynccontextmanager
     async def capture(_: RecoveryCapsuleV2) -> AsyncIterator[PrelaunchManagerRoot]:
@@ -171,6 +204,10 @@ def _scope_and_lock(
 def _codex_argv(capsule: RecoveryCapsuleV2) -> tuple[str, ...]:
     codex = next(item for item in capsule.executables if item.name == "codex")
     return (codex.identity.physical.path, "app-server")
+
+
+async def _empty_inventory(*_args: Any) -> tuple[str, ...]:
+    return ()
 
 
 class _UnitObserver:
@@ -250,6 +287,7 @@ async def test_journaled_scope_retains_intent_before_spawn_and_appends_observed(
             {"PATH": "/usr/bin"},
             "/tmp",
             _manager_capture=_root_context(capsule, setup),
+            _unit_inventory=_empty_inventory,
             _unit_observer=observer,
             _spawn=spawn,
         )
@@ -299,6 +337,7 @@ async def test_intent_write_failure_refuses_spawn(tmp_path: Path) -> None:
                 {},
                 "/tmp",
                 _manager_capture=_root_context(capsule, setup),
+                _unit_inventory=_empty_inventory,
                 _unit_observer=observer,
                 _spawn=spawn,
             )
@@ -329,6 +368,7 @@ async def test_ambiguous_join_keeps_intent_unresolved(tmp_path: Path) -> None:
                 {},
                 "/tmp",
                 _manager_capture=_root_context(capsule, setup),
+                _unit_inventory=_empty_inventory,
                 _unit_observer=observer,
                 _spawn=ambiguous_spawn,
             )
@@ -374,6 +414,7 @@ async def test_observed_append_failure_leaves_exact_intent_unresolved(
                 {},
                 "/tmp",
                 _manager_capture=_root_context(capsule, setup),
+                _unit_inventory=_empty_inventory,
                 _unit_observer=observer,
                 _spawn=spawn,
             )
@@ -428,6 +469,7 @@ async def test_exact_preexisting_unit_refuses_without_spawn(tmp_path: Path) -> N
                 {},
                 "/tmp",
                 _manager_capture=_root_context(capsule, setup),
+                _unit_inventory=_empty_inventory,
                 _unit_observer=existing_unit,
                 _spawn=spawn,
             )
@@ -435,6 +477,46 @@ async def test_exact_preexisting_unit_refuses_without_spawn(tmp_path: Path) -> N
         lock.release()
     assert not spawned
     assert journal.record is not None and journal.record.events == ()
+
+
+@pytest.mark.asyncio
+async def test_existing_profile_unit_is_read_only_fence_before_intent(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    base = _typed_intent_v2(capsule)
+    journal = _Journal()
+    context = new_task_launch_context(capsule, journal, base.invocation_key, "alpha")
+    scope, lock = _scope_and_lock(capsule, context)
+    unit = "agent-harness-alpha-unowned.scope"
+    inventory_calls: list[str] = []
+
+    async def inventory(_settings: ScopeSettings, profile_id: str) -> tuple[str, ...]:
+        inventory_calls.append(profile_id)
+        return (unit,)
+
+    @asynccontextmanager
+    async def manager_capture(*_args: Any) -> AsyncIterator[PrelaunchManagerRoot]:
+        pytest.fail("manager capture must follow the empty profile inventory")
+        yield cast(PrelaunchManagerRoot, None)
+
+    async def spawn(*_args: Any) -> Any:
+        pytest.fail("existing profile scope must not launch")
+
+    try:
+        with pytest.raises(LaunchBoundaryUnavailableError) as refused:
+            await journaled_spawn_scoped(
+                scope,
+                _codex_argv(capsule),
+                {},
+                "/tmp",
+                _manager_capture=manager_capture,
+                _unit_inventory=inventory,
+                _spawn=spawn,
+            )
+    finally:
+        lock.release()
+    assert refused.value.contained is False
+    assert inventory_calls == ["alpha"]
+    assert journal.record is None
 
 
 @pytest.mark.asyncio

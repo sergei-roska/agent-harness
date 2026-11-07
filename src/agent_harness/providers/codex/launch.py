@@ -484,6 +484,14 @@ async def acquire_profile(
     return lock
 
 
+def acquire_profile_lock_only(profiles_root: Path, profile_id: str) -> ProfileLock | ProfileBusy:
+    """Acquire the profile flock without querying or changing systemd units."""
+    lock = try_lock_profile(profiles_root, profile_id)
+    if lock is None:
+        return ProfileBusy(profile_id, ProfileHolder())
+    return lock
+
+
 # ---- scoped launch --------------------------------------------------------------------------
 
 

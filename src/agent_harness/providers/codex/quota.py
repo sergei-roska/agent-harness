@@ -39,6 +39,7 @@ from agent_harness.providers.codex.launch import (
     ScopeLaunch,
     ScopeSettings,
     acquire_profile,
+    acquire_profile_lock_only,
 )
 from agent_harness.providers.codex.method_policy import check_outgoing
 from agent_harness.providers.codex.process_use_launch import new_quota_launch_context
@@ -115,9 +116,9 @@ class CodexQuotaSettings:
     profiles_root: Path
     path: str
     limits: ClientLimits = field(default_factory=ClientLimits)
-    # Opt-in boundary: when set, the observation takes the profile lock (after clearing
-    # leftover units) and runs the app-server in a systemd user scope. None keeps the direct,
-    # unlocked launch.
+    # Opt-in boundary: when set, the observation takes the profile lock and runs the app-server
+    # in a systemd user scope. Context-free calls clear leftovers; journaled calls only inventory
+    # them and refuse if any profile scope remains. None keeps the direct, unlocked launch.
     scope: ScopeSettings | None = None
     process_use_capsule: RecoveryCapsuleV2 | None = None
     process_use_journal: ProcessUseJournalStore | None = None
@@ -125,6 +126,8 @@ class CodexQuotaSettings:
     def __post_init__(self) -> None:
         if (self.process_use_capsule is None) != (self.process_use_journal is None):
             raise ValueError("process-use capsule and journal must be configured together")
+        if self.scope is None and self.process_use_capsule is not None:
+            raise ValueError("process-use quota context requires scope settings")
 
 
 def scoped_quota_settings(
@@ -569,10 +572,20 @@ async def observe_codex_quota(
     CodexConfigLayerError for a foreign config layer) propagate unchanged. Authentication
     required is a result (availability UNKNOWN, reason AUTH_REQUIRED), not an exception.
     """
+    if settings.scope is None and (
+        settings.process_use_capsule is not None or settings.process_use_journal is not None
+    ):
+        raise CodexQuotaUnscopedError("process-use quota context requires scope settings")
     lock = None
     if settings.scope is not None:
         try:
-            acquired = await acquire_profile(settings.scope, settings.profiles_root, profile_id)
+            if (
+                settings.process_use_capsule is not None
+                and settings.process_use_journal is not None
+            ):
+                acquired = acquire_profile_lock_only(settings.profiles_root, profile_id)
+            else:
+                acquired = await acquire_profile(settings.scope, settings.profiles_root, profile_id)
         except (LaunchBoundaryUnavailableError, LeftoverUnitError):
             raise CodexQuotaBoundaryError("process boundary unavailable") from None
         if isinstance(acquired, ProfileBusy):

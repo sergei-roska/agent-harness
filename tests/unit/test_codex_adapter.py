@@ -14,7 +14,7 @@ import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -23,6 +23,7 @@ from scope_support import USER_MANAGER_AVAILABLE, stop_units, unit_loaded
 from test_codex_app_server_client import _load_response_schema, schema_valid
 
 import agent_harness.providers.codex.adapter as adapter_module
+import agent_harness.providers.codex.launch as launch_module
 from agent_harness.contracts.configuration import (
     AccountProfile,
     AgentDefinition,
@@ -81,6 +82,7 @@ from agent_harness.providers.codex.launch import (
     stop_unit_and_prove_empty,
     try_lock_profile,
 )
+from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
 from agent_harness.state import (
     ExecutionWriteRequest,
     ProviderInvocationPlan,
@@ -88,7 +90,7 @@ from agent_harness.state import (
     SQLiteExecutionStore,
     SQLiteProviderInvocationStore,
 )
-from agent_harness.state.invocations import InvocationActionJournal
+from agent_harness.state.invocations import InvocationActionJournal, ProcessUseJournalStore
 
 FAKE_SERVER = Path(__file__).resolve().parents[1] / "codex_fake_app_server.py"
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
@@ -445,6 +447,29 @@ def test_capabilities_declare_only_offline_documented_support(rig: Rig) -> None:
         "actions.external_write_control",
     ):
         assert by_id[key].status == "UNKNOWN"
+
+
+async def test_journal_task_acquisition_skips_legacy_prefix_cleanup(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("journal-enabled acquisition must not use legacy unit cleanup")
+
+    monkeypatch.setattr(adapter_module, "acquire_profile", forbidden)
+    monkeypatch.setattr(launch_module, "list_profile_units", forbidden)
+    monkeypatch.setattr(launch_module, "stop_unit_and_prove_empty", forbidden)
+    adapter = rig.adapter(
+        process_use_capsule=cast(RecoveryCapsuleV2, object()),
+        process_use_journal=cast(ProcessUseJournalStore, object()),
+    )
+    session = adapter_module._Session(make_request())
+
+    lock = await adapter._acquire_profile(session)
+    try:
+        assert session.lock is lock
+        assert lock.held
+    finally:
+        lock.release()
 
 
 async def test_request_validation_refuses_before_any_process(rig: Rig) -> None:
