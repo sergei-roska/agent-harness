@@ -2485,6 +2485,38 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   `uv run --locked pytest -q tests/unit/test_product_runner_recovery.py` passes 86 tests;
   `uv run --locked pytest -q tests/unit/test_codex_process_use_recovery.py` passes 13 tests.
   Scoped Ruff lint/format and full `uv run --locked mypy src tests` (256 files) pass. The full
-  repository suite was not run. Independent implementation review is pending.
+  repository suite was not run. Independent Sol implementation review approved with no blocking
+  findings.
 - Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
   and [M2 delivery map](M2_DELIVERY_PLAN.md).
+
+## 162. M2 Product START execution basis bound across parent and child (2026-11-07)
+
+- Product `RuntimeCommand` now optionally stores an execution basis while omitting an absent value
+  from serialization, preserving the prior command bytes used by `EMPTY_OWNER_ONLY` and
+  `FIXTURE_DISPATCH`. The ordinary Product command service always records `FIXED_FAKE_V1` for
+  START and rejects public `CODEX_PROCESS_BOUND_V1` selection.
+- The parent binds the basis from the exact pending START and passes it to the fixed child. Child
+  startup requires the durable command basis, launch binding basis, fixed-fake selection, resource
+  digest, and provider-runtime digest to match before ClaimStart. ClaimStart must repeat the exact
+  basis, and SQLite rejects a Product claim whose basis differs from its pending START. STOP cannot
+  contain a START execution basis. Missing or mismatched durable bases and launch pins leave the
+  command pending and the control head unchanged.
+- This slice does not compose Codex Task/quota runners or enable Codex dispatch. M2-P2 as a whole,
+  installed-child recovery acceptance, live admission, and M2 exit remain open. Startup remains
+  `FIXED_FAKE_V1`.
+- Checks: the four focused modules passed 232 tests with `uv run --locked pytest -q
+  tests/unit/test_sqlite_runtime_control.py tests/unit/test_runtime_control_history.py
+  tests/unit/test_product_runtime_command_service.py
+  tests/unit/test_product_runtime_resource_factory.py`. Two additional tests for absent and
+  mismatched durable START basis refusal passed. Scoped Ruff check and format check passed;
+  `uv run --locked mypy src tests` passed with 256 source files. `git diff --check` and the authored
+  file ASCII scan passed. The full repository suite and Codex adapter/quota tests were not run.
+- Independent Sol implementation review approved commit `d2c10b0` with no blocking findings. The
+  reviewer ran 203 focused offline tests, two fake-child START/STOP/refusal tests, and six
+  disposable refusal probes, including wrong claim bases, Product bases in both non-Product modes,
+  and absent or mismatched durable START bases. Follow-up commit `291fef8` adds the last two refusal
+  cases as regressions and corrects the P2 status text; it changes no production code.
+- Source commits: `d2c10b0` and `291fef8`.
+- Source: [M2 delivery map](M2_DELIVERY_PLAN.md) and
+  [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).

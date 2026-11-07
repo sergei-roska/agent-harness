@@ -74,8 +74,9 @@ Implementation and installed-child acceptance must use a disposable fake app-ser
 profile resources with no provider account or model turn. The fake-server path must not be selectable
 by ordinary startup and cannot activate a Product Role or authorize a live provider call. M2-S1 and
 M2-S2 admission and live-evidence gates remain separate prerequisites for any live execution.
-This offline design is independently accepted; P2 implementation remains unstarted and must
-preserve these selection, recovery, and live-admission boundaries.
+This offline design is independently accepted. P2a is implemented and accepted offline; the
+remaining P2 composition slices must preserve these selection, recovery, and live-admission
+boundaries.
 
 ## Problem
 

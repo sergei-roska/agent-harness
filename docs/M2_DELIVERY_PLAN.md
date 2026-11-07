@@ -68,8 +68,8 @@ end-to-end restart acceptance remain open.
 
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
-Status: design accepted offline after independent Sol review on 2026-11-07; overall composition is
-not complete; P2a is in progress. Startup remains `FIXED_FAKE_V1`.
+Status: design accepted offline after independent Sol review on 2026-11-07; P2a is accepted offline;
+overall composition remains incomplete. Startup remains `FIXED_FAKE_V1`.
 Depends on: P1 accepted and the accepted [fixed-child composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design).
 Boundary: `runtime/product_resources.py`, `product_startup.py`,
 `product_generation.py`, `product_owner_process.py`, and Codex runner/launcher/quota composition.
@@ -84,9 +84,8 @@ Checks: focused resource/startup/owner and launcher integration, non-Product byt
 
 #### M2-P2a. Pin Product START execution basis across parent and child
 
-Status: implemented offline; focused acceptance pending independent review. Owner:
-`/root/implement_m2_p2_start_selection`. Branch/worktree:
-`feat/m2-p2-start-selection-binding` at `0014081`.
+Status: accepted offline after independent Sol review on 2026-11-07. Source commits: `d2c10b0`
+and `291fef8`, merged to `develop`.
 Objective: persist the fixed-fake execution basis in Product START and verify the same selection
 across the parent launch binding, fixed child, and ClaimStart before any owner claim.
 Depends on: accepted M2-P1 and the independently accepted M2-P2 composition design above.
@@ -105,8 +104,9 @@ Checks: 232 passed with `uv run --locked pytest -q tests/unit/test_sqlite_runtim
 tests/unit/test_runtime_control_history.py tests/unit/test_product_runtime_command_service.py
 tests/unit/test_product_runtime_resource_factory.py`. Scoped Ruff check and format check passed;
 `uv run --locked mypy src tests` passed with 256 source files. `git diff --check` and the authored
-file ASCII scan passed. No Codex adapter/quota modules or live/systemd/provider/account/model/paid
-actions.
+file ASCII scan passed. Two additional tests for absent and mismatched durable START basis refusal
+also passed. Independent Sol review approved the implementation with no blocking findings. No Codex
+adapter/quota modules or live/systemd/provider/account/model/paid actions.
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 
