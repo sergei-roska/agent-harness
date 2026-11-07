@@ -1912,8 +1912,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Implementation is pending independent code review; approval of the contract direction is not
   acceptance of this implementation.
 - `uv run --locked pytest -q tests/unit/test_codex_process_use.py tests/unit/test_codex_recovery_capsule.py`
-  passes 81 tests. Ruff check, format check, strict mypy on the two touched Python files, diff check
+  passes 98 tests. Ruff check, format check, strict mypy on the two touched Python files, diff check
   and ASCII check pass. The full suite was not run.
+- V2 version fields and the zero-population value use strict integer validation. PROVEN_EMPTY
+  includes an explicit direct-versus-OBSERVED transition; callers must pass the preceding typed
+  observation or `None`, and the recovery coordinator must verify this against journal history.
 - This is structural validation only. No systemd/system-bus, `/proc`, mountinfo or cgroup probing,
   freshness checks, lock acquisition, process wiring, fixed-child composition or recovery authority
   was added. Fresh OS observations and all fail-closed operational checks remain open.

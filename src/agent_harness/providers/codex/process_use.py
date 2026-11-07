@@ -46,6 +46,9 @@ _InvocationID = Annotated[
     str,
     StringConstraints(strict=True, min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$"),
 ]
+_VersionOne = Annotated[int, Field(strict=True, ge=1, le=1)]
+_VersionTwo = Annotated[int, Field(strict=True, ge=2, le=2)]
+_ExactZero = Annotated[int, Field(strict=True, ge=0, le=0)]
 
 
 def _validate_cgroup_path(value: str) -> str:
@@ -164,8 +167,8 @@ _INTENT_ADAPTER: TypeAdapter[CodexProcessUseIntent] = TypeAdapter(cast(Any, Code
 class _ProcessUseIntentV2Base(_ProcessUseIntentBase):
     """V2 intent with an exact cgroup locator captured before any launch."""
 
-    payload_version: Literal[2] = 2
-    resolver_version: Literal[1]
+    payload_version: _VersionTwo = 2
+    resolver_version: _VersionOne
     unit_slice: Literal["codex.slice"]
     manager_control_group_root: _CanonicalCgroupPathText
     unit_component: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
@@ -248,8 +251,8 @@ _OBSERVED_ADAPTER = TypeAdapter(CodexObservedProcessUse)
 class CodexObservedProcessUseV2(CodexObservedProcessUse):
     """Locator-bound V2 observation; V1 observations cannot establish an empty boundary."""
 
-    payload_version: Literal[2] = 2
-    resolver_version: Literal[1]
+    payload_version: _VersionTwo = 2
+    resolver_version: _VersionOne
     unit_slice: Literal["codex.slice"]
     manager_control_group_root: _CanonicalCgroupPathText
     unit_component: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
@@ -295,7 +298,7 @@ class CgroupSubtreePopulatedEmpty(ContractModel):
 
     status: Literal["POPULATED"]
     control_group: _CanonicalCgroupPathText
-    populated: Literal[0]
+    populated: _ExactZero
 
 
 type CgroupSubtreeResult = Annotated[
@@ -312,7 +315,7 @@ class CodexProvenEmptyProcessUse(ContractModel):
     or truthful.
     """
 
-    evidence_version: Literal[1] = 1
+    evidence_version: _VersionOne = 1
     process_use_id: OpaqueId
     runtime_id: OpaqueId
     owner_generation: int = Field(strict=True, ge=1, le=2**63 - 1)
@@ -321,12 +324,13 @@ class CodexProvenEmptyProcessUse(ContractModel):
     profile_id: OpaqueId
     unit_name: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
     manager_namespace: CodexManagerNamespace
-    intent_payload_version: Literal[2]
-    resolver_version: Literal[1]
+    intent_payload_version: _VersionTwo
+    resolver_version: _VersionOne
     unit_slice: Literal["codex.slice"]
     manager_control_group_root: _CanonicalCgroupPathText
     unit_component: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
     expected_control_group: _CanonicalCgroupPathText
+    transition: Literal["INTENT_TO_PROVEN_EMPTY", "OBSERVED_TO_PROVEN_EMPTY"]
     manager_endpoint: Literal["local-system-manager"]
     manager_user_unit_name: Annotated[
         str, StringConstraints(strict=True, min_length=1, max_length=128)
@@ -416,6 +420,8 @@ class CodexProvenEmptyProcessUse(ContractModel):
         )
         if (prior_values[0] is None) != (prior_values[1] is None):
             raise ValueError("previous OBSERVED identity fields must be present together")
+        if (self.transition == "OBSERVED_TO_PROVEN_EMPTY") != (prior_values[0] is not None):
+            raise ValueError("previous OBSERVED identity must match the PROVEN_EMPTY transition")
         return self
 
 
@@ -870,7 +876,7 @@ def validate_proven_empty_process_use(
     parent: ProviderProcessUseIntent,
     intent: CodexProcessUseIntentV2,
     capsule: RecoveryCapsule,
-    previous_observed: CodexObservedProcessUseV2 | None = None,
+    previous_observed: CodexObservedProcessUseV2 | None,
 ) -> CodexProvenEmptyProcessUse:
     """Validate structural empty-boundary evidence against a V2 locator and capsule.
 
@@ -919,9 +925,11 @@ def validate_proven_empty_process_use(
         checked_evidence.previous_observed_control_group,
     )
     if previous_observed is None:
-        if prior_values != (None, None):
-            raise ValueError("PROVEN_EMPTY payload names an unprovided previous OBSERVED event")
+        if checked_evidence.transition != "INTENT_TO_PROVEN_EMPTY" or prior_values != (None, None):
+            raise ValueError("direct PROVEN_EMPTY transition does not match journal history")
     else:
+        if checked_evidence.transition != "OBSERVED_TO_PROVEN_EMPTY":
+            raise ValueError("PROVEN_EMPTY transition does not match previous OBSERVED evidence")
         checked_observed = validate_observed_process_use_v2(
             previous_observed, checked_parent, checked_intent, checked_capsule
         )
@@ -938,7 +946,7 @@ def encode_proven_empty_process_use(
     parent: ProviderProcessUseIntent,
     intent: CodexProcessUseIntentV2,
     capsule: RecoveryCapsule,
-    previous_observed: CodexObservedProcessUseV2 | None = None,
+    previous_observed: CodexObservedProcessUseV2 | None,
 ) -> bytes:
     """Validate copied evidence and encode its canonical structural record."""
     return _encode_model(
@@ -951,7 +959,7 @@ def decode_proven_empty_process_use(
     parent: ProviderProcessUseIntent,
     intent: CodexProcessUseIntentV2,
     capsule: RecoveryCapsule,
-    previous_observed: CodexObservedProcessUseV2 | None = None,
+    previous_observed: CodexObservedProcessUseV2 | None,
 ) -> CodexProvenEmptyProcessUse:
     """Decode canonical structural empty-boundary evidence and validate every binding."""
     decoded = _decode_json_object(payload)

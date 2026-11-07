@@ -214,6 +214,11 @@ def _empty_evidence(
         "manager_control_group_root": root,
         "unit_component": intent.unit_component,
         "expected_control_group": cgroup,
+        "transition": (
+            "OBSERVED_TO_PROVEN_EMPTY"
+            if previous_observed is not None
+            else "INTENT_TO_PROVEN_EMPTY"
+        ),
         "manager_endpoint": "local-system-manager",
         "manager_user_unit_name": service_name,
         "user_service_unit_name": service_name,
@@ -344,12 +349,14 @@ def test_proven_empty_supports_direct_and_observed_followup_round_trips(
     intent = _typed_intent_v2(capsule)
     parent = _parent_v2(intent)
     direct = _empty_evidence(intent, capsule)
-    assert validate_proven_empty_process_use(direct, parent, intent, capsule) == direct
-    encoded_direct = encode_proven_empty_process_use(direct, parent, intent, capsule)
-    assert decode_proven_empty_process_use(encoded_direct, parent, intent, capsule) == direct
+    assert validate_proven_empty_process_use(direct, parent, intent, capsule, None) == direct
+    encoded_direct = encode_proven_empty_process_use(direct, parent, intent, capsule, None)
+    assert decode_proven_empty_process_use(encoded_direct, parent, intent, capsule, None) == direct
+    assert direct.transition == "INTENT_TO_PROVEN_EMPTY"
 
     observed = _observation_v2(intent, capsule)
     followup = _empty_evidence(intent, capsule, previous_observed=observed)
+    assert followup.transition == "OBSERVED_TO_PROVEN_EMPTY"
     encoded_followup = encode_proven_empty_process_use(
         followup, parent, intent, capsule, previous_observed=observed
     )
@@ -392,10 +399,10 @@ def test_proven_empty_decode_rejects_duplicate_noncanonical_and_unknown_fields(
     intent = _typed_intent_v2(capsule)
     parent = _parent_v2(intent)
     encoded = encode_proven_empty_process_use(
-        _empty_evidence(intent, capsule), parent, intent, capsule
+        _empty_evidence(intent, capsule), parent, intent, capsule, None
     )
     with pytest.raises(ValueError):
-        decode_proven_empty_process_use(payload_mutation(encoded), parent, intent, capsule)
+        decode_proven_empty_process_use(payload_mutation(encoded), parent, intent, capsule, None)
 
 
 def test_observed_v2_rejects_wrong_slice_or_expected_control_group(tmp_path: Path) -> None:
@@ -443,7 +450,7 @@ def test_proven_empty_rejects_locator_namespace_mount_and_pid_mismatches(
     proof = _empty_evidence(intent, capsule)
     with pytest.raises((ValueError, ValidationError)):
         validate_proven_empty_process_use(
-            proof.model_copy(update={field: value}), parent, intent, capsule
+            proof.model_copy(update={field: value}), parent, intent, capsule, None
         )
 
 
@@ -464,7 +471,11 @@ def test_proven_empty_requires_exact_unit_not_found_brackets(
     before = proof.unit_not_found_before.model_copy(update={field: value})
     with pytest.raises((ValueError, ValidationError)):
         validate_proven_empty_process_use(
-            proof.model_copy(update={"unit_not_found_before": before}), parent, intent, capsule
+            proof.model_copy(update={"unit_not_found_before": before}),
+            parent,
+            intent,
+            capsule,
+            None,
         )
 
     late_before = proof.unit_not_found_before.model_copy(
@@ -472,7 +483,11 @@ def test_proven_empty_requires_exact_unit_not_found_brackets(
     )
     with pytest.raises(ValueError):
         validate_proven_empty_process_use(
-            proof.model_copy(update={"unit_not_found_before": late_before}), parent, intent, capsule
+            proof.model_copy(update={"unit_not_found_before": late_before}),
+            parent,
+            intent,
+            capsule,
+            None,
         )
 
 
@@ -510,8 +525,126 @@ def test_proven_empty_requires_zero_population_and_matching_previous_observation
             capsule,
             previous_observed=observed,
         )
-    with pytest.raises(ValueError, match="unprovided previous"):
-        validate_proven_empty_process_use(proof, parent, intent, capsule)
+    with pytest.raises(ValueError, match="transition"):
+        validate_proven_empty_process_use(proof, parent, intent, capsule, None)
+
+
+@pytest.mark.parametrize("population", [False, 0.0])
+def test_proven_empty_rejects_coerced_nested_population_on_validate_and_encode(
+    tmp_path: Path, population: object
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    proof = _empty_evidence(intent, capsule)
+    copied_subtree = proof.subtree_result.model_copy(update={"populated": population})
+    copied_proof = proof.model_copy(update={"subtree_result": copied_subtree})
+    with pytest.raises(ValueError):
+        validate_proven_empty_process_use(copied_proof, parent, intent, capsule, None)
+    with pytest.raises(ValueError):
+        encode_proven_empty_process_use(copied_proof, parent, intent, capsule, None)
+
+
+@pytest.mark.parametrize("population", [False, 0.0])
+def test_populated_empty_model_rejects_non_integer_zero_at_construction(
+    tmp_path: Path, population: object
+) -> None:
+    intent = _typed_intent_v2(_make_capsule(tmp_path))
+    with pytest.raises(ValidationError):
+        CgroupSubtreePopulatedEmpty(
+            status="POPULATED",
+            control_group=intent.expected_control_group,
+            populated=cast(Any, population),
+        )
+    with pytest.raises(ValidationError):
+        CgroupSubtreePopulatedEmpty.model_validate(
+            {
+                "status": "POPULATED",
+                "control_group": intent.expected_control_group,
+                "populated": population,
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("payload_version", False),
+        ("payload_version", 2.0),
+        ("resolver_version", True),
+        ("resolver_version", 1.0),
+    ],
+)
+def test_v2_intent_version_fields_reject_bool_and_float_copies(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    copied = intent.model_copy(update={field: value})
+    with pytest.raises(ValueError):
+        validate_process_use_intent(copied, parent, capsule)
+    with pytest.raises(ValueError):
+        encode_process_use_intent_v2(copied, parent, capsule)
+
+
+@pytest.mark.parametrize("value", [False, 2.0])
+def test_v2_observed_payload_version_rejects_bool_and_float_copies(
+    tmp_path: Path, value: object
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    observation = _observation_v2(intent, capsule).model_copy(update={"payload_version": value})
+    with pytest.raises(ValueError):
+        validate_observed_process_use_v2(observation, parent, intent, capsule)
+    with pytest.raises(ValueError):
+        encode_observed_process_use_v2(observation, parent, intent, capsule)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("evidence_version", False),
+        ("evidence_version", 1.0),
+        ("intent_payload_version", True),
+        ("intent_payload_version", 2.0),
+        ("resolver_version", False),
+        ("resolver_version", 1.0),
+    ],
+)
+def test_proven_empty_version_fields_reject_bool_and_float_copies(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    copied = _empty_evidence(intent, capsule).model_copy(update={field: value})
+    with pytest.raises(ValueError):
+        validate_proven_empty_process_use(copied, parent, intent, capsule, None)
+    with pytest.raises(ValueError):
+        encode_proven_empty_process_use(copied, parent, intent, capsule, None)
+
+
+def test_proven_empty_transition_requires_matching_history_argument(tmp_path: Path) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    observed = _observation_v2(intent, capsule)
+    direct = _empty_evidence(intent, capsule)
+    with pytest.raises(ValueError, match="transition"):
+        validate_proven_empty_process_use(direct, parent, intent, capsule, observed)
+    observed_proof = _empty_evidence(intent, capsule, previous_observed=observed)
+    with pytest.raises(ValueError):
+        validate_proven_empty_process_use(
+            observed_proof.model_copy(update={"transition": "INTENT_TO_PROVEN_EMPTY"}),
+            parent,
+            intent,
+            capsule,
+            observed,
+        )
+    with pytest.raises(ValueError, match="transition"):
+        validate_proven_empty_process_use(observed_proof, parent, intent, capsule, None)
 
 
 def test_v1_intent_cannot_authorize_proven_empty_or_gain_a_locator(tmp_path: Path) -> None:
@@ -526,6 +659,7 @@ def test_v1_intent_cannot_authorize_proven_empty_or_gain_a_locator(tmp_path: Pat
             parent,
             cast(Any, v1),
             capsule,
+            None,
         )
 
 

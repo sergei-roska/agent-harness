@@ -185,14 +185,21 @@ These payloads are structural records only. They do not perform system-bus or `/
 inspect mountinfo or cgroup files, prove observation freshness, establish containment, or grant
 recovery authority. Operational use assumes a trusted local system manager and user manager
 endpoint bound to the `user@UID.service` MainPID; PID reuse must fail closed using a complete PID
-and start-time bracket. Only matching cgroup/mount namespaces, a unified cgroup2 mount with root
+and start-time bracket. An operational implementation must hold a pidfd and the manager/observer
+cgroup and mount namespace descriptors through their comparisons, compare namespace device/inode
+with `fstat`, bracket MainPID and process start time, then requery manager, exact-unit and cgroup
+state before accepting. This payload records scalar values only; it does not pin descriptors or
+perform those comparisons. Only matching cgroup/mount namespaces, a unified cgroup2 mount with root
 `/`, the exact pinned physical cgroup root, and the supported `/init.scope` layout are in scope.
 Missing manager/proc/system-bus properties, manager/path/namespace replacement, unavailable proc or
 system-bus access, unknown layout, profile-lock contention, or incomplete observations must remain
 unresolved. This slice supplies none of those operational checks. Typed intents bind capsule bytes
 through their canonical digest, but do not validate that digest against Product ClaimStart or
-owner-history. No dispatch, process execution, or recovery is wired; a coordinator must still
-validate every page and every typed evidence field before any process action.
+owner-history. The PROVEN_EMPTY transition discriminator and optional previous OBSERVED fields are
+structural only: the coordinator must verify the actual journal predecessor and may pass `None` only
+after validating that no OBSERVED event precedes the evidence. No dispatch, process execution, or
+recovery is wired; a coordinator must still validate every page and every typed evidence field
+before any process action.
 
 ## Recovery ordering
 
@@ -224,11 +231,12 @@ Abandoned-generation recovery holds the Runtime owner lock and freshly proves th
 
 The profile lock being held during recovery is expected if the old provider scope inherited its
 descriptor. Recovery does not wait for that lock before stopping a verified exact unit; under the
-Runtime owner lock it first validates and stops only that recorded unit, proves its scope empty,
-and then attempts to acquire the pre-existing profile lock. If the lock remains contended after
-the exact unit is empty, recovery remains fenced without inspecting or acting on lock-holder PIDs.
-No process is signaled or adopted by PID; systemd operations use the saved exact unit and manager
-context.
+Runtime owner lock it first validates and stops only that recorded unit and performs an initial
+empty-scope check. It then acquires the exact pre-existing profile lock and holds it continuously
+through the final repeated manager, exact-unit, and cgroup observations and the boundary decision.
+This prevents a late launcher from racing the final proof. If the lock is contended, recovery remains
+fenced without inspecting or acting on lock-holder PIDs. No process is signaled or adopted by PID;
+systemd operations use the saved exact unit and manager context.
 
 Any missing capsule, stale or replaced path, missing process-use record for an unresolved scope,
 unknown unit, busy or mismatched lock, failed systemd query, incomplete cgroup observation, or
