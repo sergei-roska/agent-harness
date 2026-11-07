@@ -68,8 +68,9 @@ end-to-end restart acceptance remain open.
 
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
-Status: design accepted offline after independent Sol review on 2026-11-07; P2a is accepted offline;
-overall composition remains incomplete. Startup remains `FIXED_FAKE_V1`.
+Status: design accepted offline after independent Sol review on 2026-11-07; P2a and the P2b gate
+contract are accepted offline. Overall composition remains incomplete. Startup remains
+`FIXED_FAKE_V1`.
 Depends on: P1 accepted and the accepted [fixed-child composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design).
 Boundary: `runtime/product_resources.py`, `product_startup.py`,
 `product_generation.py`, `product_owner_process.py`, and Codex runner/launcher/quota composition.
@@ -110,16 +111,16 @@ adapter/quota modules or live/systemd/provider/account/model/paid actions.
 
 #### M2-P2b. Define the active-generation Task/quota process-use gate
 
-Status: PROPOSED; not accepted and not an implementation authorization. See the proposed
-[active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#proposed-m2-p2b-active-generation-process-use-gate).
-Prerequisites: accepted M2-P1, accepted M2-P2 design, and accepted P2a. Independent Sol review of
-this contract is required before any runner implementation.
+Status: contract accepted offline after independent Sol review on 2026-11-07; implementation has not
+started. See the [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate).
+Prerequisites: accepted M2-P1, accepted M2-P2 design, and accepted P2a. The reviewed contract is
+the required basis for a separate runner implementation brief.
 Objective: specify active `RUNNING` owner authority, a short admission linearization primitive,
 and an exclusive generation lease for full Task/quota process-use lifetimes and recovery.
 Boundary: generation authority, ProjectRunner Task and quota entry points, GenerationDispatchHandoff,
-Codex process-use launch/recovery, exact journal membership, and proof consumption. Proposal only;
+Codex process-use launch/recovery, exact journal membership, and proof consumption. Contract only;
 no source behavior is claimed.
-Proposed race tests: `test_process_use_admission_linearizes_intent_and_spawn_against_stop`,
+Acceptance race tests: `test_process_use_admission_linearizes_intent_and_spawn_against_stop`,
 `test_stop_commit_failure_keeps_admission_closed`,
 `test_scope_inherited_profile_lock_is_released_before_recovery_lock`,
 `test_clean_stop_drain_does_not_require_recovery_fence`, and
@@ -130,7 +131,8 @@ current-generation journal pages, full Task invocation keys, quota IDs that cann
 proof, exact-unit stopping, lock order/no deadlock, and fresh proof consumption. Busy locks,
 ambiguous writes, unknown units/observations, changed pins, unresolved spawn admission, and stale
 proofs produce no Task mutation or new launch. Use disposable fake app-server/profile fixtures
-only. Preserve P2a; Codex startup selection and M2-S1/M2-S2/live authority remain closed.
+only. Preserve P2a; Codex startup selection and M2-S1/M2-S2/live authority remain closed. The
+contract change is documentation-only; no implementation checks were run.
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

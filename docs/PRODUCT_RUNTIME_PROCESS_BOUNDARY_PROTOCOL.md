@@ -78,12 +78,12 @@ This offline design is independently accepted. P2a is implemented and accepted o
 remaining P2 composition slices must preserve these selection, recovery, and live-admission
 boundaries.
 
-## Proposed M2-P2b active-generation process-use gate
+## Accepted M2-P2b active-generation process-use gate
 
-Status: PROPOSED, not accepted. This contract requires independent Sol review before any runner
-implementation. It defines a future process-bound composition only; current startup remains
-`FIXED_FAKE_V1`, and this proposal grants no Codex, provider, account, model, paid, or live-action
-authority.
+Status: accepted offline after independent Sol review on 2026-11-07 with no blocking findings.
+Runner implementation has not started. This contract defines a future process-bound composition
+only; current startup remains `FIXED_FAKE_V1`, and it grants no Codex, provider, account, model,
+paid, or live-action authority.
 
 ### Authority, gate, and lock order
 

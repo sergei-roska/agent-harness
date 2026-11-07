@@ -2520,3 +2520,31 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Source commits: `d2c10b0` and `291fef8`.
 - Source: [M2 delivery map](M2_DELIVERY_PLAN.md) and
   [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).
+
+## 163. M2-P2b active-generation process-use gate contract accepted offline (2026-11-07)
+
+- The accepted P2b contract separates active `RUNNING` Codex process-use authority from prior-owner
+  recovery authority. It requires the exact current owner lock/process/generation, the
+  `CODEX_PROCESS_BOUND_V1` basis, fixed-resource and provider-runtime pins, and the retained
+  `RecoveryCapsuleV2`. Current fixed-fake startup grants no Codex process-use authority.
+- It defines a short admission linearization point for exact intent/readback/spawn creation, separate
+  from the exclusive Task/quota process-use lease. STOP closes admission without waiting on that
+  lease, commits `BEGIN_STOP` under `GenerationDispatchHandoff`, then cancels and drains admitted
+  work. Normal `STOPPING` cleanup is distinct from exact-owner `RECOVERY_REQUIRED` cleanup after an
+  undrained lease; cleanup stops only a validated exact unit before taking the inherited profile
+  lock for final empty evidence. It defines proof consumption arbitration with STOP and preserves
+  the Task lock and lease through bounded proof-dependent Task writes.
+- Acceptance requirements cover Task and quota process-use identities, exact current-generation
+  journal membership, lock order, inherited scope-lock release, STOP/cancellation races, unknown or
+  changed process evidence, ambiguous writes, and fresh one-use Task proof consumption. The
+  implementation must use disposable fake app-server/profile fixtures. S1/S2, Codex startup
+  selection, provider/account/model/paid/live authority remain closed.
+- Independent Sol contract review approved the final proposal commit `73cd93e` with no blocking
+  findings. The first draft was rejected for admission/STOP linearization, inherited profile-lock
+  recovery order, and cleanup authority; the final review confirmed those fixes and the
+  phase-specific RUNNING/STOPPING/RECOVERY_REQUIRED cancellation rules.
+- This acceptance changes documentation only. `git diff --check`, 7-bit ASCII, link/anchor, and
+  stale-status checks passed. No implementation or test suite was run.
+- Source commits: `a1e2f4e` and `73cd93e`.
+- Source: [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate)
+  and [M2 delivery map](M2_DELIVERY_PLAN.md).
