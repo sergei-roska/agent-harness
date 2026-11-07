@@ -16,6 +16,7 @@ from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import Protocol, cast
 
 from pydantic import Field
@@ -169,6 +170,9 @@ class _ExactUnitStopCapability:
     systemctl_fd: int
     environment: Mapping[str, str]
     timeout: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "environment", MappingProxyType(dict(self.environment)))
 
 
 @dataclass(frozen=True)

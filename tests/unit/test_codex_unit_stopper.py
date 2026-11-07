@@ -331,6 +331,20 @@ async def test_anchor_stop_uses_only_bound_unit_and_pinned_descriptor(
     }
 
 
+def test_stop_capability_environment_is_an_immutable_defensive_copy() -> None:
+    environment = {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": "/run/user/1000"}
+    capability = _ExactUnitStopCapability(
+        unit_name="codex-ptest.scope",
+        systemctl_fd=5,
+        environment=environment,
+        timeout=3.0,
+    )
+    environment["PATH"] = "/tmp/changed"
+    assert capability.environment["PATH"] == "/usr/bin"
+    with pytest.raises(TypeError):
+        capability.environment["PATH"] = "/tmp/changed"  # type: ignore[index]
+
+
 class _FakeChild:
     def __init__(self, *, stdout: bytes = b"", stderr: bytes = b"", code: int = 0) -> None:
         self.returncode: int | None = None
