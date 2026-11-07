@@ -244,6 +244,15 @@ class _ProfileLockAcquisition:
         if witness_fd is None:
             raise ValueError("profile lock acquisition capability was released")
         self._validate_path_identity()
+        self._validate_descriptors(fd, witness_fd)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError("profile lock no longer has active exclusive ownership") from exc
+        self._validate_path_identity()
+        self._validate_descriptors(fd, witness_fd)
+
+    def _validate_descriptors(self, fd: int, witness_fd: int) -> None:
         try:
             fd_identity = _lock_identity(os.fstat(fd))
             witness_identity = _lock_identity(os.fstat(witness_fd))
@@ -294,26 +303,24 @@ class _ProfileLockAcquisition:
                 os.close(witness_fd)
 
 
-def _close_if_same_description(fd: int, acquisition: _ProfileLockAcquisition | None) -> None:
+def _close_if_same_description(fd: int, acquisition: _ProfileLockAcquisition | None) -> bool:
     if acquisition is None:
         with contextlib.suppress(OSError):
             os.close(fd)
-        return
+        return True
     witness_fd = acquisition.witness_fd
     if witness_fd is None:
-        return
+        return False
     same_description = _same_open_file_description(fd, witness_fd)
     if same_description is True:
         with contextlib.suppress(OSError):
             os.close(fd)
-    elif same_description is None:
-        try:
-            same_file = _lock_identity(os.fstat(fd)) == acquisition.lock_identity
-        except OSError:
-            same_file = False
-        if same_file:
-            with contextlib.suppress(OSError):
-                os.close(fd)
+        return True
+    if same_description is False:
+        return True
+    # Without an OFD query, the descriptor may have been reused for the same inode.
+    # Keep the capability and witness live rather than close an ambiguous descriptor.
+    return False
 
 
 class ProfileLock:
@@ -383,10 +390,12 @@ class ProfileLock:
             raise
 
     def release(self) -> None:
-        fd, self._fd = self._fd, None
-        acquisition, self._acquisition = self._acquisition, None
-        if fd is not None:
-            _close_if_same_description(fd, acquisition)
+        fd = self._fd
+        acquisition = self._acquisition
+        if fd is not None and not _close_if_same_description(fd, acquisition):
+            return
+        self._fd = None
+        self._acquisition = None
         if acquisition is not None:
             acquisition.close()
 
@@ -402,23 +411,23 @@ class ProfileLock:
         self.release()
 
 
-class ProfileLockDuplicate:
+class ProfileLockDuplicate(ProfileLock):
     """A validated duplicate of an acquired profile flock for parent-owned launch."""
 
     def __init__(self, fd: int, acquisition: _ProfileLockAcquisition) -> None:
-        self._fd: int | None = fd
-        self._acquisition: _ProfileLockAcquisition | None = acquisition
-
-    @property
-    def held(self) -> bool:
-        return self._fd is not None and self._acquisition is not None
+        super().__init__(
+            fd,
+            acquisition.profile_id,
+            acquisition.lock_path,
+            _acquisition=acquisition,
+        )
 
     @property
     def fd(self) -> int:
         fd = self._fd
         if fd is None:
             raise ValueError("profile lock duplicate was released")
-        self.revalidate()
+        self.validate_for_supervisor()
         return fd
 
     def revalidate(self) -> None:
@@ -427,25 +436,6 @@ class ProfileLockDuplicate:
         if fd is None or acquisition is None:
             raise ValueError("profile lock duplicate was released")
         acquisition.validate(fd)
-
-    def release(self) -> None:
-        fd, self._fd = self._fd, None
-        acquisition, self._acquisition = self._acquisition, None
-        if fd is not None:
-            _close_if_same_description(fd, acquisition)
-        if acquisition is not None:
-            acquisition.close()
-
-    def __enter__(self) -> ProfileLockDuplicate:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None:
-        self.release()
 
 
 def try_lock_profile(profiles_root: Path, profile_id: str) -> ProfileLock | None:
