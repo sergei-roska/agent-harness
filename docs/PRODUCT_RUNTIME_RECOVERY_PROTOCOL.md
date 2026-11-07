@@ -1,6 +1,6 @@
 # Product Runtime abandoned-generation recovery protocol
 
-Status: accepted base design. Fixed-resource digest calculation, parent/child comparison and Product owner persistence, Task-specific workspace identity, and the bounded recovery-only scan are implemented (Master Plan sections 125, 126, and 128). The fixed child still supplies no ProcessBoundary, so unresolved dispatched Attempts leave START fenced. The accepted [provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md) defines the missing generation-pinned capsule and exact-unit evidence; it is not implemented. Restart acceptance and M2 remain open. This protocol remains offline/fake-only.
+Status: accepted base design. Fixed-resource digest calculation, parent/child comparison and Product owner persistence, Task-specific workspace identity, the bounded recovery-only scan, and configured generation capsule capture/ClaimStart binding are implemented (Master Plan sections 125, 126, 128, and 154). The fixed child still supplies no ProcessBoundary, so unresolved dispatched Attempts leave START fenced. Exact-unit evidence integration and process-boundary recovery remain open. Restart acceptance and M2 remain open. This protocol remains offline/fake-only.
 
 ## Purpose and boundary
 

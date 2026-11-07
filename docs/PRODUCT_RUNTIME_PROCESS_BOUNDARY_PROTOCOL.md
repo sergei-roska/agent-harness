@@ -67,9 +67,10 @@ the exact retained digest; every recovery revision keeps it. A generation with n
 digest accepts recovery without one and rejects an unexpected digest. EMPTY_OWNER_ONLY and FIXTURE_DISPATCH reject the
 field while preserving their prior serialized bytes. The control store receives only the digest;
 the caller must validate and store capsule bytes through the Codex wrapper before supplying it.
-The fixed child currently supplies no capsule digest, and ClaimStart does not validate capsule
-bytes or prove capsule retention. Provider-unit journaling, process-boundary recovery authority,
-live execution, and M2 exit remain open.
+Product START now captures and retains configured capsule bytes before ClaimStart and supplies the
+retained digest; capsule identity and physical paths are revalidated before the claim. The control
+store retains only that digest and does not validate capsule bytes itself. Provider-unit journaling,
+process-boundary recovery authority, live execution, and M2 exit remain open.
 
 ### Codex recovery capsule v1 contract
 
@@ -123,9 +124,9 @@ An optional lowercase SHA-256 `provider_runtime_digest` field binds a V2 capsule
 `product-provider-runtime.json` bytes used to prepare the candidate generation. It is omitted when
 absent, preserving all legacy v1/v2 canonical bytes and digests. New configuration-backed Product
 claims require an exact match with the launch pin; older strict readers reject newly captured
-records carrying this field. The V2 contract and capture helper implement this additive field
-offline; Product startup capture, immutable-store reuse validation, and ClaimStart binding remain
-open. No secret values or database migration are added.
+records carrying this field. The V2 contract, capture helper, and Product startup's immutable-store
+reuse validation and ClaimStart binding implement this additive field offline. No secret values or
+database migration are added. ProcessBoundary recovery and provider-unit integration remain open.
 
 ### Exact pre-existing profile recovery lock primitive
 

@@ -76,7 +76,7 @@ from agent_harness.runtime.product_startup import (
     ProductRuntimeStartupError,
     start_product_runtime,
 )
-from agent_harness.state.invocations import ProviderInvocationKey
+from agent_harness.state.invocations import InvocationStoreConflict, ProviderInvocationKey
 from agent_harness.state.product_catalog import (
     CatalogAgent,
     CatalogProfile,
@@ -1346,13 +1346,39 @@ def test_codex_capsule_changed_settings_conflict_without_overwrite(tmp_path: Pat
     assert first is not None
     payload = resources.invocations.get_generation_capsule(RUNTIME, 1)
     assert payload is not None
-    changed = _provider_runtime_config()
-    changed_settings = cast(dict[str, object], changed["settings"])
-    changed["settings"] = changed_settings | {"path": "/bin:/usr/bin"}
+    original_capsule = load_recovery_capsule(
+        resources.invocations, RUNTIME, 1, expected_sha256=first
+    )
+    assert isinstance(original_capsule, RecoveryCapsuleV2)
+    original_config = json.loads((root / "product-provider-runtime.json").read_bytes())
+    original_settings = cast(dict[str, object], original_config["settings"])
+    changed_settings = original_settings | {"path": "/bin:/usr/bin"}
+    changed = original_config | {"settings": changed_settings}
+    assert changed_settings["profiles_root"] == original_settings["profiles_root"]
+    assert all(
+        changed_settings[key] == original_settings[key]
+        for key in original_settings
+        if key != "path"
+    )
+    profile_root = Path(str(original_settings["profiles_root"])) / "profile.codex"
+    assert (profile_root / "codex").is_dir()
+    assert (profile_root / "home").is_dir()
+    assert (profile_root / "profile.lock").is_file()
+    assert original_capsule.profiles_root.path == str(Path(str(original_settings["profiles_root"])))
+    assert original_capsule.profiles[0].profile_root.path == str(profile_root)
+    assert (
+        original_capsule.profiles[0].profile_root.device,
+        original_capsule.profiles[0].profile_root.inode,
+    ) == (profile_root.stat().st_dev, profile_root.stat().st_ino)
     changed_digest = _write_provider_runtime_config(root, changed)
     changed_resources = ProductRuntimeResourceFactory(
         root, RUNTIME, expected_provider_runtime_digest=changed_digest
     ).open_existing()
+    changed_observation_settings = changed_resources.provider_runtime_observation.settings
+    assert changed_observation_settings is not None
+    assert changed_observation_settings.profiles_root == Path(
+        str(original_settings["profiles_root"])
+    )
     assert (
         changed_resources.fixed_resource_digest(
             (
@@ -1364,8 +1390,9 @@ def test_codex_capsule_changed_settings_conflict_without_overwrite(tmp_path: Pat
         )
         == fixed_digest
     )
-    with pytest.raises(ProductResourceBindingError):
+    with pytest.raises(ProductResourceBindingError) as error:
         changed_resources.capture_provider_recovery_capsule(1)
+    assert isinstance(error.value.__cause__, InvocationStoreConflict)
     assert changed_resources.invocations.get_generation_capsule(RUNTIME, 1) == payload
 
 
