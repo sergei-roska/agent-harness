@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 from test_live_action_journal import (
@@ -604,3 +605,54 @@ def test_process_use_read_detects_event_digest_and_capsule_fk_corruption(
         )
     with pytest.raises(StorageCorruptionError, match="foreign key"):
         store.list_process_uses("runtime.process", 1)
+
+
+def test_process_use_loader_caps_event_reads_and_rejects_overflow_before_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _v4_store(tmp_path)
+    intent = _process_use_intent(store, "process.use.too-many-events")
+    store.create_process_use_intent(intent)
+    with sqlite3.connect(tmp_path / "v4.sqlite") as connection:
+        for sequence, event_kind, payload in (
+            (1, "OBSERVED", b'{"invocation_id":"invocation.one"}'),
+            (2, "PROVEN_EMPTY", b'{"empty":true}'),
+            (3, "PROVEN_EMPTY", b"not-json"),
+        ):
+            connection.execute(
+                "INSERT INTO provider_process_use_events VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    intent.process_use_id,
+                    sequence,
+                    event_kind,
+                    payload,
+                    hashlib.sha256(payload).hexdigest(),
+                    f"2026-10-23T12:00:0{sequence}+00:00",
+                ),
+            )
+
+    statements: list[str] = []
+    original_connect = sqlite3.connect
+
+    class ObservedConnection(sqlite3.Connection):
+        def set_trace_callback(self, callback: Callable[[str], object] | None) -> None:
+            def observe(statement: str) -> None:
+                statements.append(statement)
+                if callback is not None:
+                    callback(statement)
+
+            super().set_trace_callback(observe)
+
+    def observed_connect(database: str | Path, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection = original_connect(database, *args, factory=ObservedConnection, **kwargs)
+        connection.set_trace_callback(lambda _statement: None)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", observed_connect)
+    with pytest.raises(StorageCorruptionError, match="exceeds the two-event limit"):
+        store.get_process_use(intent.process_use_id)
+    event_queries = [
+        statement for statement in statements if "FROM provider_process_use_events" in statement
+    ]
+    assert len(event_queries) == 1
+    assert "ORDER BY sequence LIMIT 3" in event_queries[0]

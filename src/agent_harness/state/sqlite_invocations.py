@@ -730,9 +730,13 @@ class SQLiteProviderInvocationStore(
             event_rows = connection.execute(
                 "SELECT process_use_id, sequence, event_kind, event_payload, event_digest, "
                 "recorded_at FROM provider_process_use_events WHERE process_use_id=? "
-                "ORDER BY sequence",
+                "ORDER BY sequence LIMIT 3",
                 (process_use_id,),
             ).fetchall()
+            if len(event_rows) > 2:
+                raise StorageCorruptionError(
+                    "stored process-use record exceeds the two-event limit"
+                )
             events: list[ProviderProcessUseEvent] = []
             for event_row in event_rows:
                 event_payload = self._validate_process_use_payload(event_row[3], "event")
