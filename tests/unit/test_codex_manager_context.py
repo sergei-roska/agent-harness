@@ -137,6 +137,7 @@ class _QuerySource:
 def _setup(
     tmp_path: Path,
     *,
+    capsule: RecoveryCapsule | None = None,
     user_payload: bytes | None = None,
     service_payload: bytes | None = None,
     proc_reader: Any = None,
@@ -153,7 +154,7 @@ def _setup(
     dict[str, Any],
 ]:
     tmp_path.mkdir(parents=True, exist_ok=True)
-    capsule = _make_capsule(tmp_path)
+    capsule = capsule or _make_capsule(tmp_path)
     intent = _typed_intent_v2(capsule)
     manager_root = intent.manager_control_group_root
     manager_path = Path(capsule.cgroup_root.path).joinpath(*manager_root.split("/")[1:])

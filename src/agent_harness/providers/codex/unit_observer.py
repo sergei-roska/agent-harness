@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import socket
 import stat
@@ -34,6 +35,7 @@ from agent_harness.providers.codex.process_use import (
 from agent_harness.providers.codex.recovery_capsule import (
     MAX_EXECUTABLE_BYTES,
     RecoveryCapsuleV2,
+    capsule_sha256,
     verify_capsule_physical_identities,
 )
 from agent_harness.state.invocations import ProviderProcessUseIntent
@@ -44,6 +46,7 @@ QUERY_TIMEOUT_SECONDS = 5.0
 _SEALS = 0x0001 | 0x0002 | 0x0004 | 0x0008
 _F_ADD_SEALS = 1033
 _F_GET_SEALS = 1034
+_BUS_ERROR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
 
 
 class ExactUnitObservationError(RuntimeError):
@@ -193,7 +196,10 @@ def _read_notification(endpoint: socket.socket, child_pid: int) -> str | None:
         entries = text.split("\n")
         if not entries or any(not entry.startswith("BUSERROR=") for entry in entries):
             raise _fail("busctl sent an unexpected notification")
-        notifications.extend(entry.removeprefix("BUSERROR=") for entry in entries)
+        names = [entry.removeprefix("BUSERROR=") for entry in entries]
+        if any(len(name) > 255 or not _BUS_ERROR_NAME.fullmatch(name) for name in names):
+            raise _fail("busctl sent a malformed BUSERROR name")
+        notifications.extend(names)
     if len(notifications) > 1 or (notifications and not notifications[0]):
         raise _fail("busctl sent duplicate or malformed BUSERROR notifications")
     return notifications[0] if notifications else None
@@ -211,43 +217,20 @@ async def _read_limited(reader: asyncio.StreamReader, limit: int) -> bytes:
 
 
 async def _invoke(
-    fd: int, capsule: RecoveryCapsuleV2, unit: str, operation: tuple[str, ...]
+    fd: int, capsule: RecoveryCapsuleV2, command: tuple[str, ...]
 ) -> tuple[bytes, str | None]:
     endpoint, notify_socket = _notification_socket()
     argv = (
-        (
-            f"/proc/self/fd/{fd}",
-            "--no-pager",
-            "--user",
-            "--json=short",
-            "--auto-start=no",
-            "--allow-interactive-authorization=no",
-            "--expect-reply=yes",
-            f"--timeout={QUERY_TIMEOUT_SECONDS}",
-            *operation,
-            "org.freedesktop.systemd1",
-            "/org/freedesktop/systemd1",
-            "org.freedesktop.systemd1.Manager",
-            "GetUnit",
-            "s",
-            unit,
-        )
-        if operation == ("call",)
-        else (
-            f"/proc/self/fd/{fd}",
-            "--no-pager",
-            "--user",
-            "--json=short",
-            "--auto-start=no",
-            "--allow-interactive-authorization=no",
-            "--expect-reply=yes",
-            f"--timeout={QUERY_TIMEOUT_SECONDS}",
-            "get-property",
-            "org.freedesktop.systemd1",
-            operation[0],
-            "org.freedesktop.systemd1.Unit",
-            operation[1],
-        )
+        f"/proc/self/fd/{fd}",
+        "--no-pager",
+        "--user",
+        "--json=short",
+        "--auto-start=no",
+        "--allow-interactive-authorization=no",
+        "--expect-reply=yes",
+        f"--timeout={QUERY_TIMEOUT_SECONDS}",
+        "call",
+        *command,
     )
     env = {
         "XDG_RUNTIME_DIR": capsule.runtime_dir.path,
@@ -283,7 +266,8 @@ async def _invoke(
                 process.kill()
         with contextlib.suppress(BaseException):
             await asyncio.shield(process.wait())
-        await asyncio.gather(out_task, err_task, return_exceptions=True)
+        with contextlib.suppress(BaseException):
+            await asyncio.gather(out_task, err_task, return_exceptions=True)
         endpoint.close()
         if isinstance(error, asyncio.CancelledError):
             raise
@@ -332,18 +316,19 @@ def _typed(payload: bytes, signature: str, count: int) -> list[Any]:
 
 def _property(payload: bytes, signature: str) -> Any:
     value = _json(payload)
+    if not isinstance(value, dict) or set(value) != {"type", "data"} or value.get("type") != "v":
+        raise _fail("Properties.Get reply is not exactly one D-Bus variant")
+    variants = value["data"]
+    if not isinstance(variants, list) or len(variants) != 1:
+        raise _fail("Properties.Get reply has unexpected variant cardinality")
+    variant = variants[0]
     if (
-        not isinstance(value, dict)
-        or set(value) != {"type", "data"}
-        or value.get("type") != signature
+        not isinstance(variant, dict)
+        or set(variant) != {"type", "data"}
+        or variant.get("type") != signature
     ):
-        raise _fail("busctl property has an unexpected D-Bus signature")
-    data = value["data"]
-    if signature == "(uo)":
-        return data
-    if signature == "ay":
-        return data
-    return data
+        raise _fail("Properties.Get variant has an unexpected D-Bus signature")
+    return variant["data"]
 
 
 def _unit_object_path(unit_name: str) -> str:
@@ -378,13 +363,25 @@ async def observe_exact_unit(
         or anchor.before.manager_control_group_root_identity
         != checked.manager_control_group_root_identity
         or anchor.before.user_service_unit_name != f"user@{capsule.runtime_uid}.service"
+        or anchor.capsule_digest != capsule_sha256(capsule)
     ):
         raise _fail("manager anchor does not match the process-use locator")
     verify_capsule_physical_identities(capsule)
     fd = _open_busctl(capsule)
     try:
         await anchor.revalidate()
-        output, error_name = await _invoke(fd, capsule, checked.unit_name, ("call",))
+        output, error_name = await _invoke(
+            fd,
+            capsule,
+            (
+                "org.freedesktop.systemd1",
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+                "GetUnit",
+                "s",
+                checked.unit_name,
+            ),
+        )
         if error_name is not None:
             if error_name != "org.freedesktop.systemd1.NoSuchUnit":
                 raise _fail("exact GetUnit call returned an unexpected D-Bus error")
@@ -412,17 +409,30 @@ async def observe_exact_unit(
         }
         properties: dict[str, Any] = {}
         for name, signature in signatures.items():
-            output, error_name = await _invoke(fd, capsule, checked.unit_name, (path, name))
+            output, error_name = await _invoke(
+                fd,
+                capsule,
+                (
+                    "org.freedesktop.systemd1",
+                    path,
+                    "org.freedesktop.DBus.Properties",
+                    "Get",
+                    "ss",
+                    "org.freedesktop.systemd1.Unit",
+                    name,
+                ),
+            )
             if error_name is not None:
                 raise _fail("unit property query returned a D-Bus error")
             properties[name] = _property(output, signature)
         invocation = properties["InvocationID"]
         if (
-            isinstance(invocation, list)
-            and len(invocation) == 16
-            and all(type(byte) is int and 0 <= byte <= 255 for byte in invocation)
+            type(invocation) is not list
+            or len(invocation) != 16
+            or any(type(byte) is not int or not 0 <= byte <= 255 for byte in invocation)
         ):
-            invocation = bytes(invocation).hex()
+            raise _fail("InvocationID is not exactly sixteen D-Bus bytes")
+        invocation = bytes(invocation).hex()
         job = properties["Job"]
         if not isinstance(job, list) or len(job) != 2 or type(job[0]) is not int or job != [0, "/"]:
             raise _fail("unit Job property is not the zero job tuple")

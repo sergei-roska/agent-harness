@@ -31,6 +31,7 @@ from agent_harness.providers.codex.recovery_capsule import (
     MAX_EXECUTABLE_BYTES,
     PhysicalIdentity,
     RecoveryCapsule,
+    capsule_sha256,
     verify_capsule_physical_identities,
 )
 from agent_harness.state.invocations import ProviderProcessUseIntent
@@ -98,10 +99,16 @@ class PinnedManagerAnchor:
     """A context-bound anchor whose descriptors remain held until final revalidation."""
 
     before: ManagerAnchorSnapshot
+    _capsule_digest: str
     _revalidator: Callable[[], Awaitable[ManagerAnchorSnapshot]]
     _held_fds: tuple[int, ...]
     after: ManagerAnchorSnapshot | None = None
     _closed: bool = False
+
+    @property
+    def capsule_digest(self) -> str:
+        """Digest of the immutable capsule whose Runtime descriptors this anchor holds."""
+        return self._capsule_digest
 
     async def revalidate(self) -> ManagerAnchorSnapshot:
         if self._closed:
@@ -994,7 +1001,12 @@ async def pinned_manager_anchor(
             runtime_fd,
             *(directory.fd for directory in runtime_directories),
         )
-        anchor = PinnedManagerAnchor(before=before, _revalidator=revalidate, _held_fds=held_fds)
+        anchor = PinnedManagerAnchor(
+            before=before,
+            _capsule_digest=capsule_sha256(capsule),
+            _revalidator=revalidate,
+            _held_fds=held_fds,
+        )
         try:
             yield anchor
         except BaseException:

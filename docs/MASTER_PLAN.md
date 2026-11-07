@@ -1993,16 +1993,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 ## 141. M2 Codex exact user-unit observer implemented offline (2026-11-07)
 
 - Added a read-only observer requiring the concrete locator-bearing process-use V2 intent, exact
-  RecoveryCapsuleV2, and a held manager anchor. It executes the digest-verified, sealed snapshot of
-  the capsule-pinned `busctl`, queries only the exact user-manager `GetUnit` and its nine named
-  properties, and strictly validates their D-Bus typed JSON signatures and result shapes.
+  RecoveryCapsuleV2, and a held manager anchor bound to that capsule digest. It executes the
+  digest-verified, sealed snapshot of the capsule-pinned `busctl`, queries only the exact user-manager
+  `GetUnit` and nine explicit `Properties.Get` calls sent to `org.freedesktop.systemd1` at the exact
+  object path, and strictly validates their D-Bus typed JSON signatures and result shapes. Every
+  query uses the controlled `call` verb with automatic start and interactive authorization disabled,
+  a required reply, and a D-Bus timeout.
 - The query uses a scrubbed environment, a fresh private notification endpoint with kernel child-PID
   credentials, bounded output and timeouts, and no list, introspection, load, start, stop or fallback
   calls. Only authenticated `org.freedesktop.systemd1.NoSuchUnit` from the exact `GetUnit` request
   becomes ABSENT. Typed stopped and pruned-stopped results use the existing contracts.
 - systemd v262.1 source establishes JSON values as typed objects with `type` and `data`; arrays and
-  structs are arrays, variants carry their inner signature, and object paths serialize as strings.
-  The observer validates the exact `(uo)` Job signature and `[0, "/"]` value. It also matches the
+  structs are arrays, Properties.Get returns one outer `v` containing its typed inner value, and
+  object paths serialize as strings. The observer validates the exact `(uo)` Job signature and
+  `[0, "/"]` value. It also matches the
   requested unit against `unit_dbus_path_from_name()` and `bus_label_escape()` encoding. See
   [busctl.c](https://raw.githubusercontent.com/systemd/systemd/v262.1/src/busctl/busctl.c),
   [bus-dump-json.c](https://raw.githubusercontent.com/systemd/systemd/v262.1/src/libsystemd/sd-bus/bus-dump-json.c),
@@ -2013,6 +2017,6 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   containment, or recovery authority. No live bus query or provider operation was run.
 - `uv run --locked pytest -q tests/unit/test_codex_unit_observer.py
   tests/unit/test_codex_recovery_capsule.py tests/unit/test_codex_process_use.py
-  tests/unit/test_codex_manager_context.py` passes 189 tests. Scoped Ruff check/format check,
-  strict mypy, `git diff --check`, and ASCII validation of all five authored files pass. The full
+  tests/unit/test_codex_manager_context.py` passes 210 tests. Scoped Ruff check/format check, strict
+  mypy, `git diff --check`, and ASCII validation of all seven authored files pass. The full
   repository suite and live systemd/busctl queries were not run.

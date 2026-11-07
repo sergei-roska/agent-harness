@@ -383,15 +383,24 @@ Implement in this order:
 The offline Codex exact-unit observer accepts only a concrete locator-bearing V2 process-use intent,
 its exact concrete RecoveryCapsuleV2, the existing generic intent record, and an active pinned
 manager anchor. It revalidates the typed intent/capsule relationship, checks the capsule physical
-identities, opens the exact pinned `busctl` without following symlinks, verifies identity and
-digest, and executes a bounded sealed snapshot through its inherited FD. The child receives only
+identities, and requires the anchor's retained capsule digest to match the observer capsule. The
+anchor digest binds the held Runtime-directory descriptors to that capsule. The observer opens the
+exact pinned `busctl` without following symlinks, verifies identity and digest, and executes a
+bounded sealed snapshot through its inherited FD. The child receives only
 an explicit scrubbed environment including the capsule Runtime directory and a fresh private
 notification endpoint. Kernel credentials must identify the exact child PID for any notification.
 
-The only method call is `org.freedesktop.systemd1.Manager.GetUnit(s)` on the user manager for the
-exact intent unit. It is followed by individually named exact Unit properties: `Id`, `Description`,
-`Slice`, `InvocationID`, `LoadState`, `ActiveState`, `SubState`, `Job`, and `ControlGroup`. No unit
-enumeration, `LoadUnit`, introspection, mutation, or fallback is allowed. Only an authenticated
+The only manager method call is `org.freedesktop.systemd1.Manager.GetUnit(s)` on the user manager for
+the exact intent unit. It is followed by explicit `org.freedesktop.DBus.Properties.Get(ss)` calls
+for individually named exact Unit properties: `Id`, `Description`, `Slice`, `InvocationID`,
+`LoadState`, `ActiveState`, `SubState`, `Job`, and `ControlGroup`. Each Properties.Get targets
+`org.freedesktop.systemd1` at the object path returned by exact GetUnit. No unit
+enumeration, `LoadUnit`, introspection, mutation, or fallback is allowed. Both query types use the
+controlled `busctl call` verb with automatic start and interactive authorization disabled, a
+required reply, and the bounded D-Bus timeout. The `get-property` verb is unsupported because its
+systemd implementation does not apply these per-message flags. `Properties.Get` must return one
+outer `v` containing exactly one inner value with the expected signature, including `ay` as exactly
+sixteen integer bytes. Only an authenticated
 `org.freedesktop.systemd1.NoSuchUnit` notification from that exact GetUnit invocation can produce
 ABSENT. The present case requires strict typed JSON signatures, exact unit and expected description,
 `codex.slice`, loaded state, a nonzero 32-character InvocationID, a supported stopped state pair,

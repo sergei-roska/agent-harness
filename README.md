@@ -27,8 +27,9 @@ accepted. They bind the manager ControlGroup root physical identity and record a
 or explicitly pruned stopped-unit snapshots. Cgroup pruning is accepted only with an independent
 ABSENT subtree result. The contracts do not establish fresh OS observations or an empty process
 boundary. The bounded offline exact-user-unit observer now runs only the v2 capsule-pinned
-`busctl` snapshot and queries `GetUnit` plus exact properties inside the held manager anchor; it
-does not provide Runtime wiring or recovery authority. Process wiring, fixed-child composition and
+`busctl` snapshot and queries `GetUnit` plus explicit controlled `Properties.Get` calls inside a
+manager anchor bound to the exact capsule digest; it does not provide Runtime wiring or recovery
+authority. Process wiring, fixed-child composition and
 Runtime recovery remain open. No live bus query or provider execution is authorized. Restart
 recovery and M2 exit remain open. See [MASTER_PLAN section
 141](docs/MASTER_PLAN.md#141-m2-codex-exact-user-unit-observer-implemented-offline-2026-11-07).
