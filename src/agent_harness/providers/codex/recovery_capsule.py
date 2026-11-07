@@ -360,6 +360,34 @@ def _open_existing(path: Path, *, directory: bool) -> int:
         raise ValueError("physical path is missing or unsafe") from error
 
 
+def _snapshot(info: os.stat_result) -> tuple[int, ...]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_uid,
+        stat.S_IMODE(info.st_mode),
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        info.st_nlink,
+    )
+
+
+def _digest_descriptor(fd: int) -> str:
+    hasher = hashlib.sha256()
+    total = 0
+    while True:
+        remaining = MAX_EXECUTABLE_BYTES - total
+        chunk = os.read(fd, min(1024 * 1024, remaining + 1))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_EXECUTABLE_BYTES:
+            raise ValueError("executable exceeds the supported digest bound")
+        hasher.update(chunk)
+    return hasher.hexdigest()
+
+
 def _capture_identity(path: Path, *, directory: bool, digest: bool = False) -> PhysicalIdentity:
     fd = _open_existing(path, directory=directory)
     try:
@@ -373,39 +401,31 @@ def _capture_identity(path: Path, *, directory: bool, digest: bool = False) -> P
                 raise ValueError("executable permissions are unsafe")
             if info.st_size > MAX_EXECUTABLE_BYTES:
                 raise ValueError("executable exceeds the supported digest bound")
-            hasher = hashlib.sha256()
-            while True:
-                chunk = os.read(fd, 1024 * 1024)
-                if not chunk:
-                    break
-                hasher.update(chunk)
-            content_digest = hasher.hexdigest()
+            content_digest = _digest_descriptor(fd)
         after = os.fstat(fd)
-        if (
-            info.st_dev,
-            info.st_ino,
-            info.st_uid,
-            stat.S_IMODE(info.st_mode),
-            info.st_size,
-            info.st_mtime_ns,
-            info.st_ctime_ns,
-        ) != (
-            after.st_dev,
-            after.st_ino,
-            after.st_uid,
-            stat.S_IMODE(after.st_mode),
-            after.st_size,
-            after.st_mtime_ns,
-            after.st_ctime_ns,
-        ):
+        if _snapshot(info) != _snapshot(after):
             raise ValueError("physical path changed while it was inspected")
         named_fd = _open_existing(path, directory=directory)
         try:
-            named = os.fstat(named_fd)
-            if (named.st_dev, named.st_ino) != (after.st_dev, after.st_ino):
+            named_before = os.fstat(named_fd)
+            if _snapshot(named_before) != _snapshot(after):
                 raise ValueError("physical path was replaced while it was inspected")
+            if digest and _digest_descriptor(named_fd) != content_digest:
+                raise ValueError("physical path content changed while it was inspected")
+            named_after = os.fstat(named_fd)
+            if _snapshot(named_before) != _snapshot(named_after):
+                raise ValueError("physical path changed while it was inspected")
         finally:
             os.close(named_fd)
+        confirm_fd = _open_existing(path, directory=directory)
+        try:
+            confirmed = os.fstat(confirm_fd)
+            if _snapshot(confirmed) != _snapshot(named_after):
+                raise ValueError("physical path was replaced while it was inspected")
+        finally:
+            os.close(confirm_fd)
+        if _snapshot(os.fstat(fd)) != _snapshot(after):
+            raise ValueError("physical path changed while it was inspected")
         return PhysicalIdentity(
             path=_canonical_path(path),
             kind="directory" if directory else "file",

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from agent_harness.providers.codex import recovery_capsule as capsule_module
 from agent_harness.providers.codex.client import ClientLimits
 from agent_harness.providers.codex.launch import ScopeSettings
 from agent_harness.providers.codex.recovery_capsule import (
@@ -136,6 +137,55 @@ def test_physical_capture_rejects_changed_executable_content(tmp_path: Path) -> 
     executable.write_bytes(b"changed\n")
     with pytest.raises(ValueError, match="identity changed"):
         verify_capsule_physical_identities(capsule)
+
+
+def test_executable_mutation_before_named_reopen_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    executable = Path(capsule.executables[0].identity.physical.path)
+    original_open = capsule_module._open_existing
+    opens = 0
+
+    def mutate_before_reopen(path: Path, *, directory: bool) -> int:
+        nonlocal opens
+        opens += 1
+        if opens == 2:
+            executable.write_bytes(b"mutated!\n")
+            executable.chmod(0o500)
+        return original_open(path, directory=directory)
+
+    monkeypatch.setattr(capsule_module, "_open_existing", mutate_before_reopen)
+    with pytest.raises(ValueError, match="replaced while it was inspected"):
+        capsule_module._capture_identity(executable, directory=False, digest=True)
+
+
+def test_executable_growth_during_hash_hits_cumulative_byte_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = tmp_path / "growing-executable"
+    executable.write_bytes(b"four")
+    executable.chmod(0o700)
+    monkeypatch.setattr(capsule_module, "MAX_EXECUTABLE_BYTES", 8)
+    original_read = os.read
+    bytes_read = 0
+    read_calls = 0
+
+    def grow_after_first_read(fd: int, count: int) -> bytes:
+        nonlocal bytes_read, read_calls
+        data = original_read(fd, count)
+        bytes_read += len(data)
+        read_calls += 1
+        if read_calls == 1:
+            with executable.open("ab") as stream:
+                stream.write(b"123456")
+        return data
+
+    monkeypatch.setattr(os, "read", grow_after_first_read)
+    with pytest.raises(ValueError, match="supported digest bound"):
+        capsule_module._capture_identity(executable, directory=False, digest=True)
+    assert read_calls == 2
+    assert bytes_read == 9
 
 
 def test_physical_capture_rejects_symlink_replacement(tmp_path: Path) -> None:
