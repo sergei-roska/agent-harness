@@ -2681,3 +2681,33 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
   [process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
   and [README status](../README.md).
+
+## 169. M2-P2b-2c acquisition-backed ProfileLock duplication implemented and accepted offline (2026-11-07)
+
+- A successful `try_lock_profile` flock acquisition now creates a private witness bound to the
+  exact open-file description and the pinned profiles-root, profile-directory and lock-file
+  identities. Supervisor validation rechecks no-follow path identity, descriptor/OFD identity and
+  performs a fresh nonblocking exclusive flock before and after duplication.
+- `ProfileLockDuplicate` is a `ProfileLock` subtype accepted by `ScopeLaunch`; it retains an
+  independent witness for the same OFD. A released, reused, retargeted or contended descriptor
+  refuses duplication. If the host lacks `F_DUPFD_QUERY`, validation refuses and release keeps the
+  lock/witness rather than closing a descriptor whose OFD identity is ambiguous. Callers must treat
+  this as unresolved, not as completed release.
+- The new isolated module `tests/unit/test_codex_profile_lock_capability.py` imports no
+  `scope_support` and no systemd helper. `uv run --locked pytest -q
+  tests/unit/test_codex_profile_lock_capability.py` passed 7 tests, covering held duplicate lifetime,
+  explicit unlock plus competing OFD, raw/released/reused descriptors, changed path, unsupported
+  query release, and `ScopeLaunch` compatibility. Scoped Ruff check/format, mypy for the source and
+  isolated test file, ASCII and diff checks passed. Independent Sol review approved the code and
+  the isolated tests. Source commits: `114bcd7`, `7fd1190`, and `1a8f63b`.
+- Disclosure: an initial invocation of the legacy `tests/unit/test_codex_scope_launch.py` module
+  accidentally triggered its import-time user-manager probe and real user-manager-marked tests; it
+  reported 40 passing. That run is excluded from acceptance evidence. Its test cleanup paths ran,
+  but no separate post-run user-manager state inspection was performed. The new capability tests
+  were moved to the isolated module, and no further systemd commands were run for this slice.
+- ProductRunner mediation, the parent Process supervisor, Task/quota wiring, STOP/recovery
+  integration and Codex startup selection remain open. Startup remains `FIXED_FAKE_V1`; M2-S1/S2
+  and live gates remain closed. No live provider, account, model or paid action occurred. See
+  [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
+  [process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate),
+  and [README status](../README.md).

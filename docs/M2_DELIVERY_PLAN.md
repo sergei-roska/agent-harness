@@ -116,15 +116,16 @@ adapter/quota modules or live/systemd/provider/account/model/paid actions.
 
 Status: gate contract, standalone P2b-1 primitive, P2b-2 owner-task mediation contract, and
 P2b-2 protocol-task ownership clarification accepted offline after independent Sol review on
-2026-11-07. The P2b-2a external client session and P2b-2b standalone exact `OBSERVED` readback
-slices are also implemented and accepted offline.
+2026-11-07. The P2b-2a external client session, P2b-2b standalone exact `OBSERVED` readback, and
+P2b-2c acquisition-backed profile-lock duplication slices are also implemented and accepted offline.
 Product/Codex Task/quota launch, STOP and recovery wiring remain open. See the
 [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate),
 [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
 and [protocol-task ownership clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-p2b-2-protocol-task-ownership-clarification).
 Implementation evidence is in [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07),
 [section 167](MASTER_PLAN.md#167-m2-p2b-2-protocol-task-ownership-clarification-accepted-offline-2026-11-07),
-and [section 168](MASTER_PLAN.md#168-m2-p2b-2b-exact-observed-append-and-readback-implemented-and-accepted-offline-2026-11-07).
+and [section 168](MASTER_PLAN.md#168-m2-p2b-2b-exact-observed-append-and-readback-implemented-and-accepted-offline-2026-11-07)
+and [section 169](MASTER_PLAN.md#169-m2-p2b-2c-acquisition-backed-profilelock-duplication-implemented-and-accepted-offline-2026-11-07).
 Prerequisites: accepted M2-P1, accepted M2-P2 design, and accepted P2a. The reviewed contract is
 the required basis for a separate runner implementation brief.
 Objective: specify active `RUNNING` owner authority, bounded admission through launcher join and
@@ -218,9 +219,9 @@ process watcher, teardown, abort, stop, and exact-unit cleanup tasks. A blocked 
 terminal reply, proof consumption, Task writes, and lease release. Recovery lock/proof follows
 exact-empty proof, duplicate close, child-original close, child join, and confirmation that inherited
 descriptors are gone. Fixed-fake startup and M2-S1/M2-S2/live authority remain closed. Only the
-narrow P2b-2a client session and exact standalone `OBSERVED` readback slices described below are
-implemented; full P2b-2 Product/Codex integration remains open. The named future implementation
-acceptance tests have not been run.
+narrow P2b-2a client session, exact standalone `OBSERVED` readback, and acquisition-backed profile
+lock duplication slices described below are implemented; full P2b-2 Product/Codex integration
+remains open. The named future implementation acceptance tests have not been run.
 
 ##### M2-P2b-2a. Implement external AppServer session boundary
 
@@ -261,6 +262,28 @@ checks passed. The full suite was not run. This is a standalone launcher guarant
 implement the parent supervisor, ProductRunner mediation, Task/quota integration, STOP or recovery
 wiring, or Codex startup selection. Startup remains `FIXED_FAKE_V1`; live gates remain closed.
 See [MASTER_PLAN section 168](MASTER_PLAN.md#168-m2-p2b-2b-exact-observed-append-and-readback-implemented-and-accepted-offline-2026-11-07).
+
+##### M2-P2b-2c. Provide acquisition-backed profile-lock duplication
+
+Status: implemented and accepted offline after independent Sol review on 2026-11-07. Source commits:
+`114bcd7`, `7fd1190`, and `1a8f63b`. Boundary: `src/agent_harness/providers/codex/launch.py` and
+`tests/unit/test_codex_profile_lock_capability.py`. Successful `try_lock_profile` acquisition
+creates a private witness tied to the open-file description and pinned root/profile/lock identity.
+Supervisor duplication revalidates path and OFD identity, reacquires nonblocking exclusive flock
+on that exact descriptor, revalidates again, and returns a `ProfileLockDuplicate` compatible with
+`ScopeLaunch`. A released, reused, retargeted, or contended descriptor fails closed. When the host
+does not support `F_DUPFD_QUERY`, duplication refuses; release retains the held descriptor and
+witness rather than closing an ambiguous fd, so callers must not treat that release attempt as
+complete. The future supervisor must keep this limitation fail-closed.
+
+The isolated command `uv run --locked pytest -q tests/unit/test_codex_profile_lock_capability.py`
+passed 7 tests without importing the user-manager test helper. Scoped Ruff check/format, mypy for
+the source and isolated test file, diff and ASCII checks passed. Sol review approved. The full
+`test_codex_scope_launch.py` module is not acceptance evidence: one earlier invocation accidentally
+ran its import-time user-manager probe and real user-manager-marked tests. Their reported 40 passes
+are excluded; the 7 isolated tests are the accepted evidence. See [MASTER_PLAN section 169](MASTER_PLAN.md#169-m2-p2b-2c-acquisition-backed-profilelock-duplication-implemented-and-accepted-offline-2026-11-07).
+This slice does not implement the parent supervisor, ProductRunner mediation, Task/quota wiring,
+STOP/recovery, or Codex startup selection. No live provider, account, model or paid action occurred.
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 
