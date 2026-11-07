@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `d5f7785`, 2026-11-07. M2 is open. This is the
+Planning baseline: `develop` at `426ba7d`, 2026-11-07. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -68,9 +68,11 @@ end-to-end restart acceptance remain open.
 
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
-Status: design accepted offline after independent Sol review on 2026-11-07; P2a and the P2b gate
-contract are accepted offline. Overall composition remains incomplete. Startup remains
-`FIXED_FAKE_V1`.
+Status: design, P2a, P2b/P2b-1, and the P2b-2 mediation contract accepted offline after independent
+Sol review on 2026-11-07. Overall composition remains incomplete; Product/Codex wiring remains open.
+Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See
+[accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation)
+and [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).
 Depends on: P1 accepted and the accepted [fixed-child composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design).
 Boundary: `runtime/product_resources.py`, `product_startup.py`,
 `product_generation.py`, `product_owner_process.py`, and Codex runner/launcher/quota composition.
@@ -111,17 +113,22 @@ adapter/quota modules or live/systemd/provider/account/model/paid actions.
 
 #### M2-P2b. Define the active-generation Task/quota process-use gate
 
-Status: contract and standalone P2b-1 gate primitive accepted offline after independent Sol review
-on 2026-11-07. Active-owner, Task/quota launch, STOP and recovery wiring remain open. See the
-[accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate).
+Status: gate contract, standalone P2b-1 primitive, and P2b-2 owner-task mediation contract accepted
+offline after independent Sol review on 2026-11-07. Product/Codex Task/quota launch, STOP and
+recovery wiring remain open. See the
+[accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate)
+and [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
+recorded in [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).
 Prerequisites: accepted M2-P1, accepted M2-P2 design, and accepted P2a. The reviewed contract is
 the required basis for a separate runner implementation brief.
-Objective: specify active `RUNNING` owner authority, a short admission linearization primitive,
-and an exclusive generation lease for full Task/quota process-use lifetimes and recovery.
+Objective: specify active `RUNNING` owner authority, bounded admission through launcher join and
+`OBSERVED` readback, and a separate exclusive generation lease for full Task/quota process-use
+lifetimes and recovery.
 Boundary: generation authority, ProjectRunner Task and quota entry points, GenerationDispatchHandoff,
 Codex process-use launch/recovery, exact journal membership, and proof consumption. Contract only;
 no source behavior is claimed.
-Acceptance race tests: `test_process_use_admission_linearizes_intent_and_spawn_against_stop`,
+Future implementation acceptance race tests (not run):
+`test_process_use_admission_linearizes_intent_and_spawn_against_stop`,
 `test_stop_commit_failure_keeps_admission_closed`,
 `test_scope_inherited_profile_lock_is_released_before_recovery_lock`,
 `test_clean_stop_drain_does_not_require_recovery_fence`, and
@@ -133,7 +140,7 @@ proof, exact-unit stopping, lock order/no deadlock, and fresh proof consumption.
 ambiguous writes, unknown units/observations, changed pins, unresolved spawn admission, and stale
 proofs produce no Task mutation or new launch. Use disposable fake app-server/profile fixtures
 only. Preserve P2a; Codex startup selection and M2-S1/M2-S2/live authority remain closed. The
-contract change is documentation-only; no implementation checks were run.
+accepted contracts do not imply Product/Codex implementation; future race tests have not been run.
 
 ##### M2-P2b-1. Implement standalone generation process-use gate
 
@@ -157,20 +164,23 @@ mypy checks pass:
 `uv run --locked ruff check src/agent_harness/runtime/product_process_use_gate.py tests/unit/test_product_process_use_gate.py`,
 `uv run --locked ruff format --check src/agent_harness/runtime/product_process_use_gate.py tests/unit/test_product_process_use_gate.py`,
 and `uv run --locked mypy src/agent_harness/runtime/product_process_use_gate.py tests/unit/test_product_process_use_gate.py`.
-Product wiring, overall P2, and Codex dispatch remain open.
+P2b-2 owner-task mediation is an accepted protocol contract only; its future implementation tests
+have not been run. Product wiring, overall P2, and Codex dispatch remain open. See the
+[accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation)
+and [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).
 
-##### M2-P2b-2. Propose owner-task admission mediation
+##### M2-P2b-2. Accept owner-task admission mediation contract
 
-Status: PROPOSED amendment to accepted P2b; not accepted and not an implementation authorization.
-Accepted P2b releases admission before scope join and `OBSERVED`; this proposal would hold it through
-bounded join, exact-unit observation and `OBSERVED` append/readback. Fresh independent Sol review is
-required before implementation, and accepted P2b remains unchanged unless that amendment is
-approved. Prerequisites: accepted P2b contract and accepted P2b-1 task-affine gate. Objective:
-mediate Task and quota scope creation in the ProductRunner owning task without passing a task-affine
-lease to adapter children. Boundary: typed request/reply port, exact launch identity/pin validation,
-active flock proof and duplicated profile-lock fd, proposed extended admission, parent-owned process
-lifecycle, cancellation/drain, STOP/Handoff ordering, proof freshness and lease/Task-lock release.
-Proposed race tests: `test_owner_task_mediates_exact_task_launch_and_holds_gate_through_task_writes`,
+Status: accepted offline after independent Sol review on 2026-11-07 with no blocking findings. Source
+documentation commits: `a222c37`, `51d5dcb`, and `e847287`. This accepted P2b amendment extends the
+bounded admission section through launcher join, exact-unit observation and `OBSERVED`
+append/readback; it does not authorize implementation or change fixed-fake startup. Prerequisites:
+accepted P2b contract and accepted P2b-1 task-affine gate. Objective: mediate Task and quota scope
+creation in the ProductRunner owning task without passing a task-affine lease to adapter children.
+Boundary: typed request/reply port, exact launch identity/pin validation, active flock proof and
+descriptor lifecycle, parent-owned process lifecycle, cancellation/drain, STOP/Handoff ordering,
+proof freshness and lease/Task-lock release. Future implementation acceptance tests (not run):
+`test_owner_task_mediates_exact_task_launch_and_holds_gate_through_task_writes`,
 `test_owner_task_mediates_quota_launch_with_distinct_observation_identity`,
 `test_profile_lock_fd_is_duplicated_and_revalidated_before_spawn`,
 `test_metadata_only_lock_identity_refuses_without_active_flock_proof`,
@@ -195,7 +205,7 @@ uncertainty, no child-owned scope stop/abort, and no local task or lock release 
 fence while any child/cleanup remains unjoined. Recovery lock/proof follows exact-empty proof,
 duplicate close, child-original close, child join, and confirmation that inherited descriptors are
 gone. Fixed-fake startup and M2-S1/M2-S2/live authority remain closed. No P2b-2 implementation or
-checks are claimed.
+source behavior changed. The named future implementation acceptance tests have not been run.
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

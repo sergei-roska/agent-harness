@@ -2568,10 +2568,42 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Independent Sol review approved final commit `638029d` after a first review found and the follow-up
   fixed a cross-task cancellation leak. The reviewer reran all nine focused tests. No Product or
   provider integration was performed; startup remains `FIXED_FAKE_V1` and P2 remains incomplete.
+  The owner-task mediation contract was separately accepted offline; see section 165.
 - Integration caveat: Codex adapter startup and cleanup currently use child asyncio tasks. A
   task-affine lease cannot be passed directly into those children. Future Product runner wiring must
-  use owner-task-mediated admission or restructure lease ownership and prove child drain before
-  release. This is open implementation work, not evidence that current composition satisfies P2b.
+  implement the accepted owner-task mediation in section 165 and prove child drain before release.
+  This is open implementation work, not evidence that current composition satisfies P2b.
 - Source commits: `72a8239` and `638029d`.
-- Source: [M2 delivery map](M2_DELIVERY_PLAN.md) and
-  [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate).
+- Source: [M2 delivery map](M2_DELIVERY_PLAN.md),
+  [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate),
+  and [P2b-2 mediation acceptance](#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).
+
+## 165. M2-P2b-2 owner-task admission mediation contract accepted offline (2026-11-07)
+
+- Independent Sol review approved the revised owner-task mediation contract on 2026-11-07 with no
+  blocking findings. Review follow-ups are recorded in documentation commits `a222c37`, `51d5dcb`,
+  and `e847287`.
+- The accepted amendment holds the bounded admission section through launcher placement/join,
+  exact-unit observation, and exact `OBSERVED` append/readback. It distinguishes that bounded STOP
+  wait from the exclusive Task/quota process-use lifetime lease. This amends protocol text only; it
+  does not authorize implementation or Codex startup selection.
+- The ProductRunner owning task holds the Task lock and task-affine generation lease, runs tracked
+  adapter/observer children, and services the typed launch request/reply port inline without a
+  detached pump. Task requests bind the full invocation key and Attempt; quota requests bind their
+  own observation ID. The parent validates pins and active flock evidence on the exact profile
+  file, duplicating the child fd only with verifiable lock capability or using a parent-held lock.
+- A parent-owned process supervisor owns AppServer process and scope lifecycle, including protocol
+  reader/stderr/watcher tasks, teardown, abort, exact-unit cleanup and joins. The child receives
+  restricted protocol streams without process-control methods. Parent duplicate descriptors close
+  only after exact scope-empty proof and before terminal cleanup reply; the child then closes its
+  original, exits, and is joined. Recovery-lock acquisition and proof wait for all provider-inherited
+  and parent-owned profile-lock descriptors to be gone. A recovery fence cannot release any local
+  lease, Task/owner lock, or unjoined task.
+- The race tests listed in the P2b-2 delivery card are required for future implementation
+  acceptance and were not run for this docs-only contract acceptance. No source behavior or tests
+  changed. Documentation structural, ASCII, diff, link and status checks passed.
+- Startup remains `FIXED_FAKE_V1`; Product/Codex wiring and M2-P2 composition remain open, while
+  M2-S1/S2 admission and live provider authority gates remain closed. See the
+  [P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
+  [P2 delivery map](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
+  and [README status](../README.md).

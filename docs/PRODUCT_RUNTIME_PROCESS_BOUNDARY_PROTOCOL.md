@@ -81,9 +81,10 @@ boundaries.
 ## Accepted M2-P2b active-generation process-use gate
 
 Status: accepted offline after independent Sol review on 2026-11-07 with no blocking findings.
-Runner implementation has not started. This contract defines a future process-bound composition
-only; current startup remains `FIXED_FAKE_V1`, and it grants no Codex, provider, account, model,
-paid, or live-action authority.
+The standalone P2b-1 gate primitive is accepted offline; P2b-2 owner-task mediation is also accepted
+offline as a protocol amendment. Product/Codex runner wiring has not started. This contract defines
+a future process-bound composition only; current startup remains `FIXED_FAKE_V1`, and it grants no
+Codex startup selection, provider, account, model, paid, or live-action authority.
 
 ### Authority, gate, and lock order
 
@@ -91,20 +92,22 @@ The active authority is minted by the claimed `ProductRuntimeGeneration` only wh
 exact owner lock and revalidates the exact runtime/generation, `owner.execution_basis ==
 CODEX_PROCESS_BOUND_V1`, `head.owner.process == read_current_process_identity()`, `RUNNING`
 non-recovery-only head, resource and provider-runtime digests, and retained `RecoveryCapsuleV2`
-digest. This Codex-specific predicate is proposed authority only: fixed-fake startup does not
+digest. This Codex-specific predicate is a protocol requirement only: fixed-fake startup does not
 provide Codex process-use or recovery authority. Active authority is distinct from prior-owner
 recovery authority, which requires a recovery-only fence after the prior owner process is absent.
 Pass active authority explicitly to every Project Task and quota runner, launcher, and active
 recovery. A short admission mutex/state is distinct from the exclusive process-use lifetime lease.
 Under the short mutex, a launch revalidates owner, cancellation and pins; durably writes and
-reads back its exact intent; and creates the scoped launcher process/admitted lease. It releases
-that mutex before scope join and the remaining process lifetime. Failure to resolve bounded intent
-readback or launcher creation closes admission and remains unresolved; it never retries with a new
-intent or assumes no spawn.
+reads back its exact intent; creates the scoped launcher process; waits for bounded launcher
+placement/join; verifies the exact unit; and appends and reads back the exact `OBSERVED` record.
+This bounded admission section is released after launcher placement and observation are confirmed;
+it never waits for the provider process operation to finish. Failure or ambiguity in intent, spawn,
+join, exact-unit observation, or `OBSERVED` append/readback closes admission and remains unresolved;
+it never retries with a new intent or assumes no scope exists.
 
-One exclusive generation lease covers a Task or quota process-use from admission through full
-provider/quota operation, cancellation, exact scope termination/join, and observation append and
-readback. It serializes all Projects and profiles. Normal RUNNING recovery may stop a process only
+The distinct exclusive generation lease covers a Task or quota process-use from before admission
+through full provider/quota operation, cancellation, exact scope termination/join, and completion
+observation. It serializes all Projects and profiles. Normal RUNNING recovery may stop a process only
 after its active lease has drained or transitioned to a state that prevents further authorized
 work; otherwise recovery refuses. For STOP cleanup after a failed drain, admission closes and the
 exact owner moves to `RECOVERY_REQUIRED` before its revoked lease may be cleaned up. Lock order is
@@ -120,8 +123,9 @@ holding that Task's lock.
 
 STOP uses the same short admission mutex to close admission without waiting on a lifetime lease.
 That closure is the STOP linearization point: no process-use intent or launcher creation may occur
-after it. STOP then commits `BEGIN_STOP` under `GenerationDispatchHandoff`, releases the handoff,
-signals cancellation, and drains all leases admitted before closure. If the durable STOP commit
+after it. STOP waits only for any already active bounded admission section to finish, then commits
+`BEGIN_STOP` under `GenerationDispatchHandoff`, releases the handoff, signals cancellation, and
+drains all lifetime leases admitted before closure. If the durable STOP commit
 fails after closure, admission stays closed and cannot reopen; apply exact-owner recovery handling
 when its identity can still be verified. `GenerationDispatchHandoff` remains the separate short
 Task request-send/STOP fence. No code may wait for a generation lease while holding it. Quota
@@ -187,14 +191,13 @@ profile-only fallback, stale proof reuse, or Codex startup selection is allowed.
 only the prior owner's retained capsule and journal. M2-S1/M2-S2 and live/provider authority remain
 closed.
 
-## Proposed M2-P2b-2 owner-task admission mediation
+## Accepted M2-P2b-2 owner-task admission mediation
 
-Status: PROPOSED. This proposal includes an amendment to the accepted P2b admission boundary and is
-not accepted or an implementation authorization. Accepted P2b currently releases admission after
-intent readback and scoped launcher creation, before scope join and later observation. P2b-2
-proposes holding admission through bounded join, exact-unit observation, and `OBSERVED`
-append/readback. This changes the reviewed contract; it requires fresh independent Sol review
-before any implementation. Accepted P2b-1 task-affine gate behavior is unchanged. No Codex startup
+Status: accepted offline after independent Sol review on 2026-11-07 with no blocking findings.
+This amends the accepted P2b admission boundary: the bounded section now includes launcher
+placement/join, exact-unit observation, and `OBSERVED` append/readback. Source documentation commits:
+`a222c37`, `51d5dcb`, and `e847287`. This is a protocol change only, not implementation authority;
+Product/Codex wiring remains open. Current startup remains `FIXED_FAKE_V1`, and no Codex startup
 selection, provider execution, or S1/S2/live authority is authorized.
 
 ### Source facts and ownership boundary
@@ -211,9 +214,10 @@ observed, not when the provider process exits (`src/agent_harness/providers/code
 (`src/agent_harness/providers/codex/client.py:434-497`). Its `close()` starts teardown, which signals
 the process group and stops/proves the exact scope unit (`client.py:530-535, 763-815`).
 These existing shapes cannot receive or release the task-affine P2b-1 lease from their child tasks.
-They are evidence for this proposal, not evidence that the proposed mediation exists today.
+They motivate the accepted mediation contract; this documentation change does not implement it or
+claim the current code already satisfies it.
 
-### Proposed owner-task coordinator
+### Accepted owner-task coordinator contract
 
 The `ProductRunner` owning task acquires the per-Task runner lock and then the generation lifetime
 lease. It starts the adapter/observer as tracked child task(s), but never passes the lease to them.
@@ -244,10 +248,10 @@ proves active flock authority.
 
 For each request, the owning task enters `lease.admission()` and revalidates RUNNING phase,
 cancellation unset, owner identity/process, generation, exact Task or quota membership, capsule,
-profile/settings and provider pins. As a proposed amendment to accepted P2b, this section would
-durably write and read back the exact intent; perform bounded `systemd-run` creation and bounded
-`_await_join`; perform a bounded exact-unit observation; and append and read back the exact
-`OBSERVED` record within a bounded storage deadline. STOP closure would wait for this complete
+profile/settings and provider pins. Under the accepted amended P2b boundary, this section durably
+writes and reads back the exact intent; performs bounded `systemd-run` creation and bounded
+`_await_join`; performs a bounded exact-unit observation; and appends and reads back the exact
+`OBSERVED` record within a bounded storage deadline. STOP closure waits for this complete
 bounded section; no launcher placement, unit observation, or journal readback may wait on provider
 process exit. If any bound is exceeded, admission fails closed and remains unresolved. The
 section ends after placement and observation are confirmed, never after provider operation
@@ -258,7 +262,7 @@ streams for provider protocol work; it has no direct or ambient spawn path. Task
 use the same port, lease, validation and admission sequence; their exact journal identities remain
 distinct, and a quota observation can never satisfy Task proof.
 
-P2b-2 must split protocol/session behavior from subprocess and scope lifecycle, or provide
+Future implementation must split protocol/session behavior from subprocess and scope lifecycle, or provide
 equivalent owner-authorized callbacks. `AppServerClient.start()` in a child cannot spawn. The parent
 process supervisor alone owns the actual `asyncio.subprocess.Process`, reader/stderr/watcher tasks,
 teardown task, exact-unit stop and final cleanup. It registers and joins every such task under the
@@ -316,15 +320,18 @@ unjoined, do not release the lease or Task lock, consume proof, write STOPPED, o
 on failed drain, use only the accepted exact-owner `RECOVERY_REQUIRED` cleanup path. There is no
 profile-only fallback.
 
-Acceptance requires race tests for Task and quota request symmetry; exact key/observation and pin
+Future implementation acceptance requires race tests for Task and quota request symmetry; exact
+key/observation and pin
 validation; fd duplication, replacement and close lifetime; admission-through-`OBSERVED` with a
 live provider process still running; intent/spawn/observation/reply ambiguity; cancellation before,
 during and after admission; queued request versus STOP closure; Task-lock/lease release order; proof
 freshness through durable writes; and join failure for adapter, scope, abort and cleanup tasks. The
 tests must show no Handoff/admission deadlock, no direct child spawn, no detached pump, and no
 release of the task-affine lease until every child and owned cleanup is complete. Any uncertainty
-fails closed with no Task mutation or launch. Current startup stays `FIXED_FAKE_V1`; P2b-2 grants no
-Codex selection, provider/account/model/paid action, or S1/S2/live authority.
+fails closed with no Task mutation or launch. These tests remain required and were not run during
+this documentation-only contract acceptance. Current startup stays `FIXED_FAKE_V1`; the accepted
+P2b-2 contract grants no Codex selection, provider/account/model/paid action, or S1/S2/live
+authority.
 
 ## Problem
 
