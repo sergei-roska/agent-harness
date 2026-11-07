@@ -302,6 +302,19 @@ If it cannot establish either parent ownership or that active child capability, 
 intent/spawn. Metadata, a `held` flag, fd number, object reference or path identity alone never
 proves active flock authority.
 
+The in-process request port keeps the launch request immutable and data-only. It receives the child's
+acquisition-backed `ProfileLock` through a separate keyword-only borrowed `lock_source` argument.
+The owner validates that source against the request and independently verified capsule/profile pins,
+then creates and uses only its own `ProfileLockDuplicate`. The argument is a capability for
+validation and duplication; it does not authorize spawn or transfer ownership of the child's
+original descriptor. The child must keep its original held until the parent sends a terminal reply.
+Passing the Python object alone does not enforce that lifetime. Cancellation, child drain and
+terminal-reply ordering remain responsibilities of the later owning-task coordinator.
+
+This interface detail was independently reviewed and accepted offline on 2026-11-07. It clarifies
+how the accepted lock verification requirement enters the in-process port; it does not change the
+authority or lifecycle requirements above.
+
 For each request, the owning task enters `lease.admission()` and revalidates RUNNING phase,
 cancellation unset, owner identity/process, generation, exact Task or quota membership, capsule,
 profile/settings and provider pins. Under the accepted amended P2b boundary, this section durably

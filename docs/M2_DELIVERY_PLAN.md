@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `64f15d8`, 2026-11-07. M2 is open. This is the
+Planning baseline: `develop` at `43f987e`, 2026-11-07. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -117,8 +117,8 @@ adapter/quota modules or live/systemd/provider/account/model/paid actions.
 Status: gate contract, standalone P2b-1 primitive, P2b-2 owner-task mediation contract, and
 P2b-2 protocol-task ownership clarification accepted offline after independent Sol review on
 2026-11-07. The P2b-2a external client session, P2b-2b standalone exact `OBSERVED` readback,
-P2b-2c acquisition-backed profile-lock duplication, and P2b-2d typed owner request boundary are
-also implemented and accepted offline.
+P2b-2c acquisition-backed profile-lock duplication, P2b-2d typed owner request boundary, and
+P2b-2e owner profile-lock capability bridge are also implemented and accepted offline.
 Product/Codex Task/quota launch, STOP and recovery wiring remain open. See the
 [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate),
 [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
@@ -221,9 +221,9 @@ terminal reply, proof consumption, Task writes, and lease release. Recovery lock
 exact-empty proof, duplicate close, child-original close, child join, and confirmation that inherited
 descriptors are gone. Fixed-fake startup and M2-S1/M2-S2/live authority remain closed. Only the
 narrow P2b-2a client session, exact standalone `OBSERVED` readback, acquisition-backed profile-lock
-duplication, and typed request boundary slices described below are implemented; full P2b-2
-Product/Codex integration remains open. The named future implementation acceptance tests have not
-been run.
+duplication, typed request boundary, and profile-lock capability bridge described below are
+implemented; full P2b-2 Product/Codex integration remains open. The named future implementation
+acceptance tests have not been run.
 
 ##### M2-P2b-2a. Implement external AppServer session boundary
 
@@ -310,6 +310,32 @@ This is a typed boundary only; it does not implement a request pump, parent proc
 ProductRunner or adapter wiring, Task/quota dispatch, STOP/recovery integration, or Codex startup
 selection. Startup remains `FIXED_FAKE_V1`; M2-S1/S2 and live gates remain closed. See
 [MASTER_PLAN section 170](MASTER_PLAN.md#170-m2-p2b-2d-typed-owner-process-use-request-boundary-implemented-and-accepted-offline-2026-11-07).
+
+##### M2-P2b-2e. Bridge the owner port to a witnessed profile-lock duplicate
+
+Status: implemented and accepted offline after independent Sol review on 2026-11-07. Source commit:
+`627eead`. Boundary: `src/agent_harness/runtime/product_process_use_requests.py`,
+`src/agent_harness/runtime/product_process_use_lock.py`, and
+`tests/unit/test_product_process_use_lock.py`. The launch request remains data-only; the owner port
+receives the child's witnessed `ProfileLock` as a separate keyword-only borrowed argument. Before
+returning a duplicate, the helper binds Runtime, canonical generation, capsule digest, selected
+profile, lock path and physical lock metadata to the exact RecoveryCapsuleV2; verifies the source's
+acquisition witness/active flock and OFD; and repeats capsule/path/identity checks after duplication.
+It never releases the child's original. If an owner-created duplicate cannot be proven released
+after a failed recheck, a cleanup error retains that duplicate and reports the uncertainty.
+
+The isolated focused command `uv run --locked pytest -q tests/unit/test_product_process_use_lock.py`
+passed 14 tests using disposable profile files and local flock only. Coverage includes wrong
+Runtime/generation/capsule/profile/metadata, raw locks, active flock loss, changed lock path, fd
+replacement, unsupported OFD checks, independent duplicate lifetime, and exception cleanup. Scoped
+Ruff check/format, mypy, diff and ASCII checks passed. Independent Sol review approved the bridge.
+The full suite was not run.
+
+This bridge does not retain the source through child cancellation and terminal reply, create the
+request pump, supervise a Process/scope, write journal records, wire ProductRunner/Codex, or implement
+Task/quota/STOP/recovery lifecycle. Those remain in the P2b-2 integration boundary; startup remains
+`FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See [protocol lock-source clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract),
+[MASTER_PLAN section 171](MASTER_PLAN.md#171-m2-p2b-2e-owner-profile-lock-capability-bridge-implemented-and-accepted-offline-2026-11-07).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

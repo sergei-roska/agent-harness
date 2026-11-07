@@ -2734,3 +2734,30 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   See the [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
   [accepted P2b-2 contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
   and [README status](../README.md).
+
+## 171. M2-P2b-2e owner profile-lock capability bridge implemented and accepted offline (2026-11-07)
+
+- Extended `OwnerProcessUsePort.request_launch` with a separate keyword-only borrowed
+  `lock_source: ProfileLock` capability. The Task/quota request values remain immutable data and do
+  not carry a lock object or fd.
+- Added `duplicate_process_use_profile_lock`, which checks the request Runtime/generation/capsule
+  pins against the expected `RecoveryCapsuleV2`, verifies the selected profile and request metadata
+  against capsule physical identity, validates the source acquisition witness/active flock and OFD,
+  and repeats capsule/source path/duplicate identity checks after duplication. It returns only the
+  parent-owned `ProfileLockDuplicate`. The child's original is never released by this bridge.
+- If recheck fails after duplication and release cannot be proven complete, the helper raises a
+  cleanup error carrying the still-held duplicate, so the caller cannot silently treat descriptor
+  cleanup as complete.
+- Focused command `uv run --locked pytest -q tests/unit/test_product_process_use_lock.py` passed 14
+  isolated tests using disposable local profile files and flock. Coverage includes mismatched
+  request/capsule/runtime/generation/profile/lock metadata, uncredentialed source refusal, lost
+  active flock, replaced lock path/fd, unsupported OFD identity, duplicate lifetime and exception
+  cleanup. Scoped Ruff check/format, mypy for owned files, `git diff --check`, and ASCII checks
+  passed. Independent Sol review approved. The full suite was not run.
+- This bridge does not retain the child's original lock through cancellation and terminal reply, run
+  a request pump, supervise a Process/scope, append journal records, or wire ProductRunner/Codex.
+  Full Task/quota/STOP/recovery lifecycle remains open. Startup stays `FIXED_FAKE_V1`; M2-S1/S2 and
+  live gates remain closed. No systemd, provider, account, model, paid, or external actions occurred.
+  Source commit: `627eead`. See the [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
+  [accepted lock-source clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract),
+  and [README status](../README.md).
