@@ -142,11 +142,12 @@ Scope: add a standalone async primitive with one exclusive lifetime lease for si
 quota uses, a separate short admission section, and monotonic STOP admission closure that does not
 wait for a held lifetime lease. Bind all operations to one exact generation; reject new or queued
 leases and post-close admissions. Guarantee lock release on normal exit, exceptions, and
-cancellation. Keep ProductGeneration, runners, Codex launch/recovery, quota wiring, provider
-startup, systemd, and fixed-fake startup unchanged.
+cancellation. Leases are task-affine; reject foreign-task lease operations, recursive admission,
+and close from within an admission section. Keep ProductGeneration, runners, Codex launch/recovery,
+quota wiring, provider startup, systemd, and fixed-fake startup unchanged.
 Result: `src/agent_harness/runtime/product_process_use_gate.py` and its focused asyncio tests are
 implemented. The primitive owns synchronization only; it does not persist intent or invoke a
-provider. Focused acceptance: 7 tests pass in `tests/unit/test_product_process_use_gate.py`; scoped
+provider. Focused acceptance: 9 tests pass in `tests/unit/test_product_process_use_gate.py`; scoped
 Ruff, format, and mypy checks pass. Overall P2 remains incomplete; independent review and subsequent
 composition slices are still required.
 

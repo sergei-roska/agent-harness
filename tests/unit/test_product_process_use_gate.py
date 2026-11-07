@@ -47,28 +47,18 @@ async def test_task_and_quota_process_uses_share_one_exclusive_gate() -> None:
 @pytest.mark.asyncio
 async def test_close_waits_for_admission_section_but_not_lifetime_lease() -> None:
     gate = ProductProcessUseGate(GENERATION)
-    admission_entered = asyncio.Event()
-    finish_admission = asyncio.Event()
     close_started = asyncio.Event()
 
     async with gate.use(GENERATION) as lease:
-
-        async def admit() -> None:
-            async with lease.admission(GENERATION):
-                admission_entered.set()
-                await finish_admission.wait()
 
         async def close() -> None:
             close_started.set()
             await gate.close_admission(GENERATION)
 
-        admission = asyncio.create_task(admit())
-        await admission_entered.wait()
-        closing = asyncio.create_task(close())
-        await close_started.wait()
-        assert not closing.done()
-        finish_admission.set()
-        await admission
+        async with lease.admission(GENERATION):
+            closing = asyncio.create_task(close())
+            await close_started.wait()
+            assert not closing.done()
         await closing
         assert gate.admission_closed
         # The lease remains held after closure, proving close did not await its lifetime.
@@ -78,28 +68,17 @@ async def test_close_waits_for_admission_section_but_not_lifetime_lease() -> Non
 @pytest.mark.asyncio
 async def test_admission_and_close_linearize_and_closed_gate_cannot_reopen() -> None:
     gate = ProductProcessUseGate(GENERATION)
-    entered = asyncio.Event()
-    finish = asyncio.Event()
     close_started = asyncio.Event()
 
     async with gate.use(GENERATION) as lease:
-
-        async def admit() -> None:
-            async with lease.admission(GENERATION):
-                entered.set()
-                await finish.wait()
-
-        admission = asyncio.create_task(admit())
-        await entered.wait()
 
         async def close() -> None:
             close_started.set()
             await gate.close_admission(GENERATION)
 
-        closing = asyncio.create_task(close())
-        await close_started.wait()
-        finish.set()
-        await admission
+        async with lease.admission(GENERATION):
+            closing = asyncio.create_task(close())
+            await close_started.wait()
         await closing
         with pytest.raises(ProductProcessUseGateError, match="closed"):
             async with lease.admission(GENERATION):
@@ -188,3 +167,49 @@ async def test_cancellation_and_exception_release_lifetime_and_admission_locks()
     async with gate.use(GENERATION) as lease:
         async with lease.admission(GENERATION):
             pass
+
+
+@pytest.mark.asyncio
+async def test_lease_is_task_affine_and_parent_cancellation_releases_both_locks() -> None:
+    gate = ProductProcessUseGate(GENERATION)
+    parent_entered = asyncio.Event()
+    cancel_parent = asyncio.Event()
+
+    async def parent_use() -> None:
+        async with gate.use(GENERATION) as lease:
+
+            async def child_use() -> None:
+                with pytest.raises(ProductProcessUseGateError, match="another task"):
+                    async with lease.admission(GENERATION):
+                        pytest.fail("child task entered parent admission")
+                with pytest.raises(ProductProcessUseGateError, match="another task"):
+                    gate.release(lease)
+
+            await asyncio.create_task(child_use())
+            parent_entered.set()
+            await cancel_parent.wait()
+
+    parent = asyncio.create_task(parent_use())
+    await parent_entered.wait()
+    parent.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await parent
+
+    async with gate.use(GENERATION) as lease:
+        async with lease.admission(GENERATION):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_recursive_admission_and_close_from_admission_fail_without_deadlock() -> None:
+    gate = ProductProcessUseGate(GENERATION)
+    async with gate.use(GENERATION) as lease:
+        async with lease.admission(GENERATION):
+            with pytest.raises(ProductProcessUseGateError, match="recursive"):
+                async with lease.admission(GENERATION):
+                    pytest.fail("recursive admission yielded")
+            with pytest.raises(ProductProcessUseGateError, match="inside"):
+                await gate.close_admission(GENERATION)
+
+    await gate.close_admission(GENERATION)
+    assert gate.admission_closed

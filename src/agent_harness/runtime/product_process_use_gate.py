@@ -14,14 +14,21 @@ class ProductProcessUseGateError(Exception):
 class ProductProcessUseLease:
     """One exclusive Task-or-quota process-use lifetime for a generation."""
 
-    def __init__(self, gate: ProductProcessUseGate, generation: str) -> None:
+    def __init__(
+        self, gate: ProductProcessUseGate, generation: str, owner_task: asyncio.Task[object]
+    ) -> None:
         self._gate = gate
         self.generation = generation
+        self._owner_task = owner_task
 
     @asynccontextmanager
     async def admission(self, generation: str) -> AsyncIterator[None]:
         """Hold the short intent/readback/spawn-admission critical section only."""
+        if asyncio.current_task() is not self._owner_task:
+            raise ProductProcessUseGateError("process-use lease belongs to another task")
         self._gate._check_generation(generation)
+        if self._gate._admission_lease is self:
+            raise ProductProcessUseGateError("recursive process-use admission is not allowed")
         await self._gate._admission_lock.acquire()
         try:
             if self._gate._active_lease is not self:
@@ -29,10 +36,12 @@ class ProductProcessUseLease:
             if self._gate._admission_closed:
                 raise ProductProcessUseGateError("process-use admission is closed")
             self._gate._admission_lease = self
+            self._gate._admission_task = self._owner_task
             try:
                 yield
             finally:
                 self._gate._admission_lease = None
+                self._gate._admission_task = None
         finally:
             self._gate._admission_lock.release()
 
@@ -49,6 +58,7 @@ class ProductProcessUseGate:
         self._admission_closed = False
         self._active_lease: ProductProcessUseLease | None = None
         self._admission_lease: ProductProcessUseLease | None = None
+        self._admission_task: asyncio.Task[object] | None = None
 
     @property
     def admission_closed(self) -> bool:
@@ -65,12 +75,21 @@ class ProductProcessUseGate:
         if self._admission_closed:
             self._lifetime_lock.release()
             raise ProductProcessUseGateError("process-use admission is closed")
-        lease = ProductProcessUseLease(self, generation)
+        owner_task = asyncio.current_task()
+        if owner_task is None:
+            self._lifetime_lock.release()
+            raise ProductProcessUseGateError("process-use lease requires an asyncio task")
+        lease = ProductProcessUseLease(self, generation, owner_task)
         self._active_lease = lease
         return lease
 
     def release(self, lease: ProductProcessUseLease) -> None:
         """Release exactly the active lease; reject duplicate and foreign releases."""
+        if (
+            isinstance(lease, ProductProcessUseLease)
+            and asyncio.current_task() is not lease._owner_task
+        ):
+            raise ProductProcessUseGateError("process-use lease belongs to another task")
         if (
             not isinstance(lease, ProductProcessUseLease)
             or lease._gate is not self
@@ -94,6 +113,8 @@ class ProductProcessUseGate:
     async def close_admission(self, generation: str) -> None:
         """Monotonically close spawn admission without waiting for a lifetime lease."""
         self._check_generation(generation)
+        if asyncio.current_task() is self._admission_task:
+            raise ProductProcessUseGateError("cannot close admission from inside its section")
         await self._admission_lock.acquire()
         try:
             self._admission_closed = True
