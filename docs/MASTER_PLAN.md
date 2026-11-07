@@ -2711,3 +2711,26 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
   [process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate),
   and [README status](../README.md).
+
+## 170. M2-P2b-2d typed owner process-use request boundary implemented and accepted offline (2026-11-07)
+
+- Added immutable typed values for Task and quota process-use launch requests, placement replies,
+  child finish/abort requests, and parent terminal results. Task requests bind the complete
+  `ProviderInvocationKey`, its matching Attempt ID and a plan digest; quota requests bind a distinct
+  observation ID. Both bind Runtime/generation, capsule, provider/profile/settings pins, launch
+  argv/environment/cwd and metadata-only profile-lock identity. Product generation values use a
+  canonical positive decimal string.
+- Environment values are snapshotted into immutable pairs and malformed or duplicate keys fail
+  validation. Placement requires exact `AppServerStreams`, `AppServerStdin`, and `AppServerReader`
+  types. Terminal replies are distinct from child requests and do not assert scope emptiness.
+- Focused command `uv run --locked pytest -q tests/unit/test_product_process_use_requests.py`
+  passed 25 tests. Scoped Ruff check/format, mypy for the source and isolated test file,
+  `git diff --check`, and ASCII checks passed. Independent Sol review approved after three validation
+  findings were repaired. The full suite was not run.
+- This slice defines value and port types only. The parent request pump, process supervisor,
+  ProductRunner/Codex wiring, Task/quota execution, STOP/recovery integration and startup selection
+  remain open. Startup stays `FIXED_FAKE_V1`; M2-S1/S2 and live gates remain closed. No systemd,
+  provider, account, model or paid operation occurred. Source commits: `1d0c419` and `c90d8a7`.
+  See the [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
+  [accepted P2b-2 contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
+  and [README status](../README.md).

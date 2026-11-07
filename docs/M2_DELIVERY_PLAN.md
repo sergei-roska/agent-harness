@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `426ba7d`, 2026-11-07. M2 is open. This is the
+Planning baseline: `develop` at `64f15d8`, 2026-11-07. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -116,8 +116,9 @@ adapter/quota modules or live/systemd/provider/account/model/paid actions.
 
 Status: gate contract, standalone P2b-1 primitive, P2b-2 owner-task mediation contract, and
 P2b-2 protocol-task ownership clarification accepted offline after independent Sol review on
-2026-11-07. The P2b-2a external client session, P2b-2b standalone exact `OBSERVED` readback, and
-P2b-2c acquisition-backed profile-lock duplication slices are also implemented and accepted offline.
+2026-11-07. The P2b-2a external client session, P2b-2b standalone exact `OBSERVED` readback,
+P2b-2c acquisition-backed profile-lock duplication, and P2b-2d typed owner request boundary are
+also implemented and accepted offline.
 Product/Codex Task/quota launch, STOP and recovery wiring remain open. See the
 [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate),
 [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
@@ -219,9 +220,10 @@ process watcher, teardown, abort, stop, and exact-unit cleanup tasks. A blocked 
 terminal reply, proof consumption, Task writes, and lease release. Recovery lock/proof follows
 exact-empty proof, duplicate close, child-original close, child join, and confirmation that inherited
 descriptors are gone. Fixed-fake startup and M2-S1/M2-S2/live authority remain closed. Only the
-narrow P2b-2a client session, exact standalone `OBSERVED` readback, and acquisition-backed profile
-lock duplication slices described below are implemented; full P2b-2 Product/Codex integration
-remains open. The named future implementation acceptance tests have not been run.
+narrow P2b-2a client session, exact standalone `OBSERVED` readback, acquisition-backed profile-lock
+duplication, and typed request boundary slices described below are implemented; full P2b-2
+Product/Codex integration remains open. The named future implementation acceptance tests have not
+been run.
 
 ##### M2-P2b-2a. Implement external AppServer session boundary
 
@@ -284,6 +286,30 @@ ran its import-time user-manager probe and real user-manager-marked tests. Their
 are excluded; the 7 isolated tests are the accepted evidence. See [MASTER_PLAN section 169](MASTER_PLAN.md#169-m2-p2b-2c-acquisition-backed-profilelock-duplication-implemented-and-accepted-offline-2026-11-07).
 This slice does not implement the parent supervisor, ProductRunner mediation, Task/quota wiring,
 STOP/recovery, or Codex startup selection. No live provider, account, model or paid action occurred.
+
+##### M2-P2b-2d. Define typed owner process-use request values
+
+Status: implemented and accepted offline after independent Sol review on 2026-11-07. Source commits:
+`1d0c419` and `c90d8a7`. Boundary:
+`src/agent_harness/runtime/product_process_use_requests.py` and
+`tests/unit/test_product_process_use_requests.py` only. The immutable Task and quota launch values
+are disjoint: Task requests bind the full `ProviderInvocationKey`, matching Attempt ID and plan
+digest; quota requests bind their exact observation ID. Both bind Runtime/generation, capsule,
+provider/profile/settings, launch argv/environment/cwd and metadata-only profile-lock identity.
+Environment pairs are copied and duplicate or malformed entries are rejected. Generation uses the
+canonical positive decimal representation consumed by Product Runtime. Placement exposes only an
+`AppServerStreams` container with exact restricted stdin/reader wrappers. Child FINISH/ABORT requests
+and parent RESOLVED/UNRESOLVED replies are distinct; these values do not claim scope emptiness.
+
+The focused command `uv run --locked pytest -q tests/unit/test_product_process_use_requests.py`
+passed 25 tests. Scoped Ruff check/format, mypy for the source and test files, `git diff --check`,
+and ASCII checks passed. Independent Sol review approved the corrected implementation. The full
+suite was not run.
+
+This is a typed boundary only; it does not implement a request pump, parent process supervisor,
+ProductRunner or adapter wiring, Task/quota dispatch, STOP/recovery integration, or Codex startup
+selection. Startup remains `FIXED_FAKE_V1`; M2-S1/S2 and live gates remain closed. See
+[MASTER_PLAN section 170](MASTER_PLAN.md#170-m2-p2b-2d-typed-owner-process-use-request-boundary-implemented-and-accepted-offline-2026-11-07).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 
