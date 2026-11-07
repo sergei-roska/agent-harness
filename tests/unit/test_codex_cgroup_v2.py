@@ -7,6 +7,7 @@ import stat
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,17 +18,24 @@ from test_codex_recovery_capsule import _make_capsule
 from agent_harness.providers.codex.cgroup_v2 import (
     CgroupSubtreePopulatedNonempty,
     CgroupV2ObservationError,
+    CgroupV2ProfileScopeInventory,
     CgroupV2SubtreeSnapshot,
     _parse_mountinfo,
+    observe_cgroup_v2_profile_scope_inventory,
     observe_cgroup_v2_subtree,
     observe_cgroup_v2_subtree_snapshot,
 )
+from agent_harness.providers.codex.launch import unit_name
 from agent_harness.providers.codex.process_use import (
     CgroupSubtreeAbsent,
     CgroupSubtreePopulatedEmpty,
     validate_proven_empty_process_use,
 )
-from agent_harness.providers.codex.recovery_capsule import PhysicalIdentity, RecoveryCapsule
+from agent_harness.providers.codex.recovery_capsule import (
+    PhysicalIdentity,
+    RecoveryCapsule,
+    RecoveryCapsuleV2,
+)
 from agent_harness.state.invocations import ProviderProcessUseIntent
 
 
@@ -105,6 +113,29 @@ def _context(
 def _source(root: Path, lines: str | None = None) -> Callable[[], bytes | str]:
     mountinfo = _mountinfo_line(root) if lines is None else lines
     return lambda: mountinfo
+
+
+def _inventory_context(
+    tmp_path: Path, *, slice_exists: bool = True
+) -> tuple[RecoveryCapsuleV2, Any, ProviderProcessUseIntent, Path, Path, Path]:
+    from test_codex_recovery_capsule import _make_v2_capsule, _recapture_v2
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    capsule = _recapture_v2(
+        _make_v2_capsule(tmp_path),
+        profile_scope_inventory_protocol="cgroup-v2-codex-slice-directory-inventory-v1",
+    )
+    intent = _typed_intent_v2(capsule)
+    root = Path(capsule.cgroup_root.path)
+    manager_path = root.joinpath(*intent.manager_control_group_root.split("/")[1:])
+    manager_path.mkdir(parents=True, mode=0o700)
+    intent = intent.model_copy(
+        update={"manager_control_group_root_identity": _physical_identity(manager_path)}
+    )
+    slice_path = manager_path / "codex.slice"
+    if slice_exists:
+        slice_path.mkdir(mode=0o700)
+    return capsule, intent, _parent_v2(intent), root, manager_path, slice_path
 
 
 def _observe(
@@ -259,6 +290,180 @@ def test_missing_manager_root_is_unresolved(tmp_path: Path) -> None:
     context = _context(tmp_path, manager_exists=False)
     with pytest.raises(CgroupV2ObservationError):
         _observe(context)
+
+
+def test_profile_scope_inventory_filters_profiles_and_retains_mount_and_time(
+    tmp_path: Path,
+) -> None:
+    capsule, intent, parent, root, _, slice_path = _inventory_context(tmp_path)
+    own_name = f"{intent.unit_name}.scope"
+    other_name = f"{unit_name('other-profile', 'launch-1')}.scope"
+    (slice_path / own_name).mkdir()
+    (slice_path / other_name).mkdir()
+    (slice_path / "cgroup.procs").write_text("", encoding="ascii")
+    start = datetime(2026, 11, 7, 10, 0, tzinfo=UTC)
+    end = start + timedelta(milliseconds=4)
+    times = iter((start, end))
+    snapshot = observe_cgroup_v2_profile_scope_inventory(
+        intent,
+        parent,
+        capsule,
+        _mountinfo_source=_source(root),
+        _clock=lambda: next(times),
+    )
+    assert isinstance(snapshot, CgroupV2ProfileScopeInventory)
+    assert snapshot.profile_id == intent.profile_id
+    assert tuple(item.unit_name for item in snapshot.entries) == (own_name,)
+    assert snapshot.entries[0].identity == _physical_identity(slice_path / own_name)
+    assert snapshot.codex_slice_identity == _physical_identity(slice_path)
+    assert snapshot.cgroup2_mount_id == 41
+    assert snapshot.cgroup2_mount_point_identity == capsule.cgroup_root
+    assert (snapshot.started_at, snapshot.completed_at) == (start, end)
+
+
+def test_profile_scope_inventory_absent_slice_and_absent_capability(
+    tmp_path: Path,
+) -> None:
+    capsule, intent, parent, root, manager_path, _ = _inventory_context(
+        tmp_path, slice_exists=False
+    )
+    snapshot = observe_cgroup_v2_profile_scope_inventory(
+        intent, parent, capsule, _mountinfo_source=_source(root)
+    )
+    assert snapshot.entries == ()
+    assert snapshot.codex_slice_identity is None
+
+    calls = 0
+
+    def slice_appears_on_recheck() -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            (manager_path / "codex.slice").mkdir()
+        return _mountinfo_line(root)
+
+    with pytest.raises(CgroupV2ObservationError, match="appeared"):
+        observe_cgroup_v2_profile_scope_inventory(
+            intent, parent, capsule, _mountinfo_source=slice_appears_on_recheck
+        )
+
+    (tmp_path / "legacy").mkdir()
+    legacy = _make_capsule(tmp_path / "legacy")
+    legacy_intent = _typed_intent_v2(legacy)
+    with pytest.raises(ValueError, match="capability"):
+        observe_cgroup_v2_profile_scope_inventory(
+            legacy_intent,
+            _parent_v2(legacy_intent),
+            legacy,  # type: ignore[arg-type]
+            _mountinfo_source=_source(Path(legacy.cgroup_root.path)),
+        )
+
+
+@pytest.mark.parametrize("bad_name", ["unknown.scope", "codex-nested.slice"])
+def test_profile_scope_inventory_rejects_unknown_directories(tmp_path: Path, bad_name: str) -> None:
+    capsule, intent, parent, root, _, slice_path = _inventory_context(tmp_path)
+    (slice_path / bad_name).mkdir()
+    with pytest.raises(CgroupV2ObservationError):
+        observe_cgroup_v2_profile_scope_inventory(
+            intent, parent, capsule, _mountinfo_source=_source(root)
+        )
+
+
+def test_profile_scope_inventory_rejects_symlinks_replacement_and_listing_race(
+    tmp_path: Path,
+) -> None:
+    capsule, intent, parent, root, _, slice_path = _inventory_context(tmp_path)
+    own_name = f"{intent.unit_name}.scope"
+    target = slice_path / own_name
+    target.mkdir()
+    link_context = _inventory_context(tmp_path / "link")
+    link_capsule, link_intent, link_parent, link_root, _, link_slice = link_context
+    (link_slice / f"{link_intent.unit_name}.scope").symlink_to(target, target_is_directory=True)
+    with pytest.raises(CgroupV2ObservationError):
+        observe_cgroup_v2_profile_scope_inventory(
+            link_intent, link_parent, link_capsule, _mountinfo_source=_source(link_root)
+        )
+
+    calls = 0
+
+    def replacing_list(fd: int) -> list[str]:
+        nonlocal calls
+        calls += 1
+        names = os.listdir(fd)
+        if calls == 1:
+            target.rename(slice_path / "moved.scope")
+            target.mkdir()
+        return names
+
+    with pytest.raises(CgroupV2ObservationError):
+        observe_cgroup_v2_profile_scope_inventory(
+            intent,
+            parent,
+            capsule,
+            _mountinfo_source=_source(root),
+            _directory_lister=replacing_list,
+        )
+
+    race_context = _inventory_context(tmp_path / "race")
+    race_capsule, race_intent, race_parent, race_root, _, race_slice = race_context
+    race_calls = 0
+
+    def changing_list(fd: int) -> list[str]:
+        nonlocal race_calls
+        race_calls += 1
+        if race_calls == 2:
+            (race_slice / "agent-harness-other-profile-launch_2.scope").mkdir()
+        return os.listdir(fd)
+
+    with pytest.raises(CgroupV2ObservationError, match="listing changed"):
+        observe_cgroup_v2_profile_scope_inventory(
+            race_intent,
+            race_parent,
+            race_capsule,
+            _mountinfo_source=_source(race_root),
+            _directory_lister=changing_list,
+        )
+
+    duplicate_context = _inventory_context(tmp_path / "duplicate")
+    duplicate_capsule, duplicate_intent, duplicate_parent, duplicate_root, _, duplicate_slice = (
+        duplicate_context
+    )
+    duplicate_name = f"{duplicate_intent.unit_name}.scope"
+    (duplicate_slice / duplicate_name).mkdir()
+    with pytest.raises(CgroupV2ObservationError, match="duplicate"):
+        observe_cgroup_v2_profile_scope_inventory(
+            duplicate_intent,
+            duplicate_parent,
+            duplicate_capsule,
+            _mountinfo_source=_source(duplicate_root),
+            _directory_lister=lambda fd: [duplicate_name, duplicate_name],
+        )
+
+
+def test_profile_scope_inventory_rejects_foreign_device_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule, intent, parent, root, _, slice_path = _inventory_context(tmp_path)
+    name = f"{intent.unit_name}.scope"
+    (slice_path / name).mkdir()
+    real_stat = os.stat
+
+    def foreign_device(path: str, *args: Any, **kwargs: Any) -> os.stat_result | Any:
+        result = real_stat(path, *args, **kwargs)
+        if path == name and kwargs.get("dir_fd") is not None:
+            return SimpleNamespace(
+                st_mode=result.st_mode,
+                st_dev=result.st_dev + 1,
+                st_ino=result.st_ino,
+                st_uid=result.st_uid,
+            )
+        return result
+
+    monkeypatch.setattr(os, "stat", foreign_device)
+    with pytest.raises(CgroupV2ObservationError, match="different device"):
+        observe_cgroup_v2_profile_scope_inventory(
+            intent, parent, capsule, _mountinfo_source=_source(root)
+        )
 
 
 def test_root_path_symlink_and_physical_identity_mismatch_are_unresolved(

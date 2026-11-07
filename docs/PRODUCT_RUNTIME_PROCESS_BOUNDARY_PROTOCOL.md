@@ -503,10 +503,10 @@ wiring remains prohibited until the recovery coordinator enforces these conditio
 delayed-launch and duplicate-launch failure tests prove them. No live systemd bus, provider
 execution, dispatch, Runtime wiring, or recovery authority is implemented.
 
-## Accepted capsule-bound profile scope inventory protocol (not implemented)
+## Accepted capsule-bound profile scope inventory protocol (offline scanner implemented)
 
-This read-only protocol was independently accepted. Its inventory implementation, offline evidence
-collection, Runtime wiring, and live query remain unimplemented.
+This read-only protocol was independently accepted. Its typed offline directory scanner is
+implemented; offline evidence collection, Runtime wiring, and live query remain unimplemented.
 
 `Manager.ListUnits` is not a safety or completeness inventory. The systemd v262 implementation may
 silently omit units that the caller cannot see. The [official D-Bus reference](https://www.freedesktop.org/software/systemd/man/262/org.freedesktop.systemd1.html)
@@ -565,12 +565,16 @@ optional field retain their existing canonical bytes and digest, and that capsul
 serialize the exact literal, round-trip on new readers, and are rejected by old strict readers.
 Capture and owner/process-use digest binding must remain explicit.
 
-Primary-source validation is still required during implementation for cgroup v2 descriptor-relative
-enumeration and entry-type semantics, directory-listing race handling, and the precise systemd
-user-manager scope path under `codex.slice` for the supported versions. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+The implemented snapshot API requires a concrete V2 capsule carrying the exact inventory capability
+and a validated locator-bearing intent. It retains selected unit names and identities, the pinned
+mount ID/root identity, and UTC observation bounds. It rejects entries on a different device from
+the pinned cgroup2 root as additional protection against transient nested mounts. The result is an
+inventory observation only: it does not prove process absence, write a journal record, stop a unit,
+compose `PROVEN_EMPTY`, wire into Runtime, or authorize recovery. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 describes child cgroups as directories and `cgroup.events populated` as recursive over descendants;
 the [systemd `systemd-run` reference](https://www.freedesktop.org/software/systemd/man/262/systemd-run.html)
-documents `--slice` placement for scope units. These sources inform implementation but do not
-replace independent review of the implementation and tests. No inventory implementation, live
-query, journal write, stop operation, `PROVEN_EMPTY` composition, Runtime wiring, or recovery
-authority is added by this accepted protocol.
+documents `--slice`, but marks it unsupported in `--scope` mode. Therefore the future launcher must
+separately establish the exact scope placement under `codex.slice`; the scanner only inventories
+that accepted layout. These sources inform implementation but do not replace independent review of
+the implementation and tests. No live query, journal write, stop operation, `PROVEN_EMPTY`
+composition, Runtime wiring, or recovery authority is added by this implementation.

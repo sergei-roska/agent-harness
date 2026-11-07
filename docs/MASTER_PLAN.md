@@ -2117,9 +2117,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 
 ## 147. M2 capsule-bound profile scope inventory protocol accepted
 
-- State: independently accepted protocol. The optional V2 capsule capability is implemented in
-  section 148; the cgroup directory scanner, offline evidence collection, Runtime wiring, and live
-  queries remain open.
+- State: the read-only offline directory scanner is implemented in section 149. Offline evidence
+  collection, Runtime wiring, and live queries remain open.
 - `Manager.ListUnits` is not a safety or completeness inventory. It may be retained only as
   best-effort discovery; any unexpected name it returns can keep recovery fenced, but an empty or
   incomplete result can never prove absence or let recovery pass. The method reports loaded units,
@@ -2151,15 +2150,21 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   newly captured capability records containing this field. The exact `observer_protocol` remains
   `busctl-exact-user-unit-v1`.
 - Section 148 records the optional field implementation and its byte-preservation, opt-in round-trip
-  and digest-binding checks. The scanner implementation must preserve explicit capture and owner/
-  process-use digest binding.
-- Primary-source validation remains required during implementation for cgroup-v2 directory
-  enumeration and entry types, descriptor-relative race handling, and the systemd scope-to-
-  `codex.slice` path mapping on supported managers. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+  and digest-binding checks. Explicit capture and owner/process-use digest binding remain required.
+- The implemented API requires a concrete V2 capsule with the exact capability and revalidates the
+  locator-bearing intent. It brackets the exact mount selection with held root/manager/slice and
+  direct-child directory identities, two complete slice listings, and no-follow descriptor opens.
+  It skips only regular interface files, selects valid scopes for the requested profile, and
+  returns a typed UTC snapshot. It is an inventory observation only: no process-absence proof,
+  journal write, stop operation, `PROVEN_EMPTY` composition, Runtime wiring or recovery authority.
+- Primary-source validation for cgroup-v2 directory enumeration and entry types, descriptor-relative
+  race handling, and the systemd scope-to-`codex.slice` path mapping used by supported managers was
+  consulted during implementation. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
   describes child cgroups as directories and defines recursive `cgroup.events populated`; the
   [systemd `systemd-run` reference](https://www.freedesktop.org/software/systemd/man/262/systemd-run.html)
-  documents scope placement through `--slice`. Scanner implementation and its tests require
-  independent review.
+  documents `--slice`, but also marks it unsupported in `--scope` mode. The future launcher must
+  separately establish the actual scope placement under `codex.slice`. Scanner implementation and
+  its tests require independent review.
 
 ## 148. M2 profile-scope inventory capability in capsule V2 implemented offline (2026-11-07)
 
@@ -2175,3 +2180,21 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   `PROVEN_EMPTY` composition, Runtime wiring or recovery authority is implemented.
 - Focused recovery-capsule tests and scoped Ruff, format, strict mypy, diff and ASCII checks passed;
   the full repository suite was not run.
+
+## 149. M2 capsule-bound cgroup scope directory inventory implemented offline (2026-11-07)
+
+- Added a typed read-only snapshot API requiring the exact V2 inventory capability and a validated
+  locator-bearing process-use intent. It opens the pinned cgroup2 root, manager root, exact
+  `codex.slice`, and every direct scope directory relative to retained no-follow descriptors.
+- Each direct child is checked: only regular interface files are skipped; directories must parse as
+  canonical Harness `.scope` names. Unknown directories, nested slices, malformed names, symlinks,
+  special entries, duplicate names, changed listings, path replacement and changed mount identity
+  fail closed. Selected entries are filtered by profile while all scope identities are rechecked
+  against the pinned cgroup2 device.
+- The UTC snapshot records selected unit names and physical identities, slice identity (or typed
+  absence), cgroup2 mount ID/root identity and observation bounds. It grants no process-absence,
+  journal, stop, `PROVEN_EMPTY`, Runtime or recovery authority. No host query was performed.
+- The future launcher still must establish exact scope placement under `codex.slice`; upstream
+  `systemd-run` does not support its `--slice` option in `--scope` mode.
+- Focused cgroup observer tests passed 41 cases; scoped Ruff check/format, mypy, diff and ASCII
+  checks passed. Full suite was not run. Independent review remains required.

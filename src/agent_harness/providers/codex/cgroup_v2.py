@@ -16,6 +16,7 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from agent_harness.contracts.common import AwareUtcTimestamp, ContractModel
+from agent_harness.providers.codex.launch import split_unit_name
 from agent_harness.providers.codex.process_use import (
     CgroupSubtreeAbsent,
     CgroupSubtreePopulatedEmpty,
@@ -26,6 +27,7 @@ from agent_harness.providers.codex.process_use import (
 from agent_harness.providers.codex.recovery_capsule import (
     PhysicalIdentity,
     RecoveryCapsule,
+    RecoveryCapsuleV2,
 )
 from agent_harness.state.invocations import ProviderProcessUseIntent
 
@@ -71,6 +73,62 @@ class CgroupV2SubtreeSnapshot(ContractModel):
             raise ValueError("cgroup observation completion precedes its start")
         if self.cgroup2_mount_point_identity.kind != "directory":
             raise ValueError("cgroup2 mount point identity must be a directory")
+        return self
+
+
+class CgroupV2ProfileScopeEntry(ContractModel):
+    """One selected-profile direct scope directory observed below codex.slice."""
+
+    unit_name: str
+    identity: PhysicalIdentity
+
+    @model_validator(mode="after")
+    def validate_entry(self) -> CgroupV2ProfileScopeEntry:
+        try:
+            self.unit_name.encode("ascii")
+        except UnicodeEncodeError as error:
+            raise ValueError("scope unit name must be ASCII") from error
+        if not self.unit_name.endswith(".scope") or split_unit_name(self.unit_name) is None:
+            raise ValueError("scope unit name is not canonical")
+        if self.identity.kind != "directory":
+            raise ValueError("scope identity must be a directory")
+        return self
+
+
+class CgroupV2ProfileScopeInventory(ContractModel):
+    """Read-only direct-scope inventory; it is not process-absence or recovery evidence."""
+
+    profile_id: str
+    entries: tuple[CgroupV2ProfileScopeEntry, ...]
+    codex_slice_identity: PhysicalIdentity | None
+    cgroup2_mount_id: int = Field(strict=True, ge=1, le=2**63 - 1)
+    cgroup2_mount_point_identity: PhysicalIdentity
+    started_at: AwareUtcTimestamp
+    completed_at: AwareUtcTimestamp
+
+    @model_validator(mode="after")
+    def validate_inventory(self) -> CgroupV2ProfileScopeInventory:
+        try:
+            self.profile_id.encode("ascii")
+        except UnicodeEncodeError as error:
+            raise ValueError("profile ID must be ASCII") from error
+        names = tuple(item.unit_name for item in self.entries)
+        if names != tuple(sorted(names)) or len(set(names)) != len(names):
+            raise ValueError("scope entries must be sorted and unique")
+        for item in self.entries:
+            parsed = split_unit_name(item.unit_name)
+            if parsed is None or parsed[0] != self.profile_id:
+                raise ValueError("scope entry belongs to another profile")
+            if self.codex_slice_identity is None:
+                raise ValueError("absent codex.slice cannot contain scope entries")
+            if item.identity.path != f"{self.codex_slice_identity.path}/{item.unit_name}":
+                raise ValueError("scope entry path is outside codex.slice")
+        if self.completed_at < self.started_at:
+            raise ValueError("inventory completion precedes its start")
+        if self.cgroup2_mount_point_identity.kind != "directory":
+            raise ValueError("cgroup2 mount point identity must be a directory")
+        if self.codex_slice_identity is not None and self.codex_slice_identity.kind != "directory":
+            raise ValueError("codex.slice identity must be a directory")
         return self
 
 
@@ -683,3 +741,152 @@ def observe_cgroup_v2_subtree_snapshot(
         started_at=started_at,
         completed_at=completed_at,
     )
+
+
+def observe_cgroup_v2_profile_scope_inventory(
+    intent: CodexProcessUseIntentV2,
+    parent: ProviderProcessUseIntent,
+    capsule: RecoveryCapsuleV2,
+    *,
+    _mountinfo_source: Callable[[], bytes | str] | None = None,
+    _directory_lister: Callable[[int], list[str]] | None = None,
+    _clock: Callable[[], datetime] | None = None,
+) -> CgroupV2ProfileScopeInventory:
+    """Observe direct Harness scope directories for one profile under codex.slice.
+
+    This inventory is a filesystem observation only. It does not establish process absence,
+    journal consistency, systemd unit identity, or recovery authority.
+    """
+    if (
+        type(capsule) is not RecoveryCapsuleV2
+        or capsule.profile_scope_inventory_protocol
+        != "cgroup-v2-codex-slice-directory-inventory-v1"
+    ):
+        raise ValueError("capsule does not carry the required scope inventory capability")
+    checked_intent = validate_process_use_intent(intent, parent, capsule)
+    root_path = capsule.cgroup_root.path
+    manager_identity = checked_intent.manager_control_group_root_identity
+    manager_path = checked_intent.manager_control_group_root
+    mountinfo_source = _read_mountinfo if _mountinfo_source is None else _mountinfo_source
+    directory_lister = os.listdir if _directory_lister is None else _directory_lister
+    clock = _utc_now if _clock is None else _clock
+    started_at = clock()
+
+    with ExitStack() as stack:
+        root_directories, root_fd = _open_directory_chain(root_path, stack)
+        _identity_for_expected_path(root_path, root_fd, capsule.cgroup_root)
+        first_mount = _select_cgroup2_mount(
+            _mountinfo_entries(mountinfo_source), root_path, os.fstat(root_fd)
+        )
+        manager_components = tuple(manager_path.split("/")[1:])
+        manager_directories, manager_fd, missing = _open_relative_directory_chain(
+            root_fd, root_path, manager_components, stack
+        )
+        if manager_fd is None or missing is not None:
+            raise _unresolved("manager ControlGroup root is unresolved")
+        _identity_for_expected_path(manager_identity.path, manager_fd, manager_identity)
+        slice_directories, slice_fd, missing_slice = _open_relative_directory_chain(
+            manager_fd,
+            manager_identity.path,
+            ("codex.slice",),
+            stack,
+            allow_absent_last=True,
+        )
+
+        opened_children: list[_OpenedDirectory] = []
+        selected: list[CgroupV2ProfileScopeEntry] = []
+        slice_identity: PhysicalIdentity | None = None
+        first_listing: tuple[str, ...] | None = None
+        if missing_slice is None:
+            if slice_fd is None:
+                raise _unresolved("codex.slice could not be resolved")
+            slice_path = f"{manager_identity.path}/codex.slice"
+            slice_identity = _physical_identity(slice_path, os.fstat(slice_fd))
+            if slice_identity.device != capsule.cgroup_root.device:
+                raise _unresolved(
+                    "codex.slice is on a different device than the pinned cgroup2 root"
+                )
+            first_listing = _inventory_listing(directory_lister, slice_fd)
+            for name in first_listing:
+                try:
+                    info = os.stat(name, dir_fd=slice_fd, follow_symlinks=False)
+                except OSError as error:
+                    raise _unresolved("cannot inspect codex.slice entry", error)
+                if info.st_dev != capsule.cgroup_root.device:
+                    raise _unresolved("codex.slice entry is on a different device")
+                if stat.S_ISREG(info.st_mode):
+                    if name.startswith("agent-harness-"):
+                        raise _unresolved("Harness scope name refers to a non-directory entry")
+                    continue
+                if not stat.S_ISDIR(info.st_mode):
+                    raise _unresolved("codex.slice contains a symlink or special entry")
+                if not name.endswith(".scope"):
+                    raise _unresolved("codex.slice contains an unsupported child directory")
+                parsed = split_unit_name(name)
+                if parsed is None:
+                    raise _unresolved("codex.slice contains a malformed Harness scope name")
+                path = f"{slice_path}/{name}"
+                try:
+                    child_fd = os.open(name, _directory_flags(), dir_fd=slice_fd)
+                except OSError as error:
+                    raise _unresolved("cannot open scope directory without following links", error)
+                stack.callback(os.close, child_fd)
+                opened = _OpenedDirectory(
+                    child_fd, path, slice_fd, name, _physical_identity(path, os.fstat(child_fd))
+                )
+                if opened.identity.device != capsule.cgroup_root.device:
+                    raise _unresolved("scope directory is on a different device than cgroup2 root")
+                if opened.identity != _physical_identity(path, info):
+                    raise _unresolved("scope directory was replaced while being opened")
+                opened_children.append(opened)
+                if parsed[0] == checked_intent.profile_id:
+                    selected.append(
+                        CgroupV2ProfileScopeEntry(unit_name=name, identity=opened.identity)
+                    )
+
+        second_entries = _mountinfo_entries(mountinfo_source)
+        second_mount = _select_cgroup2_mount(second_entries, root_path, os.fstat(root_fd))
+        if second_mount != first_mount:
+            raise _unresolved("cgroup2 mount identity changed during inventory")
+        if missing_slice is not None:
+            _verify_still_missing(missing_slice)
+        else:
+            if slice_fd is None or first_listing is None:
+                raise _unresolved("codex.slice inventory was not established")
+            if _inventory_listing(directory_lister, slice_fd) != first_listing:
+                raise _unresolved("codex.slice directory listing changed during inventory")
+        _verify_opened_directories(
+            root_directories + manager_directories + slice_directories + opened_children
+        )
+        _identity_for_expected_path(root_path, root_fd, capsule.cgroup_root)
+        _identity_for_expected_path(manager_identity.path, manager_fd, manager_identity)
+        completed_at = clock()
+
+    return CgroupV2ProfileScopeInventory(
+        profile_id=checked_intent.profile_id,
+        entries=tuple(sorted(selected, key=lambda item: item.unit_name)),
+        codex_slice_identity=slice_identity,
+        cgroup2_mount_id=first_mount.mount_id,
+        cgroup2_mount_point_identity=capsule.cgroup_root,
+        started_at=started_at,
+        completed_at=completed_at,
+    )
+
+
+def _inventory_listing(lister: Callable[[int], list[str]], directory_fd: int) -> tuple[str, ...]:
+    try:
+        names = lister(directory_fd)
+    except OSError as error:
+        raise _unresolved("cannot list codex.slice directory", error)
+    if not isinstance(names, list):
+        raise _unresolved("codex.slice listing returned an unsupported value")
+    for name in names:
+        if not isinstance(name, str) or not name or name in {".", ".."} or "/" in name:
+            raise _unresolved("codex.slice listing contains an invalid name")
+        try:
+            name.encode("ascii")
+        except UnicodeEncodeError as error:
+            raise _unresolved("codex.slice listing contains a non-ASCII name", error)
+    if len(names) != len(set(names)):
+        raise _unresolved("codex.slice listing contains duplicate names")
+    return tuple(sorted(names))
