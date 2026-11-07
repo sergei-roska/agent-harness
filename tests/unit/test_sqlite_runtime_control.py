@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 from collections.abc import Iterator
@@ -963,6 +964,28 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
     )
     old_command = store.get_command_revision("command.start", 1)
     assert old_command is not None and old_command.outcome == "PENDING"
+    with sqlite3.connect(tmp_path / "product.sqlite") as db:
+        stored_request_row = db.execute(
+            "SELECT request_json FROM write_receipts WHERE write_id=?",
+            ("write.recover.product.complete",),
+        ).fetchone()
+        assert stored_request_row is not None
+        stored_request = stored_request_row[0]
+    tampered_requests = (
+        stored_request.replace(_CAPSULE_DIGEST, "e" * 64),
+        stored_request.replace(f',"provider_recovery_capsule_digest":"{_CAPSULE_DIGEST}"', ""),
+    )
+    for tampered_request in tampered_requests:
+        assert tampered_request != stored_request
+        with sqlite3.connect(tmp_path / "product.sqlite") as db:
+            db.execute(
+                "UPDATE write_receipts SET request_json=? WHERE write_id=?",
+                (tampered_request, "write.recover.product.complete"),
+            )
+        with pytest.raises(StorageCorruptionError):
+            store.get_owner_revision(1, 4)
+        with pytest.raises(StorageCorruptionError):
+            store.get_receipt("write.recover.product.complete")
 
 
 def test_absent_capsule_digest_keeps_owner_and_request_json_bytes(tmp_path: Path) -> None:
@@ -1109,6 +1132,26 @@ def test_product_capsule_digest_is_rejected_when_owner_has_none(tmp_path: Path) 
     )
     owner = store.get_head().owner
     assert owner is not None and owner.provider_recovery_capsule_digest is None
+    with sqlite3.connect(tmp_path / "product.sqlite") as db:
+        request_row = db.execute(
+            "SELECT request_json FROM write_receipts WHERE write_id=?",
+            ("write.recover.no-capsule",),
+        ).fetchone()
+    assert request_row is not None
+    request_values = json.loads(request_row[0])
+    request_values["operation"]["provider_recovery_capsule_digest"] = _CAPSULE_DIGEST
+    tampered_request = SQLiteRuntimeControlStore._canonical(
+        RuntimeControlWriteRequest.model_validate(request_values)
+    )
+    with sqlite3.connect(tmp_path / "product.sqlite") as db:
+        db.execute(
+            "UPDATE write_receipts SET request_json=? WHERE write_id=?",
+            (tampered_request, "write.recover.no-capsule"),
+        )
+    with pytest.raises(StorageCorruptionError):
+        store.get_owner_revision(1, 3)
+    with pytest.raises(StorageCorruptionError):
+        store.get_receipt("write.recover.no-capsule")
 
 
 def test_non_product_modes_reject_capsule_digest(tmp_path: Path) -> None:

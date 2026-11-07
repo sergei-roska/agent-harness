@@ -1715,7 +1715,11 @@ class SQLiteRuntimeControlStore:
                 }
             )
         if operation.operation == "RECOVER_ABANDONED":
-            if operation.expected_owner_identity != identity:
+            if (
+                operation.expected_owner_identity != identity
+                or operation.provider_recovery_capsule_digest
+                != prior.provider_recovery_capsule_digest
+            ):
                 return None
             if operation.state in ("STOPPED", "FAILED"):
                 return prior.model_copy(
