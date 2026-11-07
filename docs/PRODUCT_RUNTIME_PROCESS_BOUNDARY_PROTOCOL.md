@@ -545,10 +545,12 @@ profile coordinator with offline injected tests now pages and validates the reta
 history, stops only verified active exact units through that caller guard, observes initial and
 final empty cgroup snapshots, holds the exact profile lock through final per-record checks and full
 profile inventory, then appends validated `PROVEN_EMPTY` events. Its injected lock-contention tests
-cover the inherited launcher-lock fence; it is not wired to Product Runtime and grants no Runtime
-authority. Runtime wiring remains gated on independent review and remaining delayed-launch and
-duplicate-launch failure evidence. No live systemd bus, provider execution, dispatch, Runtime
-wiring, or recovery authority is implemented.
+cover the inherited launcher-lock fence, including a delayed local subprocess that keeps the
+inherited descriptor after an initially absent unit and empty snapshot. A journaled launch test also
+reconstructs a context with an already-retained process-use ID and verifies refusal before a second
+spawn. These are offline failure-evidence tests; independent review remains required. The coordinator
+is not wired to Product Runtime and grants no Runtime authority. No live systemd bus, provider
+execution, dispatch, Runtime wiring, or recovery authority is implemented.
 
 ## Accepted capsule-bound profile scope inventory protocol (offline scanner implemented)
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
+import subprocess
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -29,6 +31,7 @@ from agent_harness.providers.codex.cgroup_v2 import (
     CgroupV2ProfileScopeInventory,
     CgroupV2SubtreeSnapshot,
 )
+from agent_harness.providers.codex.launch import try_lock_profile
 from agent_harness.providers.codex.manager_context import (
     ManagerAnchorSnapshot,
     PinnedManagerAnchor,
@@ -603,6 +606,101 @@ async def test_lock_contention_after_initial_empty_snapshot_leaves_record_unreso
         os.close(fd)
     assert journal.record.events == ()
     assert "lock" not in operations
+
+
+@pytest.mark.asyncio
+async def test_delayed_launcher_inherited_lock_fences_after_initial_empty_snapshot(
+    tmp_path: Path,
+) -> None:
+    capsule, intent, _parent, journal = _setup(tmp_path)
+    operations: list[str] = []
+    active_marker = tmp_path / "delayed-launch-active"
+    launcher_lock = try_lock_profile(Path(capsule.profiles_root.path), intent.profile_id)
+    assert launcher_lock is not None
+    child_code = (
+        "import pathlib, sys\n"
+        "marker = pathlib.Path(sys.argv[1])\n"
+        "print('ready', flush=True)\n"
+        "for line in sys.stdin:\n"
+        "    if line.strip() == 'activate':\n"
+        "        marker.write_text('active', encoding='ascii')\n"
+        "        print('active', flush=True)\n"
+        "    elif line.strip() == 'release':\n"
+        "        break\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", child_code, str(active_marker)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="ascii",
+        pass_fds=(launcher_lock.fd,),
+    )
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == "ready"
+        launcher_lock.release()
+
+        async def unit_observer(*_args: Any) -> UnitAbsentObservation:
+            assert not active_marker.exists()
+            operations.append("initial-absent")
+            return UnitAbsentObservation(
+                status="ABSENT",
+                unit_name=intent.unit_name,
+                load_state="not-found",
+                observed_at=NOW,
+            )
+
+        def subtree_observer(*_args: Any) -> CgroupV2SubtreeSnapshot:
+            snapshot = _snapshot(
+                capsule, intent, NOW + timedelta(seconds=1), NOW + timedelta(seconds=2)
+            )
+            assert child.stdin is not None
+            child.stdin.write("activate\n")
+            child.stdin.flush()
+            assert child.stdout is not None
+            assert child.stdout.readline().strip() == "active"
+            assert active_marker.read_text(encoding="ascii") == "active"
+            operations.append("delayed-active-after-empty-snapshot")
+            return snapshot
+
+        with pytest.raises(ProfileRecoveryLockBusy):
+            await recover_profile_process_uses(
+                intent.runtime_id,
+                intent.owner_generation,
+                intent.profile_id,
+                capsule,
+                journal,
+                recovery_fence=_fence(journal, operations),
+                stop_guard=_StopGuard(),
+                _manager_factory=_factory(intent, capsule, operations),
+                _unit_observer=unit_observer,
+                _subtree_observer=subtree_observer,
+                _inventory_observer=lambda *_args: pytest.fail(
+                    "delayed launcher lock contention must fence before inventory"
+                ),
+                _clock=lambda: NOW + timedelta(seconds=20),
+            )
+    finally:
+        if launcher_lock.held:
+            launcher_lock.release()
+        if child.poll() is None:
+            if child.stdin is not None:
+                child.stdin.write("release\n")
+                child.stdin.flush()
+            child.wait(timeout=5)
+        if child.stdin is not None:
+            child.stdin.close()
+        if child.stdout is not None:
+            child.stdout.close()
+    assert operations[0] == "fence-enter"
+    assert operations.index("initial-absent") < operations.index(
+        "delayed-active-after-empty-snapshot"
+    )
+    assert operations[-1] == "fence-exit"
+    assert "inventory" not in operations
+    assert active_marker.exists()
+    assert journal.record.events == ()
 
 
 @pytest.mark.asyncio

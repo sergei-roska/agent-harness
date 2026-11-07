@@ -313,6 +313,65 @@ async def test_journaled_scope_retains_intent_before_spawn_and_appends_observed(
 
 
 @pytest.mark.asyncio
+async def test_reconstructed_duplicate_process_use_id_refuses_before_second_spawn(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    setup = _setup(tmp_path, capsule=capsule)
+    base = _typed_intent_v2(capsule)
+    journal = _sqlite_journal(tmp_path, capsule)
+    first_context = new_task_launch_context(capsule, journal, base.invocation_key, "alpha")
+    first_scope, first_lock = _scope_and_lock(capsule, first_context)
+    observer = _UnitObserver()
+    spawn_calls: list[str] = []
+
+    async def spawn(*_args: Any) -> Any:
+        spawn_calls.append("spawn")
+        return SimpleNamespace(pid=123)
+
+    try:
+        await journaled_spawn_scoped(
+            first_scope,
+            _codex_argv(capsule),
+            {"PATH": "/usr/bin"},
+            "/tmp",
+            _manager_capture=_root_context(capsule, setup),
+            _unit_inventory=_empty_inventory,
+            _unit_observer=observer,
+            _spawn=spawn,
+        )
+    finally:
+        first_lock.release()
+
+    duplicate_context = ProcessUseLaunchContext(
+        capsule,
+        journal,
+        first_context.identity,
+        invocation_key=base.invocation_key,
+    )
+    duplicate_scope, duplicate_lock = _scope_and_lock(capsule, duplicate_context)
+    try:
+        with pytest.raises(LaunchBoundaryUnavailableError, match="durably acknowledged"):
+            await journaled_spawn_scoped(
+                duplicate_scope,
+                _codex_argv(capsule),
+                {"PATH": "/usr/bin"},
+                "/tmp",
+                _manager_capture=_root_context(capsule, setup),
+                _unit_inventory=_empty_inventory,
+                _unit_observer=_UnitObserver(),
+                _spawn=spawn,
+            )
+    finally:
+        duplicate_lock.release()
+
+    retained = journal.get_process_use(first_context.identity.process_use_id)
+    assert retained is not None and len(retained.events) == 1
+    assert retained.events[0].event_kind == "OBSERVED"
+    assert spawn_calls == ["spawn"]
+
+
+@pytest.mark.asyncio
 async def test_intent_write_failure_refuses_spawn(tmp_path: Path) -> None:
     capsule = _make_v2_capsule(tmp_path)
     setup = _setup(tmp_path, capsule=capsule)

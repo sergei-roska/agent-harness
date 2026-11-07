@@ -2361,11 +2361,16 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   skipped; terminal units are never stopped or rewritten. The final complete profile inventory
   must be a subset of the known intent unit names. Valid unresolved histories receive the exact
   next `PROVEN_EMPTY` event, which is acknowledged and read back before the lock is released.
-- Twelve offline injected tests cover guarded stop ordering, unknown-scope refusal, inherited-lock
-  contention, full history validation, paginated two-record recovery, terminal fresh checks and
-  idempotent continuation after a partial append. No host systemd, bus, provider, account, model,
+- Twenty-four offline tests across the recovery and journaled-launch modules cover guarded stop
+  ordering, unknown-scope refusal, inherited-lock
+  contention including a delayed local subprocess that keeps the inherited lock after an initially
+  absent unit and empty snapshot, full history validation, paginated two-record recovery, terminal
+  fresh checks, idempotent continuation after partial append, and refusal of a reconstructed
+  duplicate process-use ID before a second spawn. No host systemd, bus, provider, account, model,
   network or Product Runtime operation was used.
-- `uv run --locked pytest -q tests/unit/test_codex_process_use_recovery.py` passes 12 tests. Scoped
-  Ruff lint/format, full `uv run --locked mypy src tests` (256 files), diff and ASCII checks pass.
-  The full repository suite was not run; independent review remains required.
+- `uv run --locked pytest -q tests/unit/test_codex_process_use_recovery.py tests/unit/test_codex_process_use_launch.py`
+  passes 24 tests. Scoped Ruff lint/format, full `uv run --locked mypy src tests` (256 files), diff
+  and ASCII checks pass. The full repository suite was not run; independent review remains required.
+- The tests establish the delayed-launch lock fence and durable duplicate-ID refusal for the
+  standalone offline APIs; they do not wire recovery into Product Runtime or grant its authority.
 - Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).
