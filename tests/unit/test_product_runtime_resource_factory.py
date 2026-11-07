@@ -1270,6 +1270,42 @@ def test_codex_profile_root_mismatch_fails_before_claim(tmp_path: Path) -> None:
     assert control.get_head() == before
 
 
+def test_codex_capsule_uses_resolved_profile_snapshot_before_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, command = _startup_root(tmp_path, command_id="command.start.codex-catalog-race")
+    digest, _profiles_root = _configure_codex_capsule(root)
+    original_resolve = SQLiteProductCatalog.resolve_enabled_set
+
+    def mutate_profile_before_resolution(
+        catalog: SQLiteProductCatalog, agent_ids: tuple[str, ...]
+    ) -> object:
+        if "agent.codex" in agent_ids:
+            profile = catalog.get_profile("profile.codex")
+            assert profile is not None
+            catalog.put_profile(
+                profile.model_copy(
+                    update={
+                        "settings_revision": profile.settings_revision + 1,
+                        "profiles_root_ref": str(root / "wrong-root"),
+                    }
+                ),
+                profile.settings_revision,
+            )
+        return original_resolve(catalog, agent_ids)
+
+    monkeypatch.setattr(
+        SQLiteProductCatalog, "resolve_enabled_set", mutate_profile_before_resolution
+    )
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError):
+        _start_product_runtime(root, RUNTIME, command.command_id, provider_runtime_digest=digest)
+    assert control.get_head() == before
+
+
 def test_codex_capsule_exact_orphan_retry_and_changed_identity_conflict(tmp_path: Path) -> None:
     root = _valid_root(tmp_path)
     digest, _profiles_root = _configure_codex_capsule(root)

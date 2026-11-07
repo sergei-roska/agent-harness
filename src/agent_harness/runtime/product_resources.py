@@ -934,7 +934,6 @@ class ProductRuntimeResources:
 
         roles = self.catalog.list_roles()
         agents = self.catalog.list_agents()
-        profiles_by_id = {item.profile.profile_id: item for item in self.catalog.list_profiles()}
         memberships: set[tuple[str, str]] = set()
         selected_profile_ids: set[str] = set()
         for requested in self.manifest_observation.manifest.projects:
@@ -962,9 +961,48 @@ class ProductRuntimeResources:
                 and item.agent.role_revision == role.definition.role.revision
                 and item.agent.provider_id == PROVIDER_ID
             ]
-            for agent in eligible_agents:
+            if not eligible_agents:
+                continue
+            candidate_ids = tuple(sorted(item.agent.agent_id for item in eligible_agents))
+            try:
+                resolved = self.catalog.resolve_enabled_set(candidate_ids)
+            except Exception as error:
+                raise ProductResourceBindingError(
+                    "Codex capsule catalog membership is not valid"
+                ) from error
+            resolved_role = next(
+                (
+                    item
+                    for item in resolved.roles
+                    if item.definition.role.role_id == requested.role_id
+                ),
+                None,
+            )
+            resolved_agents = {item.agent.agent_id: item for item in resolved.agents}
+            resolved_profiles = {item.profile.profile_id: item for item in resolved.profiles}
+            if (
+                resolved_role is None
+                or resolved_role.definition.status != "PRODUCT"
+                or resolved_role.approval is None
+                or resolved_role.definition.role.revision != role.definition.role.revision
+                or set(resolved_agents) != set(candidate_ids)
+            ):
+                raise ProductResourceBindingError(
+                    "Codex capsule Role or Agent changed during catalog resolution"
+                )
+            for agent_id in candidate_ids:
+                agent = resolved_agents[agent_id]
+                if (
+                    agent.status != "PRODUCT"
+                    or agent.agent.provider_id != PROVIDER_ID
+                    or agent.agent.role_id != requested.role_id
+                    or agent.agent.role_revision != resolved_role.definition.role.revision
+                ):
+                    raise ProductResourceBindingError(
+                        "Codex capsule Agent changed during catalog resolution"
+                    )
                 profile_id = agent.agent.profile_id
-                profile = profiles_by_id.get(profile_id)
+                profile = resolved_profiles.get(profile_id)
                 if (
                     profile is None
                     or not profile.enabled
