@@ -42,7 +42,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 
 ### M2-P1. Bind Runtime recovery to exact process-use evidence
 
-Status: implementation complete offline; independent implementation review pending.
+Status: accepted offline after independent implementation review.
 Depends on: accepted MASTER_PLAN 157-160. The existing-owner profile process-use gate is accepted
 in section 160; section 161 records typed Task/Attempt binding and Product Task recovery integration.
 Boundary: `core/product_runner_types.py`, runner recovery call sites, `runtime/product_recovery.py`,
@@ -57,12 +57,14 @@ Accept: wrong basis/digest/generation/Attempt, missing intent, unknown unit, lat
 contention and partially appended proofs stay fenced; terminal proof reuse still performs fresh
 observations. No profile-only legacy cleanup, forward dispatch or Task mutation before full proof.
 Checks: `test_product_runtime_recovery.py` (25 passed), `test_product_runner_recovery.py` (86 passed),
-and `test_codex_process_use_recovery.py` (13 passed); scoped Ruff/format and full mypy (256 files)
-pass. Focused evidence includes exact request echo and request ID, current-pass membership, duplicate
-full-key refusal across profiles, missing/wrong-key/wrong-generation/quota/corrupt/nonterminal
-history refusal, owner-fence revalidation, no legacy fallback or writes, fixed-fake compatibility,
-and unknown-action preservation. The full repository suite was not run; implementation review is
-pending before the card is accepted.
+and `test_codex_process_use_recovery.py` (13 passed), 124 focused tests total; scoped Ruff/format,
+full mypy (256 files), and `git diff --check` passed. The independent Sol review approved with no
+blocking findings. Focused evidence includes exact request echo and request ID, current-pass
+membership, duplicate full-key refusal across profiles, missing/wrong-key/wrong-generation/quota/
+corrupt/nonterminal history refusal, owner-fence revalidation, no legacy fallback or writes,
+fixed-fake compatibility, and unknown-action preservation. The full repository suite was not run.
+This acceptance is offline: startup remains `FIXED_FAKE_V1`; fixed-child Codex launch wiring and
+end-to-end restart acceptance remain open.
 
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
