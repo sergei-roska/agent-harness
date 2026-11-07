@@ -466,6 +466,32 @@ def test_profile_scope_inventory_rejects_foreign_device_entry(
         )
 
 
+def test_profile_scope_inventory_rechecks_skipped_interface_entry_type(
+    tmp_path: Path,
+) -> None:
+    capsule, intent, parent, root, _, slice_path = _inventory_context(tmp_path)
+    interface = slice_path / "cgroup.procs"
+    interface.write_text("", encoding="ascii")
+    calls = 0
+
+    def replacing_list(fd: int) -> list[str]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            interface.unlink()
+            interface.mkdir()
+        return os.listdir(fd)
+
+    with pytest.raises(CgroupV2ObservationError, match="entry changed"):
+        observe_cgroup_v2_profile_scope_inventory(
+            intent,
+            parent,
+            capsule,
+            _mountinfo_source=_source(root),
+            _directory_lister=replacing_list,
+        )
+
+
 def test_root_path_symlink_and_physical_identity_mismatch_are_unresolved(
     tmp_path: Path,
 ) -> None:

@@ -173,6 +173,16 @@ class _OpenedFile:
     owner_uid: int
 
 
+@dataclass(frozen=True)
+class _InventoryChild:
+    name: str
+    kind: Literal["directory", "file"]
+    device: int
+    inode: int
+    mode: int
+    owner_uid: int
+
+
 def _unresolved(message: str, error: BaseException | None = None) -> CgroupV2ObservationError:
     result = CgroupV2ObservationError(message)
     if error is not None:
@@ -794,6 +804,7 @@ def observe_cgroup_v2_profile_scope_inventory(
         )
 
         opened_children: list[_OpenedDirectory] = []
+        inventory_children: list[_InventoryChild] = []
         selected: list[CgroupV2ProfileScopeEntry] = []
         slice_identity: PhysicalIdentity | None = None
         first_listing: tuple[str, ...] | None = None
@@ -817,6 +828,7 @@ def observe_cgroup_v2_profile_scope_inventory(
                 if stat.S_ISREG(info.st_mode):
                     if name.startswith("agent-harness-"):
                         raise _unresolved("Harness scope name refers to a non-directory entry")
+                    inventory_children.append(_inventory_child(name, "file", info))
                     continue
                 if not stat.S_ISDIR(info.st_mode):
                     raise _unresolved("codex.slice contains a symlink or special entry")
@@ -825,6 +837,7 @@ def observe_cgroup_v2_profile_scope_inventory(
                 parsed = split_unit_name(name)
                 if parsed is None:
                     raise _unresolved("codex.slice contains a malformed Harness scope name")
+                inventory_children.append(_inventory_child(name, "directory", info))
                 path = f"{slice_path}/{name}"
                 try:
                     child_fd = os.open(name, _directory_flags(), dir_fd=slice_fd)
@@ -855,6 +868,7 @@ def observe_cgroup_v2_profile_scope_inventory(
                 raise _unresolved("codex.slice inventory was not established")
             if _inventory_listing(directory_lister, slice_fd) != first_listing:
                 raise _unresolved("codex.slice directory listing changed during inventory")
+            _verify_inventory_children(slice_fd, inventory_children, capsule.cgroup_root.device)
         _verify_opened_directories(
             root_directories + manager_directories + slice_directories + opened_children
         )
@@ -890,3 +904,36 @@ def _inventory_listing(lister: Callable[[int], list[str]], directory_fd: int) ->
     if len(names) != len(set(names)):
         raise _unresolved("codex.slice listing contains duplicate names")
     return tuple(sorted(names))
+
+
+def _inventory_child(
+    name: str, kind: Literal["directory", "file"], info: os.stat_result
+) -> _InventoryChild:
+    return _InventoryChild(
+        name=name,
+        kind=kind,
+        device=info.st_dev,
+        inode=info.st_ino,
+        mode=info.st_mode,
+        owner_uid=info.st_uid,
+    )
+
+
+def _verify_inventory_children(
+    directory_fd: int, children: list[_InventoryChild], expected_device: int
+) -> None:
+    for child in children:
+        try:
+            info = os.stat(child.name, dir_fd=directory_fd, follow_symlinks=False)
+        except OSError as error:
+            raise _unresolved("cannot recheck codex.slice entry", error)
+        expected_type = (
+            stat.S_ISDIR(info.st_mode) if child.kind == "directory" else stat.S_ISREG(info.st_mode)
+        )
+        if (
+            not expected_type
+            or info.st_dev != expected_device
+            or (info.st_dev, info.st_ino, info.st_mode, info.st_uid)
+            != (child.device, child.inode, child.mode, child.owner_uid)
+        ):
+            raise _unresolved("codex.slice entry changed during inventory")
