@@ -2412,3 +2412,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Focused SQLite runtime-control tests, scoped Ruff/format, full mypy, diff and ASCII checks pass.
   The full repository suite was not run.
 - Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).
+
+## 159. Remaining M2 and M3-M7 delivery maps reviewed (2026-11-07)
+
+- Documentation source `9da6008`, based on `develop` at `d5f7785`, adds the
+  [remaining M2 map](M2_DELIVERY_PLAN.md) with 14 work cards and explicit coverage of
+  M2-01 through M2-10, plus the [M3-M7 map](POST_M2_DELIVERY_PLAN.md) with 21 later
+  slices. Both identify dependencies, ownership boundaries, required failure evidence,
+  acceptance gates and user-owned decisions. Exact-file briefs still precede dispatch.
+- README, this plan's current status, the architecture register and M2 integration
+  navigation now point to the maps. Historical delivery evidence remains intact.
+  M3 is gated on M2 exit; M7 migration remains conditional on measured need.
+- Independent decision review approved the change after correcting the M4 entry
+  self-dependency. M4 contract work starts from existing provider foundations;
+  extension-specific contracts and actual enforcement precede dependent registration.
+- Structural checks passed for six ASCII documents, balanced code fences, 424 local
+  file/heading links, unique slice IDs, M2 outcome coverage and M3-M7 sections.
+  `git diff --check` passed. Application tests and builds were not run for this
+  documentation-only change. No Runtime, provider, Role, account or live-model
+  operation was performed; no milestone implementation or acceptance is advanced.
