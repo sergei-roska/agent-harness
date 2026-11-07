@@ -94,6 +94,14 @@ class _ValidatedRecord:
     terminal: bool
 
 
+@dataclass(frozen=True)
+class ValidatedProcessUseRecord:
+    """Public validated facts for one complete process-use record history."""
+
+    intent: CodexProcessUseIntentV2
+    terminal: bool
+
+
 _ManagerFactory = Callable[..., AbstractAsyncContextManager[PinnedManagerAnchor]]
 _UnitObserver = Callable[..., Awaitable[UnitObservation]]
 _SubtreeObserver = Callable[..., CgroupV2SubtreeSnapshot]
@@ -164,6 +172,20 @@ def _validate_record(
         if isinstance(error, ProcessUseRecoveryError):
             raise
         raise ProcessUseRecoveryError("process-use history is invalid") from error
+
+
+def validate_process_use_record(
+    record: ProviderProcessUseRecord,
+    capsule: RecoveryCapsuleV2,
+    runtime_id: str,
+    owner_generation: int,
+    profile_id: str,
+) -> ValidatedProcessUseRecord:
+    """Validate a complete retained record history and return its exact typed V2 intent."""
+    if type(capsule) is not RecoveryCapsuleV2:
+        raise TypeError("process-use record validation requires RecoveryCapsuleV2")
+    validated = _validate_record(record, capsule, runtime_id, owner_generation, profile_id)
+    return ValidatedProcessUseRecord(intent=validated.intent, terminal=validated.terminal)
 
 
 def _read_profile_records(

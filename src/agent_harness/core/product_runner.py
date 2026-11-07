@@ -94,6 +94,10 @@ from agent_harness.core.product_runner_types import (
     BoundaryProof,
     NoEligibleAgent,
     ProcessBoundary,
+    ProcessBoundaryContext,
+    ProcessBoundaryProofV2,
+    ProcessBoundaryRequest,
+    ProcessBoundaryV2,
     ProductRunnerSettings,
     QuotaObservationFailure,
     QuotaObserver,
@@ -203,6 +207,8 @@ class ProductRunner:
         authorizer: ActionAuthorizer | None = None,
         clock: Callable[[], datetime] | None = None,
         process_boundary: ProcessBoundary | None = None,
+        process_boundary_v2: ProcessBoundaryV2 | None = None,
+        process_boundary_context: ProcessBoundaryContext | None = None,
         automatic_fixed_fake_boundary: bool = False,
         dispatch_handoff: DispatchHandoffPort | None = None,
         dispatch_generation: str | None = None,
@@ -216,6 +222,10 @@ class ProductRunner:
             raise RunnerRefused("existing_only_directories must be a bool")
         if type(automatic_fixed_fake_boundary) is not bool:
             raise RunnerRefused("automatic_fixed_fake_boundary must be a bool")
+        if (process_boundary_v2 is None) != (process_boundary_context is None):
+            raise RunnerRefused(
+                "process_boundary_v2 and process_boundary_context must be configured together"
+            )
         self._project_id = project_id
         self._role_id = role_id
         self._config = configuration_store
@@ -231,6 +241,8 @@ class ProductRunner:
         self._authorizer = authorizer
         self._clock = clock
         self._boundary = process_boundary
+        self._boundary_v2 = process_boundary_v2
+        self._boundary_context = process_boundary_context
         self._automatic_fixed_fake_boundary = automatic_fixed_fake_boundary
         if (dispatch_handoff is None) != (dispatch_generation is None):
             raise RunnerRefused(
@@ -408,7 +420,22 @@ class ProductRunner:
         caller is responsible for ensuring the provider process has already stopped.
         """
         with self._lock(key):
-            if self._boundary is not None:
+            if self._boundary_v2 is not None:
+                head = await self._head(key)
+                if head.current_run is None:
+                    raise RunnerRefused("the Task has no Run")
+                stored = await self._bundle(head.current_run)
+                attempt = next(
+                    (item for item in stored.bundle.attempts if item.attempt_id == attempt_id),
+                    None,
+                )
+                if attempt is None:
+                    raise RunnerRefused("the Run has no such Attempt")
+                invocation = await self._invocation(head.current_run, attempt_id)
+                typed_proof = await self._prove_boundary_v2(head.current_run, attempt, invocation)
+                if typed_proof is None or typed_proof.empty is not True:
+                    raise RunnerBlocked("the Attempt process boundary is not proven empty")
+            elif self._boundary is not None:
                 head = await self._head(key)
                 if head.current_run is None:
                     raise RunnerRefused("the Task has no Run")
@@ -1341,7 +1368,19 @@ class ProductRunner:
                     ),
                     process_boundary="UNPROVEN",
                 )
-        if self._boundary is None:
+        typed_proof: ProcessBoundaryProofV2 | None = None
+        if self._boundary_v2 is not None:
+            typed_proof = await self._prove_boundary_v2(scope, attempt, invocation)
+            if typed_proof is None or typed_proof.empty is not True:
+                return _Next(
+                    outcome=RunnerOutcome(
+                        status="RECOVERING",
+                        task_state=task_state or head.task.state,
+                        detail=detail + "; the Attempt process boundary is not proven empty",
+                    ),
+                    process_boundary="UNPROVEN",
+                )
+        elif self._boundary is None:
             projection = await self._project(scope, attempt_id, StepDecision(kind="CONTINUE"))
             return _Next(
                 outcome=RunnerOutcome(
@@ -1351,7 +1390,11 @@ class ProductRunner:
                 ),
                 process_boundary="UNPROVEN",
             )
-        proof = await self._prove_boundary(attempt.profile_id)
+        proof = (
+            BoundaryProof(empty=True, detail=typed_proof.detail)
+            if typed_proof is not None
+            else await self._prove_boundary(attempt.profile_id)
+        )
         if proof is None or not proof.empty:
             return _Next(
                 outcome=RunnerOutcome(
@@ -1406,6 +1449,49 @@ class ProductRunner:
             logger.warning("process boundary check failed (%s)", type(error).__name__)
             return None
         return proof if isinstance(proof, BoundaryProof) else None
+
+    async def _prove_boundary_v2(
+        self,
+        scope: RunScope,
+        attempt: AttemptRecord,
+        invocation: ProviderInvocationRecord | None,
+    ) -> ProcessBoundaryProofV2 | None:
+        if self._boundary_v2 is None or self._boundary_context is None or invocation is None:
+            return None
+        request = invocation.plan.request
+        key = invocation.key
+        if (
+            key.scope != scope
+            or key.attempt_id != attempt.attempt_id
+            or key.request_id != request.request_id
+            or request.scope != scope
+            or request.attempt_id != attempt.attempt_id
+            or request.profile_id != attempt.profile_id
+            or request.provider.provider_id != attempt.provider_id
+        ):
+            return None
+        typed_request = ProcessBoundaryRequest(
+            context=self._boundary_context,
+            provider_id=attempt.provider_id,
+            profile_id=attempt.profile_id,
+            invocation_key=key,
+        )
+        try:
+            proof = await self._boundary_v2(typed_request)
+        except Exception as error:  # fail closed; a typed port never falls back to the legacy one
+            logger.warning("typed process boundary check failed (%s)", type(error).__name__)
+            return None
+        if (
+            type(proof) is not ProcessBoundaryProofV2
+            or proof.request != typed_request
+            or proof.empty is not True
+            or type(proof.process_use_id) is not str
+            or not proof.process_use_id
+            or type(proof.unit_name) is not str
+            or not proof.unit_name
+        ):
+            return None
+        return proof
 
     async def _live_entries(
         self, scope: RunScope, attempt_id: str, invocation: ProviderInvocationRecord

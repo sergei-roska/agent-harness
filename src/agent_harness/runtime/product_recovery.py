@@ -15,10 +15,19 @@ from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import (
     BoundaryProof,
     ProcessBoundary,
+    ProcessBoundaryContext,
+    ProcessBoundaryProofV2,
+    ProcessBoundaryRequest,
+    ProcessBoundaryV2,
     RecoveryOutcome,
 )
 from agent_harness.providers import FakeProviderAdapter
-from agent_harness.providers.codex.process_use_recovery import recover_profile_process_uses
+from agent_harness.providers.codex.process_use import TaskAttemptProcessUseIntentV2
+from agent_harness.providers.codex.process_use_recovery import (
+    ProcessUseRecoveryResult,
+    recover_profile_process_uses,
+    validate_process_use_record,
+)
 from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsuleV2,
     capsule_sha256,
@@ -139,7 +148,9 @@ def _load_process_bound_capsule(
         or not capsule.profiles
     ):
         raise ValueError("retained process-bound capsule is invalid or incomplete")
-    if not callable(getattr(resources.invocations, "list_process_uses", None)):
+    if not callable(getattr(resources.invocations, "list_process_uses", None)) or not callable(
+        getattr(resources.invocations, "get_process_use", None)
+    ):
         raise ValueError("Product invocation store has no process-use journal")
     return capsule
 
@@ -150,11 +161,12 @@ def _validate_process_bound_journal_scope(
     generation: int,
     capsule_digest: str,
     profile_ids: frozenset[str],
-) -> None:
+) -> dict[str, str]:
     cursor: ProviderProcessUseCursor | None = None
     watermark: int | None = None
     seen_ids: set[str] = set()
     seen_profiles: set[str] = set()
+    process_use_profiles: dict[str, str] = {}
     while True:
         page = journal.list_process_uses(runtime_id, generation, limit=64, cursor=cursor)
         if type(page) is not ProviderProcessUsePage or len(page.records) > 64:
@@ -174,6 +186,7 @@ def _validate_process_bound_journal_scope(
                 raise ValueError("process-use journal identity is outside the retained capsule")
             seen_ids.add(parent.process_use_id)
             seen_profiles.add(parent.profile_id)
+            process_use_profiles[parent.process_use_id] = parent.profile_id
         next_cursor = page.next_cursor
         if next_cursor is None:
             break
@@ -191,6 +204,7 @@ def _validate_process_bound_journal_scope(
         cursor = next_cursor
     if seen_profiles != profile_ids:
         raise ValueError("a retained capsule profile has no process-use history")
+    return process_use_profiles
 
 
 def recover_abandoned_product_generation(
@@ -274,6 +288,8 @@ def recover_abandoned_product_generation(
                     "GLOBAL_UNSAFE", detail="recovery fence write failed"
                 )
 
+    typed_process_boundary: ProcessBoundaryV2 | None = None
+    process_boundary_context: ProcessBoundaryContext | None = None
     if process_bound_capsule is not None:
         assert owner.provider_recovery_capsule_digest is not None
         authority = _ProductProcessRecoveryAuthority(
@@ -284,9 +300,10 @@ def recover_abandoned_product_generation(
             owner.provider_recovery_capsule_digest,
         )
 
-        async def recover_process_profiles() -> None:
+        async def recover_process_profiles() -> dict[str, frozenset[str]]:
+            recovered_ids: dict[str, frozenset[str]] = {}
             for profile in process_bound_capsule.profiles:
-                await recover_profile_process_uses(
+                result = await recover_profile_process_uses(
                     head.runtime_id,
                     owner.identity.generation,
                     profile.profile_id,
@@ -295,10 +312,24 @@ def recover_abandoned_product_generation(
                     recovery_fence=authority.recovery_fence(),
                     stop_guard=authority,
                 )
+                if type(result) is not ProcessUseRecoveryResult:
+                    raise ValueError("profile recovery returned an invalid result")
+                completed_ids = (
+                    *result.recovered_process_use_ids,
+                    *result.already_proven_empty_ids,
+                )
+                if (
+                    not completed_ids
+                    or any(type(item) is not str or not item for item in completed_ids)
+                    or len(set(completed_ids)) != len(completed_ids)
+                ):
+                    raise ValueError("profile recovery returned invalid process-use identities")
+                recovered_ids[profile.profile_id] = frozenset(completed_ids)
+            return recovered_ids
 
         try:
             assert owner.provider_recovery_capsule_digest is not None
-            _validate_process_bound_journal_scope(
+            process_use_profiles = _validate_process_bound_journal_scope(
                 resources.invocations,
                 head.runtime_id,
                 owner.identity.generation,
@@ -306,13 +337,117 @@ def recover_abandoned_product_generation(
                 frozenset(profile.profile_id for profile in process_bound_capsule.profiles),
             )
 
-            asyncio.run(recover_process_profiles())
+            completed_by_profile = asyncio.run(recover_process_profiles())
+            expected_ids_by_profile = {
+                profile.profile_id: frozenset(
+                    process_use_id
+                    for process_use_id, record_profile_id in process_use_profiles.items()
+                    if record_profile_id == profile.profile_id
+                )
+                for profile in process_bound_capsule.profiles
+            }
+            if completed_by_profile != expected_ids_by_profile:
+                raise ValueError("profile recovery did not account for every generation record")
+
+            process_boundary_context = ProcessBoundaryContext(
+                runtime_id=head.runtime_id,
+                owner_generation=owner.identity.generation,
+                capsule_digest=owner.provider_recovery_capsule_digest,
+            )
+
+            async def resolve_attempt_boundary(
+                request: ProcessBoundaryRequest,
+            ) -> ProcessBoundaryProofV2:
+                authority._validate()
+                context = process_boundary_context
+                if (
+                    type(request) is not ProcessBoundaryRequest
+                    or request.context != context
+                    or request.provider_id != "provider.codex"
+                    or request.profile_id not in completed_by_profile
+                ):
+                    raise ValueError("typed Task boundary request differs from the owner")
+                fresh_process_use_profiles = _validate_process_bound_journal_scope(
+                    resources.invocations,
+                    context.runtime_id,
+                    context.owner_generation,
+                    context.capsule_digest,
+                    frozenset(profile.profile_id for profile in process_bound_capsule.profiles),
+                )
+                if fresh_process_use_profiles != process_use_profiles:
+                    raise ValueError("process-use generation journal changed after coordination")
+                matches: list[tuple[str, str, str]] = []
+                validated_records = {}
+                for process_use_id, profile_id in process_use_profiles.items():
+                    record = resources.invocations.get_process_use(process_use_id)
+                    if record is None or record.intent.process_use_id != process_use_id:
+                        raise ValueError("process-use record is unavailable during resolution")
+                    validated = validate_process_use_record(
+                        record,
+                        process_bound_capsule,
+                        context.runtime_id,
+                        context.owner_generation,
+                        profile_id,
+                    )
+                    if not validated.terminal:
+                        raise ValueError("profile process-use record is not terminal")
+                    validated_records[process_use_id] = record
+                    parent = record.intent
+                    intent = validated.intent
+                    current_pass = process_use_id in completed_by_profile[profile_id]
+                    if (
+                        type(intent) is TaskAttemptProcessUseIntentV2
+                        and parent.provider_id == request.provider_id
+                        and parent.runtime_id == context.runtime_id
+                        and parent.owner_generation == context.owner_generation
+                        and parent.capsule_digest == context.capsule_digest
+                        and intent.invocation_key == request.invocation_key
+                    ):
+                        if not current_pass:
+                            raise ValueError(
+                                "matching historical process use was not recovered in this pass"
+                            )
+                        matches.append((profile_id, process_use_id, parent.unit_name))
+                if len(matches) != 1:
+                    raise ValueError("exactly one current-pass Task process-use record is required")
+                matched_profile_id, matched_process_use_id, matched_unit_name = matches[0]
+                if matched_profile_id != request.profile_id:
+                    raise ValueError("matching process use belongs to a different profile")
+                final_process_use_profiles = _validate_process_bound_journal_scope(
+                    resources.invocations,
+                    context.runtime_id,
+                    context.owner_generation,
+                    context.capsule_digest,
+                    frozenset(profile.profile_id for profile in process_bound_capsule.profiles),
+                )
+                if final_process_use_profiles != process_use_profiles or any(
+                    resources.invocations.get_process_use(process_use_id) != record
+                    for process_use_id, record in validated_records.items()
+                ):
+                    raise ValueError("process-use history changed during typed resolution")
+                authority._validate()
+                return ProcessBoundaryProofV2(
+                    request=request,
+                    process_use_id=matched_process_use_id,
+                    unit_name=matched_unit_name,
+                    empty=True,
+                    detail="current-pass Codex process-use history proves the exact Attempt empty",
+                )
+
+            typed_process_boundary = resolve_attempt_boundary
         except Exception:
             return ProductRecoveryAssessment(
                 "GLOBAL_UNSAFE", detail="Codex process-use journal or recovery failed"
             )
 
-    assessment = asyncio.run(_scan_projects(resources, process_boundary))
+    assessment = asyncio.run(
+        _scan_projects(
+            resources,
+            process_boundary,
+            typed_process_boundary,
+            process_boundary_context,
+        )
+    )
     if assessment.status == "GLOBAL_UNSAFE":
         return assessment
 
@@ -360,8 +495,10 @@ def recover_abandoned_product_generation(
 async def _scan_projects(
     resources: ProductRuntimeResources,
     process_boundary: ProcessBoundary | None,
+    process_boundary_v2: ProcessBoundaryV2 | None = None,
+    process_boundary_context: ProcessBoundaryContext | None = None,
 ) -> ProductRecoveryAssessment:
-    automatic_fixed_fake_boundary = process_boundary is None
+    automatic_fixed_fake_boundary = process_boundary is None and process_boundary_v2 is None
     effective_boundary = (
         _fixed_fake_process_boundary if automatic_fixed_fake_boundary else process_boundary
     )
@@ -384,6 +521,8 @@ async def _scan_projects(
                 adapter_factory=lambda _context: FakeProviderAdapter(fixture_test_only=True),
                 quota_observer=_fake_quota_observer,
                 process_boundary=effective_boundary,
+                process_boundary_v2=process_boundary_v2,
+                process_boundary_context=process_boundary_context,
                 automatic_fixed_fake_boundary=automatic_fixed_fake_boundary,
                 existing_only_directories=True,
             ),

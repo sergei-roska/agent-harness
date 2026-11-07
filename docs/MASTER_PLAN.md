@@ -180,7 +180,7 @@ Risky contracts need independent review. Add adversarial probes when a concrete 
 - M0-01 through M0-03, the M0-05 test-only recovery experiment and the M0-06 lifecycle design have accepted evidence. Provider feasibility and its remaining live isolation/billing claims remain tracked in M2; the M1 visual/UI review does not prove those claims.
 - [M1 is accepted](M1_ACCEPTANCE.md), including fixture restart/cancellation, API and UI integration. It is offline and fake-provider-only. Do not reopen its completed slices from historical handoffs.
 - M2 has accepted Product storage, library runner/composition, fixed-fake owner/process infrastructure, mediated Developer controls and standalone Codex process-use recovery. The durable process-bound owner basis is a contract, not active Product Codex execution.
-- The next remaining integration boundary is typed Runtime recovery authority and one pinned provider composition through the fixed child, followed by installed restart evidence. See [M2-P1 through M2-P3](M2_DELIVERY_PLAN.md#ordered-work-cards); check newer source/evidence and active ownership before assignment.
+- Existing process-bound owners now have typed Task/Attempt recovery binding (section 161). The next remaining integration boundary is one pinned provider composition through the fixed child, followed by installed restart evidence. See [M2-P1 through M2-P3](M2_DELIVERY_PLAN.md#ordered-work-cards); check newer source/evidence and active ownership before assignment.
 - Live admission, integrated resume/switch, Product task/API/UI workflows, the individually agreed Reviewer/Tester, account connection and M2 acceptance remain open. Developer v1 is definition-approved but not active. Existing Role activation approval and live-check limits still apply.
 - M3-M6 remain later planned increments. M7 begins with measurements and can remain deferred; no storage/distribution rewrite is assumed. `develop` is the integration branch; `main` promotion and remote writes remain separately authorized.
 
@@ -2456,3 +2456,35 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   journal-profile refusal, and unchanged fixed-fake behavior. Scoped Ruff/format, full mypy, diff
   and ASCII checks pass. The full suite was not run.
 - Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).
+
+## 161. M2 typed Task/Attempt process-boundary binding implemented offline (2026-11-07)
+
+- Added an additive typed boundary request/proof and trusted owner context in
+  `core/product_runner_types.py`. Requests bind Runtime ID, owner generation, capsule digest,
+  provider/profile IDs, and the complete ProviderInvocationKey including request ID. ProductRunner
+  uses this port for both interrupted Attempt recovery and explicit `reconcile_attempt`; a
+  configured typed port is authoritative, and malformed, mismatched, missing, unproven or raised
+  results never fall back to the compatibility profile-only port.
+- After every capsule profile coordinator succeeds, Product recovery collects both newly recovered
+  and already-proven IDs. It builds the typed resolver only after that complete pass. For each
+  request the resolver revalidates the held owner fence, re-pages the complete generation journal,
+  validates each complete history, and requires exactly one terminal `TASK_ATTEMPT` record in the
+  current pass with the exact full invocation key and owner/capsule/provider/profile identity. A
+  duplicate key across profiles, quota record, absent record, invalid history, changed journal or
+  changed owner fails closed. Historical terminal records outside this coordinator pass cannot
+  satisfy a request. `_scan_projects` passes the typed port into ProductRunner and disables the
+  fixed-fake automatic proof for that scan. Fixed-fake startup and behavior are unchanged.
+- Focused tests cover successful typed crash recovery and explicit reconciliation, request echo
+  including request ID, missing invocation/record, wrong key/Attempt/generation, duplicate full key
+  across profiles, quota-only, corrupt/nonterminal history, owner-fence change, no legacy fallback
+  or writes, fixed-fake compatibility, and unknown authorized actions remaining RECOVERING. The
+  Product recovery test invokes the resolver with a mocked scan; a separate construction test checks
+  `_scan_projects` routes the typed port. Fixed-child Codex launch wiring and end-to-end Codex Task
+  restart acceptance remain open.
+- `uv run --locked pytest -q tests/unit/test_product_runtime_recovery.py` passes 24 tests;
+  `uv run --locked pytest -q tests/unit/test_product_runner_recovery.py` passes 86 tests;
+  `uv run --locked pytest -q tests/unit/test_codex_process_use_recovery.py` passes 13 tests.
+  Scoped Ruff lint/format and full `uv run --locked mypy src tests` (256 files) pass. The full
+  repository suite was not run. Independent implementation review is pending.
+- Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
+  and [M2 delivery map](M2_DELIVERY_PLAN.md).

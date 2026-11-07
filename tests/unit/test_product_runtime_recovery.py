@@ -2,12 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import pytest
 from product_runner_support import GLOBAL, PROJECT, ROLE, make_env, raw_git, submit
 from recovery_support import ProcessDied
+from test_codex_process_use import (
+    NOW as _PROCESS_USE_NOW,
+)
+from test_codex_process_use import (
+    _empty_evidence,
+    _parent_v2,
+    _stored_process_use_event,
+    _typed_intent_v2,
+)
 from test_codex_recovery_capsule import _make_v2_capsule
 
 from agent_harness.contracts import AccountProfile, AgentDefinition
@@ -18,10 +29,28 @@ from agent_harness.contracts.runtime import (
     RuntimeOwnerIdentity,
     RuntimeOwnerRecord,
 )
-from agent_harness.core.product_runner_types import BoundaryProof, RecoveryOutcome
+from agent_harness.core.product_runner_types import (
+    BoundaryProof,
+    ProcessBoundaryContext,
+    ProcessBoundaryRequest,
+    RecoveryOutcome,
+)
 from agent_harness.core.product_snapshot import build_product_snapshot
 from agent_harness.core.workspaces import workspace_ref
-from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2, capsule_sha256
+from agent_harness.providers.codex.client import ClientLimits
+from agent_harness.providers.codex.launch import ScopeSettings
+from agent_harness.providers.codex.process_use import (
+    QuotaObservationProcessUseIntentV2,
+    new_process_use_unit_identity,
+    proven_empty_event_input,
+)
+from agent_harness.providers.codex.process_use_recovery import ProcessUseRecoveryResult
+from agent_harness.providers.codex.recovery_capsule import (
+    ProfilePaths,
+    RecoveryCapsuleV2,
+    capsule_sha256,
+    capture_recovery_capsule_v2,
+)
 from agent_harness.runtime import product_recovery
 from agent_harness.runtime.product_recovery import (
     ProductRecoveryAssessment,
@@ -30,6 +59,8 @@ from agent_harness.runtime.product_recovery import (
 )
 from agent_harness.runtime.product_scheduler import ProductProjectBinding
 from agent_harness.state.invocations import (
+    ProviderInvocationKey,
+    ProviderProcessUseCursor,
     ProviderProcessUseIntent,
     ProviderProcessUsePage,
     ProviderProcessUseRecord,
@@ -301,8 +332,14 @@ def _patch_process_bound_capsule(
 
 
 class _ProcessUseJournal:
-    def __init__(self, records: tuple[ProviderProcessUseRecord, ...]) -> None:
+    def __init__(
+        self,
+        records: tuple[ProviderProcessUseRecord, ...],
+        *,
+        missing_ids: frozenset[str] = frozenset(),
+    ) -> None:
         self.records = records
+        self.missing_ids = missing_ids
         self.calls: list[tuple[str, int, int, object]] = []
 
     def list_process_uses(
@@ -311,12 +348,25 @@ class _ProcessUseJournal:
         owner_generation: int,
         *,
         limit: int = 64,
-        cursor: object = None,
+        cursor: ProviderProcessUseCursor | None = None,
     ) -> ProviderProcessUsePage:
         self.calls.append((runtime_id, owner_generation, limit, cursor))
-        if cursor is not None:
-            return ProviderProcessUsePage(records=())
-        return ProviderProcessUsePage(records=self.records)
+        records = tuple(
+            record
+            for record in self.records
+            if cursor is None or record.intent.process_use_id > cursor.after_process_use_id
+        )
+        return ProviderProcessUsePage(
+            records=tuple(sorted(records, key=lambda item: item.intent.process_use_id))
+        )
+
+    def get_process_use(self, process_use_id: str) -> ProviderProcessUseRecord | None:
+        if process_use_id in self.missing_ids:
+            return None
+        return next(
+            (record for record in self.records if record.intent.process_use_id == process_use_id),
+            None,
+        )
 
 
 def _process_use_record(
@@ -340,6 +390,130 @@ def _process_use_record(
         intent=intent,
         intent_digest=hashlib.sha256(intent.intent_payload).hexdigest(),
         events=(),
+    )
+
+
+def _valid_task_process_use_record(
+    capsule: RecoveryCapsuleV2,
+    *,
+    profile_id: str = "alpha",
+    invocation_key: ProviderInvocationKey | None = None,
+) -> ProviderProcessUseRecord:
+    intent = _typed_intent_v2(capsule)
+    profile = next(item for item in capsule.profiles if item.profile_id == profile_id)
+    update: dict[str, Any] = {
+        "profile_id": profile_id,
+        "profile_root": profile.profile_root,
+        "profile_lock": profile.lock,
+    }
+    if profile_id != intent.profile_id:
+        identity = new_process_use_unit_identity(profile_id)
+        update.update(
+            process_use_id=identity.process_use_id,
+            launch_token=identity.launch_token,
+            unit_name=identity.unit_name,
+            unit_component=identity.unit_name,
+            expected_control_group=(
+                f"{intent.manager_control_group_root}/codex.slice/{identity.unit_name}"
+            ),
+        )
+    if invocation_key is not None:
+        update["invocation_key"] = invocation_key
+    intent = intent.model_copy(update=update)
+    parent = _parent_v2(intent)
+    record = ProviderProcessUseRecord(
+        intent=parent,
+        intent_digest=hashlib.sha256(parent.intent_payload).hexdigest(),
+        events=(),
+    )
+    event_input = proven_empty_event_input(
+        record,
+        parent,
+        intent,
+        capsule,
+        _empty_evidence(intent, capsule),
+        _PROCESS_USE_NOW + timedelta(seconds=10),
+    )
+    event = _stored_process_use_event(event_input)
+    return record.model_copy(update={"events": (event,)})
+
+
+def _valid_quota_process_use_record(capsule: RecoveryCapsuleV2) -> ProviderProcessUseRecord:
+    task_intent = _typed_intent_v2(capsule)
+    quota_data = task_intent.model_dump(mode="python")
+    quota_data.pop("invocation_key")
+    quota_data.update(
+        purpose="QUOTA_OBSERVATION",
+        quota_observation_id="quota.observation.test",
+    )
+    intent = QuotaObservationProcessUseIntentV2.model_validate(quota_data)
+    parent = _parent_v2(intent)
+    record = ProviderProcessUseRecord(
+        intent=parent,
+        intent_digest=hashlib.sha256(parent.intent_payload).hexdigest(),
+        events=(),
+    )
+    event_input = proven_empty_event_input(
+        record,
+        parent,
+        intent,
+        capsule,
+        _empty_evidence(task_intent, capsule),
+        _PROCESS_USE_NOW + timedelta(seconds=10),
+    )
+    return record.model_copy(update={"events": (_stored_process_use_event(event_input),)})
+
+
+def _two_profile_capsule(tmp_path: Any) -> RecoveryCapsuleV2:
+    capsule = _make_v2_capsule(tmp_path)
+    profiles_root = tmp_path / "profiles"
+    beta_root = profiles_root / "beta"
+    beta_root.mkdir(mode=0o700)
+    (beta_root / "codex").mkdir(mode=0o700)
+    (beta_root / "home").mkdir(mode=0o700)
+    (beta_root / "profile.lock").touch(mode=0o600)
+    binaries = {item.name: item.identity.physical.path for item in capsule.executables}
+    return capture_recovery_capsule_v2(
+        runtime_id=capsule.runtime_id,
+        candidate_generation=capsule.candidate_generation,
+        adapter_identity=capsule.adapter_identity,
+        cli_identity=capsule.cli_identity,
+        codex_executable=Path(binaries["codex"]),
+        busctl_executable=Path(capsule.busctl_path),
+        profiles_root=profiles_root,
+        profiles=(
+            ProfilePaths(
+                "alpha",
+                Path(capsule.profiles[0].profile_root.path),
+                Path(capsule.profiles[0].codex_home.path),
+                Path(capsule.profiles[0].home.path),
+                Path(capsule.profiles[0].lock.path),
+            ),
+            ProfilePaths(
+                "beta",
+                beta_root,
+                beta_root / "codex",
+                beta_root / "home",
+                beta_root / "profile.lock",
+            ),
+        ),
+        project_profiles=(("project.one", "alpha"), ("project.one", "beta")),
+        runtime_uid=capsule.runtime_uid,
+        runtime_username=capsule.runtime_username,
+        scope=ScopeSettings(
+            systemd_run=Path(capsule.scope.systemd_run),
+            systemctl=Path(capsule.scope.systemctl),
+            env_binary=Path(capsule.scope.env_binary),
+            launcher_path=capsule.scope.launcher_path,
+            runtime_dir=Path(capsule.scope.runtime_dir),
+            cgroup_root=Path(capsule.scope.cgroup_root),
+            command_timeout=capsule.scope.command_timeout,
+            stop_timeout=capsule.scope.stop_timeout,
+            kill_wait=capsule.scope.kill_wait,
+            join_timeout=capsule.scope.join_timeout,
+            poll_interval=capsule.scope.poll_interval,
+        ),
+        client=ClientLimits(**capsule.client.model_dump()),
     )
 
 
@@ -573,7 +747,7 @@ def test_digestless_fixed_fake_recovery_uses_proof_and_retains_basis_in_both_wri
     )
     proofs: list[str] = []
 
-    async def scan(_resources: Any, boundary: Any) -> ProductRecoveryAssessment:
+    async def scan(_resources: Any, boundary: Any, *_typed: Any) -> ProductRecoveryAssessment:
         effective_boundary = boundary or product_recovery._fixed_fake_process_boundary
         proof = await effective_boundary("profile.codex")
         assert proof.empty is True
@@ -645,7 +819,7 @@ def test_process_bound_recovery_orders_coordinator_before_scan_and_completion(
         *,
         recovery_fence: Any,
         stop_guard: Any,
-    ) -> None:
+    ) -> ProcessUseRecoveryResult:
         assert runtime_id == capsule.runtime_id
         assert generation == capsule.candidate_generation
         assert retained_capsule is capsule
@@ -661,8 +835,14 @@ def test_process_bound_recovery_orders_coordinator_before_scan_and_completion(
                 process_use_id=journal.records[0].intent.process_use_id,
             ):
                 events.append("stop-guard-validated")
+        return ProcessUseRecoveryResult(
+            events=(),
+            recovered_process_use_ids=(journal.records[0].intent.process_use_id,),
+            already_proven_empty_ids=(),
+            profile_inventory=cast(Any, object()),
+        )
 
-    async def scan(_resources: Any, _boundary: Any) -> ProductRecoveryAssessment:
+    async def scan(_resources: Any, _boundary: Any, *_typed: Any) -> ProductRecoveryAssessment:
         events.append("project-scan")
         return ProductRecoveryAssessment("READY")
 
@@ -687,6 +867,392 @@ def test_process_bound_recovery_orders_coordinator_before_scan_and_completion(
     assert positions == sorted(positions)
     assert len(control.writes) == 2
     assert journal.calls == [(capsule.runtime_id, 1, 64, None)]
+
+
+def test_scan_projects_routes_typed_boundary_without_fixed_fake_auto_proof(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    env = make_env(tmp_path, profiles=("alpha",))
+    context = ProcessBoundaryContext("runtime.test", 1, "f" * 64)
+
+    async def typed_boundary(_request: Any) -> Any:
+        raise AssertionError("the scan construction test does not recover an Attempt")
+
+    captured: list[Any] = []
+
+    async def scan_bindings(bindings: Any) -> ProductRecoveryAssessment:
+        captured.append(bindings[0].runner)
+        return ProductRecoveryAssessment("READY")
+
+    monkeypatch.setattr(product_recovery, "_scan_bindings", scan_bindings)
+    resources = SimpleNamespace(
+        paths=SimpleNamespace(state_root=env.state_root),
+        bindings=(SimpleNamespace(project_id=PROJECT, role_id=ROLE),),
+        tasks=env.task_store,
+        workspace_managers=(env.workspaces,),
+        configuration=env.configuration_store,
+        execution=env.execution_store,
+        invocations=env.invocation_store,
+        artifacts=env.content_store,
+        catalog=env.catalog,
+    )
+
+    result = asyncio.run(
+        product_recovery._scan_projects(cast(Any, resources), None, typed_boundary, context)
+    )
+
+    assert result.status == "READY"
+    assert len(captured) == 1
+    assert captured[0]._automatic_fixed_fake_boundary is False
+    assert captured[0]._boundary_v2 is typed_boundary
+    assert captured[0]._boundary_context == context
+
+
+def test_process_bound_resolver_returns_exact_current_pass_task_proof(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    resources, control, capsule, digest = _process_bound_resources(tmp_path)
+    record = _valid_task_process_use_record(capsule)
+    journal = _ProcessUseJournal((record,))
+    resources.invocations = journal
+    _patch_process_bound_capsule(monkeypatch, resources, capsule, digest)
+    owner = control.head.owner
+    assert owner is not None
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda _identity: type("Observation", (), {"status": "ABSENT"})(),
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: owner.process.model_copy(update={"pid": 101}),
+    )
+    process_use_id = record.intent.process_use_id
+
+    async def coordinator(
+        _runtime_id: str,
+        _generation: int,
+        profile_id: str,
+        _capsule: RecoveryCapsuleV2,
+        _journal: _ProcessUseJournal,
+        **_kwargs: Any,
+    ) -> ProcessUseRecoveryResult:
+        assert profile_id == "alpha"
+        return ProcessUseRecoveryResult(
+            events=(),
+            recovered_process_use_ids=(process_use_id,),
+            already_proven_empty_ids=(),
+            profile_inventory=cast(Any, object()),
+        )
+
+    proofs: list[Any] = []
+
+    async def scan(
+        _resources: Any,
+        _legacy_boundary: Any,
+        typed_boundary: Any,
+        context: ProcessBoundaryContext,
+    ) -> ProductRecoveryAssessment:
+        assert typed_boundary is not None
+        request = ProcessBoundaryRequest(
+            context=context,
+            provider_id="provider.codex",
+            profile_id="alpha",
+            invocation_key=_typed_intent_v2(capsule).invocation_key,
+        )
+        proofs.append(await typed_boundary(request))
+        return ProductRecoveryAssessment("READY")
+
+    monkeypatch.setattr(product_recovery, "recover_profile_process_uses", coordinator)
+    monkeypatch.setattr(product_recovery, "_scan_projects", scan)
+    result = recover_abandoned_product_generation(
+        resources,
+        type("OwnerLock", (), {"validate_for_root": lambda *_args: None})(),
+        expected_resource_digest="b" * 64,
+    )
+
+    assert result.status == "READY"
+    assert len(proofs) == 1
+    assert proofs[0].request.context == ProcessBoundaryContext(
+        runtime_id=capsule.runtime_id,
+        owner_generation=capsule.candidate_generation,
+        capsule_digest=digest,
+    )
+    assert proofs[0].request.invocation_key == _typed_intent_v2(capsule).invocation_key
+    assert proofs[0].process_use_id == process_use_id
+    assert proofs[0].unit_name == record.intent.unit_name
+    assert proofs[0].empty is True
+    assert len(control.writes) == 2
+
+
+def test_process_bound_resolver_rejects_duplicate_full_key_across_profiles(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    capsule = _two_profile_capsule(tmp_path).model_copy(
+        update={"runtime_id": "runtime.test", "candidate_generation": 1}
+    )
+    digest = capsule_sha256(capsule)
+    owner = _owner("CODEX_PROCESS_BOUND_V1", capsule_digest=digest)
+    resources, control, _validations = _resources(owner)
+    alpha = _valid_task_process_use_record(capsule, profile_id="alpha")
+    beta = _valid_task_process_use_record(
+        capsule,
+        profile_id="beta",
+        invocation_key=_typed_intent_v2(capsule).invocation_key,
+    )
+    journal = _ProcessUseJournal((alpha, beta))
+    resources.invocations = journal
+    _patch_process_bound_capsule(monkeypatch, resources, capsule, digest)
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda _identity: type("Observation", (), {"status": "ABSENT"})(),
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: owner.process.model_copy(update={"pid": 101}),
+    )
+    ids_by_profile = {
+        "alpha": alpha.intent.process_use_id,
+        "beta": beta.intent.process_use_id,
+    }
+
+    async def coordinator(
+        _runtime_id: str,
+        _generation: int,
+        profile_id: str,
+        _capsule: RecoveryCapsuleV2,
+        _journal: _ProcessUseJournal,
+        **_kwargs: Any,
+    ) -> ProcessUseRecoveryResult:
+        return ProcessUseRecoveryResult(
+            events=(),
+            recovered_process_use_ids=(ids_by_profile[profile_id],),
+            already_proven_empty_ids=(),
+            profile_inventory=cast(Any, object()),
+        )
+
+    async def scan(
+        _resources: Any,
+        _legacy_boundary: Any,
+        typed_boundary: Any,
+        context: ProcessBoundaryContext,
+    ) -> ProductRecoveryAssessment:
+        assert typed_boundary is not None
+        request = ProcessBoundaryRequest(
+            context=context,
+            provider_id="provider.codex",
+            profile_id="alpha",
+            invocation_key=_typed_intent_v2(capsule).invocation_key,
+        )
+        with pytest.raises(ValueError, match="exactly one current-pass"):
+            await typed_boundary(request)
+        return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="ambiguous key")
+
+    monkeypatch.setattr(product_recovery, "recover_profile_process_uses", coordinator)
+    monkeypatch.setattr(product_recovery, "_scan_projects", scan)
+    result = recover_abandoned_product_generation(
+        resources,
+        type("OwnerLock", (), {"validate_for_root": lambda *_args: None})(),
+        expected_resource_digest="b" * 64,
+    )
+
+    assert result.status == "GLOBAL_UNSAFE"
+    assert len(control.writes) == 1
+
+
+@pytest.mark.parametrize(
+    "invalid_history",
+    (
+        "wrong-key",
+        "wrong-attempt",
+        "quota-only",
+        "nonterminal",
+        "corrupt",
+        "missing-record",
+        "owner-changed",
+    ),
+)
+def test_process_bound_resolver_rejects_wrong_key_quota_and_invalid_history(
+    tmp_path: Any, monkeypatch: Any, invalid_history: str
+) -> None:
+    resources, control, capsule, digest = _process_bound_resources(tmp_path)
+    expected_key = _typed_intent_v2(capsule).invocation_key
+    if invalid_history == "wrong-key":
+        record = _valid_task_process_use_record(
+            capsule,
+            invocation_key=ProviderInvocationKey(
+                scope=expected_key.scope,
+                attempt_id=expected_key.attempt_id,
+                request_id="request.other",
+            ),
+        )
+    elif invalid_history == "wrong-attempt":
+        record = _valid_task_process_use_record(
+            capsule,
+            invocation_key=ProviderInvocationKey(
+                scope=expected_key.scope,
+                attempt_id="attempt.other",
+                request_id=expected_key.request_id,
+            ),
+        )
+    elif invalid_history == "quota-only":
+        record = _valid_quota_process_use_record(capsule)
+    else:
+        record = _valid_task_process_use_record(capsule)
+        if invalid_history == "nonterminal":
+            record = record.model_copy(update={"events": ()})
+        elif invalid_history == "corrupt":
+            event = record.events[0].model_copy(update={"event_digest": "0" * 64})
+            record = record.model_copy(update={"events": (event,)})
+    journal = _ProcessUseJournal(
+        (record,),
+        missing_ids=(
+            frozenset((record.intent.process_use_id,))
+            if invalid_history == "missing-record"
+            else frozenset()
+        ),
+    )
+    resources.invocations = journal
+    _patch_process_bound_capsule(monkeypatch, resources, capsule, digest)
+    owner = control.head.owner
+    assert owner is not None
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda _identity: type("Observation", (), {"status": "ABSENT"})(),
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: owner.process.model_copy(update={"pid": 101}),
+    )
+    scan_calls: list[str] = []
+
+    async def coordinator(*_args: Any, **_kwargs: Any) -> ProcessUseRecoveryResult:
+        return ProcessUseRecoveryResult(
+            events=(),
+            recovered_process_use_ids=(record.intent.process_use_id,),
+            already_proven_empty_ids=(),
+            profile_inventory=cast(Any, object()),
+        )
+
+    async def scan(
+        _resources: Any,
+        _legacy_boundary: Any,
+        typed_boundary: Any,
+        context: ProcessBoundaryContext,
+    ) -> ProductRecoveryAssessment:
+        scan_calls.append("called")
+        assert typed_boundary is not None
+        if invalid_history == "owner-changed":
+            control.head = control.head.model_copy(update={"recovery_only": False})
+        request = ProcessBoundaryRequest(
+            context=context,
+            provider_id="provider.codex",
+            profile_id="alpha",
+            invocation_key=expected_key,
+        )
+        with pytest.raises(Exception):
+            await typed_boundary(request)
+        return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail=invalid_history)
+
+    monkeypatch.setattr(product_recovery, "recover_profile_process_uses", coordinator)
+    monkeypatch.setattr(product_recovery, "_scan_projects", scan)
+    result = recover_abandoned_product_generation(
+        resources,
+        type("OwnerLock", (), {"validate_for_root": lambda *_args: None})(),
+        expected_resource_digest="b" * 64,
+    )
+
+    assert result.status == "GLOBAL_UNSAFE"
+    assert scan_calls == ["called"]
+    assert len(control.writes) == 1
+
+
+def test_process_bound_wrong_generation_record_blocks_before_coordinator_and_scan(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    resources, control, capsule, digest = _process_bound_resources(tmp_path)
+    record = _process_use_record(capsule, digest)
+    wrong_parent = record.intent.model_copy(update={"owner_generation": 2})
+    wrong_record = record.model_copy(update={"intent": wrong_parent})
+    resources.invocations = _ProcessUseJournal((wrong_record,))
+    _patch_process_bound_capsule(monkeypatch, resources, capsule, digest)
+    owner = control.head.owner
+    assert owner is not None
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda _identity: type("Observation", (), {"status": "ABSENT"})(),
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: owner.process.model_copy(update={"pid": 101}),
+    )
+
+    async def forbidden_coordinator(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("wrong-generation history must fail before coordination")
+
+    async def forbidden_scan(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("wrong-generation history must fail before Project scanning")
+
+    monkeypatch.setattr(product_recovery, "recover_profile_process_uses", forbidden_coordinator)
+    monkeypatch.setattr(product_recovery, "_scan_projects", forbidden_scan)
+    result = recover_abandoned_product_generation(
+        resources,
+        type("OwnerLock", (), {"validate_for_root": lambda *_args: None})(),
+        expected_resource_digest="b" * 64,
+    )
+
+    assert result.status == "GLOBAL_UNSAFE"
+    assert len(control.writes) == 1
+
+
+def test_process_bound_historical_proof_without_current_pass_membership_blocks_scan(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    resources, control, capsule, digest = _process_bound_resources(tmp_path)
+    record = _valid_task_process_use_record(capsule)
+    resources.invocations = _ProcessUseJournal((record,))
+    _patch_process_bound_capsule(monkeypatch, resources, capsule, digest)
+    owner = control.head.owner
+    assert owner is not None
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda _identity: type("Observation", (), {"status": "ABSENT"})(),
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: owner.process.model_copy(update={"pid": 101}),
+    )
+
+    async def coordinator(*_args: Any, **_kwargs: Any) -> ProcessUseRecoveryResult:
+        return ProcessUseRecoveryResult(
+            events=(),
+            recovered_process_use_ids=(),
+            already_proven_empty_ids=(),
+            profile_inventory=cast(Any, object()),
+        )
+
+    async def forbidden_scan(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("an unaccounted historical process use must block scanning")
+
+    monkeypatch.setattr(product_recovery, "recover_profile_process_uses", coordinator)
+    monkeypatch.setattr(product_recovery, "_scan_projects", forbidden_scan)
+    result = recover_abandoned_product_generation(
+        resources,
+        type("OwnerLock", (), {"validate_for_root": lambda *_args: None})(),
+        expected_resource_digest="b" * 64,
+    )
+
+    assert result.status == "GLOBAL_UNSAFE"
+    assert len(control.writes) == 1
 
 
 def test_process_bound_coordinator_failure_blocks_project_scan_and_completion(

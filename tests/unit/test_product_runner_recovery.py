@@ -38,6 +38,8 @@ from recovery_support import (
 from agent_harness.contracts.execution import AttemptReconciliation
 from agent_harness.core.product_projection import ProductProjectionIneligible
 from agent_harness.core.product_runner_types import (
+    ProcessBoundaryContext,
+    ProcessBoundaryProofV2,
     ProductRunnerSettings,
     RunnerBlocked,
     RunnerConflict,
@@ -50,6 +52,8 @@ from agent_harness.core.workspaces import (
     WorkspaceSettings,
     workspace_ref,
 )
+from agent_harness.providers import FakeProviderAdapter
+from agent_harness.state import ProviderInvocationKey
 
 pytestmark = pytest.mark.filterwarnings("ignore")
 
@@ -480,6 +484,198 @@ async def test_manual_reconciliation_requires_a_configured_empty_boundary(
     )
     assert projection.status == "RECONCILED"
     assert boundary.calls == ["profile.alpha"] * 3
+
+
+async def test_typed_boundary_proves_crash_recovery_and_uses_full_invocation_key(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env)
+    context = ProcessBoundaryContext("runtime.test", 1, "a" * 64)
+    requests = []
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        requests.append(request)
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "a" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    legacy = ScriptedBoundary([False])
+    runner = env.new_runner(
+        process_boundary=legacy,
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=context,
+    )
+    recovered = await runner.recover(env.key())
+
+    assert recovered.status == "READY"
+    assert len(requests) == 1
+    assert requests[0].context == context
+    assert requests[0].provider_id == FakeProviderAdapter.identity.provider_id
+    assert requests[0].profile_id == "profile.alpha"
+    assert requests[0].invocation_key == invocation_of(env, "attempt.1.1").key
+    assert legacy.calls == []
+
+
+async def test_typed_boundary_explicit_reconcile_is_authoritative_on_bad_request_echo(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env, approvals=("make test",))
+    context = ProcessBoundaryContext("runtime.test", 1, "b" * 64)
+    legacy = ScriptedBoundary([True])
+    requests = []
+
+    async def mismatched_boundary(request: Any) -> ProcessBoundaryProofV2:
+        requests.append(request)
+        key = request.invocation_key
+        wrong_key = ProviderInvocationKey(
+            scope=key.scope,
+            attempt_id=key.attempt_id,
+            request_id=key.request_id + ".changed",
+        )
+        wrong_request = type(request)(
+            context=request.context,
+            provider_id=request.provider_id,
+            profile_id=request.profile_id,
+            invocation_key=wrong_key,
+        )
+        return ProcessBoundaryProofV2(
+            request=wrong_request,
+            process_use_id="codex.process-use.p" + "b" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    runner = env.new_runner(
+        process_boundary=legacy,
+        process_boundary_v2=mismatched_boundary,
+        process_boundary_context=context,
+    )
+    before = (run_revision(env), env.head().storage_revision)
+    with pytest.raises(RunnerBlocked, match="Attempt process boundary"):
+        await runner.reconcile_attempt(
+            env.key(),
+            "attempt.1.1",
+            actor_kind="USER",
+            actor_id="user.owner",
+            reason="checked",
+        )
+
+    assert len(requests) == 1
+    assert legacy.calls == []
+    assert (run_revision(env), env.head().storage_revision) == before
+    assert env.bundle().attempts[0].reconciliation is None
+
+
+async def test_typed_boundary_explicit_reconcile_accepts_exact_proof(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env, approvals=("make test",))
+    context = ProcessBoundaryContext("runtime.test", 1, "e" * 64)
+    requests = []
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        requests.append(request)
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "e" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    legacy = ScriptedBoundary([False])
+    runner = env.new_runner(
+        process_boundary=legacy,
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=context,
+    )
+    projection = await runner.reconcile_attempt(
+        env.key(),
+        "attempt.1.1",
+        actor_kind="USER",
+        actor_id="user.owner",
+        reason="checked",
+    )
+
+    assert projection.status == "RECONCILED"
+    assert len(requests) == 1
+    assert requests[0].invocation_key == invocation_of(env, "attempt.1.1").key
+    assert legacy.calls == []
+    assert env.bundle().attempts[0].reconciliation is not None
+
+
+async def test_typed_boundary_missing_invocation_fails_before_explicit_reconcile_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    await killed_attempt(env, approvals=("make test",))
+    context = ProcessBoundaryContext("runtime.test", 1, "c" * 64)
+    legacy = ScriptedBoundary([True])
+    calls: list[Any] = []
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        calls.append(request)
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "c" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    runner = env.new_runner(
+        process_boundary=legacy,
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=context,
+    )
+    monkeypatch.setattr(runner._invocations, "get_invocation_for_attempt", lambda *_args: None)
+    before = (run_revision(env), env.head().storage_revision)
+    with pytest.raises(RunnerBlocked, match="Attempt process boundary"):
+        await runner.reconcile_attempt(
+            env.key(),
+            "attempt.1.1",
+            actor_kind="USER",
+            actor_id="user.owner",
+            reason="checked",
+        )
+    assert calls == [] and legacy.calls == []
+    assert (run_revision(env), env.head().storage_revision) == before
+
+
+async def test_typed_empty_boundary_does_not_resolve_unknown_authorized_action(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.providers import ActionPolicyDecision
+
+    async def allow(_intent: Any) -> Any:
+        return ActionPolicyDecision(allowed=True, reason="authorized")
+
+    env = make_env(tmp_path, authorizer=allow)
+    await killed_attempt(env, approvals=("make test",))
+    context = ProcessBoundaryContext("runtime.test", 1, "d" * 64)
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "d" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    runner = env.new_runner(
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=context,
+    )
+    outcome = await runner.recover(env.key())
+
+    assert outcome.status == "RECOVERING"
+    assert outcome.process_boundary == "PROVEN_EMPTY"
+    assert env.head().task.state == "RECOVERING"
+    assert env.bundle().attempts[0].reconciliation is None
 
 
 async def test_without_a_proven_boundary_nothing_is_written_and_nothing_is_dispatched(

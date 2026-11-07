@@ -13,9 +13,9 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | M1 | [Accepted fixture milestone](M1_ACCEPTANCE.md) | No repeat of M1; its acceptance grants no product-provider authority |
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
-| Product owner | MASTER_PLAN 123-128, 151-155, 160 | Current fixed child is fake-only; existing process-bound owners have a process-use gate before scans, but Task-level boundary integration and restart acceptance remain open |
-| Process identity and recovery | MASTER_PLAN 132-160; standalone journaled launcher/coordinator and the Product recovery-only gate are accepted | Typed Task/Attempt authority, shared child composition and installed restart acceptance |
-| Process-bound owner basis | MASTER_PLAN 158, 160 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery gate; startup remains `FIXED_FAKE_V1` |
+| Product owner | MASTER_PLAN 123-128, 151-155, 160-161 | Current fixed child is fake-only; existing process-bound owners use the typed Task/Attempt resolver, while fixed-child launch wiring and end-to-end restart acceptance remain open |
+| Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
+| Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence |
 
 ## Execution rules
@@ -42,22 +42,27 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 
 ### M2-P1. Bind Runtime recovery to exact process-use evidence
 
+Status: implementation complete offline; independent implementation review pending.
 Depends on: accepted MASTER_PLAN 157-160. The existing-owner profile process-use gate is accepted
-in section 160; this card remains open for typed Task/Attempt boundary binding and Product Task
-reconciliation integration.
+in section 160; section 161 records typed Task/Attempt binding and Product Task recovery integration.
 Boundary: `core/product_runner_types.py`, runner recovery call sites, `runtime/product_recovery.py`,
 and `providers/codex/process_use_recovery.py`; storage changes only if the accepted port requires them.
-First independently review the typed boundary request/caller contract before dependent wiring.
 Result: the retained Runtime/generation, capsule, profile, process-use and Attempt identities select
 the exact recovery authority. Both Task scopes and quota scopes are covered. The caller holds the
 owner recovery fence; the coordinator cannot fabricate it. Product's existing-owner process-use
-gate now runs before Project scans, but does not yet inject a Codex `ProcessBoundary` into Task
-reconciliation. Complete that typed Task/Attempt binding while preserving the fixed-fake path.
+gate runs before Project scans, and Product injects a typed request/proof resolver into both crash
+recovery and explicit Attempt reconciliation. Fixed-fake startup and the legacy profile-only port
+remain compatible.
 Accept: wrong basis/digest/generation/Attempt, missing intent, unknown unit, late launcher, lock
 contention and partially appended proofs stay fenced; terminal proof reuse still performs fresh
 observations. No profile-only legacy cleanup, forward dispatch or Task mutation before full proof.
-Checks: focused Product recovery/runner-owner and process-use recovery tests, type checks and review;
-add cases for the changed boundary rather than rerun already accepted primitive suites unchanged.
+Checks: `test_product_runtime_recovery.py` (24 passed), `test_product_runner_recovery.py` (86 passed),
+and `test_codex_process_use_recovery.py` (13 passed); scoped Ruff/format and full mypy (256 files)
+pass. Focused evidence includes exact request echo and request ID, current-pass membership, duplicate
+full-key refusal across profiles, missing/wrong-key/wrong-generation/quota/corrupt/nonterminal
+history refusal, owner-fence revalidation, no legacy fallback or writes, fixed-fake compatibility,
+and unknown-action preservation. The full repository suite was not run; implementation review is
+pending before the card is accepted.
 
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 

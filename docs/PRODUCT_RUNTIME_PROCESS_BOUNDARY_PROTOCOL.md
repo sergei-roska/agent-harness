@@ -8,9 +8,11 @@ FakeProviderAdapter and fake quota observation; it grants no Codex adapter, syst
 model, account, paid, or external-action authority. The process-bound basis requires a retained
 RecoveryCapsuleV2 digest. An existing owner with this basis now has recovery-only wiring through
 the retained capsule and Codex process-use coordinator; current startup still does not select the
-basis or enable Codex dispatch. This gate proves profile process-use boundaries before Project
-scanning, but does not pass a Codex `ProcessBoundary` to `_scan_projects` or Task reconciliation.
-The focused Product recovery test mocks the scan, so Codex Task restart acceptance remains open.
+basis or enable Codex dispatch. After every profile coordinator succeeds, Product recovery builds
+an owner/capsule-bound typed Task/Attempt resolver from complete, terminal current-pass journal
+records and passes it to `_scan_projects`. The focused resolver test mocks the scan, while a
+separate routing test verifies the typed port reaches ProductRunner. Fixed-child launch wiring and
+end-to-end Codex Task restart acceptance remain open.
 Legacy Product owners without a basis remain fenced.
 
 ## Problem
@@ -142,7 +144,9 @@ absent, preserving all legacy v1/v2 canonical bytes and digests. New configurati
 claims require an exact match with the launch pin; older strict readers reject newly captured
 records carrying this field. The V2 contract, capture helper, and Product startup's immutable-store
 reuse validation and ClaimStart binding implement this additive field offline. No secret values or
-database migration are added. ProcessBoundary recovery and provider-unit integration remain open.
+database migration are added. Existing process-bound owners now receive a typed Task/Attempt
+recovery resolver after all profile coordinators succeed; new startup remains fixed-fake-only.
+Fixed-child launch wiring and end-to-end restart acceptance remain open.
 
 ### Exact pre-existing profile recovery lock primitive
 
@@ -568,9 +572,12 @@ reconstructs a context with an already-retained process-use ID and verifies refu
 spawn. These are offline failure-evidence tests. Independent review approved the coordinator and
 evidence on 2026-11-07. Recovery-only Product wiring invokes the coordinator for an existing
 `CODEX_PROCESS_BOUND_V1` owner after the durable recovery fence and before Project scans; it does
-not reacquire the LocalOwnerLock. This gate does not pass a Codex `ProcessBoundary` to
-`_scan_projects` or Task reconciliation, and the focused Product recovery test mocks the scan.
-Codex Task restart acceptance remains open. New startup claims remain fixed-fake-only, and no Codex
+not reacquire the LocalOwnerLock. After all profile coordinators succeed, Product recovery builds
+an owner/capsule-bound typed Task/Attempt resolver from complete, terminal current-pass journal
+records and passes it to `_scan_projects`. The focused resolver test mocks the scan, while a
+separate routing test verifies the typed port reaches ProductRunner. This proves the profile
+process-use gate and exact Task/Attempt binding before scan; fixed-child Codex launch wiring and
+end-to-end restart acceptance remain open. New startup claims remain fixed-fake-only, and no Codex
 dispatch, live provider execution, or action authority is implemented.
 
 ## Accepted capsule-bound profile scope inventory protocol (offline scanner implemented)

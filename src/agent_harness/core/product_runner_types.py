@@ -17,6 +17,7 @@ from agent_harness.contracts.providers import QuotaObservation
 from agent_harness.core.task_closure import TaskClosure
 from agent_harness.providers.base import ProviderAdapter
 from agent_harness.state import TaskKey
+from agent_harness.state.invocations import ProviderInvocationKey
 
 TASK_WORKSPACE_REF = "task-workspace"
 
@@ -94,6 +95,68 @@ ProcessBoundary = Callable[[str], Awaitable[BoundaryProof]]
 stops every leftover unit of that profile and confirms its cgroups are empty (M2-03b order, D5);
 tests use a fake. A raised exception counts as "not proven" (fail closed). Without this port the
 runner never reconciles an interrupted Attempt by itself."""
+
+
+@dataclass(frozen=True)
+class ProcessBoundaryContext:
+    """Trusted Product owner identity used when requesting a typed Attempt proof."""
+
+    runtime_id: str
+    owner_generation: int
+    capsule_digest: str
+
+    def __post_init__(self) -> None:
+        if (
+            not self.runtime_id
+            or type(self.owner_generation) is not int
+            or self.owner_generation < 1
+        ):
+            raise ValueError("typed process-boundary owner identity is invalid")
+        if len(self.capsule_digest) != 64 or any(
+            character not in "0123456789abcdef" for character in self.capsule_digest
+        ):
+            raise ValueError("typed process-boundary capsule digest is invalid")
+
+
+@dataclass(frozen=True)
+class ProcessBoundaryRequest:
+    """Exact Product Attempt identity submitted to the process-boundary resolver."""
+
+    context: ProcessBoundaryContext
+    provider_id: str
+    profile_id: str
+    invocation_key: ProviderInvocationKey
+
+    def __post_init__(self) -> None:
+        if type(self.context) is not ProcessBoundaryContext:
+            raise TypeError("typed process-boundary request requires an exact owner context")
+        if not self.provider_id or not self.profile_id:
+            raise ValueError("typed process-boundary provider and profile IDs are required")
+        if type(self.invocation_key) is not ProviderInvocationKey:
+            raise TypeError("typed process-boundary request requires an exact invocation key")
+
+
+@dataclass(frozen=True)
+class ProcessBoundaryProofV2:
+    """Concrete proof for one exact typed Attempt boundary request."""
+
+    request: ProcessBoundaryRequest
+    process_use_id: str
+    unit_name: str
+    empty: bool
+    detail: str = ""
+
+    def __post_init__(self) -> None:
+        if type(self.request) is not ProcessBoundaryRequest:
+            raise TypeError("typed process-boundary proof must echo an exact request")
+        if not self.process_use_id or not self.unit_name:
+            raise ValueError("typed process-boundary proof identities are required")
+        if type(self.empty) is not bool or not isinstance(self.detail, str):
+            raise TypeError("typed process-boundary proof fields are invalid")
+
+
+ProcessBoundaryV2 = Callable[[ProcessBoundaryRequest], Awaitable[ProcessBoundaryProofV2]]
+"""Exact Attempt-level process-boundary resolver. A configured port is authoritative."""
 
 
 @dataclass(frozen=True)
@@ -221,6 +284,10 @@ __all__ = [
     "AdapterContext",
     "AdapterFactory",
     "BoundaryProof",
+    "ProcessBoundaryContext",
+    "ProcessBoundaryProofV2",
+    "ProcessBoundaryRequest",
+    "ProcessBoundaryV2",
     "NoEligibleAgent",
     "ProcessBoundary",
     "ProductRunnerError",
