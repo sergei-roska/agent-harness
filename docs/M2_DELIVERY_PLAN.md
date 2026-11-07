@@ -68,9 +68,8 @@ end-to-end restart acceptance remain open.
 
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
-Status: planned; the first independent review found two blocking ambiguities in the proposed
-selection channel and cancellation behavior. The revised contract awaits independent re-review. No
-P2 implementation is accepted yet.
+Status: planned; re-review resolved the selection ambiguity and found one blocking STOPPED-ordering
+issue. The revised contract awaits independent re-review. No P2 implementation is accepted yet.
 Depends on: P1 accepted and the proposed [fixed-child composition contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#proposed-m2-p2-fixed-child-composition-and-selection-contract)
 independently reviewed. Boundary: `runtime/product_resources.py`, `product_startup.py`,
 `product_generation.py`, `product_owner_process.py`, and Codex runner/launcher/quota composition.

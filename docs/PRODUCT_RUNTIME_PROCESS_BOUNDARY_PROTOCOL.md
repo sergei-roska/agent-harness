@@ -17,10 +17,10 @@ Legacy Product owners without a basis remain fenced.
 
 ## Proposed M2-P2 fixed-child composition and selection contract
 
-Status: proposed; the first independent review found two blocking ambiguities, and this revision is
-awaiting independent re-review. The proposal is not accepted or implemented. It narrows the
-fixed-child composition stage already required by M2-P2 and does not change current startup or grant
-provider authority.
+Status: proposed; re-review resolved the selection ambiguity and found one blocking STOPPED-ordering
+issue. This revision awaits independent re-review. The proposal is not accepted or implemented. It
+narrows the fixed-child composition stage already required by M2-P2 and does not change current
+startup or grant provider authority.
 
 The ordinary Product control API and command service always record `FIXED_FAKE_V1`, regardless of
 provider-runtime settings. The presence of settings, a retained capsule, or a child command-line or
@@ -64,10 +64,11 @@ result. Changed or invalid pins, or ambiguous/uncertain handoff evidence (includ
 observation), close the generation fence, cancel and drain in-flight work, and leave the owner in
 recovery; the handoff must not accept the Task or quota result. An ordinary accepted STOP or
 cancellation follows the existing [STOP/drain confirmation protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md):
-STOP is durably fenced, active work drains, and STOPPED is recorded only when the owner exit and
-drain are proven. Cancellation alone does not force recovery fencing or imply `RECOVERY_REQUIRED`.
-Recovery of a prior process-bound owner continues to use its prior retained capsule and complete
-journal, never a newly captured capsule.
+STOP is durably fenced, active work drains, and the owner records STOPPED while still alive only
+after proving drain. The owner then exits; the parent confirms process exit and lock release before
+permitting a new generation. Cancellation alone does not force recovery fencing or imply
+`RECOVERY_REQUIRED`. Recovery of a prior process-bound owner continues to use its prior retained
+capsule and complete journal, never a newly captured capsule.
 
 Implementation and installed-child acceptance must use a disposable fake app-server and fake
 profile resources with no provider account or model turn. The fake-server path must not be selectable
