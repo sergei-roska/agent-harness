@@ -13,7 +13,7 @@ import select
 import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import ExitStack, asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Protocol, cast
@@ -102,10 +102,7 @@ class PinnedManagerAnchor:
     _capsule_digest: str
     _revalidator: Callable[[], Awaitable[ManagerAnchorSnapshot]]
     _held_fds: tuple[int, ...]
-    _systemctl_fd: int = -1
-    _stop_unit_name: str = ""
-    _stop_environment: Mapping[str, str] = field(default_factory=dict)
-    _stop_timeout: float = 0.0
+    _stop_capability: _ExactUnitStopCapability | None = None
     after: ManagerAnchorSnapshot | None = None
     _closed: bool = False
 
@@ -124,11 +121,18 @@ class PinnedManagerAnchor:
             raise ManagerContextUnavailableError("manager or process identity changed")
         return snapshot
 
-    async def _stop_exact_unit(self) -> None:
+    def _require_stop_unit(self, expected_unit_name: str) -> _ExactUnitStopCapability:
+        capability = self._stop_capability
+        if capability is None or capability.unit_name != expected_unit_name:
+            raise ManagerContextUnavailableError("manager anchor is bound to another exact unit")
+        return capability
+
+    async def _stop_exact_unit(self, expected_unit_name: str) -> None:
         """Run the one fixed exact-unit stop operation through this anchor's sealed snapshot."""
         if self._closed:
             raise ManagerContextUnavailableError("pinned manager context is already closed")
-        unit_name = self._stop_unit_name
+        capability = self._require_stop_unit(expected_unit_name)
+        unit_name = capability.unit_name
         if (
             not isinstance(unit_name, str)
             or not unit_name.endswith(".scope")
@@ -137,7 +141,7 @@ class PinnedManagerAnchor:
         ):
             raise ManagerContextUnavailableError("exact unit name is malformed")
         argv = (
-            f"/proc/self/fd/{self._systemctl_fd}",
+            f"/proc/self/fd/{capability.systemctl_fd}",
             "--user",
             "--no-pager",
             "--no-ask-password",
@@ -146,15 +150,25 @@ class PinnedManagerAnchor:
         )
         await _run_systemctl_stop(
             argv,
-            self._stop_environment,
-            self._stop_timeout,
-            pass_fds=(self._systemctl_fd,),
+            capability.environment,
+            capability.timeout,
+            pass_fds=(capability.systemctl_fd,),
         )
 
     @property
     def held_descriptor_count(self) -> int:
         """The number of descriptors held for this context, exposed for diagnostics/tests."""
         return len(self._held_fds)
+
+
+@dataclass(frozen=True)
+class _ExactUnitStopCapability:
+    """Immutable binding between one anchor, one exact unit and its pinned command context."""
+
+    unit_name: str
+    systemctl_fd: int
+    environment: Mapping[str, str]
+    timeout: float
 
 
 @dataclass(frozen=True)
@@ -1118,13 +1132,15 @@ async def pinned_manager_anchor(
             _capsule_digest=capsule_sha256(capsule),
             _revalidator=revalidate,
             _held_fds=held_fds,
-            _systemctl_fd=systemctl_fd,
-            _stop_unit_name=checked_intent.unit_name,
-            _stop_environment={
-                "PATH": capsule.scope.launcher_path,
-                "XDG_RUNTIME_DIR": capsule.runtime_dir.path,
-            },
-            _stop_timeout=capsule.scope.stop_timeout,
+            _stop_capability=_ExactUnitStopCapability(
+                unit_name=checked_intent.unit_name,
+                systemctl_fd=systemctl_fd,
+                environment={
+                    "PATH": capsule.scope.launcher_path,
+                    "XDG_RUNTIME_DIR": capsule.runtime_dir.path,
+                },
+                timeout=capsule.scope.stop_timeout,
+            ),
         )
         try:
             yield anchor

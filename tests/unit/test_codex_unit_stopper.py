@@ -18,6 +18,7 @@ import agent_harness.providers.codex.unit_stopper as stopper
 from agent_harness.providers.codex.manager_context import (
     MAX_SYSTEMCTL_OUTPUT_BYTES,
     ManagerContextUnavailableError,
+    _ExactUnitStopCapability,
     _run_systemctl_stop,
 )
 from agent_harness.providers.codex.process_use import (
@@ -65,7 +66,21 @@ def _context(tmp_path: Any) -> tuple[Any, ...]:
     async def revalidate() -> Any:
         return None
 
-    return capsule, intent, parent, _anchor(intent, capsule, revalidate)
+    anchor = _anchor(intent, capsule, revalidate)
+    object.__setattr__(
+        anchor,
+        "_stop_capability",
+        _ExactUnitStopCapability(
+            unit_name=intent.unit_name,
+            systemctl_fd=-1,
+            environment={
+                "PATH": capsule.scope.launcher_path,
+                "XDG_RUNTIME_DIR": capsule.runtime_dir.path,
+            },
+            timeout=capsule.scope.stop_timeout,
+        ),
+    )
+    return capsule, intent, parent, anchor
 
 
 @pytest.mark.asyncio
@@ -86,7 +101,7 @@ async def test_absent_unit_returns_without_guard_or_command(
             observed_at=datetime.now(UTC),
         )
 
-    async def stop() -> None:
+    async def stop(_unit_name: str) -> None:
         pytest.fail("absent unit must not invoke stop")
 
     monkeypatch.setattr(stopper, "observe_exact_unit", observe)
@@ -131,7 +146,7 @@ async def test_active_unit_reobserves_then_requests_one_exact_stop(
     async def observe(*_args: Any) -> Any:
         return next(observations)
 
-    async def stop() -> None:
+    async def stop(_unit_name: str) -> None:
         seen.append(intent.unit_name)
 
     monkeypatch.setattr(stopper, "observe_exact_unit", observe)
@@ -182,7 +197,7 @@ async def test_final_invocation_change_refuses_before_stop(tmp_path: Any, monkey
     async def observe(*_args: Any) -> Any:
         return next(observations)
 
-    async def stop() -> None:
+    async def stop(_unit_name: str) -> None:
         pytest.fail("replacement unit must not be stopped")
 
     monkeypatch.setattr(stopper, "observe_exact_unit", observe)
@@ -227,19 +242,47 @@ async def test_stopped_unit_returns_no_stop(tmp_path: Any, monkeypatch: Any) -> 
 
 
 @pytest.mark.asyncio
+async def test_same_capsule_other_intent_is_rejected_before_observation(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    capsule, bound_intent, _bound_parent, anchor = _context(tmp_path)
+    other_intent = _typed_intent_v2(capsule)
+    other_parent = _parent_v2(other_intent)
+    guard = _FakeStopGuard()
+
+    async def observe(*_args: Any) -> Any:
+        pytest.fail("anchor/intent mismatch must be rejected before observation")
+
+    async def stop(_expected_unit_name: str) -> None:
+        pytest.fail("anchor/intent mismatch must not invoke stop")
+
+    monkeypatch.setattr(stopper, "observe_exact_unit", observe)
+    object.__setattr__(anchor, "_stop_exact_unit", stop)
+    assert other_intent.unit_name != bound_intent.unit_name
+    with pytest.raises(ManagerContextUnavailableError):
+        await stopper.request_stop_exact_unit(other_intent, other_parent, capsule, anchor, guard)
+    assert not guard.calls
+
+
+@pytest.mark.asyncio
 async def test_anchor_stop_uses_only_bound_unit_and_pinned_descriptor(
     tmp_path: Any, monkeypatch: Any
 ) -> None:
     capsule, intent, _parent, anchor = _context(tmp_path)
     fd = os.open(os.devnull, os.O_RDONLY)
-    object.__setattr__(anchor, "_systemctl_fd", fd)
-    object.__setattr__(anchor, "_stop_unit_name", intent.unit_name)
     object.__setattr__(
         anchor,
-        "_stop_environment",
-        {"PATH": capsule.scope.launcher_path, "XDG_RUNTIME_DIR": capsule.runtime_dir.path},
+        "_stop_capability",
+        _ExactUnitStopCapability(
+            unit_name=intent.unit_name,
+            systemctl_fd=fd,
+            environment={
+                "PATH": capsule.scope.launcher_path,
+                "XDG_RUNTIME_DIR": capsule.runtime_dir.path,
+            },
+            timeout=capsule.scope.stop_timeout,
+        ),
     )
-    object.__setattr__(anchor, "_stop_timeout", capsule.scope.stop_timeout)
     calls: list[tuple[Any, ...]] = []
 
     class _Process:
@@ -265,7 +308,9 @@ async def test_anchor_stop_uses_only_bound_unit_and_pinned_descriptor(
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", execute)
     try:
-        await anchor._stop_exact_unit()
+        await anchor._stop_exact_unit(intent.unit_name)
+        with pytest.raises(ManagerContextUnavailableError):
+            await anchor._stop_exact_unit("codex-proc-pother.scope")
     finally:
         os.close(fd)
     assert len(calls) == 1
