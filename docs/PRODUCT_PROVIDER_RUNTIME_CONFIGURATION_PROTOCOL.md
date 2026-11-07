@@ -163,10 +163,11 @@ The V2 field and capture parameter grant no dispatch, recovery, or provider exec
 themselves. Product generation capture, orphan-reuse validation, and `CLAIM_START` wiring remain
 unimplemented.
 
-The V2 digest field is accepted protocol only. Capsule capture, exact-store reuse validation, and
-`CLAIM_START` capsule-digest binding remain later implementation work. The invocation store's
-capsule records are immutable and must not be overwritten; changed settings or physical identities
-fail closed until a separately accepted orphan-retirement protocol exists.
+The V2 digest field and offline capture parameter are implemented and independently reviewed.
+Product generation capture, exact-store reuse validation, and `CLAIM_START` capsule-digest binding
+remain later implementation work. The invocation store's capsule records are immutable and must
+not be overwritten; changed settings or physical identities fail closed until a separately
+accepted orphan-retirement protocol exists.
 
 ## Acceptance criteria
 

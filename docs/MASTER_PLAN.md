@@ -2259,6 +2259,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   noncanonical. Version 1 shape and fixture bytes are unchanged.
 - `uv run --locked pytest -q tests/unit/test_codex_recovery_capsule.py` passes 24 tests. Scoped
   Ruff lint/format and `uv run --locked mypy src tests` pass (252 source files). Diff/ASCII checks
-  pass. Product startup capture, exact orphan reuse validation, and ClaimStart binding remain open;
-  no provider/model/account operation was run. Independent review is pending.
+  pass. Independent review APPROVED after 24 focused tests, 10 malformed-value probes, and direct
+  legacy V1/V2/inventory-V2 byte comparisons. Product startup capture, exact orphan reuse
+  validation, and ClaimStart binding remain open; no provider/model/account operation was run.
 - Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md).
