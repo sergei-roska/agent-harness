@@ -171,9 +171,11 @@ capsule identities, profile/Project membership, and typed OBSERVED unit Descript
 `InvocationID`, manager namespace and canonical `ControlGroup` fields. The payloads remain
 structural records; they do not establish fresh evidence or containment. Typed `PROVEN_EMPTY`
 validation remains unavailable until the expected ControlGroup locator is bound through retained
-evidence or a reviewed deterministic resolver. This work does not bind owner capsule digests,
-authorize dispatch, wire process execution, or recover processes. A coordinator must still validate
-every page and every typed evidence field before any process action.
+evidence or a reviewed deterministic resolver. Typed intents bind their exact capsule bytes through
+the canonical capsule digest, but this slice does not validate that digest against the owning
+Product ClaimStart or owner-history record. It does not authorize dispatch, wire process execution,
+or recover processes. A coordinator must still validate every page and every typed evidence field
+before any process action.
 
 ## Recovery ordering
 

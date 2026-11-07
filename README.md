@@ -17,14 +17,13 @@ The next offline D9 slice continues later same-profile Attempts from the last sa
 The fixed Product child still has no verified provider ProcessBoundary and stays fake-only. The
 accepted [provider process-boundary design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
 requires a generation-pinned recovery capsule and exact durable scope-unit intents before any
-provider scope launch. The isolated Codex capsule contract/capture and Product invocation-store v4
-capsule retention slices now cover canonical bounded capsules and explicit v3-to-v4 migration,
-pending independent acceptance. The provider-neutral v4 process-use journal API now supports
-canonical opaque payloads, append-only event transitions and bounded generation pagination,
-pending independent acceptance. Strict Codex Task/quota intent and OBSERVED payload contracts now
-validate offline, pending independent acceptance. Typed PROVEN_EMPTY validation, fixed-child
-composition and Runtime recovery remain open. No provider execution is authorized. Restart recovery
-and M2 exit remain open. See [MASTER_PLAN section 136](docs/MASTER_PLAN.md#136-m2-codex-process-use-intent-and-observed-payload-contracts-implemented-offline-2026-11-07).
+provider scope launch. The isolated Codex capsule contract/capture, Product invocation-store v4
+capsule retention, provider-neutral process-use journal API, and typed Codex Task/quota intent and
+OBSERVED payload slices have passed independent review and are accepted. They cover canonical
+bounded capsules, explicit v3-to-v4 migration, opaque journal payloads, append-only event
+transitions, bounded generation pagination, and offline typed identity validation. Typed
+PROVEN_EMPTY validation, fixed-child composition and Runtime recovery remain open. No provider
+execution is authorized. Restart recovery and M2 exit remain open. See [MASTER_PLAN section 136](docs/MASTER_PLAN.md#136-m2-codex-process-use-intent-and-observed-payload-contracts-implemented-offline-2026-11-07).
 
 The Product owner-history contract now retains an optional provider recovery-capsule digest on
 ClaimStart and requires the exact retained digest for abandoned-owner recovery. This stores only
