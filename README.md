@@ -23,11 +23,12 @@ OBSERVED payload slices have passed independent review and are accepted. They co
 bounded capsules, explicit v3-to-v4 migration, opaque journal payloads, append-only event
 transitions, bounded generation pagination, and offline typed identity validation. The locator-bound
 V2 intent/OBSERVED contracts and structural PROVEN_EMPTY payload are implemented and pending
-independent code review. They record absent or exact verified stopped-unit snapshots, including
-the permitted stopped-unit garbage-collection transition, but do not establish fresh OS observations
-or an empty process boundary. Fresh OS observation, process wiring, fixed-child
-composition and Runtime recovery remain open. No provider execution is authorized. Restart recovery
-and M2 exit remain open. See [MASTER_PLAN section
+independent code review. They bind the manager ControlGroup root physical identity and record absent,
+exact stopped, or explicitly pruned stopped-unit snapshots. Cgroup pruning is accepted only with an
+independent ABSENT subtree result. The contracts do not establish fresh OS observations or an empty
+process boundary. Fresh OS observation, process wiring, fixed-child composition and Runtime recovery
+remain open. No provider execution is authorized. Restart recovery and M2 exit remain open. See
+[MASTER_PLAN section
 137](docs/MASTER_PLAN.md#137-m2-codex-locator-and-proven-empty-evidence-contracts-implemented-offline-2026-11-07).
 
 The Product owner-history contract now retains an optional provider recovery-capsule digest on

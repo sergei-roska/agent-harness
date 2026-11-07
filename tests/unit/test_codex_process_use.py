@@ -25,6 +25,7 @@ from agent_harness.providers.codex.process_use import (
     TaskAttemptProcessUseIntentV2,
     UnitAbsentObservation,
     UnitPresentStoppedObservation,
+    UnitPresentStoppedPrunedObservation,
     canonical_process_use_intent_bytes,
     canonical_process_use_intent_v2_bytes,
     decode_observed_process_use,
@@ -47,6 +48,7 @@ from agent_harness.providers.codex.process_use import (
     validate_unbound_process_use_intent_v1,
 )
 from agent_harness.providers.codex.recovery_capsule import (
+    PhysicalIdentity,
     RecoveryCapsule,
     capsule_sha256,
 )
@@ -134,6 +136,17 @@ def _observation(
     )
 
 
+def _manager_root_identity(capsule: RecoveryCapsule, root: str) -> PhysicalIdentity:
+    return PhysicalIdentity(
+        path=f"{capsule.cgroup_root.path.rstrip('/')}{root}",
+        kind="directory",
+        device=capsule.cgroup_root.device,
+        inode=capsule.cgroup_root.inode + 1,
+        owner_uid=capsule.cgroup_root.owner_uid,
+        mode=capsule.cgroup_root.mode,
+    )
+
+
 def _typed_intent_v2(capsule: RecoveryCapsule) -> TaskAttemptProcessUseIntentV2:
     base = _typed_intent(capsule)
     root = f"/user.slice/user-{capsule.runtime_uid}.slice/user@{capsule.runtime_uid}.service"
@@ -144,6 +157,7 @@ def _typed_intent_v2(capsule: RecoveryCapsule) -> TaskAttemptProcessUseIntentV2:
             "resolver_version": 1,
             "unit_slice": "codex.slice",
             "manager_control_group_root": root,
+            "manager_control_group_root_identity": _manager_root_identity(capsule, root),
             "unit_component": base.unit_name,
             "expected_control_group": f"{root}/codex.slice/{base.unit_name}",
         }
@@ -178,6 +192,7 @@ def _observation_v2(
             "resolver_version": intent.resolver_version,
             "unit_slice": intent.unit_slice,
             "manager_control_group_root": intent.manager_control_group_root,
+            "manager_control_group_root_identity": intent.manager_control_group_root_identity,
             "unit_component": intent.unit_component,
             "expected_control_group": intent.expected_control_group,
             "control_group": intent.expected_control_group,
@@ -212,6 +227,17 @@ def _present_unit_observation(
     return UnitPresentStoppedObservation.model_validate(base)
 
 
+def _pruned_unit_observation(
+    intent: TaskAttemptProcessUseIntentV2,
+    observed_at: datetime,
+    **updates: object,
+) -> UnitPresentStoppedPrunedObservation:
+    base = _present_unit_observation(intent, observed_at).model_dump(mode="python")
+    base.update({"status": "PRESENT_STOPPED_PRUNED", "control_group": ""})
+    base.update(updates)
+    return UnitPresentStoppedPrunedObservation.model_validate(base)
+
+
 def _empty_evidence(
     intent: TaskAttemptProcessUseIntentV2,
     capsule: RecoveryCapsule,
@@ -239,6 +265,8 @@ def _empty_evidence(
         "resolver_version": 1,
         "unit_slice": "codex.slice",
         "manager_control_group_root": root,
+        "manager_control_group_root_identity_before": intent.manager_control_group_root_identity,
+        "manager_control_group_root_identity_after": intent.manager_control_group_root_identity,
         "unit_component": intent.unit_component,
         "expected_control_group": cgroup,
         "transition": (
@@ -314,6 +342,7 @@ def test_v2_intent_and_observed_bind_exact_locator_without_upgrading_v1(
     v1_encoded = encode_process_use_intent(v1_intent, v1_parent, capsule)
     decoded_v1 = decode_process_use_intent(v1_encoded, v1_parent, capsule)
     assert not hasattr(decoded_v1, "expected_control_group")
+    assert not hasattr(decoded_v1, "manager_control_group_root_identity")
     with pytest.raises((TypeError, ValueError)):
         validate_process_use_intent(cast(Any, decoded_v1), v1_parent, capsule)
 
@@ -356,6 +385,7 @@ def test_v2_quota_intent_keeps_distinct_identity_and_locator(tmp_path: Path) -> 
     [
         ("unit_slice", "other.slice"),
         ("expected_control_group", "/wrong/codex.slice/unit.scope"),
+        ("expected_control_group", ""),
         ("unit_component", "other.scope"),
     ],
 )
@@ -367,6 +397,58 @@ def test_v2_intent_rejects_unsupported_or_mismatched_locator(
     parent = _parent_v2(intent)
     with pytest.raises(ValueError):
         validate_process_use_intent(intent.model_copy(update={field: value}), parent, capsule)
+
+
+@pytest.mark.parametrize("field,value", [("path", "replacement-root"), ("device", 999)])
+def test_v2_intent_manager_root_identity_is_relative_to_pinned_capsule_root(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    wrong_identity = intent.manager_control_group_root_identity.model_copy(
+        update={field: (f"{capsule.cgroup_root.path}/{value}" if field == "path" else value)}
+    )
+    changed = intent.model_copy(update={"manager_control_group_root_identity": wrong_identity})
+    parent = _parent_v2(changed)
+    with pytest.raises(ValueError, match="manager-root identity"):
+        validate_process_use_intent(changed, parent, capsule)
+
+
+def test_v2_intent_and_observed_require_manager_root_identity(tmp_path: Path) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    intent_data = intent.model_dump(mode="python")
+    intent_data.pop("manager_control_group_root_identity")
+    with pytest.raises(ValidationError):
+        TaskAttemptProcessUseIntentV2.model_validate(intent_data)
+
+    observed_data = _observation_v2(intent, capsule).model_dump(mode="python")
+    observed_data.pop("manager_control_group_root_identity")
+    with pytest.raises(ValidationError):
+        CodexObservedProcessUseV2.model_validate(observed_data)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("device", 999),
+        ("inode", 999),
+        ("owner_uid", 999),
+        ("mode", 0o701),
+        ("path", "/different/cgroup/root"),
+    ],
+)
+def test_v2_observed_binds_manager_root_identity_exactly(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    observed = _observation_v2(intent, capsule)
+    wrong_root = observed.manager_control_group_root_identity.model_copy(update={field: value})
+    changed = observed.model_copy(update={"manager_control_group_root_identity": wrong_root})
+    with pytest.raises(ValueError):
+        validate_observed_process_use_v2(changed, parent, intent, capsule)
 
 
 def test_proven_empty_supports_direct_and_observed_followup_round_trips(
@@ -441,6 +523,7 @@ def test_observed_v2_rejects_wrong_slice_or_expected_control_group(tmp_path: Pat
         {"unit_slice": "other.slice"},
         {"expected_control_group": "/wrong/codex.slice/unit.scope"},
         {"control_group": "/user.slice/other.scope"},
+        {"control_group": ""},
     ):
         with pytest.raises(ValueError):
             validate_observed_process_use_v2(
@@ -456,6 +539,7 @@ def test_observed_v2_rejects_wrong_slice_or_expected_control_group(tmp_path: Pat
         ("proc_main_pid_cgroup", "/wrong/init.scope"),
         ("user_service_unit_name", "user@wrong.service"),
         ("expected_control_group", "/wrong/codex.slice/unit.scope"),
+        ("expected_control_group", ""),
         ("unit_slice", "wrong.slice"),
         (
             "observer_cgroup_namespace",
@@ -589,6 +673,159 @@ def test_proven_empty_accepts_retained_present_stopped_unit_and_garbage_collecti
     assert after_gc.unit_observation_before.invocation_id == observed.invocation_id
 
 
+def test_proven_empty_accepts_pruned_control_group_only_with_absent_subtree(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    observed = _observation_v2(intent, capsule)
+    exact = _present_unit_observation(intent, NOW)
+    pruned = _pruned_unit_observation(intent, NOW + timedelta(seconds=3))
+    absent_subtree = {"status": "ABSENT", "control_group": intent.expected_control_group}
+
+    exact_to_pruned = _empty_evidence(
+        intent,
+        capsule,
+        previous_observed=observed,
+        unit_observation_before=exact,
+        unit_observation_after=pruned,
+        subtree_result=absent_subtree,
+    )
+    assert (
+        validate_proven_empty_process_use(exact_to_pruned, parent, intent, capsule, observed)
+        == exact_to_pruned
+    )
+    assert (
+        decode_proven_empty_process_use(
+            encode_proven_empty_process_use(exact_to_pruned, parent, intent, capsule, observed),
+            parent,
+            intent,
+            capsule,
+            observed,
+        )
+        == exact_to_pruned
+    )
+
+    pruned_to_pruned = _empty_evidence(
+        intent,
+        capsule,
+        unit_observation_before=pruned.model_copy(update={"observed_at": NOW}),
+        unit_observation_after=pruned,
+        subtree_result=absent_subtree,
+    )
+    assert (
+        validate_proven_empty_process_use(pruned_to_pruned, parent, intent, capsule, None)
+        == pruned_to_pruned
+    )
+
+
+def test_proven_empty_rejects_pruned_control_group_reappearance_or_population(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    exact = _present_unit_observation(intent, NOW + timedelta(seconds=3))
+    pruned = _pruned_unit_observation(intent, NOW)
+    with pytest.raises(ValueError):
+        _empty_evidence(
+            intent,
+            capsule,
+            unit_observation_before=pruned,
+            unit_observation_after=exact,
+            subtree_result={
+                "status": "ABSENT",
+                "control_group": intent.expected_control_group,
+            },
+        )
+
+    with pytest.raises(ValueError):
+        _empty_evidence(
+            intent,
+            capsule,
+            unit_observation_before=pruned,
+            unit_observation_after=UnitAbsentObservation(
+                status="ABSENT",
+                unit_name=intent.unit_name,
+                load_state="not-found",
+                observed_at=NOW + timedelta(seconds=3),
+            ),
+        )
+
+    pruned_after = pruned.model_copy(update={"observed_at": NOW + timedelta(seconds=3)})
+    for before, after in (
+        (exact.model_copy(update={"observed_at": NOW}), pruned_after),
+        (pruned, pruned_after),
+    ):
+        valid_absent = _empty_evidence(
+            intent,
+            capsule,
+            unit_observation_before=before,
+            unit_observation_after=after,
+            subtree_result={
+                "status": "ABSENT",
+                "control_group": intent.expected_control_group,
+            },
+        )
+        populated = valid_absent.model_copy(
+            update={
+                "subtree_result": CgroupSubtreePopulatedEmpty(
+                    status="POPULATED",
+                    control_group=intent.expected_control_group,
+                    populated=0,
+                )
+            }
+        )
+        with pytest.raises(ValueError):
+            validate_proven_empty_process_use(populated, parent, intent, capsule, None)
+
+    wrong_subtree = valid_absent.model_copy(
+        update={
+            "subtree_result": {
+                "status": "ABSENT",
+                "control_group": "/user.slice/wrong.scope",
+            }
+        }
+    )
+    with pytest.raises(ValueError):
+        validate_proven_empty_process_use(wrong_subtree, parent, intent, capsule, None)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("device", 999),
+        ("inode", 999),
+        ("owner_uid", 999),
+        ("mode", 0o701),
+        ("path", "/different/cgroup/root"),
+    ],
+)
+def test_proven_empty_requires_both_manager_root_identities_to_match_intent(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    proof = _empty_evidence(intent, capsule)
+    changed_identity = intent.manager_control_group_root_identity.model_copy(update={field: value})
+    changed_both = proof.model_copy(
+        update={
+            "manager_control_group_root_identity_before": changed_identity,
+            "manager_control_group_root_identity_after": changed_identity,
+        }
+    )
+    with pytest.raises(ValueError):
+        validate_proven_empty_process_use(changed_both, parent, intent, capsule, None)
+
+    changed_before_only = proof.model_copy(
+        update={"manager_control_group_root_identity_before": changed_identity}
+    )
+    with pytest.raises(ValueError):
+        validate_proven_empty_process_use(changed_before_only, parent, intent, capsule, None)
+
+
 def test_proven_empty_rejects_unit_reappearance_replacement_and_observed_mismatch(
     tmp_path: Path,
 ) -> None:
@@ -652,6 +889,7 @@ def test_proven_empty_rejects_unit_reappearance_replacement_and_observed_mismatc
         {"job_id": 1},
         {"job_path": "/org/freedesktop/systemd1/job/1"},
         {"unit_id": "other.scope"},
+        {"unit_id": "other.scope", "unit_name": "other.scope"},
         {"invocation_id": "not-an-invocation-id"},
         {"invocation_id": "0" * 32},
         {"control_group": ""},

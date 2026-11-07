@@ -171,6 +171,7 @@ class _ProcessUseIntentV2Base(_ProcessUseIntentBase):
     resolver_version: _VersionOne
     unit_slice: Literal["codex.slice"]
     manager_control_group_root: _CanonicalCgroupPathText
+    manager_control_group_root_identity: PhysicalIdentity
     unit_component: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
     expected_control_group: _CanonicalCgroupPathText
 
@@ -179,6 +180,11 @@ class _ProcessUseIntentV2Base(_ProcessUseIntentBase):
         expected = f"{self.manager_control_group_root}/codex.slice/{self.unit_name}"
         if self.unit_component != self.unit_name or self.expected_control_group != expected:
             raise ValueError("process-use cgroup locator does not match its root, slice and unit")
+        if (
+            self.manager_control_group_root_identity.kind != "directory"
+            or self.manager_control_group_root_identity.sha256 is not None
+        ):
+            raise ValueError("manager ControlGroup root identity must be a directory")
         return self
 
 
@@ -255,6 +261,7 @@ class CodexObservedProcessUseV2(CodexObservedProcessUse):
     resolver_version: _VersionOne
     unit_slice: Literal["codex.slice"]
     manager_control_group_root: _CanonicalCgroupPathText
+    manager_control_group_root_identity: PhysicalIdentity
     unit_component: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
     expected_control_group: _CanonicalCgroupPathText
 
@@ -265,6 +272,11 @@ class CodexObservedProcessUseV2(CodexObservedProcessUse):
             raise ValueError("OBSERVED cgroup locator does not match its root, slice and unit")
         if self.invocation_id == "0" * 32:
             raise ValueError("OBSERVED InvocationID must be nonzero")
+        if (
+            self.manager_control_group_root_identity.kind != "directory"
+            or self.manager_control_group_root_identity.sha256 is not None
+        ):
+            raise ValueError("manager ControlGroup root identity must be a directory")
         return self
 
 
@@ -289,16 +301,14 @@ class UnitAbsentObservation(ContractModel):
     observed_at: AwareUtcTimestamp
 
 
-class UnitPresentStoppedObservation(ContractModel):
-    """One exact, verified terminal systemd unit snapshot."""
+class _UnitPresentStoppedBase(ContractModel):
+    """Common exact, verified terminal systemd unit properties."""
 
-    status: Literal["PRESENT_STOPPED"]
     unit_id: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
     unit_name: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
     description: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=512)]
     slice: Literal["codex.slice"]
     invocation_id: _InvocationID
-    control_group: _CanonicalCgroupPathText
     load_state: Literal["loaded"]
     active_state: Literal["inactive", "failed"]
     sub_state: Literal["dead", "failed"]
@@ -307,7 +317,7 @@ class UnitPresentStoppedObservation(ContractModel):
     observed_at: AwareUtcTimestamp
 
     @model_validator(mode="after")
-    def validate_unit_identity(self) -> UnitPresentStoppedObservation:
+    def validate_unit_identity(self) -> _UnitPresentStoppedBase:
         if self.unit_id != self.unit_name:
             raise ValueError("present unit ID and name must identify the same exact unit")
         if self.invocation_id == "0" * 32:
@@ -320,29 +330,46 @@ class UnitPresentStoppedObservation(ContractModel):
         return self
 
 
+class UnitPresentStoppedObservation(_UnitPresentStoppedBase):
+    """Exact terminal unit with its canonical nonempty ControlGroup property."""
+
+    status: Literal["PRESENT_STOPPED"]
+    control_group: _CanonicalCgroupPathText
+
+
+class UnitPresentStoppedPrunedObservation(_UnitPresentStoppedBase):
+    """Exact terminal unit whose empty cgroup was pruned by the manager."""
+
+    status: Literal["PRESENT_STOPPED_PRUNED"]
+    control_group: Literal[""]
+
+
 type UnitObservation = Annotated[
-    UnitAbsentObservation | UnitPresentStoppedObservation,
+    UnitAbsentObservation | UnitPresentStoppedObservation | UnitPresentStoppedPrunedObservation,
     Field(discriminator="status"),
 ]
 _UNIT_OBSERVATION_ADAPTER: TypeAdapter[UnitObservation] = TypeAdapter(cast(Any, UnitObservation))
 
 
 def _present_unit_identity(
-    observation: UnitPresentStoppedObservation,
-) -> tuple[str, str, str, str, str, str, str, str, int, str, str]:
+    observation: UnitPresentStoppedObservation | UnitPresentStoppedPrunedObservation,
+) -> tuple[str, str, str, str, str, str, str, int, str, str]:
     return (
         observation.unit_id,
         observation.unit_name,
         observation.description,
         observation.slice,
         observation.invocation_id,
-        observation.control_group,
         observation.load_state,
         observation.active_state,
         observation.job_id,
         observation.job_path,
         observation.sub_state,
     )
+
+
+def _manager_root_physical_path(capsule: RecoveryCapsule, control_group_root: str) -> str:
+    return f"{capsule.cgroup_root.path.rstrip('/')}{control_group_root}"
 
 
 class CgroupSubtreeAbsent(ContractModel):
@@ -387,6 +414,8 @@ class CodexProvenEmptyProcessUse(ContractModel):
     resolver_version: _VersionOne
     unit_slice: Literal["codex.slice"]
     manager_control_group_root: _CanonicalCgroupPathText
+    manager_control_group_root_identity_before: PhysicalIdentity
+    manager_control_group_root_identity_after: PhysicalIdentity
     unit_component: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
     expected_control_group: _CanonicalCgroupPathText
     transition: Literal["INTENT_TO_PROVEN_EMPTY", "OBSERVED_TO_PROVEN_EMPTY"]
@@ -462,6 +491,15 @@ class CodexProvenEmptyProcessUse(ContractModel):
         ):
             raise ValueError("cgroup2 mount root or pinned physical identity is inconsistent")
         if (
+            self.manager_control_group_root_identity_before.kind != "directory"
+            or self.manager_control_group_root_identity_before.sha256 is not None
+            or self.manager_control_group_root_identity_after.kind != "directory"
+            or self.manager_control_group_root_identity_after.sha256 is not None
+            or self.manager_control_group_root_identity_before
+            != self.manager_control_group_root_identity_after
+        ):
+            raise ValueError("manager ControlGroup root identity changed across observations")
+        if (
             self.unit_observation_before.unit_name != self.unit_name
             or self.unit_observation_after.unit_name != self.unit_name
             or self.unit_observation_before.observed_at > self.filesystem_check_started_at
@@ -471,15 +509,32 @@ class CodexProvenEmptyProcessUse(ContractModel):
             raise ValueError("exact-unit observations do not bracket the filesystem check")
         before_unit = self.unit_observation_before
         after_unit = self.unit_observation_after
+        if (
+            isinstance(before_unit, UnitPresentStoppedPrunedObservation)
+            or isinstance(after_unit, UnitPresentStoppedPrunedObservation)
+        ) and self.subtree_result.status != "ABSENT":
+            raise ValueError("pruned ControlGroup requires an independently absent subtree")
         if isinstance(before_unit, UnitAbsentObservation) and isinstance(
-            after_unit, UnitPresentStoppedObservation
+            after_unit, (UnitPresentStoppedObservation, UnitPresentStoppedPrunedObservation)
         ):
             raise ValueError("exact unit cannot appear between bracket observations")
-        if isinstance(before_unit, UnitPresentStoppedObservation) and isinstance(
-            after_unit, UnitPresentStoppedObservation
+        if isinstance(
+            before_unit, (UnitPresentStoppedObservation, UnitPresentStoppedPrunedObservation)
+        ) and isinstance(
+            after_unit, (UnitPresentStoppedObservation, UnitPresentStoppedPrunedObservation)
         ):
             if _present_unit_identity(before_unit) != _present_unit_identity(after_unit):
                 raise ValueError("present unit identity changed across the filesystem check")
+            if (
+                isinstance(before_unit, UnitPresentStoppedObservation)
+                and isinstance(after_unit, UnitPresentStoppedObservation)
+                and before_unit.control_group != after_unit.control_group
+            ):
+                raise ValueError("present unit ControlGroup changed across the filesystem check")
+            if isinstance(before_unit, UnitPresentStoppedPrunedObservation) and isinstance(
+                after_unit, UnitPresentStoppedObservation
+            ):
+                raise ValueError("pruned ControlGroup cannot reappear during the bracket")
         if self.subtree_result.control_group != self.expected_control_group:
             raise ValueError("subtree result does not identify the exact expected cgroup path")
         prior_values = (
@@ -653,6 +708,7 @@ def validate_process_use_intent_v2(
     """Revalidate and bind a locator-bearing V2 intent without upgrading V1 records."""
     checked_intent = _validate_typed_intent_v2(intent)
     _bind_intent_to_parent_capsule(checked_intent, parent, capsule)
+    checked_capsule = _validate_capsule(capsule)
     if (
         checked_intent.payload_version != 2
         or checked_intent.resolver_version != 1
@@ -660,8 +716,12 @@ def validate_process_use_intent_v2(
         or checked_intent.unit_component != checked_intent.unit_name
         or checked_intent.expected_control_group
         != f"{checked_intent.manager_control_group_root}/codex.slice/{checked_intent.unit_name}"
+        or checked_intent.manager_control_group_root_identity.path
+        != _manager_root_physical_path(checked_capsule, checked_intent.manager_control_group_root)
+        or checked_intent.manager_control_group_root_identity.device
+        != checked_capsule.cgroup_root.device
     ):
-        raise ValueError("process-use V2 locator is unsupported or inconsistent")
+        raise ValueError("process-use V2 locator or manager-root identity is unsupported")
     return checked_intent
 
 
@@ -880,6 +940,7 @@ def validate_observed_process_use_v2(
         checked_intent.resolver_version,
         checked_intent.unit_slice,
         checked_intent.manager_control_group_root,
+        checked_intent.manager_control_group_root_identity,
         checked_intent.unit_component,
         checked_intent.expected_control_group,
     )
@@ -887,6 +948,7 @@ def validate_observed_process_use_v2(
         checked_observation.resolver_version,
         checked_observation.unit_slice,
         checked_observation.manager_control_group_root,
+        checked_observation.manager_control_group_root_identity,
         checked_observation.unit_component,
         checked_observation.expected_control_group,
     )
@@ -982,6 +1044,12 @@ def validate_proven_empty_process_use(
         or checked_evidence.resolver_version != checked_intent.resolver_version
         or checked_evidence.unit_slice != checked_intent.unit_slice
         or checked_evidence.manager_control_group_root != checked_intent.manager_control_group_root
+        or checked_evidence.manager_control_group_root_identity_before
+        != checked_intent.manager_control_group_root_identity
+        or checked_evidence.manager_control_group_root_identity_after
+        != checked_intent.manager_control_group_root_identity
+        or checked_intent.manager_control_group_root_identity.path
+        != _manager_root_physical_path(checked_capsule, checked_intent.manager_control_group_root)
         or checked_evidence.unit_component != checked_intent.unit_component
         or checked_evidence.expected_control_group != checked_intent.expected_control_group
         or checked_evidence.cgroup2_mount_point_identity != checked_capsule.cgroup_root
@@ -998,7 +1066,10 @@ def validate_proven_empty_process_use(
             checked_evidence.unit_observation_before,
             checked_evidence.unit_observation_after,
         )
-        if isinstance(observation, UnitPresentStoppedObservation)
+        if isinstance(
+            observation,
+            (UnitPresentStoppedObservation, UnitPresentStoppedPrunedObservation),
+        )
     )
     expected_description = expected_unit_description(
         checked_intent.process_use_id,
@@ -1011,7 +1082,14 @@ def validate_proven_empty_process_use(
             or present_unit.unit_name != checked_intent.unit_name
             or present_unit.description != expected_description
             or present_unit.slice != checked_intent.unit_slice
-            or present_unit.control_group != checked_intent.expected_control_group
+            or (
+                isinstance(present_unit, UnitPresentStoppedObservation)
+                and present_unit.control_group != checked_intent.expected_control_group
+            )
+            or (
+                isinstance(present_unit, UnitPresentStoppedPrunedObservation)
+                and checked_evidence.subtree_result.status != "ABSENT"
+            )
         ):
             raise ValueError("present unit identity differs from the retained intent")
     if previous_observed is None:
@@ -1030,7 +1108,10 @@ def validate_proven_empty_process_use(
             raise ValueError("PROVEN_EMPTY does not match the retained OBSERVED identity")
         if any(
             present_unit.invocation_id != checked_observed.invocation_id
-            or present_unit.control_group != checked_observed.control_group
+            or (
+                isinstance(present_unit, UnitPresentStoppedObservation)
+                and present_unit.control_group != checked_observed.control_group
+            )
             for present_unit in present_units
         ):
             raise ValueError("present unit differs from the retained OBSERVED identity")

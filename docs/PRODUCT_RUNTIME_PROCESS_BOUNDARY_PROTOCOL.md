@@ -173,8 +173,11 @@ structural records; they do not establish fresh evidence or containment. Typed `
 validation is available only for the locator-bearing V2 intent. V1 intents without a retained
 manager ControlGroup root remain unbound and are never upgraded or accepted by the authority-facing
 validator. V2 retains resolver version 1, the fixed `codex.slice`, exact unit component, manager
-ControlGroup root captured before launch, and its derived expected ControlGroup; V2 OBSERVED must
-match that exact locator. The structural `CodexProvenEmptyProcessUse` contract records direct
+ControlGroup root captured before launch, its `PhysicalIdentity`, and its derived expected
+ControlGroup. The physical identity path is the capsule-pinned cgroup root path joined with the
+manager ControlGroup-relative root path. V2 OBSERVED must match the complete identity and locator;
+PROVEN_EMPTY retains before/after physical identities and requires both to match the intent. The
+structural `CodexProvenEmptyProcessUse` contract records direct
 INTENT-to-PROVEN_EMPTY or OBSERVED-to-PROVEN_EMPTY evidence, including exact
 `user@UID.service`/manager ControlGroup equality, its `/init.scope` MainPID cgroup line, stable
 MainPID and process start time, matching manager/observer cgroup and mount namespace identities,
@@ -184,8 +187,11 @@ filesystem check. Each observation is either `ABSENT` with `LoadState=not-found`
 slice, nonzero InvocationID, `LoadState=loaded`, an allowed terminal state/substate, and no pending
 Job. Present identity must stay stable across snapshots and match retained OBSERVED identity when
 supplied. A verified present unit can be garbage-collected between snapshots (`PRESENT_STOPPED` to
-`ABSENT`); appearance from absence and replacement are rejected. Empty ControlGroup is never
-accepted. Both unit cases still require an absent subtree or the exact path with `populated 0`.
+`ABSENT`); appearance from absence and replacement are rejected. The explicit
+`PRESENT_STOPPED_PRUNED` variant permits an empty ControlGroup only when the independently checked
+subtree is `ABSENT`; an empty property is never proof by itself. Exact-to-pruned and pruned-to-pruned
+require that absent result; pruned-to-exact is rejected. Both unit cases still require the exact
+expected subtree path to be absent or report `populated 0`.
 
 These payloads are structural records only. They do not perform system-bus or `/proc` queries,
 inspect mountinfo or cgroup files, prove observation freshness, establish containment, or grant
@@ -194,12 +200,16 @@ endpoint bound to the `user@UID.service` MainPID; PID reuse must fail closed usi
 and start-time bracket. An operational implementation must hold a pidfd and the manager/observer
 cgroup and mount namespace descriptors through their comparisons, compare namespace device/inode
 with `fstat`, bracket MainPID and process start time, then requery manager, exact-unit and cgroup
-state before accepting. This payload records scalar values only; it does not pin descriptors or
-perform those comparisons. Only matching cgroup/mount namespaces, a unified cgroup2 mount with root
-`/`, the exact pinned physical cgroup root, and the supported `/init.scope` layout are in scope.
-Missing manager/proc/system-bus properties, manager/path/namespace replacement, unavailable proc or
-system-bus access, unknown layout, profile-lock contention, or incomplete observations must remain
-unresolved. This slice supplies none of those operational checks. Typed intents bind capsule bytes
+state before accepting. An operational implementation must also open and retain the manager-root
+directory descriptor and compare its complete `PhysicalIdentity` (path, device, inode, owner and
+mode) before and after the check while holding the profile lock. This payload records identity values
+only; it does not open descriptors or perform those comparisons. Only matching cgroup/mount
+namespaces, a unified cgroup2 mount with root `/`, the exact pinned physical cgroup root, and the
+supported `/init.scope` layout are in scope.
+Missing manager/proc/system-bus properties, manager-root replacement, manager/path/namespace
+replacement, unavailable proc or system-bus access, unknown layout, profile-lock contention, or
+incomplete observations must remain unresolved. This slice supplies none of those operational
+checks. Typed intents bind capsule bytes
 through their canonical digest, but do not validate that digest against Product ClaimStart or
 owner-history. The PROVEN_EMPTY transition discriminator and optional previous OBSERVED fields are
 structural only: the coordinator must verify the actual journal predecessor and may pass `None` only
