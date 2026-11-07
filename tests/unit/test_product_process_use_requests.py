@@ -9,7 +9,8 @@ from typing import cast
 import pytest
 
 from agent_harness.contracts.execution import RunScope
-from agent_harness.providers.codex.client import AppServerStreams
+from agent_harness.contracts.runtime import RuntimeOwnerIdentity
+from agent_harness.providers.codex.client import AppServerReader, AppServerStdin, AppServerStreams
 from agent_harness.runtime.product_process_use_requests import (
     HeldProfileLockIdentity,
     ProcessUseLaunchPlacement,
@@ -45,7 +46,7 @@ def _task_request(**overrides: object) -> TaskProcessUseLaunchRequest:
     values: dict[str, object] = {
         "request_id": "request.one",
         "runtime_id": "runtime.main",
-        "generation_id": "generation.one",
+        "generation_id": "1",
         "capsule_digest": "a" * 64,
         "provider_id": "provider.codex",
         "profile_id": "profile.main",
@@ -70,7 +71,7 @@ def _quota_request(**overrides: object) -> QuotaProcessUseLaunchRequest:
     values: dict[str, object] = {
         "request_id": "request.quota",
         "runtime_id": "runtime.main",
-        "generation_id": "generation.one",
+        "generation_id": "1",
         "capsule_digest": "a" * 64,
         "provider_id": "provider.codex",
         "profile_id": "profile.main",
@@ -127,17 +128,33 @@ def test_request_snapshots_mutable_launch_inputs() -> None:
         request.request_id = "request.changed"  # type: ignore[misc]
 
 
+def test_environment_snapshot_copies_mutable_pairs() -> None:
+    pair = ["PATH", "/usr/bin"]
+    request = _task_request(environment=(pair,))
+    pair[1] = "/changed"
+
+    assert request.environment == (("PATH", "/usr/bin"),)
+    assert type(request.environment[0]) is tuple
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
         ("request_id", "Bad ID"),
         ("runtime_id", ""),
         ("generation_id", "../generation"),
+        ("generation_id", "generation.one"),
+        ("generation_id", "01"),
+        ("generation_id", "0"),
+        ("generation_id", "9223372036854775808"),
         ("capsule_digest", "z" * 64),
         ("settings_digest", "f" * 63),
         ("argv", ()),
         ("argv", ("/bin/codex", "bad\x00arg")),
         ("environment", {"BAD=KEY": "value"}),
+        ("environment", (("A", "1"), ("A", "2"))),
+        ("environment", ("XY",)),
+        ("environment", (("A",),)),
         ("cwd", "relative/path"),
         ("cwd", "/tmp/../project"),
     ],
@@ -154,6 +171,16 @@ def test_profile_lock_value_is_metadata_only_and_validated() -> None:
         HeldProfileLockIdentity("profile.main", 1, 2, 1000, 32768, 384, 2)
     with pytest.raises(TypeError):
         _task_request(profile_lock=object())
+
+
+def test_generation_pin_matches_product_owner_string_representation() -> None:
+    owner_identity = RuntimeOwnerIdentity(
+        runtime_id="runtime.main",
+        generation=1,
+        owner_token="d" * 64,
+    )
+    request = _task_request(generation_id=str(owner_identity.generation))
+    assert request.generation_id == "1"
 
 
 def test_placement_and_terminal_resolution_expose_restricted_values_only() -> None:
@@ -186,3 +213,28 @@ def test_placement_and_terminal_resolution_expose_restricted_values_only() -> No
         ProcessUseResolutionRequest("request.one", "result.one", "SCOPE_EMPTY")  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         ProcessUseLaunchPlacement("request.one", "result.one", object())  # type: ignore[arg-type]
+
+
+def test_placement_rejects_unsafe_endpoint_values_inside_exact_container() -> None:
+    loop = asyncio.new_event_loop()
+    raw_reader = asyncio.StreamReader(loop=loop)
+    raw_streams = AppServerStreams(
+        cast(AppServerStdin, FakeWriter()),
+        cast(AppServerReader, raw_reader),
+        AppServerReader(raw_reader),
+    )
+    with pytest.raises(TypeError, match="unrestricted stream endpoint"):
+        ProcessUseLaunchPlacement("request.one", "result.one", raw_streams)
+
+    class ExtendedStdin(AppServerStdin):
+        def terminate(self) -> None:
+            return None
+
+    extended_streams = AppServerStreams(
+        ExtendedStdin(cast(asyncio.StreamWriter, FakeWriter())),
+        AppServerReader(raw_reader),
+        AppServerReader(raw_reader),
+    )
+    with pytest.raises(TypeError, match="unrestricted stream endpoint"):
+        ProcessUseLaunchPlacement("request.one", "result.one", extended_streams)
+    loop.close()

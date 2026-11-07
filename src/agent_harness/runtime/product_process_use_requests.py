@@ -7,11 +7,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from agent_harness.providers.codex.client import AppServerStreams
+from agent_harness.contracts.runtime import MAX_RUNTIME_GENERATION
+from agent_harness.providers.codex.client import AppServerReader, AppServerStdin, AppServerStreams
 from agent_harness.state.invocations import ProviderInvocationKey
 
 _OPAQUE_ID = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_GENERATION_ID = re.compile(r"^[1-9][0-9]*$")
 
 
 def _require_id(value: object, label: str) -> str:
@@ -26,6 +28,14 @@ def _require_digest(value: object, label: str) -> str:
     return value
 
 
+def _require_generation_id(value: object) -> str:
+    if type(value) is not str or not _GENERATION_ID.fullmatch(value):
+        raise ValueError("generation ID must be a canonical positive decimal string")
+    if int(value) > MAX_RUNTIME_GENERATION:
+        raise ValueError("generation ID is outside the supported Runtime range")
+    return value
+
+
 def _snapshot_argv(value: object) -> tuple[str, ...]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         raise ValueError("launch argv must be a non-empty sequence of strings")
@@ -37,12 +47,17 @@ def _snapshot_argv(value: object) -> tuple[str, ...]:
 
 def _snapshot_environment(value: object) -> tuple[tuple[str, str], ...]:
     if isinstance(value, Mapping):
-        pairs = tuple(value.items())
-    elif isinstance(value, tuple):
-        pairs = tuple(value)
+        entries = tuple(value.items())
+    elif isinstance(value, (tuple, list)):
+        entries = tuple(value)
     else:
         raise ValueError("launch environment must be a mapping or tuple of pairs")
-    for key, item in pairs:
+    pairs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+            raise ValueError("launch environment entries must be two-item pairs")
+        key, item = entry[0], entry[1]
         if (
             type(key) is not str
             or not key
@@ -52,6 +67,10 @@ def _snapshot_environment(value: object) -> tuple[tuple[str, str], ...]:
             or "\x00" in item
         ):
             raise ValueError("launch environment contains an invalid entry")
+        if key in seen:
+            raise ValueError("launch environment contains duplicate keys")
+        seen.add(key)
+        pairs.append((key, item))
     return tuple(sorted(pairs))
 
 
@@ -95,7 +114,7 @@ class _LaunchRequest:
     profile_id: str
     settings_digest: str
     argv: Sequence[str]
-    environment: Mapping[str, str] | tuple[tuple[str, str], ...]
+    environment: Mapping[str, str] | Sequence[Sequence[str]]
     cwd: str
     profile_lock: HeldProfileLockIdentity
 
@@ -104,7 +123,7 @@ class _LaunchRequest:
             raise TypeError("launch requests must bind Task or quota identity")
         _require_id(self.request_id, "request ID")
         _require_id(self.runtime_id, "Runtime ID")
-        _require_id(self.generation_id, "generation ID")
+        _require_generation_id(self.generation_id)
         _require_digest(self.capsule_digest, "capsule digest")
         _require_id(self.provider_id, "provider ID")
         _require_id(self.profile_id, "profile ID")
@@ -166,6 +185,12 @@ class ProcessUseLaunchPlacement:
         _require_id(self.result_id, "result ID")
         if type(self.streams) is not AppServerStreams:
             raise TypeError("placement reply requires restricted AppServerStreams")
+        if (
+            type(self.streams.stdin) is not AppServerStdin
+            or type(self.streams.stdout) is not AppServerReader
+            or type(self.streams.stderr) is not AppServerReader
+        ):
+            raise TypeError("placement reply contains an unrestricted stream endpoint")
 
 
 ResolutionKind = Literal["FINISH", "ABORT"]
