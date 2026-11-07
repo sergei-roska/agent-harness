@@ -377,6 +377,58 @@ async def test_external_close_joins_handler_that_initiated_cleanup(rig: Rig) -> 
     assert alive(process.pid)
 
 
+async def test_cancelled_external_close_joins_handler_before_propagating(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clients: list[ExternalAppServerClient] = []
+    handler_paused = asyncio.Event()
+    release_handler = asyncio.Event()
+    handler_finished = asyncio.Event()
+
+    async def handler(request: JsonRpcRequest) -> Any:
+        assert clients
+        await clients[0].close()
+        handler_paused.set()
+        await release_handler.wait()
+        handler_finished.set()
+        return {"closed": True}
+
+    client, process = await rig.start_external(handler=handler)
+    clients.append(client)
+    await client.start()
+
+    cleanup_started = asyncio.Event()
+    allow_cleanup = asyncio.Event()
+    original_cleanup = client._close_external_streams
+
+    async def delayed_cleanup() -> None:
+        cleanup_started.set()
+        await allow_cleanup.wait()
+        await original_cleanup()
+
+    monkeypatch.setattr(client, "_close_external_streams", delayed_cleanup)
+    assert await client.call(
+        "test/serverRequest", {"method": "item/commandExecution/requestApproval"}
+    ) == {"sent": True}
+    await asyncio.wait_for(handler_paused.wait(), timeout=1.0)
+    closer = asyncio.create_task(client.close())
+    await asyncio.wait_for(cleanup_started.wait(), timeout=1.0)
+    closer.cancel()
+    await asyncio.sleep(0.05)
+    assert not closer.done()
+
+    allow_cleanup.set()
+    await asyncio.sleep(0.05)
+    assert not closer.done()
+    assert not handler_finished.is_set()
+
+    release_handler.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(closer, timeout=1.0)
+    assert handler_finished.is_set()
+    assert alive(process.pid)
+
+
 async def test_external_protocol_failure_closes_session_without_containment_claim(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1165,5 +1165,14 @@ class ExternalAppServerClient(AppServerClient[None]):
         if initiator is not None:
             self._ensure_external_teardown(initiator=initiator)
             return
-        await self._shutdown()
-        await self._await_external_cleanup_initiator()
+        cancelled = False
+        try:
+            await self._shutdown()
+        except asyncio.CancelledError:
+            cancelled = True
+        try:
+            await self._await_external_cleanup_initiator()
+        except asyncio.CancelledError:
+            cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
