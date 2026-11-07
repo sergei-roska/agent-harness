@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
+import select
 import subprocess
 import sys
 from collections.abc import AsyncIterator
@@ -269,6 +270,17 @@ def _setup(tmp_path: Path) -> tuple[Any, Any, Any, _Journal]:
     journal = _Journal(record)
     journal.lock_path = Path(capsule.profiles[0].lock.path)
     return capsule, intent, parent, journal
+
+
+def _expect_child_ack(child: subprocess.Popen[str], expected: str) -> None:
+    if child.stdout is None:
+        raise AssertionError("delayed launcher has no acknowledgement stream")
+    readable, _, _ = select.select([child.stdout], [], [], 3.0)
+    if not readable:
+        raise AssertionError(f"delayed launcher did not acknowledge {expected!r} in time")
+    actual = child.stdout.readline().strip()
+    if actual != expected:
+        raise AssertionError(f"delayed launcher acknowledged {actual!r}, expected {expected!r}")
 
 
 def _make_terminal_record(
@@ -637,8 +649,7 @@ async def test_delayed_launcher_inherited_lock_fences_after_initial_empty_snapsh
         pass_fds=(launcher_lock.fd,),
     )
     try:
-        assert child.stdout is not None
-        assert child.stdout.readline().strip() == "ready"
+        _expect_child_ack(child, "ready")
         launcher_lock.release()
 
         async def unit_observer(*_args: Any) -> UnitAbsentObservation:
@@ -658,8 +669,7 @@ async def test_delayed_launcher_inherited_lock_fences_after_initial_empty_snapsh
             assert child.stdin is not None
             child.stdin.write("activate\n")
             child.stdin.flush()
-            assert child.stdout is not None
-            assert child.stdout.readline().strip() == "active"
+            _expect_child_ack(child, "active")
             assert active_marker.read_text(encoding="ascii") == "active"
             operations.append("delayed-active-after-empty-snapshot")
             return snapshot
@@ -686,11 +696,31 @@ async def test_delayed_launcher_inherited_lock_fences_after_initial_empty_snapsh
             launcher_lock.release()
         if child.poll() is None:
             if child.stdin is not None:
-                child.stdin.write("release\n")
-                child.stdin.flush()
-            child.wait(timeout=5)
+                try:
+                    child.stdin.write("release\n")
+                    child.stdin.flush()
+                except (BrokenPipeError, OSError):
+                    pass
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    child.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    try:
+                        child.kill()
+                    except ProcessLookupError:
+                        pass
+                    child.wait(timeout=2)
         if child.stdin is not None:
-            child.stdin.close()
+            try:
+                child.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
         if child.stdout is not None:
             child.stdout.close()
     assert operations[0] == "fence-enter"
