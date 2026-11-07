@@ -114,19 +114,23 @@ Status: PROPOSED; not accepted and not an implementation authorization. See the 
 [active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#proposed-m2-p2b-active-generation-process-use-gate).
 Prerequisites: accepted M2-P1, accepted M2-P2 design, and accepted P2a. Independent Sol review of
 this contract is required before any runner implementation.
-Objective: specify active `RUNNING` owner authority and one exclusive generation gate for complete
-Task/quota process-use lifetimes and active process-use recovery.
+Objective: specify active `RUNNING` owner authority, a short admission linearization primitive,
+and an exclusive generation lease for full Task/quota process-use lifetimes and recovery.
 Boundary: generation authority, ProjectRunner Task and quota entry points, GenerationDispatchHandoff,
 Codex process-use launch/recovery, exact journal membership, and proof consumption. Proposal only;
 no source behavior is claimed.
-Proposed acceptance evidence: concurrent Task/quota launch and recovery races prove one gate and no
-late work; lock-order and STOP/cancel tests prove no inversion and preserve durable fence, drain,
-owner `STOPPED` while alive, and parent exit/lock confirmation. Exact current-generation pages,
-full Task invocation keys, quota observation IDs, exact-unit stopping, proof one-use through Task
-consumption, and unchanged journal membership are checked. Busy locks, ambiguous writes, unknown
-units/observations, changed pins, cancellation that will not drain, and stale proofs produce no
-Task mutation, launch, or proof. Use disposable fake app-server/profile fixtures only. Keep P2a
-unchanged; Codex startup selection and M2-S1/M2-S2/live authority remain closed.
+Proposed race tests: `test_process_use_admission_linearizes_intent_and_spawn_against_stop`,
+`test_stop_commit_failure_keeps_admission_closed`,
+`test_scope_inherited_profile_lock_is_released_before_recovery_lock`,
+`test_clean_stop_drain_does_not_require_recovery_fence`, and
+`test_undrained_stop_requires_exact_owner_recovery_before_cleanup`. Proof/STOP arbitration tests:
+`test_consumed_attempt_proof_finishes_while_stop_waits_for_lease` and
+`test_stop_before_proof_consumption_aborts_without_task_writes`. They must also prove exact
+current-generation journal pages, full Task invocation keys, quota IDs that cannot satisfy Task
+proof, exact-unit stopping, lock order/no deadlock, and fresh proof consumption. Busy locks,
+ambiguous writes, unknown units/observations, changed pins, unresolved spawn admission, and stale
+proofs produce no Task mutation or new launch. Use disposable fake app-server/profile fixtures
+only. Preserve P2a; Codex startup selection and M2-S1/M2-S2/live authority remain closed.
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

@@ -88,31 +88,54 @@ authority.
 ### Authority, gate, and lock order
 
 The active authority is minted by the claimed `ProductRuntimeGeneration` only while it holds the
-owner lock and revalidates the exact identity/generation, `RUNNING` non-recovery-only head,
-resource and provider-runtime digests, and retained `RecoveryCapsuleV2` digest. It is distinct from
-prior-owner recovery authority, which requires a recovery-only fence. Pass it explicitly to all
-Project Task and quota runners, launchers, and active recovery. A single exclusive generation gate
-covers each process-use from intent/readback through spawn, join, full provider/quota operation,
-cancellation, termination/join, and observation append/readback. It arbitrates every Project and
-profile. Recovery cannot stop a use while its authorized lease can still act; it waits for that
-lease to drain or recovery is refused.
+exact owner lock and revalidates the exact runtime/generation, `owner.execution_basis ==
+CODEX_PROCESS_BOUND_V1`, `head.owner.process == read_current_process_identity()`, `RUNNING`
+non-recovery-only head, resource and provider-runtime digests, and retained `RecoveryCapsuleV2`
+digest. This Codex-specific predicate is proposed authority only: fixed-fake startup does not
+provide Codex process-use or recovery authority. Active authority is distinct from prior-owner
+recovery authority, which requires a recovery-only fence after the prior owner process is absent.
+Pass active authority explicitly to every Project Task and quota runner, launcher, and active
+recovery. A short admission mutex/state is distinct from the exclusive process-use lifetime lease.
+Under the short mutex, a launch revalidates owner, cancellation and pins; durably writes and
+reads back its exact intent; and creates the scoped launcher process/admitted lease. It releases
+that mutex before scope join and the remaining process lifetime. Failure to resolve bounded intent
+readback or launcher creation closes admission and remains unresolved; it never retries with a new
+intent or assumes no spawn.
 
-Lock order for Task work is per-Task runner lock, generation gate, capsule-pinned profile lock,
-then scoped launcher/join. Quota visits use the Task lock and same generation gate. The launcher's
-inherited descriptor is this profile lock; no separate launcher mutex exists in the current path.
-Recovery takes the generation gate, then stops/observes only exact recorded units after launch
-leases and their profile locks have ended, and then acquires the profile recovery lock for final
-observations and proof append. Launch and recovery use the same pinned `profile.lock` and never
-hold both guards together. Gate-held recovery takes no other Task lock; a Task proof returns only
-to the runner already holding that Task's lock.
+One exclusive generation lease covers a Task or quota process-use from admission through full
+provider/quota operation, cancellation, exact scope termination/join, and observation append and
+readback. It serializes all Projects and profiles. Normal RUNNING recovery may stop a process only
+after its active lease has drained or transitioned to a state that prevents further authorized
+work; otherwise recovery refuses. For STOP cleanup after a failed drain, admission closes and the
+exact owner moves to `RECOVERY_REQUIRED` before its revoked lease may be cleaned up. Lock order is
+per-Task runner lock, generation
+lease, capsule-pinned profile lock, then the short admission mutex for intent/spawn creation and
+the scoped launcher/join. Quota visits use their Task lock and the same lease. The launcher passes
+the profile lock descriptor into the scope; no separate launcher mutex exists in the current path.
+The scope can therefore retain this descriptor after its parent operation is revoked. Recovery
+must first revoke/drain the lease and stop only its validated exact unit, then acquire the distinct
+profile recovery lock for final evidence. Launch and recovery lock guards are never held together.
+Gate-held recovery takes no other Task lock; it returns a Task proof only to its caller already
+holding that Task's lock.
 
-`GenerationDispatchHandoff` remains the short Task request-send/STOP fence. A launch may enter it
-under the Task lock, generation gate, and profile lock. STOP acquires that handoff only to commit
-`BEGIN_STOP`, releases it, then signals cancellation and waits for the owner visit and process-use
-lease to drain. STOP must not wait for the generation gate while holding the dispatch handoff.
-Quota launch also uses the generation gate. Accepted STOP semantics remain: drain, owner writes
-`STOPPED` while alive only after proof of drain, child exits, and parent confirms exit and lock
-release. An unjoined lease cannot confirm `STOPPED`.
+STOP uses the same short admission mutex to close admission without waiting on a lifetime lease.
+That closure is the STOP linearization point: no process-use intent or launcher creation may occur
+after it. STOP then commits `BEGIN_STOP` under `GenerationDispatchHandoff`, releases the handoff,
+signals cancellation, and drains all leases admitted before closure. If the durable STOP commit
+fails after closure, admission stays closed and cannot reopen; apply exact-owner recovery handling
+when its identity can still be verified. `GenerationDispatchHandoff` remains the separate short
+Task request-send/STOP fence. No code may wait for a generation lease while holding it. Quota
+launches use admission even though they send no Task request.
+
+Normal STOPPING cleanup authority is separate from active RUNNING dispatch authority and from
+prior-owner recovery authority. A cleanly cancelled operation that terminates and joins all its
+scopes does not by itself require `RECOVERY_REQUIRED`; the owner may write `STOPPED` while alive
+only after complete drain. If a lease does not drain, close admission and transition the exact
+still-owned generation from `STOPPING` to `RECOVERY_REQUIRED` before using cleanup-only authority.
+That authority revalidates owner identity and process, owner lock, capsule/settings pins, and exact
+journal membership before every exact stop or proof append. It permits cleanup of validated units
+only: no Task proof consumption or new work. If revalidation or cleanup is uncertain, no `STOPPED`
+claim is made. After a clean STOP, the child exits and the parent confirms exit and lock release.
 
 ### Exact evidence and fail-closed outcomes
 
@@ -124,23 +147,35 @@ quota-observation ID and cannot satisfy a Task proof. The record also binds owne
 generation, capsule digest, and exact unit.
 
 Recovery snapshots every page of the current generation/capsule journal and rejects duplicates,
-page gaps, changed membership, or unmatched records. It stops only the exact unit of a validated
-record; unknown units are untouched. Following the coordinator's existing order, it checks the
-exact unit and initial cgroup snapshot, then takes the capsule-pinned profile recovery lock for
-fresh final unit/cgroup/manager observations, inventory, stable-journal validation, and exact
-`PROVEN_EMPTY` append/readback. Revalidate owner, settings, capsule, and journal membership before
-proof append and again before consumption. A Task proof is one-use, tied to the active gate pass,
-exact invocation key, record, and unit. ProductRunner re-reads and validates them and consumes the
-proof under the Task lock and gate before any proof-dependent Task mutation; the gate remains held
-through those durable writes. It cannot be cached, replayed, or reused after lease release.
+page gaps, changed membership, or unmatched records. Under active recovery or the exact-owner
+cleanup-only authority, it stops only the exact unit of a validated record; unknown or mismatched
+units are untouched. After revoking any lease that can still act, it checks the exact unit and
+initial cgroup snapshot, then takes the capsule-pinned profile recovery lock for fresh final
+unit/cgroup/manager observations, inventory, stable-journal validation, and exact `PROVEN_EMPTY`
+append/readback. Revalidate owner, settings, capsule, and journal membership before every cleanup
+action, proof append, and proof consumption. A Task proof is one-use, tied to the active lease/pass,
+exact invocation key, record, and unit. ProductRunner re-reads and validates it under the Task lock
+and lease before proof-dependent Task mutations. Both stay held through durable writes.
 
-STOP closes admission and cancellation drains an admitted lease; a later launch must neither write
-intent nor spawn. Busy locks, partial/ambiguous journal writes, late launches, unknown units or OS
+Proof consumption races with STOP through the short admission mutex. A begin-consume transition
+revalidates the proof and owner under that mutex before any Task write. If ProductRunner marks the
+proof consumed before STOP closes admission, cancellation is deferred for that bounded write phase;
+it may finish while retaining the Task lock and lease, and STOP waits for the lease to drain. If
+STOP closes admission first, or the proof has not passed final validation, discard it before the
+first Task write and leave the Attempt for later reconciliation. Once STOPPING, that lease may
+complete only this already-consumed write phase; it cannot start another process-use. Proofs
+cannot be cached, replayed for another Task/Attempt/request, or reused after lease release.
+
+STOP closes admission and cancellation drains admitted leases; a later launch must neither write
+intent nor spawn. A clean cancellation is not recovery failure. A lease that cannot drain requires
+the exact still-owned `RECOVERY_REQUIRED` transition before cleanup-only stop/proof. Busy locks,
+partial/ambiguous journal writes, unresolved launcher creation, late launches, unknown units or OS
 observations, incomplete membership, changed pins, or stale proof produce no proof and no Task
-mutation or new launch. Close the gate; if exact drain or revalidation is unavailable, keep the
-owner recovery-fenced without a recovery-completion or `STOPPED` claim. No profile-only fallback,
-stale proof reuse, or Codex startup selection is allowed. A later child uses only the prior owner's
-retained capsule and journal. M2-S1/M2-S2 and live/provider authority remain closed.
+mutation or new launch. Keep admission closed; if exact drain, owner transition, or revalidation is
+unavailable, do not stop an unvalidated unit or claim recovery completion/`STOPPED`. No
+profile-only fallback, stale proof reuse, or Codex startup selection is allowed. A later child uses
+only the prior owner's retained capsule and journal. M2-S1/M2-S2 and live/provider authority remain
+closed.
 
 ## Problem
 
