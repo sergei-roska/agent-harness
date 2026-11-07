@@ -7,7 +7,14 @@ import hashlib
 import json
 from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
+from pydantic import (
+    AfterValidator,
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+    model_validator,
+)
 
 from agent_harness.contracts import (
     ActionIntent,
@@ -208,6 +215,147 @@ def _live_intents(
 
 InvocationPhase = Literal["PLANNED", "DISPATCHED", "RECEIVED"]
 
+_PROCESS_USE_GENERATION = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
+_PROCESS_USE_SEQUENCE = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
+_PROCESS_USE_DIGEST = Annotated[
+    str,
+    StringConstraints(strict=True, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"),
+]
+
+
+def _validate_process_unit_name(value: str) -> str:
+    if not value.strip() or "\x00" in value:
+        raise ValueError("unit_name must not be blank or contain NUL")
+    return value
+
+
+_PROCESS_USE_UNIT_NAME = Annotated[
+    str,
+    StringConstraints(strict=True, min_length=1, max_length=255),
+    AfterValidator(_validate_process_unit_name),
+]
+ProcessUseEventKind = Literal["OBSERVED", "PROVEN_EMPTY"]
+
+
+class ProviderProcessUseIntent(ContractModel):
+    """Provider-neutral immutable intent input; payload bytes are canonical JSON."""
+
+    process_use_id: OpaqueId
+    runtime_id: OpaqueId
+    owner_generation: _PROCESS_USE_GENERATION
+    capsule_digest: _PROCESS_USE_DIGEST
+    provider_id: OpaqueId
+    profile_id: OpaqueId
+    unit_name: _PROCESS_USE_UNIT_NAME
+    intent_payload: Annotated[bytes, Field(strict=True)]
+    intent_at: AwareUtcTimestamp
+
+
+class ProviderProcessUseEventInput(ContractModel):
+    """Provider-neutral request to append one monotonic scope event."""
+
+    process_use_id: OpaqueId
+    sequence: _PROCESS_USE_SEQUENCE
+    event_kind: ProcessUseEventKind
+    event_payload: Annotated[bytes, Field(strict=True)]
+    recorded_at: AwareUtcTimestamp
+
+
+class ProviderProcessUseEvent(ContractModel):
+    """Stored event with the generic store-computed payload digest."""
+
+    process_use_id: OpaqueId
+    sequence: _PROCESS_USE_SEQUENCE
+    event_kind: ProcessUseEventKind
+    event_payload: Annotated[bytes, Field(strict=True)]
+    event_digest: _PROCESS_USE_DIGEST
+    recorded_at: AwareUtcTimestamp
+
+
+class ProviderProcessUseRecord(ContractModel):
+    """Immutable intent and its complete validated append-only event history."""
+
+    intent: ProviderProcessUseIntent
+    intent_digest: _PROCESS_USE_DIGEST
+    events: tuple[ProviderProcessUseEvent, ...] = Field(max_length=2)
+
+    @model_validator(mode="after")
+    def validate_event_history(self) -> ProviderProcessUseRecord:
+        previous_kind: ProcessUseEventKind | None = None
+        for sequence, event in enumerate(self.events, start=1):
+            if event.process_use_id != self.intent.process_use_id or event.sequence != sequence:
+                raise ValueError("process-use event history must be contiguous and correctly keyed")
+            if sequence == 2 and (
+                previous_kind != "OBSERVED" or event.event_kind != "PROVEN_EMPTY"
+            ):
+                raise ValueError("process-use event transition is invalid")
+            previous_kind = event.event_kind
+        return self
+
+
+class ProviderProcessUseCursor(ContractModel):
+    """Keyset cursor with a rowid watermark that excludes later appends."""
+
+    runtime_id: OpaqueId
+    owner_generation: _PROCESS_USE_GENERATION
+    after_process_use_id: OpaqueId
+    snapshot_rowid: int = Field(strict=True, ge=1, le=2**63 - 1)
+
+
+class ProviderProcessUsePage(ContractModel):
+    """Bounded deterministic process-use page and optional continuation cursor."""
+
+    records: tuple[ProviderProcessUseRecord, ...] = Field(max_length=256)
+    next_cursor: ProviderProcessUseCursor | None = None
+
+    @model_validator(mode="after")
+    def validate_page(self) -> ProviderProcessUsePage:
+        if not self.records:
+            if self.next_cursor is not None:
+                raise ValueError("an empty process-use page cannot have a cursor")
+            return self
+        intents = tuple(record.intent for record in self.records)
+        if len({intent.process_use_id for intent in intents}) != len(intents):
+            raise ValueError("process-use page contains duplicate IDs")
+        keys = tuple((intent.runtime_id, intent.owner_generation) for intent in intents)
+        if len(set(keys)) != 1:
+            raise ValueError("process-use page records must share a generation key")
+        process_use_ids = tuple(intent.process_use_id for intent in intents)
+        if process_use_ids != tuple(sorted(process_use_ids)):
+            raise ValueError("process-use page IDs must be strictly ordered")
+        if self.next_cursor is not None:
+            last = intents[-1]
+            if (
+                self.next_cursor.runtime_id != last.runtime_id
+                or self.next_cursor.owner_generation != last.owner_generation
+                or self.next_cursor.after_process_use_id != last.process_use_id
+            ):
+                raise ValueError("process-use page cursor does not match its last record")
+        return self
+
+
+class ProcessUseJournalStore(Protocol):
+    """Synchronous provider-neutral persistence boundary for process-use evidence."""
+
+    def create_process_use_intent(
+        self, intent: ProviderProcessUseIntent
+    ) -> ProviderProcessUseRecord: ...
+
+    def append_process_use_event(
+        self, event: ProviderProcessUseEventInput
+    ) -> ProviderProcessUseEvent: ...
+
+    def get_process_use(self, process_use_id: str) -> ProviderProcessUseRecord | None: ...
+
+    def list_process_uses(
+        self,
+        runtime_id: str,
+        owner_generation: int,
+        *,
+        limit: int = 64,
+        cursor: ProviderProcessUseCursor | None = None,
+    ) -> ProviderProcessUsePage: ...
+
 
 class ProviderInvocationRecord(ContractModel):
     """Monotonic durable invocation state; dispatch does not prove provider start."""
@@ -350,6 +498,14 @@ __all__ = [
     "ProviderInvocationReceipt",
     "ProviderInvocationRecord",
     "ProviderInvocationStore",
+    "ProcessUseEventKind",
+    "ProcessUseJournalStore",
+    "ProviderProcessUseCursor",
+    "ProviderProcessUseEvent",
+    "ProviderProcessUseEventInput",
+    "ProviderProcessUseIntent",
+    "ProviderProcessUsePage",
+    "ProviderProcessUseRecord",
     "ProviderSessionBindingHistory",
     "ProviderSessionBindingJournal",
     "validate_response_actions",

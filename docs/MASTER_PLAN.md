@@ -1860,3 +1860,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The fixed child still supplies no capsule digest, and ClaimStart does not validate or prove capsule
   bytes. Provider-unit journaling, process-boundary recovery authority, live execution, and M2 exit
   remain open.
+
+## 135. M2 provider-neutral process-use journal API implemented offline (2026-11-07)
+
+- Added provider-neutral immutable process-use intent, event, record and page contracts plus the
+  `ProcessUseJournalStore` port. The SQLite format-4 store now atomically retains exact intents,
+  appends only legal OBSERVED/PROVEN_EMPTY event histories, computes SHA-256 payload digests, and
+  supports complete single-record reads and bounded keyset pages over a stable rowid snapshot.
+- The store accepts only canonical ASCII JSON objects up to 1 MiB, rejects duplicate keys and
+  parser recursion overflow, validates exact retained capsule identity/digest and SQL foreign
+  keys, and validates all retained payloads and event histories on retries and reads. The frozen
+  v1-v4 schema bytes and migrations are unchanged.
+- `uv run --locked pytest -q tests/unit/test_invocation_store_v4.py tests/unit/test_live_action_journal.py`
+  passes 53 tests; `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py
+  -k existing_factory` passes 17 tests (87 deselected). Ruff check, format check, strict mypy on
+  four touched Python files, diff check and ASCII check pass. The full suite was not run.
+- Payload meaning remains opaque. Typed Codex evidence validation, owner binding, process wiring,
+  fixed-child composition, dispatch and recovery authority remain open; no live operations run.

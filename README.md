@@ -19,9 +19,11 @@ accepted [provider process-boundary design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDAR
 requires a generation-pinned recovery capsule and exact durable scope-unit intents before any
 provider scope launch. The isolated Codex capsule contract/capture and Product invocation-store v4
 capsule retention slices now cover canonical bounded capsules and explicit v3-to-v4 migration,
-pending independent acceptance. The v4 process-use tables are schema-only: journal APIs,
-fixed-child composition and Runtime recovery remain open. No provider
-execution is authorized. Restart recovery and M2 exit remain open. See [MASTER_PLAN section 133](docs/MASTER_PLAN.md#133-m2-product-recovery-capsule-store-and-process-use-schema-implemented-offline-2026-11-07).
+pending independent acceptance. The provider-neutral v4 process-use journal API now supports
+canonical opaque payloads, append-only event transitions and bounded generation pagination,
+pending independent acceptance. Typed Codex evidence validation, fixed-child composition and
+Runtime recovery remain open. No provider execution is authorized. Restart recovery and M2 exit
+remain open. See [MASTER_PLAN section 135](docs/MASTER_PLAN.md#135-m2-provider-neutral-process-use-journal-api-implemented-offline-2026-11-07).
 
 The Product owner-history contract now retains an optional provider recovery-capsule digest on
 ClaimStart and requires the exact retained digest for abandoned-owner recovery. This stores only

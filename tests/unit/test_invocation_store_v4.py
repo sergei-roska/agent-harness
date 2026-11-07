@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from test_live_action_journal import (
@@ -26,6 +27,10 @@ from agent_harness.state import (
     UnsupportedStorageFormat,
     migrate_provider_invocation_store_v2_to_v3,
     migrate_provider_invocation_store_v3_to_v4,
+)
+from agent_harness.state.invocations import (
+    ProviderProcessUseEventInput,
+    ProviderProcessUseIntent,
 )
 
 NOW = datetime(2026, 10, 23, 12, tzinfo=UTC)
@@ -62,6 +67,52 @@ def _v4_store(tmp_path: Path) -> SQLiteProviderInvocationStore:
     configuration = SQLiteConfigurationStore(tmp_path / "config-v4.sqlite")
     execution = SQLiteExecutionStore(tmp_path / "execution-v4.sqlite", configuration)
     return SQLiteProviderInvocationStore(tmp_path / "v4.sqlite", execution, format_version=4)
+
+
+def _store_process_capsule(
+    store: SQLiteProviderInvocationStore, runtime_id: str, generation: int
+) -> str:
+    return store.store_generation_capsule(runtime_id, generation, b'"opaque-capsule"')
+
+
+def _process_use_intent(
+    store: SQLiteProviderInvocationStore,
+    process_use_id: str,
+    *,
+    runtime_id: str = "runtime.process",
+    generation: int = 1,
+    unit_name: str | None = None,
+    payload: bytes = b'{"purpose":"TASK"}',
+) -> ProviderProcessUseIntent:
+    capsule_digest = _store_process_capsule(store, runtime_id, generation)
+    return ProviderProcessUseIntent(
+        process_use_id=process_use_id,
+        runtime_id=runtime_id,
+        owner_generation=generation,
+        capsule_digest=capsule_digest,
+        provider_id="provider.codex",
+        profile_id="profile.alpha",
+        unit_name=unit_name or f"agent-harness-{process_use_id}.scope",
+        intent_payload=payload,
+        intent_at=NOW,
+    )
+
+
+def _process_use_event(
+    process_use_id: str,
+    sequence: int,
+    event_kind: Literal["OBSERVED", "PROVEN_EMPTY"],
+    payload: bytes,
+    *,
+    seconds: int = 0,
+) -> ProviderProcessUseEventInput:
+    return ProviderProcessUseEventInput(
+        process_use_id=process_use_id,
+        sequence=sequence,
+        event_kind=event_kind,
+        event_payload=payload,
+        recorded_at=NOW + timedelta(seconds=seconds),
+    )
 
 
 def test_v3_to_v4_migration_preserves_existing_invocation_and_action_bytes(
@@ -350,3 +401,206 @@ def test_format_four_process_use_schema_has_frozen_keys_foreign_keys_and_trigger
             )
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     assert store.get_generation_capsule("runtime.schema", 2) == capsule
+
+
+def test_process_use_intent_requires_and_binds_retained_capsule(tmp_path: Path) -> None:
+    store = _v4_store(tmp_path)
+    intent = _process_use_intent(store, "process.use.one")
+    retained = store.create_process_use_intent(intent)
+    assert retained.intent == intent
+    assert retained.intent_digest == hashlib.sha256(intent.intent_payload).hexdigest()
+    assert retained.events == ()
+    assert store.create_process_use_intent(intent) == retained
+    assert store.get_process_use(intent.process_use_id) == retained
+
+    with pytest.raises(InvocationStoreConflict, match="different intent"):
+        store.create_process_use_intent(intent.model_copy(update={"profile_id": "profile.other"}))
+    other_id_same_unit = intent.model_copy(update={"process_use_id": "process.use.two"})
+    with pytest.raises(InvocationStoreConflict, match="unit name"):
+        store.create_process_use_intent(other_id_same_unit)
+
+    unretained = intent.model_copy(
+        update={
+            "process_use_id": "process.use.missing",
+            "owner_generation": 2,
+            "unit_name": "agent-harness-missing-token.scope",
+        }
+    )
+    with pytest.raises(InvocationStoreConflict, match="capsule reference"):
+        store.create_process_use_intent(unretained)
+    assert store.get_process_use("process.use.missing") is None
+
+
+def test_process_use_event_transitions_and_exact_retries(tmp_path: Path) -> None:
+    store = _v4_store(tmp_path)
+    observed_intent = _process_use_intent(store, "process.use.observed")
+    store.create_process_use_intent(observed_intent)
+    observed = _process_use_event(
+        observed_intent.process_use_id,
+        1,
+        "OBSERVED",
+        b'{"control_group":"/user.slice/task","invocation_id":"invocation.one"}',
+    )
+    retained_observed = store.append_process_use_event(observed)
+    assert retained_observed.event_digest == hashlib.sha256(observed.event_payload).hexdigest()
+    assert store.append_process_use_event(observed) == retained_observed
+
+    proven_empty = _process_use_event(
+        observed_intent.process_use_id,
+        2,
+        "PROVEN_EMPTY",
+        b'{"cgroup_empty":true,"unit_absent":false}',
+        seconds=1,
+    )
+    retained_empty = store.append_process_use_event(proven_empty)
+    observed_record = store.get_process_use(observed_intent.process_use_id)
+    assert observed_record is not None
+    assert retained_empty == observed_record.events[1]
+    assert store.append_process_use_event(proven_empty) == retained_empty
+    with pytest.raises(InvocationStoreConflict, match="already terminal"):
+        store.append_process_use_event(
+            _process_use_event(
+                observed_intent.process_use_id,
+                3,
+                "PROVEN_EMPTY",
+                b'{"cgroup_empty":true,"unit_absent":false}',
+                seconds=2,
+            )
+        )
+    with pytest.raises(InvocationStoreConflict, match="different data"):
+        store.append_process_use_event(
+            _process_use_event(
+                observed_intent.process_use_id,
+                1,
+                "OBSERVED",
+                b'{"control_group":"/user.slice/other","invocation_id":"invocation.one"}',
+            )
+        )
+
+    direct_empty_intent = _process_use_intent(store, "process.use.direct-empty")
+    store.create_process_use_intent(direct_empty_intent)
+    direct_empty = _process_use_event(
+        direct_empty_intent.process_use_id,
+        1,
+        "PROVEN_EMPTY",
+        b'{"cgroup_empty":true,"unit_absent":true}',
+    )
+    retained_direct_empty = store.append_process_use_event(direct_empty)
+    direct_empty_record = store.get_process_use(direct_empty_intent.process_use_id)
+    assert direct_empty_record is not None
+    assert retained_direct_empty == direct_empty_record.events[0]
+    with pytest.raises(InvocationStoreConflict, match="transition is invalid"):
+        store.append_process_use_event(
+            _process_use_event(
+                direct_empty_intent.process_use_id,
+                2,
+                "PROVEN_EMPTY",
+                b'{"cgroup_empty":true,"unit_absent":true}',
+                seconds=1,
+            )
+        )
+
+    unresolved_intent = _process_use_intent(store, "process.use.unresolved")
+    store.create_process_use_intent(unresolved_intent)
+    with pytest.raises(InvocationStoreConflict, match="contiguous"):
+        store.append_process_use_event(
+            _process_use_event(
+                unresolved_intent.process_use_id,
+                2,
+                "OBSERVED",
+                b'{"control_group":"/user.slice/task","invocation_id":"invocation.two"}',
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'{"purpose":"TASK","purpose":"QUOTA"}',
+        b'{ "purpose":"TASK"}',
+        b'{"purpose":"TASK","bad":NaN}',
+        b"[]",
+        b'{"purpose":"TASK"}\xff',
+        b'{"nested":' + b"[" * 20000 + b"0" + b"]" * 20000 + b"}",
+        b"x" * (1024 * 1024 + 1),
+    ],
+)
+def test_process_use_intent_rejects_noncanonical_payload_without_retaining_row(
+    tmp_path: Path, payload: bytes
+) -> None:
+    store = _v4_store(tmp_path)
+    intent = _process_use_intent(store, "process.use.invalid", payload=payload)
+    with pytest.raises(ValueError):
+        store.create_process_use_intent(intent)
+    assert store.get_process_use(intent.process_use_id) is None
+
+
+def test_process_use_pages_are_keyset_ordered_and_snapshot_stable(tmp_path: Path) -> None:
+    store = _v4_store(tmp_path)
+    for process_use_id in ("process.use.a", "process.use.c", "process.use.e"):
+        intent = _process_use_intent(store, process_use_id)
+        store.create_process_use_intent(intent)
+    first = store.list_process_uses("runtime.process", 1, limit=1)
+    assert [record.intent.process_use_id for record in first.records] == ["process.use.a"]
+    assert first.next_cursor is not None
+
+    inserted = _process_use_intent(store, "process.use.b")
+    store.create_process_use_intent(inserted)
+    second = store.list_process_uses("runtime.process", 1, limit=2, cursor=first.next_cursor)
+    assert [record.intent.process_use_id for record in second.records] == [
+        "process.use.c",
+        "process.use.e",
+    ]
+    assert second.next_cursor is None
+    with pytest.raises(ValueError, match="does not match"):
+        store.list_process_uses("runtime.other", 1, cursor=first.next_cursor)
+    with pytest.raises(ValueError, match="between 1 and 256"):
+        store.list_process_uses("runtime.process", 1, limit=257)
+
+
+def test_process_use_read_detects_stored_digest_corruption(tmp_path: Path) -> None:
+    store = _v4_store(tmp_path)
+    intent = _process_use_intent(store, "process.use.corrupt")
+    store.create_process_use_intent(intent)
+    with sqlite3.connect(tmp_path / "v4.sqlite") as connection:
+        connection.execute("DROP TRIGGER provider_process_uses_no_update")
+        connection.execute(
+            "UPDATE provider_process_uses SET intent_digest=? WHERE process_use_id=?",
+            ("0" * 64, intent.process_use_id),
+        )
+    with pytest.raises(StorageCorruptionError, match="stored process-use record is invalid"):
+        store.get_process_use(intent.process_use_id)
+
+
+def test_process_use_read_detects_event_digest_and_capsule_fk_corruption(
+    tmp_path: Path,
+) -> None:
+    store = _v4_store(tmp_path)
+    intent = _process_use_intent(store, "process.use.corrupt-event")
+    store.create_process_use_intent(intent)
+    store.append_process_use_event(
+        _process_use_event(
+            intent.process_use_id,
+            1,
+            "OBSERVED",
+            b'{"control_group":"/user.slice/task","invocation_id":"invocation.one"}',
+        )
+    )
+    with sqlite3.connect(tmp_path / "v4.sqlite") as connection:
+        connection.execute("DROP TRIGGER provider_process_use_events_no_update")
+        connection.execute(
+            "UPDATE provider_process_use_events SET event_digest=? WHERE process_use_id=?",
+            ("0" * 64, intent.process_use_id),
+        )
+    with pytest.raises(StorageCorruptionError, match="stored process-use record is invalid"):
+        store.get_process_use(intent.process_use_id)
+
+    with sqlite3.connect(tmp_path / "v4.sqlite") as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("DROP TRIGGER provider_process_uses_no_update")
+        connection.execute(
+            "UPDATE provider_process_uses SET capsule_digest=? WHERE process_use_id=?",
+            ("0" * 64, intent.process_use_id),
+        )
+    with pytest.raises(StorageCorruptionError, match="foreign key"):
+        store.list_process_uses("runtime.process", 1)

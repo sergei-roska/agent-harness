@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import sqlite3
 import stat
@@ -30,11 +31,18 @@ from agent_harness.state.invocations import (
     LiveActionEntry,
     LiveActionHistory,
     LiveActionJournalStore,
+    ProcessUseJournalStore,
     ProviderInvocationHistory,
     ProviderInvocationKey,
     ProviderInvocationPlan,
     ProviderInvocationReceipt,
     ProviderInvocationRecord,
+    ProviderProcessUseCursor,
+    ProviderProcessUseEvent,
+    ProviderProcessUseEventInput,
+    ProviderProcessUseIntent,
+    ProviderProcessUsePage,
+    ProviderProcessUseRecord,
     ProviderSessionBindingHistory,
     ProviderSessionBindingJournal,
     validate_response_actions,
@@ -60,6 +68,8 @@ _V4_TABLES = {
 }
 _MAX_CAPSULE_BYTES = 1024 * 1024
 _MAX_PROCESS_USE_PAYLOAD_BYTES = 1024 * 1024
+_MAX_PROCESS_USE_PAGE_SIZE = 256
+_DEFAULT_PROCESS_USE_PAGE_SIZE = 64
 _SESSION_COLUMN = "provider_session_ref"
 _SESSION_COLUMN_DDL = (
     "provider_session_ref TEXT CHECK (provider_session_ref IS NULL OR "
@@ -230,6 +240,7 @@ class SQLiteProviderInvocationStore(
     LiveActionJournalStore,
     ProviderSessionBindingJournal,
     ProviderSessionBindingHistory,
+    ProcessUseJournalStore,
 ):
     """Persist invocation history in an explicit database separate from Run storage.
 
@@ -345,6 +356,405 @@ class SQLiteProviderInvocationStore(
         if hashlib.sha256(checked).hexdigest() != digest:
             raise StorageCorruptionError("stored recovery capsule digest does not match payload")
         return checked
+
+    def create_process_use_intent(
+        self, intent: ProviderProcessUseIntent
+    ) -> ProviderProcessUseRecord:
+        """Atomically retain or exactly replay one immutable process-use intent."""
+        self._require_process_use_store()
+        validated = self._validate_process_use_intent_input(intent)
+        intent_digest = hashlib.sha256(validated.intent_payload).hexdigest()
+        with self._transaction() as connection:
+            self._check_process_use_foreign_keys(connection)
+            row = connection.execute(
+                "SELECT process_use_id FROM provider_process_uses WHERE process_use_id=?",
+                (validated.process_use_id,),
+            ).fetchone()
+            if row is not None:
+                existing = self._load_process_use(connection, validated.process_use_id)
+                if existing is None:
+                    raise StorageCorruptionError("process-use intent disappeared")
+                if existing.intent == validated and existing.intent_digest == intent_digest:
+                    return existing
+                raise InvocationStoreConflict("process-use ID already has a different intent")
+
+            unit_row = connection.execute(
+                "SELECT process_use_id FROM provider_process_uses WHERE unit_name=?",
+                (validated.unit_name,),
+            ).fetchone()
+            if unit_row is not None:
+                existing = self._load_process_use(connection, unit_row[0])
+                if existing is None:
+                    raise StorageCorruptionError("process-use unit binding disappeared")
+                raise InvocationStoreConflict("unit name is already bound to a process use")
+
+            self._validate_process_use_capsule(connection, validated, stored=False)
+            try:
+                connection.execute(
+                    "INSERT INTO provider_process_uses(process_use_id, runtime_id, "
+                    "owner_generation, capsule_digest, provider_id, profile_id, unit_name, "
+                    "intent_payload, intent_digest, intent_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        validated.process_use_id,
+                        validated.runtime_id,
+                        validated.owner_generation,
+                        validated.capsule_digest,
+                        validated.provider_id,
+                        validated.profile_id,
+                        validated.unit_name,
+                        validated.intent_payload,
+                        intent_digest,
+                        self._process_use_timestamp_text(validated.intent_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as error:
+                raise InvocationStoreConflict(
+                    "process-use intent conflicts with retained state"
+                ) from error
+            retained = self._load_process_use(connection, validated.process_use_id)
+            if retained is None:
+                raise StorageCorruptionError("process-use intent was not retained")
+            return retained
+
+    def append_process_use_event(
+        self, event: ProviderProcessUseEventInput
+    ) -> ProviderProcessUseEvent:
+        """Atomically append one legal event or exactly replay its retained row."""
+        self._require_process_use_store()
+        validated = self._validate_process_use_event_input(event)
+        event_digest = hashlib.sha256(validated.event_payload).hexdigest()
+        with self._transaction() as connection:
+            record = self._load_process_use(connection, validated.process_use_id)
+            if record is None:
+                raise InvocationStoreConflict("process-use intent is missing")
+            if validated.sequence <= len(record.events):
+                existing = record.events[validated.sequence - 1]
+                if (
+                    existing.event_kind == validated.event_kind
+                    and existing.event_payload == validated.event_payload
+                    and existing.event_digest == event_digest
+                    and existing.recorded_at == validated.recorded_at
+                ):
+                    return existing
+                raise InvocationStoreConflict(
+                    "process-use event sequence already has different data"
+                )
+            if validated.sequence != len(record.events) + 1:
+                raise InvocationStoreConflict("process-use event sequence is not contiguous")
+            if len(record.events) == 1 and (
+                record.events[0].event_kind != "OBSERVED" or validated.event_kind != "PROVEN_EMPTY"
+            ):
+                raise InvocationStoreConflict("process-use event transition is invalid")
+            if len(record.events) >= 2 or (
+                record.events and record.events[-1].event_kind == "PROVEN_EMPTY"
+            ):
+                raise InvocationStoreConflict("process-use event history is already terminal")
+            try:
+                connection.execute(
+                    "INSERT INTO provider_process_use_events(process_use_id, sequence, event_kind, "
+                    "event_payload, event_digest, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        validated.process_use_id,
+                        validated.sequence,
+                        validated.event_kind,
+                        validated.event_payload,
+                        event_digest,
+                        self._process_use_timestamp_text(validated.recorded_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as error:
+                raise InvocationStoreConflict(
+                    "process-use event conflicts with retained state"
+                ) from error
+            updated = self._load_process_use(connection, validated.process_use_id)
+            if updated is None:
+                raise StorageCorruptionError("process-use intent disappeared after event append")
+            return updated.events[-1]
+
+    def get_process_use(self, process_use_id: str) -> ProviderProcessUseRecord | None:
+        """Read one complete process-use and validate its capsule link and full event chain."""
+        self._require_process_use_store()
+        validated_id = self._validate_process_use_id(process_use_id)
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            self._check_process_use_foreign_keys(connection)
+            result = self._load_process_use(connection, validated_id, check_foreign_keys=False)
+            connection.commit()
+        return result
+
+    def list_process_uses(
+        self,
+        runtime_id: str,
+        owner_generation: int,
+        *,
+        limit: int = _DEFAULT_PROCESS_USE_PAGE_SIZE,
+        cursor: ProviderProcessUseCursor | None = None,
+    ) -> ProviderProcessUsePage:
+        """Read a bounded, keyset-paginated generation snapshot of complete process uses."""
+        self._require_process_use_store()
+        validated_runtime_id = self._validate_process_use_id(runtime_id, label="Runtime ID")
+        if type(owner_generation) is not int or not 1 <= owner_generation <= 2**63 - 1:
+            raise ValueError("owner_generation is invalid")
+        if type(limit) is not int or not 1 <= limit <= _MAX_PROCESS_USE_PAGE_SIZE:
+            raise ValueError("limit must be an integer between 1 and 256")
+        validated_cursor: ProviderProcessUseCursor | None = None
+        if cursor is not None:
+            if not isinstance(cursor, ProviderProcessUseCursor):
+                raise TypeError("cursor must be a ProviderProcessUseCursor")
+            try:
+                validated_cursor = ProviderProcessUseCursor.model_validate(
+                    cursor.model_dump(mode="python")
+                )
+            except (ValidationError, ValueError, TypeError) as error:
+                raise ValueError("process-use cursor is invalid") from error
+            if (
+                validated_cursor.runtime_id != validated_runtime_id
+                or validated_cursor.owner_generation != owner_generation
+            ):
+                raise ValueError("process-use cursor does not match the requested generation")
+
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            self._check_process_use_foreign_keys(connection)
+            current_max_rowid = connection.execute(
+                "SELECT COALESCE(MAX(rowid), 0) FROM provider_process_uses"
+            ).fetchone()[0]
+            if validated_cursor is None:
+                snapshot_rowid = current_max_rowid
+                after_process_use_id = ""
+            else:
+                snapshot_rowid = validated_cursor.snapshot_rowid
+                after_process_use_id = validated_cursor.after_process_use_id
+                if snapshot_rowid > current_max_rowid:
+                    raise ValueError("process-use cursor snapshot is from the future")
+                anchor = connection.execute(
+                    "SELECT rowid FROM provider_process_uses WHERE runtime_id=? "
+                    "AND owner_generation=? AND process_use_id=?",
+                    (validated_runtime_id, owner_generation, after_process_use_id),
+                ).fetchone()
+                if anchor is None or anchor[0] > snapshot_rowid:
+                    raise ValueError("process-use cursor anchor is unavailable")
+            rows = connection.execute(
+                "SELECT process_use_id FROM provider_process_uses WHERE runtime_id=? "
+                "AND owner_generation=? AND process_use_id>? AND rowid<=? "
+                "ORDER BY process_use_id LIMIT ?",
+                (
+                    validated_runtime_id,
+                    owner_generation,
+                    after_process_use_id,
+                    snapshot_rowid,
+                    limit + 1,
+                ),
+            ).fetchall()
+            has_more = len(rows) > limit
+            records: list[ProviderProcessUseRecord] = []
+            for row in rows[:limit]:
+                record = self._load_process_use(connection, row[0], check_foreign_keys=False)
+                if record is None:
+                    raise StorageCorruptionError("process-use page row disappeared")
+                records.append(record)
+            next_cursor = None
+            if has_more:
+                next_cursor = ProviderProcessUseCursor(
+                    runtime_id=validated_runtime_id,
+                    owner_generation=owner_generation,
+                    after_process_use_id=records[-1].intent.process_use_id,
+                    snapshot_rowid=snapshot_rowid,
+                )
+            page = ProviderProcessUsePage(records=tuple(records), next_cursor=next_cursor)
+            connection.commit()
+            return page
+
+    def _require_process_use_store(self) -> None:
+        if self._format_version != 4:
+            raise UnsupportedStorageFormat("process-use journal requires invocation store format 4")
+
+    @staticmethod
+    def _validate_process_use_id(value: object, *, label: str = "process-use ID") -> str:
+        try:
+            return _OPAQUE_ID.validate_python(value)
+        except (ValidationError, ValueError, TypeError) as error:
+            raise ValueError(f"{label} is invalid") from error
+
+    @staticmethod
+    def _validate_process_use_intent_input(
+        intent: ProviderProcessUseIntent,
+    ) -> ProviderProcessUseIntent:
+        if not isinstance(intent, ProviderProcessUseIntent):
+            raise TypeError("intent must be a ProviderProcessUseIntent")
+        try:
+            validated = ProviderProcessUseIntent.model_validate(intent.model_dump(mode="python"))
+        except (ValidationError, ValueError, TypeError) as error:
+            raise ValueError("process-use intent is invalid") from error
+        SQLiteProviderInvocationStore._validate_process_use_payload(
+            validated.intent_payload, "intent"
+        )
+        return validated
+
+    @staticmethod
+    def _validate_process_use_event_input(
+        event: ProviderProcessUseEventInput,
+    ) -> ProviderProcessUseEventInput:
+        if not isinstance(event, ProviderProcessUseEventInput):
+            raise TypeError("event must be a ProviderProcessUseEventInput")
+        try:
+            validated = ProviderProcessUseEventInput.model_validate(event.model_dump(mode="python"))
+        except (ValidationError, ValueError, TypeError) as error:
+            raise ValueError("process-use event is invalid") from error
+        SQLiteProviderInvocationStore._validate_process_use_payload(
+            validated.event_payload, "event"
+        )
+        return validated
+
+    @staticmethod
+    def _validate_process_use_payload(payload: object, label: str) -> bytes:
+        if (
+            not isinstance(payload, bytes)
+            or not 1 <= len(payload) <= _MAX_PROCESS_USE_PAYLOAD_BYTES
+        ):
+            raise ValueError(f"process-use {label} payload is outside the supported byte bound")
+        try:
+            text = payload.decode("ascii")
+
+            def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+                result: dict[str, object] = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("duplicate JSON key")
+                    result[key] = value
+                return result
+
+            def reject_constant(value: str) -> object:
+                raise ValueError(f"invalid JSON constant: {value}")
+
+            value = json.loads(text, object_pairs_hook=unique_pairs, parse_constant=reject_constant)
+            if not isinstance(value, dict):
+                raise ValueError("payload root must be a JSON object")
+            canonical = json.dumps(
+                value,
+                ensure_ascii=True,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("ascii")
+        except (
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            RecursionError,
+            TypeError,
+            ValueError,
+        ) as error:
+            raise ValueError(f"process-use {label} payload is malformed or non-ASCII") from error
+        if canonical != payload:
+            raise ValueError(f"process-use {label} payload is not canonical")
+        return payload
+
+    @staticmethod
+    def _process_use_timestamp_text(value: datetime) -> str:
+        return value.astimezone(UTC).isoformat()
+
+    @staticmethod
+    def _parse_process_use_timestamp(value: object) -> datetime:
+        if not isinstance(value, str):
+            raise ValueError("timestamp must be text")
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError as error:
+            raise ValueError("timestamp is malformed") from error
+        if parsed.tzinfo is None or parsed.astimezone(UTC).isoformat() != value:
+            raise ValueError("timestamp is not canonical UTC text")
+        return parsed.astimezone(UTC)
+
+    def _validate_process_use_capsule(
+        self,
+        connection: sqlite3.Connection,
+        intent: ProviderProcessUseIntent,
+        *,
+        stored: bool,
+    ) -> None:
+        row = connection.execute(
+            "SELECT runtime_id, generation, digest, payload FROM generation_capsules "
+            "WHERE runtime_id=? AND generation=? AND digest=?",
+            (intent.runtime_id, intent.owner_generation, intent.capsule_digest),
+        ).fetchone()
+        if row is None:
+            if stored:
+                raise StorageCorruptionError("stored process-use capsule reference is missing")
+            raise InvocationStoreConflict("process-use capsule reference is not retained")
+        try:
+            self._validate_capsule_row(intent.runtime_id, intent.owner_generation, row)
+        except StorageCorruptionError:
+            if stored:
+                raise
+            raise
+
+    @staticmethod
+    def _check_process_use_foreign_keys(connection: sqlite3.Connection) -> None:
+        if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise StorageCorruptionError("invocation database contains a broken foreign key")
+
+    def _load_process_use(
+        self,
+        connection: sqlite3.Connection,
+        process_use_id: str,
+        *,
+        check_foreign_keys: bool = True,
+    ) -> ProviderProcessUseRecord | None:
+        if check_foreign_keys:
+            self._check_process_use_foreign_keys(connection)
+        row = connection.execute(
+            "SELECT process_use_id, runtime_id, owner_generation, capsule_digest, provider_id, "
+            "profile_id, unit_name, intent_payload, intent_digest, intent_at "
+            "FROM provider_process_uses WHERE process_use_id=?",
+            (process_use_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            intent_payload = self._validate_process_use_payload(row[7], "intent")
+            if hashlib.sha256(intent_payload).hexdigest() != row[8]:
+                raise ValueError("intent digest does not match payload")
+            intent = ProviderProcessUseIntent(
+                process_use_id=row[0],
+                runtime_id=row[1],
+                owner_generation=row[2],
+                capsule_digest=row[3],
+                provider_id=row[4],
+                profile_id=row[5],
+                unit_name=row[6],
+                intent_payload=intent_payload,
+                intent_at=self._parse_process_use_timestamp(row[9]),
+            )
+            self._validate_process_use_capsule(connection, intent, stored=True)
+            event_rows = connection.execute(
+                "SELECT process_use_id, sequence, event_kind, event_payload, event_digest, "
+                "recorded_at FROM provider_process_use_events WHERE process_use_id=? "
+                "ORDER BY sequence",
+                (process_use_id,),
+            ).fetchall()
+            events: list[ProviderProcessUseEvent] = []
+            for event_row in event_rows:
+                event_payload = self._validate_process_use_payload(event_row[3], "event")
+                if hashlib.sha256(event_payload).hexdigest() != event_row[4]:
+                    raise ValueError("event digest does not match payload")
+                events.append(
+                    ProviderProcessUseEvent(
+                        process_use_id=event_row[0],
+                        sequence=event_row[1],
+                        event_kind=event_row[2],
+                        event_payload=event_payload,
+                        event_digest=event_row[4],
+                        recorded_at=self._parse_process_use_timestamp(event_row[5]),
+                    )
+                )
+            return ProviderProcessUseRecord(
+                intent=intent,
+                intent_digest=row[8],
+                events=tuple(events),
+            )
+        except (ValidationError, ValueError, TypeError) as error:
+            raise StorageCorruptionError("stored process-use record is invalid") from error
 
     def register_invocation(self, plan: ProviderInvocationPlan) -> ProviderInvocationRecord:
         if not isinstance(plan, ProviderInvocationPlan):

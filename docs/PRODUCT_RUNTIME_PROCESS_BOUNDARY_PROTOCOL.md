@@ -162,9 +162,14 @@ parent.
 Intent payloads are canonical ASCII JSON and include an explicit purpose plus either the exact
 Project/Task/Run/Attempt invocation key or a distinct quota-observation identity and purpose.
 Observed-event payloads retain the manager's `InvocationID` and `ControlGroup`, or a separately
-reviewed equivalent. This format-4 slice implements the schema and capsule storage only. It does
-not implement process-use APIs, sequence/transition validation, owner capsule-digest binding,
-dispatch or process recovery.
+reviewed equivalent. The provider-neutral format-4 journal API now stores canonical opaque JSON
+payloads with computed digests, validates exact capsule linkage and immutable intent retries,
+enforces contiguous event sequencing and the reviewed OBSERVED/PROVEN_EMPTY transition rules, and
+provides bounded keyset pages that validate each complete record. This layer does not validate
+Codex-specific purpose, invocation lineage, quota identity, manager observations, or fresh empty
+boundary evidence. It does not bind owner capsule digests, authorize dispatch, wire process
+execution, or recover processes. A coordinator must still validate every page and every typed
+evidence field before any process action.
 
 ## Recovery ordering
 

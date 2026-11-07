@@ -145,8 +145,11 @@ The migration also creates the complete immutable format-4 `provider_process_use
 triggers. Their canonical intent/event payloads are bounded to 1 MiB. A task intent payload must
 retain its purpose and exact Project/Task/Run/Attempt key; a quota observation uses a separate
 purpose and observation identity. An observed event must retain `InvocationID` and `ControlGroup`
-or a separately reviewed equivalent. These are schema requirements only: no process-use journal
-API, transition validation, owner ClaimStart binding, dispatch, or recovery is implemented here.
+or a separately reviewed equivalent. The provider-neutral `ProcessUseJournalStore` API validates
+canonical bounded JSON objects, computes payload digests, retains exact intent retries, enforces
+the reviewed event transition sequence, and reads complete records through bounded keyset pages.
+The generic store preserves payloads opaquely; it does not validate Codex purpose/evidence fields,
+bind owner ClaimStart, dispatch, or recover processes.
 The v3-to-v4 migration validates every invocation, receipt/session binding, live-action chronology
 and foreign key before and after migration, while preserving all prior invocation and action row
 bytes. See the [process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).
