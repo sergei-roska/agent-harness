@@ -68,8 +68,8 @@ end-to-end restart acceptance remain open.
 
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
-Status: design accepted offline after independent Sol review on 2026-11-07; implementation has not
-started, and startup remains `FIXED_FAKE_V1`.
+Status: design accepted offline after independent Sol review on 2026-11-07; overall composition is
+not complete; P2a is in progress. Startup remains `FIXED_FAKE_V1`.
 Depends on: P1 accepted and the accepted [fixed-child composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design).
 Boundary: `runtime/product_resources.py`, `product_startup.py`,
 `product_generation.py`, `product_owner_process.py`, and Codex runner/launcher/quota composition.
@@ -81,6 +81,32 @@ Accept: provider settings changed before claim or during handoff fence/drain the
 orphan capsules, duplicate process IDs and missing observations grant no launch/recovery authority.
 Fake-server composition cannot enable live model calls or activate a Role.
 Checks: focused resource/startup/owner and launcher integration, non-Product byte pins, review.
+
+#### M2-P2a. Pin Product START execution basis across parent and child
+
+Status: implemented offline; focused acceptance pending independent review. Owner:
+`/root/implement_m2_p2_start_selection`. Branch/worktree:
+`feat/m2-p2-start-selection-binding` at `0014081`.
+Objective: persist the fixed-fake execution basis in Product START and verify the same selection
+across the parent launch binding, fixed child, and ClaimStart before any owner claim.
+Depends on: accepted M2-P1 and the independently accepted M2-P2 composition design above.
+Boundary: `contracts/runtime.py`, `state/runtime_control.py`, `state/sqlite_runtime_control.py`,
+`runtime/product_control.py`, `runtime/product_launch_binding.py`,
+`runtime/product_process_controller.py`, `runtime/product_owner_process.py`,
+`runtime/product_startup.py`, their focused control/startup tests, README status, and this plan.
+Result: ordinary Product START durably records `FIXED_FAKE_V1`; the parent binds the basis from the
+exact pending command, and the child refuses absent or mismatched selection/resource/provider pins
+before ClaimStart. Public Product control does not select Codex. Codex composition/dispatch remain
+unavailable until a later P2 slice.
+Accept: STOP cannot carry a START basis; claim basis equals the pending command and child binding;
+missing or mismatched bases/digests write no claim; EMPTY_OWNER_ONLY and FIXTURE_DISPATCH serialized
+bytes remain exact; fixed-fake startup compatibility remains intact.
+Checks: 232 passed with `uv run --locked pytest -q tests/unit/test_sqlite_runtime_control.py
+tests/unit/test_runtime_control_history.py tests/unit/test_product_runtime_command_service.py
+tests/unit/test_product_runtime_resource_factory.py`. Scoped Ruff check and format check passed;
+`uv run --locked mypy src tests` passed with 256 source files. `git diff --check` and the authored
+file ASCII scan passed. No Codex adapter/quota modules or live/systemd/provider/account/model/paid
+actions.
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

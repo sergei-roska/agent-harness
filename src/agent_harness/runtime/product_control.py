@@ -89,6 +89,12 @@ class ProductRuntimeCommandService:
             raise ProductRuntimeCommandError("a validated Runtime command is required")
         if command.runtime_id != self._runtime_id:
             raise ProductRuntimeCommandError("command Runtime ID does not match")
+        if command.operation == "START":
+            if command.execution_basis not in (None, "FIXED_FAKE_V1"):
+                raise ProductRuntimeCommandError(
+                    "ordinary Product START cannot select a provider execution basis"
+                )
+            command = command.model_copy(update={"execution_basis": "FIXED_FAKE_V1"})
 
         for _attempt in range(_MAX_CAS_ATTEMPTS):
             self._revalidate()
@@ -153,11 +159,26 @@ class ProductRuntimeCommandService:
         except Exception as error:
             raise ProductRuntimeCommandError("Product Runtime command is unavailable") from error
 
-    def pin_launch_binding(self) -> ProductRuntimeLaunchBinding:
-        """Return the currently revalidated root, manifest, and control file pins."""
+    def pin_launch_binding(
+        self, *, start_command_id: str | None = None
+    ) -> ProductRuntimeLaunchBinding:
+        """Return revalidated resource pins and, for START, its exact persisted basis."""
         try:
             self._revalidate()
             provider_runtime = self._provider_runtime_loader.load()
+            execution_basis = None
+            if start_command_id is not None:
+                valid_command_id = _COMMAND_ID.validate_python(start_command_id)
+                command_record = self._control.get_command(valid_command_id)
+                if (
+                    command_record is None
+                    or command_record.outcome != "PENDING"
+                    or command_record.command.operation != "START"
+                    or command_record.command.runtime_id != self._runtime_id
+                    or command_record.command.execution_basis is None
+                ):
+                    raise ProductRuntimeCommandError("pending START execution basis is unavailable")
+                execution_basis = command_record.command.execution_basis
             root_device, root_inode = self._root_identity
             control_device, control_inode = self._control_identity
             paths = derive_product_runtime_paths(self._state_root)
@@ -203,6 +224,7 @@ class ProductRuntimeCommandService:
                 control_inode=control_inode,
                 resource_digest=resource_digest,
                 provider_runtime_digest=provider_runtime.launch_digest,
+                execution_basis=execution_basis,
             )
         except Exception as error:
             raise ProductRuntimeCommandError(

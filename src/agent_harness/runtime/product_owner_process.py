@@ -11,6 +11,7 @@ from pathlib import Path
 from pydantic import TypeAdapter, ValidationError
 
 from agent_harness.contracts.common import OpaqueId
+from agent_harness.contracts.runtime import RuntimeExecutionBasis
 from agent_harness.runtime.product_launch_binding import ProductRuntimeLaunchBinding
 from agent_harness.runtime.product_owner import ProductRuntimeOwnerLoop, ProductRuntimeOwnerResult
 from agent_harness.runtime.product_startup import start_product_runtime
@@ -40,6 +41,12 @@ def _parser() -> argparse.ArgumentParser:
         "--provider-runtime-digest",
         action="append",
         type=_provider_runtime_digest_value,
+        required=True,
+    )
+    parser.add_argument(
+        "--execution-basis",
+        action="append",
+        type=_execution_basis_value,
         required=True,
     )
     return parser
@@ -79,6 +86,12 @@ def _provider_runtime_digest_value(value: str) -> str:
         raise argparse.ArgumentTypeError("provider-runtime digest is invalid") from error
 
 
+def _execution_basis_value(value: str) -> RuntimeExecutionBasis:
+    if value not in ("FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1"):
+        raise argparse.ArgumentTypeError("execution basis is invalid")
+    return value  # type: ignore[return-value]
+
+
 def _canonical_state_root(value: str) -> Path:
     if len(value) > 4096:
         raise ValueError("state root exceeds the supported bound")
@@ -113,6 +126,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.control_inode,
         args.resource_digest,
         args.provider_runtime_digest,
+        args.execution_basis,
     )
     if any(len(values) != 1 for values in argument_lists):
         parser.error("each required option must be supplied exactly once")
@@ -130,6 +144,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             control_inode=args.control_inode[0],
             resource_digest=args.resource_digest[0],
             provider_runtime_digest=args.provider_runtime_digest[0],
+            execution_basis=args.execution_basis[0],
         )
     except (OSError, RuntimeError, ValueError, TypeError, ValidationError):
         return _emit_failure()

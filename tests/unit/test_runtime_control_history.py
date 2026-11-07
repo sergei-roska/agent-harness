@@ -62,6 +62,17 @@ def _write(
     expected: int,
     operation: RuntimeControlOperation,
 ) -> None:
+    if (
+        isinstance(operation, RegisterCommand)
+        and store.mode == "PRODUCT_DISPATCH"
+        and operation.command.operation == "START"
+        and operation.command.execution_basis is None
+    ):
+        operation = operation.model_copy(
+            update={
+                "command": operation.command.model_copy(update={"execution_basis": "FIXED_FAKE_V1"})
+            }
+        )
     store.apply(
         RuntimeControlWriteRequest(
             write_id=write_id,

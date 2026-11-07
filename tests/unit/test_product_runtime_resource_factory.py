@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
@@ -949,6 +950,17 @@ async def test_runner_refuses_missing_snapshot_pin_before_workspace_creation(
 
 
 def _apply_control(control: SQLiteRuntimeControlStore, operation: RuntimeControlOperation) -> None:
+    if (
+        isinstance(operation, RegisterCommand)
+        and operation.command.operation == "START"
+        and operation.command.execution_basis is None
+        and control.mode == "PRODUCT_DISPATCH"
+    ):
+        operation = operation.model_copy(
+            update={
+                "command": operation.command.model_copy(update={"execution_basis": "FIXED_FAKE_V1"})
+            }
+        )
     head = control.get_head()
     if isinstance(operation, ClaimStart) and operation.resource_digest is None:
         operation = operation.model_copy(update={"resource_digest": _TEST_RESOURCE_DIGEST})
@@ -977,6 +989,8 @@ def _register_stop(control: SQLiteRuntimeControlStore, command_id: str = "comman
 
 
 def _launch_binding_arguments(binding: ProductRuntimeLaunchBinding) -> list[str]:
+    if binding.execution_basis is None:
+        raise AssertionError("child launch binding has no execution basis")
     return [
         "--root-device",
         str(binding.root_device),
@@ -996,6 +1010,8 @@ def _launch_binding_arguments(binding: ProductRuntimeLaunchBinding) -> list[str]
         binding.resource_digest,
         "--provider-runtime-digest",
         binding.provider_runtime_digest,
+        "--execution-basis",
+        binding.execution_basis,
     ]
 
 
@@ -1062,6 +1078,7 @@ def _start_product_runtime(
         control_inode=control_stat.st_ino,
         resource_digest=fixed_digest,
         provider_runtime_digest=provider_runtime_digest,
+        execution_basis="FIXED_FAKE_V1",
     )
     return start_product_runtime(
         state_root,
@@ -1191,7 +1208,7 @@ def test_startup_claims_exact_pending_command_and_returns_locked_generation(
         assert head.owner.identity == generation.owner_identity
         assert head.owner.execution_basis == "FIXED_FAKE_V1"
         assert record is not None and record.outcome == "SUCCEEDED"
-        assert record.command == command
+        assert record.command == command.model_copy(update={"execution_basis": "FIXED_FAKE_V1"})
         unselected = generation.resources.control.get_command(other.command_id)
         assert unselected is not None and unselected.outcome == "PENDING"
         assert generation.handoff is not None
@@ -1205,6 +1222,51 @@ def test_startup_claims_exact_pending_command_and_returns_locked_generation(
         assert head.owner.provider_recovery_capsule_digest is None
     finally:
         generation._owner_lock.close()
+
+
+@pytest.mark.parametrize(
+    "binding_change",
+    [
+        "missing_basis",
+        "mismatched_basis",
+        "mismatched_resource_digest",
+        "mismatched_provider_digest",
+    ],
+)
+def test_startup_binding_mismatch_refuses_before_claim(
+    tmp_path: Path,
+    binding_change: str,
+) -> None:
+    root, command = _startup_root(tmp_path)
+    service = ProductRuntimeCommandService(root, RUNTIME)
+    binding = service.pin_launch_binding(start_command_id=command.command_id)
+    if binding_change == "missing_basis":
+        invalid_binding = replace(binding, execution_basis=None)
+    elif binding_change == "mismatched_basis":
+        invalid_binding = replace(binding, execution_basis="CODEX_PROCESS_BOUND_V1")
+    elif binding_change == "mismatched_resource_digest":
+        invalid_binding = replace(binding, resource_digest="f" * 64)
+    else:
+        invalid_binding = replace(binding, provider_runtime_digest="f" * 64)
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+    )
+    before = control.get_head()
+
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(
+            root,
+            RUNTIME,
+            command.command_id,
+            expected_launch_binding=invalid_binding,
+        )
+
+    after = control.get_head()
+    record = control.get_command(command.command_id)
+    assert after.revision == before.revision
+    assert after.owner is None
+    assert after.start_command is None
+    assert record is not None and record.outcome == "PENDING"
 
 
 def test_codex_capsule_capture_binds_selected_membership_to_claim(tmp_path: Path) -> None:
@@ -1722,9 +1784,16 @@ def test_completed_recovery_marker_requires_fresh_process_observation_and_rescan
     scans: list[str] = []
     scan_projects = product_recovery._scan_projects
 
-    async def count_scan(resources: ProductRuntimeResources, boundary: Any) -> Any:
+    async def count_scan(
+        resources: ProductRuntimeResources,
+        boundary: Any,
+        typed_process_boundary: Any = None,
+        process_boundary_context: Any = None,
+    ) -> Any:
         scans.append("scan")
-        return await scan_projects(resources, boundary)
+        return await scan_projects(
+            resources, boundary, typed_process_boundary, process_boundary_context
+        )
 
     monkeypatch.setattr(product_recovery, "_scan_projects", count_scan)
     apply_claim = product_startup._apply_claim
@@ -2696,7 +2765,9 @@ def test_product_runtime_child_process_reaches_ready_and_durable_stopped(
         "PYTHONPATH": str(repository_root),
         "PYTHONDONTWRITEBYTECODE": "1",
     }
-    launch_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding()
+    launch_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding(
+        start_command_id=start.command_id
+    )
     binding_args = _launch_binding_arguments(launch_binding)
     process = subprocess.Popen(
         [
@@ -2789,7 +2860,9 @@ def test_product_runtime_child_startup_refusal_is_sanitized_and_read_only(
         "PYTHONPATH": str(repository_root),
         "PYTHONDONTWRITEBYTECODE": "1",
     }
-    launch_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding()
+    launch_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding(
+        start_command_id=_start.command_id
+    )
     binding_args = _launch_binding_arguments(launch_binding)
     import_result = subprocess.run(
         [
@@ -3073,8 +3146,8 @@ def test_process_controller_skips_spawn_when_binding_exceeds_start_deadline(
     controller = ProductRuntimeProcessController(root, RUNTIME)
     original_pin = controller._service.pin_launch_binding
 
-    def delayed_pin() -> ProductRuntimeLaunchBinding:
-        binding = original_pin()
+    def delayed_pin(*, start_command_id: str | None = None) -> ProductRuntimeLaunchBinding:
+        binding = original_pin(start_command_id=start_command_id)
         time.sleep(1.1)
         return binding
 

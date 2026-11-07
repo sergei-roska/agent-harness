@@ -788,6 +788,10 @@ class SQLiteRuntimeControlStore:
             if op.operation == "REGISTER_COMMAND":
                 if op.command.runtime_id != valid.runtime_id:
                     raise RuntimeControlStoreConflict("command belongs to another Runtime")
+                if self._mode != "PRODUCT_DISPATCH" and op.command.execution_basis is not None:
+                    raise RuntimeControlStoreConflict(
+                        "Product execution basis is reserved for Product Runtime"
+                    )
                 command_record = RuntimeCommandRecord(command=op.command, outcome="PENDING")
                 found = db.execute(
                     "SELECT entity_revision,write_id,payload FROM command_revisions "
@@ -874,6 +878,18 @@ class SQLiteRuntimeControlStore:
                 command_record = self._required_command(db, op.command_id)
                 owner_record = self._load_owner(owner_json)
                 self._require_pending(command_record, "START", now)
+                if self._mode == "PRODUCT_DISPATCH":
+                    if (
+                        command_record.command.execution_basis is None
+                        or command_record.command.execution_basis != op.execution_basis
+                    ):
+                        raise RuntimeControlStoreConflict(
+                            "Product START execution basis does not match its command"
+                        )
+                elif command_record.command.execution_basis is not None:
+                    raise RuntimeControlStoreConflict(
+                        "Product execution basis is reserved for Product Runtime"
+                    )
                 if start_id is not None or stop_id is not None:
                     raise RuntimeControlStoreConflict(
                         "Runtime has an active command or recovery fence"

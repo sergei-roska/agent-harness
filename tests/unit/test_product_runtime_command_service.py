@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 import pytest
+from pydantic import ValidationError
 
 import agent_harness.runtime.product_control as product_control
 from agent_harness.contracts.runtime import RuntimeCommand
@@ -31,6 +32,7 @@ def _root(tmp_path: Path, *, control_mode: str = "PRODUCT_DISPATCH") -> Path:
     (root / "product-runtime.json").write_text(json.dumps(manifest), encoding="utf-8")
     (root / "product-runtime.json").chmod(0o600)
     SQLiteRuntimeControlStore(root / "runtime-control.sqlite", RUNTIME_ID, mode=control_mode)
+    (root / "runtime-control.sqlite").chmod(0o600)
     return root
 
 
@@ -163,7 +165,50 @@ def test_commands_round_trip_and_duplicate_registration_is_idempotent(
     assert first.result == "APPLIED"
     assert second.result == "ALREADY_REGISTERED"
     record = service._control.get_command(command.command_id)
-    assert record is not None and record.command == command and record.outcome == "PENDING"
+    expected = (
+        command.model_copy(update={"execution_basis": "FIXED_FAKE_V1"})
+        if operation == "START"
+        else command
+    )
+    assert record is not None and record.command == expected and record.outcome == "PENDING"
+
+
+def test_product_start_defaults_to_fixed_fake_execution_basis(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    service = ProductRuntimeCommandService(root, RUNTIME_ID)
+    command = _command("command.fixed-default")
+
+    service.register(command)
+
+    record = service.get_command(command.command_id)
+    assert record is not None
+    assert record.command.execution_basis == "FIXED_FAKE_V1"
+
+
+def test_product_command_service_rejects_public_codex_selection_without_write(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    service = ProductRuntimeCommandService(root, RUNTIME_ID)
+    command = _command("command.codex-selection").model_copy(
+        update={"execution_basis": "CODEX_PROCESS_BOUND_V1"}
+    )
+    before = _snapshot(root)
+
+    with pytest.raises(ProductRuntimeCommandError, match="cannot select"):
+        service.register(command)
+
+    assert _snapshot(root) == before
+
+
+def test_stop_rejects_start_execution_basis() -> None:
+    with pytest.raises(ValidationError, match="STOP commands must not include"):
+        RuntimeCommand.model_validate(
+            {
+                **_command("command.stop-with-basis", "STOP").model_dump(),
+                "execution_basis": "FIXED_FAKE_V1",
+            }
+        )
 
 
 def test_mismatched_runtime_command_is_refused_without_database_change(tmp_path: Path) -> None:

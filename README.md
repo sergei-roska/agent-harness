@@ -18,8 +18,10 @@ profile coordinator and an exact typed Task/Attempt resolver bound to the curren
 records before Project recovery. This does not select Codex at startup or authorize provider
 execution or external actions; fixed-child launch wiring and end-to-end Codex Task restart remain
 open. The fixed-child selection and composition design for M2-P2 was independently approved offline
-by Sol on 2026-11-07 with no blocking findings. Implementation has not started, and startup remains
-`FIXED_FAKE_V1`; the accepted design changes no code or provider authority. See [MASTER_PLAN section 161](docs/MASTER_PLAN.md#161-m2-typed-taskattempt-process-boundary-binding-implemented-offline-2026-11-07) and the [accepted P2 design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design).
+by Sol on 2026-11-07 with no blocking findings. P2a now pins ordinary Product START to
+`FIXED_FAKE_V1` across durable control, parent launch binding, child validation, and ClaimStart;
+the focused offline checks pass 232 tests on its topic branch. Overall P2 composition is incomplete,
+startup remains `FIXED_FAKE_V1`, and Codex dispatch remains unavailable. See [M2 delivery plan](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child), [MASTER_PLAN section 161](docs/MASTER_PLAN.md#161-m2-typed-taskattempt-process-boundary-binding-implemented-offline-2026-11-07), and the [accepted P2 design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design).
 
 The M1 fake-provider end-to-end milestone is accepted. M2 remains in progress: the library path has Codex composition, recovery, quota waiting and profile switching foundations, plus existing-only Product START/STOP registration, the child START handshake, fake-only scheduling with STOP/drain confirmation, a fixed child process entrypoint, and a parent process controller. The accepted [Product Runtime process controller protocol](docs/PRODUCT_RUNTIME_PROCESS_CONTROLLER_PROTOCOL.md) governs the implementation. Existing process-bound owner recovery now binds Task/Attempt decisions to exact current-pass journal evidence, but fixed-child Codex launch wiring and end-to-end Codex Task restart acceptance remain open. Live process containment, live acceptance, account UI, and release-candidate review remain open. See [MASTER_PLAN sections 123 and 161](docs/MASTER_PLAN.md#161-m2-typed-taskattempt-process-boundary-binding-implemented-offline-2026-11-07).
 

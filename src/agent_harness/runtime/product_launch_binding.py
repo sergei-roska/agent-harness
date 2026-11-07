@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pydantic import TypeAdapter, ValidationError
 
 from agent_harness.contracts.common import OpaqueId
+from agent_harness.contracts.runtime import RuntimeExecutionBasis
 
 _MAX_IDENTITY_VALUE = 2**64 - 1
 _OPAQUE_ID = TypeAdapter(OpaqueId)
@@ -38,6 +39,7 @@ class ProductRuntimeLaunchBinding:
     control_inode: int
     resource_digest: str
     provider_runtime_digest: str = "ABSENT"
+    execution_basis: RuntimeExecutionBasis | None = None
 
     def __post_init__(self) -> None:
         for value in (
@@ -61,6 +63,8 @@ class ProductRuntimeLaunchBinding:
             raise ValueError("provider-runtime digest is invalid")
         if self.provider_runtime_digest != "ABSENT":
             _validate_digest(self.provider_runtime_digest, "provider-runtime digest")
+        if self.execution_basis not in (None, "FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1"):
+            raise ValueError("execution basis is invalid")
 
 
 def product_runtime_resource_digest(

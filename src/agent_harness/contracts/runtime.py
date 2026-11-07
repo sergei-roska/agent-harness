@@ -157,9 +157,23 @@ class RuntimeCommand(ContractModel):
     target_generation: RuntimeGeneration
     requested_at: AwareUtcTimestamp
     deadline: AwareUtcTimestamp
+    execution_basis: RuntimeExecutionBasis | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent_execution_basis(
+        self,
+        handler: SerializerFunctionWrapHandler,
+        _info: SerializationInfo,
+    ) -> dict[str, object]:
+        value = cast(dict[str, object], handler(self))
+        if self.execution_basis is None:
+            value.pop("execution_basis", None)
+        return value
 
     @model_validator(mode="after")
     def validate_request(self) -> RuntimeCommand:
+        if self.operation == "STOP" and self.execution_basis is not None:
+            raise ValueError("STOP commands must not include an execution basis")
         if self.operation == "STOP" and self.target_generation == 0:
             raise ValueError("STOP requires a positive target_generation")
         if self.operation == "START" and self.target_generation == MAX_RUNTIME_GENERATION:

@@ -752,7 +752,7 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
         mode="PRODUCT_DISPATCH",
         clock=lambda: now,
     )
-    start = command()
+    start = command().model_copy(update={"execution_basis": "FIXED_FAKE_V1"})
     store.apply(
         RuntimeControlWriteRequest(
             write_id="write.register.product",
@@ -1033,7 +1033,7 @@ def test_codex_process_bound_basis_requires_and_retains_exact_capsule_digest(
         mode="PRODUCT_DISPATCH",
         clock=lambda: now,
     )
-    start = command()
+    start = command().model_copy(update={"execution_basis": "CODEX_PROCESS_BOUND_V1"})
     store.apply(
         RuntimeControlWriteRequest(
             write_id="write.register.process-bound",
@@ -1143,6 +1143,13 @@ def test_codex_process_bound_basis_requires_and_retains_exact_capsule_digest(
 
 def test_absent_capsule_digest_keeps_owner_and_request_json_bytes(tmp_path: Path) -> None:
     now = datetime(2026, 10, 25, tzinfo=UTC)
+    assert command().model_dump_json() == (
+        '{"schema_version":1,"command_id":"command.start",'
+        '"runtime_id":"runtime.test","actor_ref":"actor.test",'
+        '"operation":"START","target_generation":0,'
+        '"requested_at":"2026-10-25T00:00:00Z",'
+        '"deadline":"2026-10-25T00:01:00Z"}'
+    )
     identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="a" * 64)
     process = LocalProcessIdentity(
         boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=8, start_time_ticks=1
@@ -1215,7 +1222,7 @@ def test_product_capsule_digest_is_rejected_when_owner_has_none(tmp_path: Path) 
         mode="PRODUCT_DISPATCH",
         clock=lambda: now,
     )
-    start = command()
+    start = command().model_copy(update={"execution_basis": "FIXED_FAKE_V1"})
     store.apply(
         RuntimeControlWriteRequest(
             write_id="write.register.no-capsule",
@@ -1392,7 +1399,7 @@ def test_product_capsule_digest_survives_failure_stop_and_new_generation(tmp_pat
     process = LocalProcessIdentity(
         boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=8, start_time_ticks=1
     )
-    first = command()
+    first = command().model_copy(update={"execution_basis": "FIXED_FAKE_V1"})
     store.apply(
         RuntimeControlWriteRequest(
             write_id="write.register.first",
@@ -1473,7 +1480,12 @@ def test_product_capsule_digest_survives_failure_stop_and_new_generation(tmp_pat
         )
     )
     stop = first.model_copy(
-        update={"command_id": "command.stop", "operation": "STOP", "target_generation": 2}
+        update={
+            "command_id": "command.stop",
+            "operation": "STOP",
+            "target_generation": 2,
+            "execution_basis": None,
+        }
     )
     store.apply(
         RuntimeControlWriteRequest(

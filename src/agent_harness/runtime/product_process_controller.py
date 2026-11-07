@@ -118,6 +118,9 @@ class ProductRuntimeProcessController:
         current = self._read_command(valid.command_id)
         if current is None:
             return self._result(registration, valid.command_id, "TIMED_OUT", False)
+        if current.command.execution_basis != "FIXED_FAKE_V1":
+            return self._result(registration, valid.command_id, "RESOLVED", False)
+        valid = current.command
         if current.outcome not in ("PENDING", "SUCCEEDED"):
             return self._result(
                 registration,
@@ -134,7 +137,7 @@ class ProductRuntimeProcessController:
             candidate = self._live_candidate(valid.command_id)
             if candidate is None and len(self._candidates) < _MAX_CHILD_CANDIDATES:
                 try:
-                    binding = self._service.pin_launch_binding()
+                    binding = self._service.pin_launch_binding(start_command_id=valid.command_id)
                     _require_launch_budget(command_end)
                     candidate = self._launch(valid, binding, command_end)
                     spawned = candidate is not None
@@ -330,6 +333,14 @@ class ProductRuntimeProcessController:
     ) -> subprocess.Popen[bytes]:
         _require_installed_runtime()
         _require_launch_budget(command_end)
+        if (
+            command.execution_basis is None
+            or binding.execution_basis != command.execution_basis
+            or binding.execution_basis != "FIXED_FAKE_V1"
+        ):
+            raise ProductRuntimeProcessControllerError(
+                "child launch basis does not match a fixed-fake pending START"
+            )
         argv = [
             sys.executable,
             "-I",
@@ -359,6 +370,8 @@ class ProductRuntimeProcessController:
             binding.resource_digest,
             "--provider-runtime-digest",
             binding.provider_runtime_digest,
+            "--execution-basis",
+            binding.execution_basis,
         ]
         _require_launch_budget(command_end)
         child = subprocess.Popen(

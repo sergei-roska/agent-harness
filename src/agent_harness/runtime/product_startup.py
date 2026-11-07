@@ -75,7 +75,7 @@ def start_product_runtime(
                 raise ProductRuntimeStartupError(
                     "abandoned Product generation remains recovery-fenced"
                 )
-        _validate_pending_start(resources, runtime_id, start_command_id)
+        _validate_pending_start(resources, runtime_id, start_command_id, expected_launch_binding)
         head = resources.control.get_head()
         owner_identity = RuntimeOwnerIdentity(
             runtime_id=runtime_id,
@@ -85,7 +85,7 @@ def start_product_runtime(
         capsule_digest = resources.capture_provider_recovery_capsule(owner_identity.generation)
         process_identity = read_current_process_identity()
         _require_launch_binding(resources, owner_lock, expected_launch_binding)
-        _validate_pending_start(resources, runtime_id, start_command_id)
+        _validate_pending_start(resources, runtime_id, start_command_id, expected_launch_binding)
         _apply_claim(
             resources,
             owner_lock,
@@ -122,7 +122,12 @@ def start_product_runtime(
 
 
 def _validate_pending_start(
-    resources: ProductRuntimeResources, runtime_id: str, command_id: str
+    resources: ProductRuntimeResources,
+    runtime_id: str,
+    command_id: str,
+    expected_launch_binding: ProductRuntimeLaunchBinding,
+    *,
+    allow_claimed: bool = False,
 ) -> RuntimeCommand:
     if resources.manifest_observation.manifest.runtime_id != runtime_id:
         raise ProductRuntimeStartupError("manifest Runtime identity does not match")
@@ -136,16 +141,34 @@ def _validate_pending_start(
     command = resources.control.get_command(command_id)
     if (
         command is None
-        or command.outcome != "PENDING"
+        or command.outcome not in (("PENDING", "SUCCEEDED") if allow_claimed else ("PENDING",))
         or command.command.operation != "START"
         or command.command.runtime_id != runtime_id
-        or command.command.target_generation != head.last_generation
+        or command.command.target_generation
+        != (head.last_generation - 1 if allow_claimed else head.last_generation)
+        or command.command.execution_basis is None
+        or command.command.execution_basis != expected_launch_binding.execution_basis
     ):
         raise ProductRuntimeStartupError("START command is not pending for the next generation")
-    if head.owner is not None and head.owner.state not in ("STOPPED", "FAILED"):
-        raise ProductRuntimeStartupError("previous owner generation is not terminal")
-    if head.start_command is not None or head.stop_command is not None:
-        raise ProductRuntimeStartupError("Runtime already has a bound command")
+    if command.command.execution_basis != "FIXED_FAKE_V1":
+        raise ProductRuntimeStartupError(
+            "Codex process-bound startup is unavailable in the fixed Product child"
+        )
+    if allow_claimed:
+        if (
+            head.owner is None
+            or head.owner.state != "STARTING"
+            or head.owner.identity.generation != head.last_generation
+            or head.start_command is None
+            or head.start_command.command.command_id != command_id
+            or head.stop_command is not None
+        ):
+            raise ProductRuntimeStartupError("claimed START does not match its owner")
+    else:
+        if head.owner is not None and head.owner.state not in ("STOPPED", "FAILED"):
+            raise ProductRuntimeStartupError("previous owner generation is not terminal")
+        if head.start_command is not None or head.stop_command is not None:
+            raise ProductRuntimeStartupError("Runtime already has a bound command")
     return command.command
 
 
@@ -164,6 +187,7 @@ def _apply_claim(
             owner_lock,
             owner_identity,
             process_identity,
+            command_id,
             expected_launch_binding,
             capsule_digest,
         )
@@ -180,7 +204,7 @@ def _apply_claim(
                         process_identity=process_identity,
                         resource_digest=expected_launch_binding.resource_digest,
                         provider_recovery_capsule_digest=capsule_digest,
-                        execution_basis="FIXED_FAKE_V1",
+                        execution_basis=expected_launch_binding.execution_basis,
                     ),
                 )
             )
@@ -206,8 +230,10 @@ def _apply_ready(
             owner_lock,
             owner_identity,
             process_identity,
+            command_id,
             expected_launch_binding,
             capsule_digest,
+            allow_claimed=True,
         )
         head = resources.control.get_head()
         if (
@@ -237,9 +263,19 @@ def _validate_owner_prerequisites(
     owner_lock: LocalOwnerLock,
     owner_identity: RuntimeOwnerIdentity,
     process_identity: LocalProcessIdentity,
+    command_id: str,
     expected_launch_binding: ProductRuntimeLaunchBinding,
     capsule_digest: str | None,
+    *,
+    allow_claimed: bool = False,
 ) -> None:
+    _validate_pending_start(
+        resources,
+        owner_identity.runtime_id,
+        command_id,
+        expected_launch_binding,
+        allow_claimed=allow_claimed,
+    )
     owner_lock.validate_for_root(
         resources.paths.state_root,
         (resources.root_device, resources.root_inode),
@@ -300,6 +336,8 @@ def _require_launch_binding(
 ) -> None:
     if not isinstance(expected, ProductRuntimeLaunchBinding):
         raise ProductRuntimeStartupError("parent launch binding is invalid")
+    if expected.execution_basis is None:
+        raise ProductRuntimeStartupError("parent launch binding has no execution basis")
     resources.validate()
     owner_lock.validate_for_root(
         resources.paths.state_root,
@@ -326,6 +364,7 @@ def _require_launch_binding(
         control_inode=control_identity[1],
         resource_digest=resources.fixed_resource_digest(owner_lock_identity),
         provider_runtime_digest=resources.provider_runtime_observation.launch_digest,
+        execution_basis=expected.execution_basis,
     )
     if actual != expected:
         raise ProductRuntimeStartupError("parent launch binding does not match opened resources")
