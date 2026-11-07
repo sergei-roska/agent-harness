@@ -2115,16 +2115,17 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Focused Codex process-use tests passed (129); scoped Ruff, format, strict mypy, diff and ASCII
   checks passed. The full repository suite was not run.
 
-## 147. M2 proposed capsule-bound profile scope inventory
+## 147. M2 capsule-bound profile scope inventory protocol accepted
 
-- State: proposed design only. It has not passed independent protocol review and is not implemented.
+- State: independently accepted protocol; implementation, offline evidence collection, Runtime
+  wiring, and live queries remain open.
 - `Manager.ListUnits` is not a safety or completeness inventory. It may be retained only as
   best-effort discovery; any unexpected name it returns can keep recovery fenced, but an empty or
   incomplete result can never prove absence or let recovery pass. The method reports loaded units,
-  and caller visibility is not a completeness guarantee. This proposal does not require a
+  and caller visibility is not a completeness guarantee. The accepted protocol does not require a
   `ListUnits` query. A future discovery-only use must have its own explicit capsule capability and
   must not widen `busctl-exact-user-unit-v1`.
-- Proposed authoritative inventory: enumerate direct child cgroup directories of the exact
+- The accepted authoritative inventory enumerates direct child cgroup directories of the exact
   `codex.slice` below the capsule-pinned cgroup2 mount and manager ControlGroup root. Open every
   path component relative to held directory descriptors without following symlinks; compare the
   mount and physical identities before and after; and fail closed on races or incomplete reads.
@@ -2142,16 +2143,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   launcher fence, and held profile lock before the final boundary decision. Keep final exact-unit
   observations and per-intent cgroup subtree checks. `cgroup.events populated=0` is recursive over
   the scope's descendants, but a directory inventory alone does not establish process absence.
-- The proposal adds an optional capsule field `profile_scope_inventory_protocol` with the literal
-  value `cgroup-v2-codex-slice-directory-inventory-v1`; it is omitted when absent so existing V2
-  canonical bytes and digests remain unchanged. Older strict V2 readers must reject, not ignore,
-  newly captured capsules containing this field. The exact `observer_protocol` remains
-  `busctl-exact-user-unit-v1`. Whether this is an additive V2 schema extension or requires a new
-  capsule format version remains open for independent protocol review.
-- Primary-source validation remains required for cgroup-v2 directory enumeration and entry types,
-  descriptor-relative race handling, and the systemd scope-to-`codex.slice` path mapping on
-  supported managers. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+- The accepted V2 extension defines the optional field
+  `profile_scope_inventory_protocol: Literal["cgroup-v2-codex-slice-directory-inventory-v1"] | None`.
+  Canonical serialization omits it when absent, so new readers accept old V2 capsules and preserve
+  their existing canonical bytes and digests. Older strict V2 readers reject, rather than ignore,
+  newly captured capability records containing this field. The exact `observer_protocol` remains
+  `busctl-exact-user-unit-v1`.
+- Implementation acceptance must include byte-preservation tests showing that V2 capsules without
+  the optional field retain existing canonical bytes and digest, and that capsules with the field
+  serialize the exact literal, round-trip on new readers, and are rejected by old strict readers.
+  Capture and owner/process-use digest binding must remain explicit.
+- Primary-source validation remains required during implementation for cgroup-v2 directory
+  enumeration and entry types, descriptor-relative race handling, and the systemd scope-to-
+  `codex.slice` path mapping on supported managers. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
   describes child cgroups as directories and defines recursive `cgroup.events populated`; the
   [systemd `systemd-run` reference](https://www.freedesktop.org/software/systemd/man/262/systemd-run.html)
-  documents scope placement through `--slice`. Independent review must accept the full protocol
-  before implementation.
+  documents scope placement through `--slice`. Implementation and its tests require independent
+  review.

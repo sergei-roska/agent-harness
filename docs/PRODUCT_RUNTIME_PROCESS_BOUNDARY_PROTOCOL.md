@@ -503,21 +503,21 @@ wiring remains prohibited until the recovery coordinator enforces these conditio
 delayed-launch and duplicate-launch failure tests prove them. No live systemd bus, provider
 execution, dispatch, Runtime wiring, or recovery authority is implemented.
 
-## Proposed capsule-bound profile scope inventory (not accepted)
+## Accepted capsule-bound profile scope inventory protocol (not implemented)
 
-This is a design proposal only. It has not passed independent protocol review and no inventory
-implementation or live query exists.
+This read-only protocol was independently accepted. Its inventory implementation, offline evidence
+collection, Runtime wiring, and live query remain unimplemented.
 
 `Manager.ListUnits` is not a safety or completeness inventory. The systemd v262 implementation may
 silently omit units that the caller cannot see. The [official D-Bus reference](https://www.freedesktop.org/software/systemd/man/262/org.freedesktop.systemd1.html)
 describes its result as the manager's currently loaded units; that does not establish complete
 visibility for this caller. If ever used, it is discovery-only: a returned unexpected name may
 keep recovery fenced, but an empty result or absence of an unknown name can never establish
-inventory completeness, prove absence, or let recovery pass. This proposal does not require a
+inventory completeness, prove absence, or let recovery pass. The accepted protocol does not require a
 `ListUnits` query. A future discovery-only use needs its own explicit capsule capability and must
 not widen the current `observer_protocol` value `busctl-exact-user-unit-v1`.
 
-The proposed authoritative inventory enumerates direct child cgroup directories under the exact
+The accepted authoritative inventory enumerates direct child cgroup directories under the exact
 `codex.slice` rooted at the capsule-pinned cgroup2 mount and the intent-bound manager ControlGroup
 root. It reuses the accepted cgroup mount, physical identity, and manager-root checks, then opens
 each path component relative to held directory descriptors with no-follow directory flags. The
@@ -531,7 +531,7 @@ are unresolved.
 Direct child directories must be canonical Harness `.scope` names with the required suffix. The
 existing parser must assign each name to exactly one profile ID; malformed names, ambiguous profile
 parsing, duplicate entries, or unexpected nested `.slice` directories keep recovery fenced. The
-proposal supports only direct scope children of `codex.slice`; it does not recursively inventory a
+accepted protocol supports only direct scope children of `codex.slice`; it does not recursively inventory a
 scope's descendants because its exact `cgroup.events` `populated` value covers its subtree. That
 recursive kernel behavior and the expected directory entry types still require review against the
 supported kernel interface and filesystems.
@@ -552,21 +552,25 @@ fences remain held. Keep the profile lock held through fresh exact-unit and per-
 observations and the final boundary decision. A new, unknown, changed, or invalid selected-profile
 directory, a delayed launch, or lock contention leaves the generation fenced.
 
-The proposal adds an optional capsule field `profile_scope_inventory_protocol` with literal value
-`cgroup-v2-codex-slice-directory-inventory-v1`. It is omitted when absent, preserving existing V2
-canonical bytes and digests. Older strict V2 readers must reject newly captured records containing
-this unknown field; they must not ignore it. The existing `observer_protocol` remains
-`busctl-exact-user-unit-v1`. Whether this is an additive optional V2 schema field or requires a new
-capsule format version remains an open versioning decision for independent protocol review. The new
-capability and capsule digest must be explicitly captured and pinned by the owner and each
-process-use intent before inventory is available.
+The accepted V2 extension defines the optional field
+`profile_scope_inventory_protocol: Literal["cgroup-v2-codex-slice-directory-inventory-v1"] | None`.
+Canonical serialization omits it when absent, so new readers accept old V2 capsules and preserve
+their existing canonical bytes and digests. Older strict V2 readers reject, rather than ignore,
+newly captured capability records containing this field. The existing `observer_protocol` remains
+`busctl-exact-user-unit-v1`. The new capability and capsule digest must be explicitly captured and
+pinned by the owner and each process-use intent before inventory is available.
 
-Primary-source validation is still required for cgroup v2 descriptor-relative enumeration and
-entry-type semantics, directory-listing race handling, and the precise systemd user-manager scope
-path under `codex.slice` for the supported versions. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+Implementation acceptance must include byte-preservation tests showing that capsules without the
+optional field retain their existing canonical bytes and digest, and that capsules with the field
+serialize the exact literal, round-trip on new readers, and are rejected by old strict readers.
+Capture and owner/process-use digest binding must remain explicit.
+
+Primary-source validation is still required during implementation for cgroup v2 descriptor-relative
+enumeration and entry-type semantics, directory-listing race handling, and the precise systemd
+user-manager scope path under `codex.slice` for the supported versions. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 describes child cgroups as directories and `cgroup.events populated` as recursive over descendants;
 the [systemd `systemd-run` reference](https://www.freedesktop.org/software/systemd/man/262/systemd-run.html)
-documents `--slice` placement for scope units. These sources inform the proposal but do not replace
-independent review of the complete recovery protocol. No inventory implementation, live query,
-journal write, stop operation, `PROVEN_EMPTY` composition, Runtime wiring, or recovery authority is
-added by this proposal.
+documents `--slice` placement for scope units. These sources inform implementation but do not
+replace independent review of the implementation and tests. No inventory implementation, live
+query, journal write, stop operation, `PROVEN_EMPTY` composition, Runtime wiring, or recovery
+authority is added by this accepted protocol.
