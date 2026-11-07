@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -13,20 +13,37 @@ from test_codex_recovery_capsule import _make_capsule
 
 from agent_harness.contracts import RunScope
 from agent_harness.providers.codex.process_use import (
+    CgroupSubtreePopulatedEmpty,
     CodexManagerNamespace,
     CodexObservedProcessUse,
+    CodexObservedProcessUseV2,
+    CodexProvenEmptyProcessUse,
+    NamespaceDeviceInode,
     QuotaObservationProcessUseIntent,
+    QuotaObservationProcessUseIntentV2,
     TaskAttemptProcessUseIntent,
+    TaskAttemptProcessUseIntentV2,
+    UnitNotFoundObservation,
     canonical_process_use_intent_bytes,
+    canonical_process_use_intent_v2_bytes,
     decode_observed_process_use,
+    decode_observed_process_use_v2,
     decode_process_use_intent,
+    decode_process_use_intent_v2,
+    decode_proven_empty_process_use,
     encode_observed_process_use,
+    encode_observed_process_use_v2,
     encode_process_use_intent,
+    encode_process_use_intent_v2,
+    encode_proven_empty_process_use,
     expected_unit_description,
     new_process_use_unit_identity,
     observed_event_input,
     validate_observed_process_use,
+    validate_observed_process_use_v2,
     validate_process_use_intent,
+    validate_proven_empty_process_use,
+    validate_unbound_process_use_intent_v1,
 )
 from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsule,
@@ -86,7 +103,12 @@ def _parent(
 
 
 def _observation(
-    intent: TaskAttemptProcessUseIntent | QuotaObservationProcessUseIntent,
+    intent: (
+        TaskAttemptProcessUseIntent
+        | QuotaObservationProcessUseIntent
+        | TaskAttemptProcessUseIntentV2
+        | QuotaObservationProcessUseIntentV2
+    ),
     capsule: RecoveryCapsule,
 ) -> CodexObservedProcessUse:
     return CodexObservedProcessUse(
@@ -111,6 +133,129 @@ def _observation(
     )
 
 
+def _typed_intent_v2(capsule: RecoveryCapsule) -> TaskAttemptProcessUseIntentV2:
+    base = _typed_intent(capsule)
+    root = f"/user.slice/user-{capsule.runtime_uid}.slice/user@{capsule.runtime_uid}.service"
+    data = base.model_dump(mode="python")
+    data.update(
+        {
+            "payload_version": 2,
+            "resolver_version": 1,
+            "unit_slice": "codex.slice",
+            "manager_control_group_root": root,
+            "unit_component": base.unit_name,
+            "expected_control_group": f"{root}/codex.slice/{base.unit_name}",
+        }
+    )
+    return TaskAttemptProcessUseIntentV2.model_validate(data)
+
+
+def _parent_v2(
+    intent: TaskAttemptProcessUseIntentV2 | QuotaObservationProcessUseIntentV2,
+) -> ProviderProcessUseIntent:
+    return ProviderProcessUseIntent(
+        process_use_id=intent.process_use_id,
+        runtime_id=intent.runtime_id,
+        owner_generation=intent.owner_generation,
+        capsule_digest=intent.capsule_digest,
+        provider_id=intent.provider_id,
+        profile_id=intent.profile_id,
+        unit_name=intent.unit_name,
+        intent_payload=canonical_process_use_intent_v2_bytes(intent),
+        intent_at=NOW,
+    )
+
+
+def _observation_v2(
+    intent: TaskAttemptProcessUseIntentV2,
+    capsule: RecoveryCapsule,
+) -> CodexObservedProcessUseV2:
+    base = _observation(intent, capsule).model_dump(mode="python")
+    base.update(
+        {
+            "payload_version": 2,
+            "resolver_version": intent.resolver_version,
+            "unit_slice": intent.unit_slice,
+            "manager_control_group_root": intent.manager_control_group_root,
+            "unit_component": intent.unit_component,
+            "expected_control_group": intent.expected_control_group,
+            "control_group": intent.expected_control_group,
+        }
+    )
+    return CodexObservedProcessUseV2.model_validate(base)
+
+
+def _empty_evidence(
+    intent: TaskAttemptProcessUseIntentV2,
+    capsule: RecoveryCapsule,
+    *,
+    previous_observed: CodexObservedProcessUseV2 | None = None,
+    **updates: object,
+) -> CodexProvenEmptyProcessUse:
+    before = NOW
+    check_start = NOW + timedelta(seconds=1)
+    check_end = NOW + timedelta(seconds=2)
+    after = NOW + timedelta(seconds=3)
+    root = intent.manager_control_group_root
+    cgroup = intent.expected_control_group
+    service_name = f"user@{capsule.runtime_uid}.service"
+    base: dict[str, object] = {
+        "process_use_id": intent.process_use_id,
+        "runtime_id": intent.runtime_id,
+        "owner_generation": intent.owner_generation,
+        "capsule_digest": intent.capsule_digest,
+        "provider_id": intent.provider_id,
+        "profile_id": intent.profile_id,
+        "unit_name": intent.unit_name,
+        "manager_namespace": intent.manager_namespace,
+        "intent_payload_version": 2,
+        "resolver_version": 1,
+        "unit_slice": "codex.slice",
+        "manager_control_group_root": root,
+        "unit_component": intent.unit_component,
+        "expected_control_group": cgroup,
+        "manager_endpoint": "local-system-manager",
+        "manager_user_unit_name": service_name,
+        "user_service_unit_name": service_name,
+        "manager_control_group": root,
+        "user_service_control_group": root,
+        "user_service_main_pid": 1234,
+        "main_pid_before": 1234,
+        "main_pid_after": 1234,
+        "main_pid_start_time_before": 98765,
+        "main_pid_start_time_after": 98765,
+        "proc_main_pid_cgroup": f"{root}/init.scope",
+        "manager_cgroup_namespace": NamespaceDeviceInode(device=4, inode=4026531837),
+        "observer_cgroup_namespace": NamespaceDeviceInode(device=4, inode=4026531837),
+        "manager_mount_namespace": NamespaceDeviceInode(device=4, inode=4026531840),
+        "observer_mount_namespace": NamespaceDeviceInode(device=4, inode=4026531840),
+        "cgroup2_filesystem": "cgroup2",
+        "cgroup2_mount_root": "/",
+        "cgroup2_mount_id": 72,
+        "cgroup2_mount_point_identity": capsule.cgroup_root,
+        "pinned_cgroup_root_identity": capsule.cgroup_root,
+        "unit_not_found_before": UnitNotFoundObservation(
+            unit_name=intent.unit_name, load_state="not-found", observed_at=before
+        ),
+        "filesystem_check_started_at": check_start,
+        "filesystem_check_completed_at": check_end,
+        "subtree_result": CgroupSubtreePopulatedEmpty(
+            status="POPULATED", control_group=cgroup, populated=0
+        ),
+        "unit_not_found_after": UnitNotFoundObservation(
+            unit_name=intent.unit_name, load_state="not-found", observed_at=after
+        ),
+        "previous_observed_invocation_id": (
+            previous_observed.invocation_id if previous_observed is not None else None
+        ),
+        "previous_observed_control_group": (
+            previous_observed.control_group if previous_observed is not None else None
+        ),
+    }
+    base.update(updates)
+    return CodexProvenEmptyProcessUse.model_validate(base)
+
+
 def test_task_intent_and_observed_payload_round_trip_with_exact_bindings(tmp_path: Path) -> None:
     capsule = _make_capsule(tmp_path)
     intent = _typed_intent(capsule)
@@ -126,6 +271,262 @@ def test_task_intent_and_observed_payload_round_trip_with_exact_bindings(tmp_pat
     assert event.event_kind == "OBSERVED"
     assert event.sequence == 1
     assert event.event_payload == encoded_observation
+
+
+def test_v2_intent_and_observed_bind_exact_locator_without_upgrading_v1(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    v1_intent = _typed_intent(capsule)
+    v1_parent = _parent(v1_intent)
+    v1_encoded = encode_process_use_intent(v1_intent, v1_parent, capsule)
+    decoded_v1 = decode_process_use_intent(v1_encoded, v1_parent, capsule)
+    assert not hasattr(decoded_v1, "expected_control_group")
+    with pytest.raises((TypeError, ValueError)):
+        validate_process_use_intent(cast(Any, decoded_v1), v1_parent, capsule)
+
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    encoded = encode_process_use_intent_v2(intent, parent, capsule)
+    assert encoded == canonical_process_use_intent_v2_bytes(intent)
+    assert decode_process_use_intent_v2(encoded, parent, capsule) == intent
+    assert validate_process_use_intent(intent, parent, capsule) == intent
+
+    observed = _observation_v2(intent, capsule)
+    encoded_observed = encode_observed_process_use_v2(observed, parent, intent, capsule)
+    assert decode_observed_process_use_v2(encoded_observed, parent, intent, capsule) == observed
+    assert validate_observed_process_use_v2(observed, parent, intent, capsule) == observed
+
+
+def test_v2_quota_intent_keeps_distinct_identity_and_locator(tmp_path: Path) -> None:
+    capsule = _make_capsule(tmp_path)
+    task = _typed_intent_v2(capsule)
+    data = task.model_dump(mode="python")
+    data.pop("invocation_key")
+    data.update(
+        {
+            "purpose": "QUOTA_OBSERVATION",
+            "quota_observation_id": "quota.observation.v2",
+        }
+    )
+    intent = QuotaObservationProcessUseIntentV2.model_validate(data)
+    parent = _parent_v2(intent)
+    assert (
+        decode_process_use_intent_v2(
+            encode_process_use_intent_v2(intent, parent, capsule), parent, capsule
+        )
+        == intent
+    )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("unit_slice", "other.slice"),
+        ("expected_control_group", "/wrong/codex.slice/unit.scope"),
+        ("unit_component", "other.scope"),
+    ],
+)
+def test_v2_intent_rejects_unsupported_or_mismatched_locator(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    with pytest.raises(ValueError):
+        validate_process_use_intent(intent.model_copy(update={field: value}), parent, capsule)
+
+
+def test_proven_empty_supports_direct_and_observed_followup_round_trips(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    direct = _empty_evidence(intent, capsule)
+    assert validate_proven_empty_process_use(direct, parent, intent, capsule) == direct
+    encoded_direct = encode_proven_empty_process_use(direct, parent, intent, capsule)
+    assert decode_proven_empty_process_use(encoded_direct, parent, intent, capsule) == direct
+
+    observed = _observation_v2(intent, capsule)
+    followup = _empty_evidence(intent, capsule, previous_observed=observed)
+    encoded_followup = encode_proven_empty_process_use(
+        followup, parent, intent, capsule, previous_observed=observed
+    )
+    assert (
+        decode_proven_empty_process_use(
+            encoded_followup, parent, intent, capsule, previous_observed=observed
+        )
+        == followup
+    )
+
+    absent = followup.model_copy(
+        update={
+            "subtree_result": {"status": "ABSENT", "control_group": intent.expected_control_group}
+        }
+    )
+    assert (
+        validate_proven_empty_process_use(
+            absent, parent, intent, capsule, previous_observed=observed
+        ).subtree_result.status
+        == "ABSENT"
+    )
+
+
+@pytest.mark.parametrize(
+    "payload_mutation",
+    [
+        lambda payload: payload[:-1] + b',"unit_name":"duplicate"}',
+        lambda payload: b" " + payload,
+        lambda payload: json.dumps(
+            {**json.loads(payload), "unsupported": "field"},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("ascii"),
+    ],
+)
+def test_proven_empty_decode_rejects_duplicate_noncanonical_and_unknown_fields(
+    tmp_path: Path, payload_mutation: Any
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    encoded = encode_proven_empty_process_use(
+        _empty_evidence(intent, capsule), parent, intent, capsule
+    )
+    with pytest.raises(ValueError):
+        decode_proven_empty_process_use(payload_mutation(encoded), parent, intent, capsule)
+
+
+def test_observed_v2_rejects_wrong_slice_or_expected_control_group(tmp_path: Path) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    observed = _observation_v2(intent, capsule)
+    for update in (
+        {"unit_slice": "other.slice"},
+        {"expected_control_group": "/wrong/codex.slice/unit.scope"},
+        {"control_group": "/user.slice/other.scope"},
+    ):
+        with pytest.raises(ValueError):
+            validate_observed_process_use_v2(
+                observed.model_copy(update=update), parent, intent, capsule
+            )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("manager_control_group", "/wrong/user.slice"),
+        ("user_service_control_group", "/wrong/user.slice"),
+        ("proc_main_pid_cgroup", "/wrong/init.scope"),
+        ("user_service_unit_name", "user@wrong.service"),
+        ("expected_control_group", "/wrong/codex.slice/unit.scope"),
+        ("unit_slice", "wrong.slice"),
+        (
+            "observer_cgroup_namespace",
+            NamespaceDeviceInode(device=4, inode=4026531900),
+        ),
+        ("observer_mount_namespace", NamespaceDeviceInode(device=4, inode=4026531901)),
+        ("pinned_cgroup_root_identity", "wrong-pinned-root"),
+        ("cgroup2_mount_root", "/sys/fs/cgroup"),
+        ("main_pid_after", 4321),
+        ("main_pid_start_time_after", 11111),
+    ],
+)
+def test_proven_empty_rejects_locator_namespace_mount_and_pid_mismatches(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    proof = _empty_evidence(intent, capsule)
+    with pytest.raises((ValueError, ValidationError)):
+        validate_proven_empty_process_use(
+            proof.model_copy(update={field: value}), parent, intent, capsule
+        )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("load_state", "loaded"),
+        ("unit_name", "other.scope"),
+    ],
+)
+def test_proven_empty_requires_exact_unit_not_found_brackets(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    proof = _empty_evidence(intent, capsule)
+    before = proof.unit_not_found_before.model_copy(update={field: value})
+    with pytest.raises((ValueError, ValidationError)):
+        validate_proven_empty_process_use(
+            proof.model_copy(update={"unit_not_found_before": before}), parent, intent, capsule
+        )
+
+    late_before = proof.unit_not_found_before.model_copy(
+        update={"observed_at": proof.filesystem_check_completed_at + timedelta(seconds=1)}
+    )
+    with pytest.raises(ValueError):
+        validate_proven_empty_process_use(
+            proof.model_copy(update={"unit_not_found_before": late_before}), parent, intent, capsule
+        )
+
+
+def test_proven_empty_requires_zero_population_and_matching_previous_observation(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    observed = _observation_v2(intent, capsule)
+    proof = _empty_evidence(intent, capsule, previous_observed=observed)
+
+    populated = proof.subtree_result.model_copy(update={"populated": 1})
+    with pytest.raises(ValueError):
+        validate_proven_empty_process_use(
+            proof.model_copy(update={"subtree_result": populated}),
+            parent,
+            intent,
+            capsule,
+            previous_observed=observed,
+        )
+    with pytest.raises(ValueError, match="retained OBSERVED identity"):
+        validate_proven_empty_process_use(
+            proof.model_copy(update={"previous_observed_invocation_id": "f" * 32}),
+            parent,
+            intent,
+            capsule,
+            previous_observed=observed,
+        )
+    with pytest.raises(ValueError, match="retained OBSERVED identity"):
+        validate_proven_empty_process_use(
+            proof.model_copy(update={"previous_observed_control_group": "/user.slice/other.scope"}),
+            parent,
+            intent,
+            capsule,
+            previous_observed=observed,
+        )
+    with pytest.raises(ValueError, match="unprovided previous"):
+        validate_proven_empty_process_use(proof, parent, intent, capsule)
+
+
+def test_v1_intent_cannot_authorize_proven_empty_or_gain_a_locator(tmp_path: Path) -> None:
+    capsule = _make_capsule(tmp_path)
+    v1 = _typed_intent(capsule)
+    parent = _parent(v1)
+    with pytest.raises((TypeError, ValueError)):
+        validate_process_use_intent(cast(Any, v1), parent, capsule)
+    with pytest.raises((TypeError, ValueError)):
+        validate_proven_empty_process_use(
+            cast(Any, _empty_evidence(_typed_intent_v2(capsule), capsule)),
+            parent,
+            cast(Any, v1),
+            capsule,
+        )
 
 
 @pytest.mark.parametrize(
@@ -215,7 +616,9 @@ def test_typed_intent_rejects_wrong_generic_parent_bindings(
     intent = _typed_intent(capsule)
     parent = _parent(intent)
     with pytest.raises(ValueError):
-        validate_process_use_intent(intent, parent.model_copy(update={field: value}), capsule)
+        validate_unbound_process_use_intent_v1(
+            intent, parent.model_copy(update={field: value}), capsule
+        )
 
 
 def test_intent_rejects_parent_payload_and_capsule_reference_mismatches(tmp_path: Path) -> None:
@@ -227,39 +630,39 @@ def test_intent_rejects_parent_payload_and_capsule_reference_mismatches(tmp_path
             intent.model_copy(update={"unexpected": "discarded-by-model-dump"})
         )
     with pytest.raises(ValueError):
-        validate_process_use_intent(
+        validate_unbound_process_use_intent_v1(
             intent,
             parent.model_copy(update={"unexpected": "parent-extra"}),
             capsule,
         )
     with pytest.raises(ValueError):
-        validate_process_use_intent(
+        validate_unbound_process_use_intent_v1(
             intent,
             parent,
             capsule.model_copy(update={"unexpected": "capsule-extra"}),
         )
     profile = capsule.profiles[0].model_copy(update={"unexpected": "nested-extra"})
     with pytest.raises(ValueError):
-        validate_process_use_intent(
+        validate_unbound_process_use_intent_v1(
             intent,
             parent,
             capsule.model_copy(update={"profiles": (profile,)}),
         )
     with pytest.raises(ValueError, match="generic parent payload"):
-        validate_process_use_intent(
+        validate_unbound_process_use_intent_v1(
             intent, parent.model_copy(update={"intent_payload": b"{}"}), capsule
         )
 
     other_generation = capsule.model_copy(update={"candidate_generation": 4})
     with pytest.raises(ValueError, match="recovery capsule"):
-        validate_process_use_intent(intent, parent, other_generation)
+        validate_unbound_process_use_intent_v1(intent, parent, other_generation)
 
     with pytest.raises(ValueError, match="typed Codex process-use intent"):
-        validate_process_use_intent(
+        validate_unbound_process_use_intent_v1(
             intent.model_copy(update={"launch_token": "p" + "1" * 32}), parent, capsule
         )
     with pytest.raises(ValueError, match="typed Codex process-use intent"):
-        validate_process_use_intent(
+        validate_unbound_process_use_intent_v1(
             intent.model_copy(update={"unit_name": "agent-harness-alpha-wrong.scope"}),
             parent,
             capsule,
@@ -267,11 +670,13 @@ def test_intent_rejects_parent_payload_and_capsule_reference_mismatches(tmp_path
 
     wrong_typed_digest = intent.model_copy(update={"capsule_digest": "0" * 64})
     with pytest.raises(ValueError, match="recovery capsule"):
-        validate_process_use_intent(wrong_typed_digest, _parent(wrong_typed_digest), capsule)
+        validate_unbound_process_use_intent_v1(
+            wrong_typed_digest, _parent(wrong_typed_digest), capsule
+        )
 
     other_runtime = capsule.model_copy(update={"runtime_id": "runtime.other"})
     with pytest.raises(ValueError, match="recovery capsule"):
-        validate_process_use_intent(intent, parent, other_runtime)
+        validate_unbound_process_use_intent_v1(intent, parent, other_runtime)
 
     missing_membership = capsule.model_copy(
         update={"project_profiles": (("project.other", "alpha"),)}
@@ -280,7 +685,7 @@ def test_intent_rejects_parent_payload_and_capsule_reference_mismatches(tmp_path
         update={"capsule_digest": capsule_sha256(missing_membership)}
     )
     with pytest.raises(ValueError, match="Project/profile"):
-        validate_process_use_intent(
+        validate_unbound_process_use_intent_v1(
             missing_membership_intent,
             _parent(missing_membership_intent),
             missing_membership,
@@ -308,7 +713,7 @@ def test_intent_rejects_wrong_capsule_identity_references(tmp_path: Path, field:
     else:
         update = {field: tuple(reversed(intent.expected_executables))}
     with pytest.raises(ValueError, match="identity differs"):
-        validate_process_use_intent(intent.model_copy(update=update), parent, capsule)
+        validate_unbound_process_use_intent_v1(intent.model_copy(update=update), parent, capsule)
 
 
 def test_task_intent_rejects_unselected_profile_and_quota_cross_lane_field(
@@ -327,7 +732,7 @@ def test_task_intent_rejects_unselected_profile_and_quota_cross_lane_field(
         }
     )
     with pytest.raises(ValueError, match="profile is not selected"):
-        validate_process_use_intent(unselected, _parent(unselected), capsule)
+        validate_unbound_process_use_intent_v1(unselected, _parent(unselected), capsule)
 
 
 @pytest.mark.parametrize(

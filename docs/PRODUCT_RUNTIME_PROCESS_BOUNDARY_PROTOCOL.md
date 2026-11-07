@@ -170,12 +170,29 @@ now validates offline Task Attempt and quota-observation intent lanes, exact gen
 capsule identities, profile/Project membership, and typed OBSERVED unit Description,
 `InvocationID`, manager namespace and canonical `ControlGroup` fields. The payloads remain
 structural records; they do not establish fresh evidence or containment. Typed `PROVEN_EMPTY`
-validation remains unavailable until the expected ControlGroup locator is bound through retained
-evidence or a reviewed deterministic resolver. Typed intents bind their exact capsule bytes through
-the canonical capsule digest, but this slice does not validate that digest against the owning
-Product ClaimStart or owner-history record. It does not authorize dispatch, wire process execution,
-or recover processes. A coordinator must still validate every page and every typed evidence field
-before any process action.
+validation is available only for the locator-bearing V2 intent. V1 intents without a retained
+manager ControlGroup root remain unbound and are never upgraded or accepted by the authority-facing
+validator. V2 retains resolver version 1, the fixed `codex.slice`, exact unit component, manager
+ControlGroup root captured before launch, and its derived expected ControlGroup; V2 OBSERVED must
+match that exact locator. The structural `CodexProvenEmptyProcessUse` contract records direct
+INTENT-to-PROVEN_EMPTY or OBSERVED-to-PROVEN_EMPTY evidence, including exact
+`user@UID.service`/manager ControlGroup equality, its `/init.scope` MainPID cgroup line, stable
+MainPID and process start time, matching manager/observer cgroup and mount namespace identities,
+the cgroup2 mount root `/` and pinned physical root, exact-unit not-found observations bracketing
+the filesystem check, and either an absent subtree or the exact path with `populated 0`.
+
+These payloads are structural records only. They do not perform system-bus or `/proc` queries,
+inspect mountinfo or cgroup files, prove observation freshness, establish containment, or grant
+recovery authority. Operational use assumes a trusted local system manager and user manager
+endpoint bound to the `user@UID.service` MainPID; PID reuse must fail closed using a complete PID
+and start-time bracket. Only matching cgroup/mount namespaces, a unified cgroup2 mount with root
+`/`, the exact pinned physical cgroup root, and the supported `/init.scope` layout are in scope.
+Missing manager/proc/system-bus properties, manager/path/namespace replacement, unavailable proc or
+system-bus access, unknown layout, profile-lock contention, or incomplete observations must remain
+unresolved. This slice supplies none of those operational checks. Typed intents bind capsule bytes
+through their canonical digest, but do not validate that digest against Product ClaimStart or
+owner-history. No dispatch, process execution, or recovery is wired; a coordinator must still
+validate every page and every typed evidence field before any process action.
 
 ## Recovery ordering
 

@@ -1897,3 +1897,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This slice adds no typed PROVEN_EMPTY acceptance, empty-boundary proof, process execution,
   dispatch, owner recovery authority, fixed-child wiring or live operation. Fresh emptiness and
   recovery coordination remain open.
+
+## 137. M2 Codex locator and PROVEN_EMPTY evidence contracts implemented offline (2026-11-07)
+
+- Added locator-bearing V2 Task/quota intent and OBSERVED contracts retaining resolver version 1,
+  exact `codex.slice`, manager ControlGroup root, exact unit component, and the derived expected
+  ControlGroup. Existing locator-free V1 remains explicitly unbound and cannot pass the
+  authority-facing intent validator or PROVEN_EMPTY validation.
+- Added canonical structural PROVEN_EMPTY codecs bound to the generic parent, V2 intent and
+  capsule. Evidence checks exact user-manager service/root equations, `/init.scope`, stable
+  MainPID/start-time identity, namespace equality, cgroup2 root `/` and capsule-pinned physical
+  identity, bracketing exact-unit not-found observations, and absent or exact-path populated-zero
+  subtree results. Prior OBSERVED invocation/control-group identity must match when supplied.
+- Implementation is pending independent code review; approval of the contract direction is not
+  acceptance of this implementation.
+- `uv run --locked pytest -q tests/unit/test_codex_process_use.py tests/unit/test_codex_recovery_capsule.py`
+  passes 81 tests. Ruff check, format check, strict mypy on the two touched Python files, diff check
+  and ASCII check pass. The full suite was not run.
+- This is structural validation only. No systemd/system-bus, `/proc`, mountinfo or cgroup probing,
+  freshness checks, lock acquisition, process wiring, fixed-child composition or recovery authority
+  was added. Fresh OS observations and all fail-closed operational checks remain open.

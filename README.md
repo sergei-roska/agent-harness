@@ -21,9 +21,13 @@ provider scope launch. The isolated Codex capsule contract/capture, Product invo
 capsule retention, provider-neutral process-use journal API, and typed Codex Task/quota intent and
 OBSERVED payload slices have passed independent review and are accepted. They cover canonical
 bounded capsules, explicit v3-to-v4 migration, opaque journal payloads, append-only event
-transitions, bounded generation pagination, and offline typed identity validation. Typed
-PROVEN_EMPTY validation, fixed-child composition and Runtime recovery remain open. No provider
-execution is authorized. Restart recovery and M2 exit remain open. See [MASTER_PLAN section 136](docs/MASTER_PLAN.md#136-m2-codex-process-use-intent-and-observed-payload-contracts-implemented-offline-2026-11-07).
+transitions, bounded generation pagination, and offline typed identity validation. The locator-bound
+V2 intent/OBSERVED contracts and structural PROVEN_EMPTY payload are implemented and pending
+independent code review. They record required evidence fields but do not establish fresh OS
+observations or an empty process boundary. Fresh OS observation, process wiring, fixed-child
+composition and Runtime recovery remain open. No provider execution is authorized. Restart recovery
+and M2 exit remain open. See [MASTER_PLAN section
+137](docs/MASTER_PLAN.md#137-m2-codex-locator-and-proven-empty-evidence-contracts-implemented-offline-2026-11-07).
 
 The Product owner-history contract now retains an optional provider recovery-capsule digest on
 ClaimStart and requires the exact retained digest for abandoned-owner recovery. This stores only

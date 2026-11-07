@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     Field,
     StringConstraints,
@@ -19,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from agent_harness.contracts.common import ContractModel, OpaqueId
+from agent_harness.contracts.common import AwareUtcTimestamp, ContractModel, OpaqueId
 from agent_harness.providers.codex.launch import unit_name
 from agent_harness.providers.codex.recovery_capsule import (
     MAX_RECOVERY_CAPSULE_BYTES,
@@ -44,6 +45,31 @@ _DIGEST = Annotated[
 _InvocationID = Annotated[
     str,
     StringConstraints(strict=True, min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$"),
+]
+
+
+def _validate_cgroup_path(value: str) -> str:
+    path = PurePosixPath(value)
+    if (
+        not path.is_absolute()
+        or value == "/"
+        or value.startswith("//")
+        or str(path) != value
+        or ".." in path.parts
+        or "\x00" in value
+    ):
+        raise ValueError("ControlGroup path must be canonical and absolute")
+    try:
+        value.encode("ascii")
+    except UnicodeEncodeError as error:
+        raise ValueError("ControlGroup path must be ASCII") from error
+    return value
+
+
+_CanonicalCgroupPathText = Annotated[
+    str,
+    StringConstraints(strict=True, min_length=2, max_length=4096),
+    AfterValidator(_validate_cgroup_path),
 ]
 
 
@@ -135,6 +161,53 @@ type CodexProcessUseIntent = Annotated[
 _INTENT_ADAPTER: TypeAdapter[CodexProcessUseIntent] = TypeAdapter(cast(Any, CodexProcessUseIntent))
 
 
+class _ProcessUseIntentV2Base(_ProcessUseIntentBase):
+    """V2 intent with an exact cgroup locator captured before any launch."""
+
+    payload_version: Literal[2] = 2
+    resolver_version: Literal[1]
+    unit_slice: Literal["codex.slice"]
+    manager_control_group_root: _CanonicalCgroupPathText
+    unit_component: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
+    expected_control_group: _CanonicalCgroupPathText
+
+    @model_validator(mode="after")
+    def validate_control_group_locator(self) -> _ProcessUseIntentV2Base:
+        expected = f"{self.manager_control_group_root}/codex.slice/{self.unit_name}"
+        if self.unit_component != self.unit_name or self.expected_control_group != expected:
+            raise ValueError("process-use cgroup locator does not match its root, slice and unit")
+        return self
+
+
+class TaskAttemptProcessUseIntentV2(_ProcessUseIntentV2Base):
+    """Locator-bearing V2 intent for exactly one Task Attempt provider scope."""
+
+    purpose: Literal["TASK_ATTEMPT"]
+    invocation_key: ProviderInvocationKey
+
+
+class QuotaObservationProcessUseIntentV2(_ProcessUseIntentV2Base):
+    """Locator-bearing V2 intent for one separately identified quota observation."""
+
+    purpose: Literal["QUOTA_OBSERVATION"]
+    quota_observation_id: OpaqueId
+
+    @model_validator(mode="after")
+    def validate_quota_observation_id(self) -> QuotaObservationProcessUseIntentV2:
+        if self.quota_observation_id == self.process_use_id:
+            raise ValueError("quota observation ID must differ from process-use ID")
+        return self
+
+
+type CodexProcessUseIntentV2 = Annotated[
+    TaskAttemptProcessUseIntentV2 | QuotaObservationProcessUseIntentV2,
+    Field(discriminator="purpose"),
+]
+_INTENT_V2_ADAPTER: TypeAdapter[CodexProcessUseIntentV2] = TypeAdapter(
+    cast(Any, CodexProcessUseIntentV2)
+)
+
+
 class CodexObservedProcessUse(ContractModel):
     """One structural systemd observation bound to the exact typed parent intent."""
 
@@ -170,6 +243,185 @@ class CodexObservedProcessUse(ContractModel):
 
 
 _OBSERVED_ADAPTER = TypeAdapter(CodexObservedProcessUse)
+
+
+class CodexObservedProcessUseV2(CodexObservedProcessUse):
+    """Locator-bound V2 observation; V1 observations cannot establish an empty boundary."""
+
+    payload_version: Literal[2] = 2
+    resolver_version: Literal[1]
+    unit_slice: Literal["codex.slice"]
+    manager_control_group_root: _CanonicalCgroupPathText
+    unit_component: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
+    expected_control_group: _CanonicalCgroupPathText
+
+    @model_validator(mode="after")
+    def validate_observed_locator(self) -> CodexObservedProcessUseV2:
+        expected = f"{self.manager_control_group_root}/codex.slice/{self.unit_name}"
+        if self.unit_component != self.unit_name or self.expected_control_group != expected:
+            raise ValueError("OBSERVED cgroup locator does not match its root, slice and unit")
+        return self
+
+
+_OBSERVED_V2_ADAPTER: TypeAdapter[CodexObservedProcessUseV2] = TypeAdapter(
+    CodexObservedProcessUseV2
+)
+
+
+class NamespaceDeviceInode(ContractModel):
+    """Observed device/inode identity of a namespace link."""
+
+    device: int = Field(strict=True, ge=0, le=2**63 - 1)
+    inode: int = Field(strict=True, ge=1, le=2**63 - 1)
+
+
+class UnitNotFoundObservation(ContractModel):
+    """One exact-unit not-found result and its position in the evidence bracket."""
+
+    unit_name: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
+    load_state: Literal["not-found"]
+    observed_at: AwareUtcTimestamp
+
+
+class CgroupSubtreeAbsent(ContractModel):
+    """The exact expected cgroup subtree path was absent during the filesystem check."""
+
+    status: Literal["ABSENT"]
+    control_group: _CanonicalCgroupPathText
+
+
+class CgroupSubtreePopulatedEmpty(ContractModel):
+    """The exact expected cgroup subtree existed and reported populated 0."""
+
+    status: Literal["POPULATED"]
+    control_group: _CanonicalCgroupPathText
+    populated: Literal[0]
+
+
+type CgroupSubtreeResult = Annotated[
+    CgroupSubtreeAbsent | CgroupSubtreePopulatedEmpty,
+    Field(discriminator="status"),
+]
+_SUBTREE_ADAPTER: TypeAdapter[CgroupSubtreeResult] = TypeAdapter(cast(Any, CgroupSubtreeResult))
+
+
+class CodexProvenEmptyProcessUse(ContractModel):
+    """Structural V1 empty-boundary evidence bound to one locator-bearing V2 intent.
+
+    This records caller-supplied observations. It neither acquires them nor proves they are fresh
+    or truthful.
+    """
+
+    evidence_version: Literal[1] = 1
+    process_use_id: OpaqueId
+    runtime_id: OpaqueId
+    owner_generation: int = Field(strict=True, ge=1, le=2**63 - 1)
+    capsule_digest: _DIGEST
+    provider_id: Literal["provider.codex"]
+    profile_id: OpaqueId
+    unit_name: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
+    manager_namespace: CodexManagerNamespace
+    intent_payload_version: Literal[2]
+    resolver_version: Literal[1]
+    unit_slice: Literal["codex.slice"]
+    manager_control_group_root: _CanonicalCgroupPathText
+    unit_component: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
+    expected_control_group: _CanonicalCgroupPathText
+    manager_endpoint: Literal["local-system-manager"]
+    manager_user_unit_name: Annotated[
+        str, StringConstraints(strict=True, min_length=1, max_length=128)
+    ]
+    user_service_unit_name: Annotated[
+        str, StringConstraints(strict=True, min_length=1, max_length=128)
+    ]
+    manager_control_group: _CanonicalCgroupPathText
+    user_service_control_group: _CanonicalCgroupPathText
+    user_service_main_pid: int = Field(strict=True, ge=1, le=2**31 - 1)
+    main_pid_before: int = Field(strict=True, ge=1, le=2**31 - 1)
+    main_pid_after: int = Field(strict=True, ge=1, le=2**31 - 1)
+    main_pid_start_time_before: int = Field(strict=True, ge=1, le=2**63 - 1)
+    main_pid_start_time_after: int = Field(strict=True, ge=1, le=2**63 - 1)
+    proc_main_pid_cgroup: _CanonicalCgroupPathText
+    manager_cgroup_namespace: NamespaceDeviceInode
+    observer_cgroup_namespace: NamespaceDeviceInode
+    manager_mount_namespace: NamespaceDeviceInode
+    observer_mount_namespace: NamespaceDeviceInode
+    cgroup2_filesystem: Literal["cgroup2"]
+    cgroup2_mount_root: Literal["/"]
+    cgroup2_mount_id: int = Field(strict=True, ge=1, le=2**63 - 1)
+    cgroup2_mount_point_identity: PhysicalIdentity
+    pinned_cgroup_root_identity: PhysicalIdentity
+    unit_not_found_before: UnitNotFoundObservation
+    filesystem_check_started_at: AwareUtcTimestamp
+    filesystem_check_completed_at: AwareUtcTimestamp
+    subtree_result: CgroupSubtreeResult
+    unit_not_found_after: UnitNotFoundObservation
+    previous_observed_invocation_id: _InvocationID | None = None
+    previous_observed_control_group: _CanonicalCgroupPathText | None = None
+
+    @model_validator(mode="after")
+    def validate_evidence_equations(self) -> CodexProvenEmptyProcessUse:
+        expected_service = f"user@{self.manager_namespace.runtime_uid}.service"
+        expected_control_group = (
+            f"{self.manager_control_group_root}/codex.slice/{self.unit_component}"
+        )
+        if (
+            self.intent_payload_version != 2
+            or self.resolver_version != 1
+            or self.unit_slice != "codex.slice"
+            or self.unit_component != self.unit_name
+            or self.expected_control_group != expected_control_group
+        ):
+            raise ValueError("empty evidence has an unsupported or inconsistent locator")
+        if (
+            self.manager_user_unit_name != expected_service
+            or self.user_service_unit_name != expected_service
+            or self.manager_control_group != self.user_service_control_group
+            or self.manager_control_group != self.manager_control_group_root
+            or self.user_service_control_group != self.manager_control_group_root
+            or self.proc_main_pid_cgroup != f"{self.user_service_control_group}/init.scope"
+        ):
+            raise ValueError("empty evidence user-manager ControlGroup equation is inconsistent")
+        if not (
+            self.user_service_main_pid == self.main_pid_before == self.main_pid_after
+            and self.main_pid_start_time_before == self.main_pid_start_time_after
+        ):
+            raise ValueError("user-manager MainPID or process start-time identity changed")
+        if (
+            self.manager_cgroup_namespace != self.observer_cgroup_namespace
+            or self.manager_mount_namespace != self.observer_mount_namespace
+        ):
+            raise ValueError("manager and observer namespaces do not match")
+        if (
+            self.cgroup2_mount_root != "/"
+            or self.cgroup2_filesystem != "cgroup2"
+            or self.cgroup2_mount_point_identity != self.pinned_cgroup_root_identity
+        ):
+            raise ValueError("cgroup2 mount root or pinned physical identity is inconsistent")
+        if (
+            self.unit_not_found_before.unit_name != self.unit_name
+            or self.unit_not_found_after.unit_name != self.unit_name
+            or self.unit_not_found_before.observed_at > self.filesystem_check_started_at
+            or self.filesystem_check_started_at > self.filesystem_check_completed_at
+            or self.filesystem_check_completed_at > self.unit_not_found_after.observed_at
+        ):
+            raise ValueError(
+                "exact-unit not-found observations do not bracket the filesystem check"
+            )
+        if self.subtree_result.control_group != self.expected_control_group:
+            raise ValueError("subtree result does not identify the exact expected cgroup path")
+        prior_values = (
+            self.previous_observed_invocation_id,
+            self.previous_observed_control_group,
+        )
+        if (prior_values[0] is None) != (prior_values[1] is None):
+            raise ValueError("previous OBSERVED identity fields must be present together")
+        return self
+
+
+_PROVEN_EMPTY_ADAPTER: TypeAdapter[CodexProvenEmptyProcessUse] = TypeAdapter(
+    CodexProvenEmptyProcessUse
+)
 
 
 def _copied_model_data(value: object, active: set[int] | None = None) -> object:
@@ -231,13 +483,22 @@ def _validate_typed_intent(
         raise ValueError("typed Codex process-use intent is invalid") from error
 
 
-def validate_process_use_intent(
-    intent: CodexProcessUseIntent,
+def _validate_typed_intent_v2(
+    intent: CodexProcessUseIntentV2,
+) -> CodexProcessUseIntentV2:
+    if not isinstance(intent, (TaskAttemptProcessUseIntentV2, QuotaObservationProcessUseIntentV2)):
+        raise TypeError("intent must be a locator-bearing V2 Codex process-use intent")
+    try:
+        return _INTENT_V2_ADAPTER.validate_python(_copied_model_data(intent))
+    except (ValidationError, TypeError, ValueError) as error:
+        raise ValueError("typed Codex process-use V2 intent is invalid") from error
+
+
+def _bind_intent_to_parent_capsule(
+    checked_intent: _ProcessUseIntentBase,
     parent: ProviderProcessUseIntent,
     capsule: RecoveryCapsule,
-) -> CodexProcessUseIntent:
-    """Revalidate and bind typed intent, generic envelope, and capsule identities exactly."""
-    checked_intent = _validate_typed_intent(intent)
+) -> tuple[ProviderProcessUseIntent, RecoveryCapsule]:
     checked_parent = _validate_parent(parent)
     checked_capsule = _validate_capsule(capsule)
     expected = (
@@ -278,16 +539,15 @@ def validate_process_use_intent(
         runtime_dir=checked_capsule.runtime_dir,
         cgroup_root=checked_capsule.cgroup_root,
     )
-    expected_executables = checked_capsule.executables
     if (
         checked_intent.profile_root != profile.profile_root
         or checked_intent.profile_lock != profile.lock
         or checked_intent.manager_namespace != manager
-        or checked_intent.expected_executables != expected_executables
+        or checked_intent.expected_executables != checked_capsule.executables
     ):
         raise ValueError("typed process-use intent identity differs from its capsule")
     if (
-        isinstance(checked_intent, TaskAttemptProcessUseIntent)
+        isinstance(checked_intent, (TaskAttemptProcessUseIntent, TaskAttemptProcessUseIntentV2))
         and (
             checked_intent.invocation_key.scope.project_id,
             checked_intent.profile_id,
@@ -297,7 +557,47 @@ def validate_process_use_intent(
         raise ValueError("Task Project/profile pair is not selected by the capsule")
     if checked_parent.intent_payload != _encode_model(checked_intent):
         raise ValueError("typed process-use intent bytes differ from the generic parent payload")
+    return checked_parent, checked_capsule
+
+
+def validate_unbound_process_use_intent_v1(
+    intent: CodexProcessUseIntent,
+    parent: ProviderProcessUseIntent,
+    capsule: RecoveryCapsule,
+) -> CodexProcessUseIntent:
+    """Validate a locator-free V1 payload for audit only; this grants no empty-proof binding."""
+    checked_intent = _validate_typed_intent(intent)
+    _bind_intent_to_parent_capsule(checked_intent, parent, capsule)
     return checked_intent
+
+
+def validate_process_use_intent_v2(
+    intent: CodexProcessUseIntentV2,
+    parent: ProviderProcessUseIntent,
+    capsule: RecoveryCapsule,
+) -> CodexProcessUseIntentV2:
+    """Revalidate and bind a locator-bearing V2 intent without upgrading V1 records."""
+    checked_intent = _validate_typed_intent_v2(intent)
+    _bind_intent_to_parent_capsule(checked_intent, parent, capsule)
+    if (
+        checked_intent.payload_version != 2
+        or checked_intent.resolver_version != 1
+        or checked_intent.unit_slice != "codex.slice"
+        or checked_intent.unit_component != checked_intent.unit_name
+        or checked_intent.expected_control_group
+        != f"{checked_intent.manager_control_group_root}/codex.slice/{checked_intent.unit_name}"
+    ):
+        raise ValueError("process-use V2 locator is unsupported or inconsistent")
+    return checked_intent
+
+
+def validate_process_use_intent(
+    intent: CodexProcessUseIntentV2,
+    parent: ProviderProcessUseIntent,
+    capsule: RecoveryCapsule,
+) -> CodexProcessUseIntentV2:
+    """Authority-facing intent validator; requires the V2 expected-ControlGroup locator."""
+    return validate_process_use_intent_v2(intent, parent, capsule)
 
 
 def _encode_model(model: ContractModel) -> bytes:
@@ -356,7 +656,7 @@ def encode_process_use_intent(
     capsule: RecoveryCapsule,
 ) -> bytes:
     """Validate copied models and encode one canonical typed intent."""
-    checked = validate_process_use_intent(intent, parent, capsule)
+    checked = validate_unbound_process_use_intent_v1(intent, parent, capsule)
     return _encode_model(checked)
 
 
@@ -378,7 +678,37 @@ def decode_process_use_intent(
         raise ValueError("process-use intent payload is invalid") from error
     if _encode_model(intent) != payload:
         raise ValueError("process-use intent payload is not canonical")
-    return validate_process_use_intent(intent, parent, capsule)
+    return validate_unbound_process_use_intent_v1(intent, parent, capsule)
+
+
+def canonical_process_use_intent_v2_bytes(intent: CodexProcessUseIntentV2) -> bytes:
+    """Encode a validated locator-bearing intent before constructing its generic parent."""
+    return _encode_model(_validate_typed_intent_v2(intent))
+
+
+def encode_process_use_intent_v2(
+    intent: CodexProcessUseIntentV2,
+    parent: ProviderProcessUseIntent,
+    capsule: RecoveryCapsule,
+) -> bytes:
+    """Validate and encode the exact V2 locator bound to the generic parent and capsule."""
+    return _encode_model(validate_process_use_intent_v2(intent, parent, capsule))
+
+
+def decode_process_use_intent_v2(
+    payload: bytes,
+    parent: ProviderProcessUseIntent,
+    capsule: RecoveryCapsule,
+) -> CodexProcessUseIntentV2:
+    """Decode only locator-bearing V2 intents and validate all parent/capsule bindings."""
+    decoded = _decode_json_object(payload)
+    try:
+        intent = _INTENT_V2_ADAPTER.validate_python(decoded)
+    except (ValidationError, TypeError, ValueError) as error:
+        raise ValueError("process-use V2 intent payload is invalid") from error
+    if _encode_model(intent) != payload:
+        raise ValueError("process-use V2 intent payload is not canonical")
+    return validate_process_use_intent_v2(intent, parent, capsule)
 
 
 def validate_observed_process_use(
@@ -388,7 +718,7 @@ def validate_observed_process_use(
     capsule: RecoveryCapsule,
 ) -> CodexObservedProcessUse:
     """Bind one retained OBSERVED event to its exact intent, parent and capsule."""
-    checked_intent = validate_process_use_intent(intent, parent, capsule)
+    checked_intent = validate_unbound_process_use_intent_v1(intent, parent, capsule)
     checked_parent = _validate_parent(parent)
     checked_capsule = _validate_capsule(capsule)
     if not isinstance(observation, CodexObservedProcessUse):
@@ -448,6 +778,190 @@ def decode_observed_process_use(
     if _encode_model(observation) != payload:
         raise ValueError("OBSERVED payload is not canonical")
     return validate_observed_process_use(observation, parent, intent, capsule)
+
+
+def validate_observed_process_use_v2(
+    observation: CodexObservedProcessUseV2,
+    parent: ProviderProcessUseIntent,
+    intent: CodexProcessUseIntentV2,
+    capsule: RecoveryCapsule,
+) -> CodexObservedProcessUseV2:
+    """Bind a locator-bearing V2 OBSERVED record to its exact V2 intent and capsule."""
+    checked_intent = validate_process_use_intent_v2(intent, parent, capsule)
+    checked_parent = _validate_parent(parent)
+    checked_capsule = _validate_capsule(capsule)
+    if not isinstance(observation, CodexObservedProcessUseV2):
+        raise TypeError("observation must be a locator-bearing CodexObservedProcessUseV2")
+    try:
+        checked_observation = _OBSERVED_V2_ADAPTER.validate_python(_copied_model_data(observation))
+    except (ValidationError, TypeError, ValueError) as error:
+        raise ValueError("typed Codex OBSERVED V2 payload is invalid") from error
+    expected_manager = CodexManagerNamespace(
+        user_manager=checked_capsule.user_manager,
+        runtime_uid=checked_capsule.runtime_uid,
+        runtime_dir=checked_capsule.runtime_dir,
+        cgroup_root=checked_capsule.cgroup_root,
+    )
+    expected_locator = (
+        checked_intent.resolver_version,
+        checked_intent.unit_slice,
+        checked_intent.manager_control_group_root,
+        checked_intent.unit_component,
+        checked_intent.expected_control_group,
+    )
+    actual_locator = (
+        checked_observation.resolver_version,
+        checked_observation.unit_slice,
+        checked_observation.manager_control_group_root,
+        checked_observation.unit_component,
+        checked_observation.expected_control_group,
+    )
+    if (
+        checked_observation.process_use_id != checked_parent.process_use_id
+        or checked_observation.runtime_id != checked_parent.runtime_id
+        or checked_observation.owner_generation != checked_parent.owner_generation
+        or checked_observation.capsule_digest != checked_parent.capsule_digest
+        or checked_observation.provider_id != checked_parent.provider_id
+        or checked_observation.profile_id != checked_parent.profile_id
+        or checked_observation.unit_name != checked_parent.unit_name
+        or checked_observation.manager_namespace != expected_manager
+        or checked_observation.unit_description
+        != expected_unit_description(
+            checked_intent.process_use_id,
+            checked_intent.launch_token,
+            checked_intent.capsule_digest,
+        )
+        or actual_locator != expected_locator
+        or checked_observation.control_group != checked_intent.expected_control_group
+    ):
+        raise ValueError("OBSERVED V2 payload does not match its parent or cgroup locator")
+    return checked_observation
+
+
+def encode_observed_process_use_v2(
+    observation: CodexObservedProcessUseV2,
+    parent: ProviderProcessUseIntent,
+    intent: CodexProcessUseIntentV2,
+    capsule: RecoveryCapsule,
+) -> bytes:
+    """Validate copied V2 observation and exact locator before canonical encoding."""
+    return _encode_model(validate_observed_process_use_v2(observation, parent, intent, capsule))
+
+
+def decode_observed_process_use_v2(
+    payload: bytes,
+    parent: ProviderProcessUseIntent,
+    intent: CodexProcessUseIntentV2,
+    capsule: RecoveryCapsule,
+) -> CodexObservedProcessUseV2:
+    """Decode canonical locator-bearing V2 OBSERVED evidence and validate all bindings."""
+    decoded = _decode_json_object(payload)
+    try:
+        observation = _OBSERVED_V2_ADAPTER.validate_python(decoded)
+    except (ValidationError, TypeError, ValueError) as error:
+        raise ValueError("OBSERVED V2 payload is invalid") from error
+    if _encode_model(observation) != payload:
+        raise ValueError("OBSERVED V2 payload is not canonical")
+    return validate_observed_process_use_v2(observation, parent, intent, capsule)
+
+
+def validate_proven_empty_process_use(
+    evidence: CodexProvenEmptyProcessUse,
+    parent: ProviderProcessUseIntent,
+    intent: CodexProcessUseIntentV2,
+    capsule: RecoveryCapsule,
+    previous_observed: CodexObservedProcessUseV2 | None = None,
+) -> CodexProvenEmptyProcessUse:
+    """Validate structural empty-boundary evidence against a V2 locator and capsule.
+
+    This function validates field consistency only. It does not inspect the operating system or
+    establish freshness, containment, process absence, or recovery authority.
+    """
+    checked_intent = validate_process_use_intent_v2(intent, parent, capsule)
+    checked_parent = _validate_parent(parent)
+    checked_capsule = _validate_capsule(capsule)
+    if not isinstance(evidence, CodexProvenEmptyProcessUse):
+        raise TypeError("evidence must be a CodexProvenEmptyProcessUse")
+    try:
+        checked_evidence = _PROVEN_EMPTY_ADAPTER.validate_python(_copied_model_data(evidence))
+    except (ValidationError, TypeError, ValueError) as error:
+        raise ValueError("typed Codex PROVEN_EMPTY payload is invalid") from error
+    if (
+        checked_evidence.process_use_id != checked_parent.process_use_id
+        or checked_evidence.runtime_id != checked_parent.runtime_id
+        or checked_evidence.owner_generation != checked_parent.owner_generation
+        or checked_evidence.capsule_digest != checked_parent.capsule_digest
+        or checked_evidence.provider_id != checked_parent.provider_id
+        or checked_evidence.profile_id != checked_parent.profile_id
+        or checked_evidence.unit_name != checked_parent.unit_name
+    ):
+        raise ValueError("PROVEN_EMPTY payload does not match its generic parent")
+    if (
+        checked_evidence.manager_namespace
+        != CodexManagerNamespace(
+            user_manager=checked_capsule.user_manager,
+            runtime_uid=checked_capsule.runtime_uid,
+            runtime_dir=checked_capsule.runtime_dir,
+            cgroup_root=checked_capsule.cgroup_root,
+        )
+        or checked_evidence.intent_payload_version != checked_intent.payload_version
+        or checked_evidence.resolver_version != checked_intent.resolver_version
+        or checked_evidence.unit_slice != checked_intent.unit_slice
+        or checked_evidence.manager_control_group_root != checked_intent.manager_control_group_root
+        or checked_evidence.unit_component != checked_intent.unit_component
+        or checked_evidence.expected_control_group != checked_intent.expected_control_group
+        or checked_evidence.cgroup2_mount_point_identity != checked_capsule.cgroup_root
+        or checked_evidence.pinned_cgroup_root_identity != checked_capsule.cgroup_root
+    ):
+        raise ValueError("PROVEN_EMPTY payload differs from its intent locator or capsule")
+    prior_values = (
+        checked_evidence.previous_observed_invocation_id,
+        checked_evidence.previous_observed_control_group,
+    )
+    if previous_observed is None:
+        if prior_values != (None, None):
+            raise ValueError("PROVEN_EMPTY payload names an unprovided previous OBSERVED event")
+    else:
+        checked_observed = validate_observed_process_use_v2(
+            previous_observed, checked_parent, checked_intent, checked_capsule
+        )
+        if prior_values != (
+            checked_observed.invocation_id,
+            checked_observed.control_group,
+        ):
+            raise ValueError("PROVEN_EMPTY does not match the retained OBSERVED identity")
+    return checked_evidence
+
+
+def encode_proven_empty_process_use(
+    evidence: CodexProvenEmptyProcessUse,
+    parent: ProviderProcessUseIntent,
+    intent: CodexProcessUseIntentV2,
+    capsule: RecoveryCapsule,
+    previous_observed: CodexObservedProcessUseV2 | None = None,
+) -> bytes:
+    """Validate copied evidence and encode its canonical structural record."""
+    return _encode_model(
+        validate_proven_empty_process_use(evidence, parent, intent, capsule, previous_observed)
+    )
+
+
+def decode_proven_empty_process_use(
+    payload: bytes,
+    parent: ProviderProcessUseIntent,
+    intent: CodexProcessUseIntentV2,
+    capsule: RecoveryCapsule,
+    previous_observed: CodexObservedProcessUseV2 | None = None,
+) -> CodexProvenEmptyProcessUse:
+    """Decode canonical structural empty-boundary evidence and validate every binding."""
+    decoded = _decode_json_object(payload)
+    try:
+        evidence = _PROVEN_EMPTY_ADAPTER.validate_python(decoded)
+    except (ValidationError, TypeError, ValueError) as error:
+        raise ValueError("PROVEN_EMPTY payload is invalid") from error
+    if _encode_model(evidence) != payload:
+        raise ValueError("PROVEN_EMPTY payload is not canonical")
+    return validate_proven_empty_process_use(evidence, parent, intent, capsule, previous_observed)
 
 
 def observed_event_input(
