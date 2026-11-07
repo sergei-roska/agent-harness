@@ -82,8 +82,9 @@ UID and mode 0700. Executables, lock files, runtime/cgroup directories, and prof
 opened without following symlinks and are never created or repaired. Executables must be root-owned
 or runtime-owned, executable, and not group/world writable. Verification compares device, inode,
 owner, mode, and executable content digest against the captured capsule. This contract/capture
-module is an implementation slice only; storage, ClaimStart digest binding, the unit journal,
-process-boundary wiring, and Runtime recovery remain open and unaccepted.
+module is an implementation slice. The separate format-4 storage slice records opaque capsule
+bytes; ClaimStart digest binding, the process-use journal API, process-boundary wiring, and Runtime
+recovery remain open and unaccepted.
 
 ## Exact process-scope journal
 
@@ -126,6 +127,33 @@ plans, receipts, digests, session bindings, live-action rows, and historical pay
 preserved exactly. Ordinary store construction never performs these migrations. Corrupt or
 unsupported input rolls the migration back. The process-use table is append-only and can bind both
 Task invocations and quota observations without changing their existing record payloads.
+
+Format 4 is one complete schema, including the generation capsule table and both process-use
+tables; there is no partial format-4 intermediate. The exact columns are:
+
+- `generation_capsules(runtime_id, generation, digest, payload)`, primary key
+  `(runtime_id, generation)`, unique `(runtime_id, generation, digest)`;
+- `provider_process_uses(process_use_id, runtime_id, owner_generation, capsule_digest, provider_id,
+  profile_id, unit_name, intent_payload, intent_digest, intent_at)`, primary key
+  `process_use_id`, unique `unit_name`, composite foreign key
+  `(runtime_id, owner_generation, capsule_digest)` to the exact capsule row; and
+- `provider_process_use_events(process_use_id, sequence, event_kind, event_payload, event_digest,
+  recorded_at)`, primary key `(process_use_id, sequence)`, foreign key `process_use_id` to the
+  immutable parent.
+
+Generation and sequence are positive SQLite integers. All IDs and timestamps are bounded nonempty
+text, digests are lowercase 64-character SHA-256, and every BLOB is 1 byte through 1 MiB.
+Capsules are opaque ASCII bytes at the generic storage boundary. `event_kind` permits only
+`OBSERVED` and `PROVEN_EMPTY`. All three tables reject UPDATE and DELETE. The exact schema includes
+indexes on `(runtime_id, owner_generation)` and `(runtime_id, profile_id)` in the process-use
+parent.
+
+Intent payloads are canonical ASCII JSON and include an explicit purpose plus either the exact
+Project/Task/Run/Attempt invocation key or a distinct quota-observation identity and purpose.
+Observed-event payloads retain the manager's `InvocationID` and `ControlGroup`, or a separately
+reviewed equivalent. This format-4 slice implements the schema and capsule storage only. It does
+not implement process-use APIs, sequence/transition validation, owner capsule-digest binding,
+dispatch or process recovery.
 
 ## Recovery ordering
 

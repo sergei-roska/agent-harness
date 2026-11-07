@@ -26,6 +26,8 @@ from agent_harness.providers.codex.recovery_capsule import (
     capsule_sha256,
     capture_recovery_capsule,
     decode_capsule,
+    load_recovery_capsule,
+    store_recovery_capsule,
     verify_capsule_digest,
     verify_capsule_physical_identities,
 )
@@ -269,3 +271,58 @@ def test_verifier_rejects_wrong_owner_and_codec_rejects_unknown_fields(
     malformed = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
     with pytest.raises(ValueError, match="malformed"):
         decode_capsule(malformed)
+
+
+def test_codex_storage_wrapper_validates_capsule_identity_on_write_and_read(
+    tmp_path: Path,
+) -> None:
+    class OpaqueStore:
+        payloads: dict[tuple[str, int], bytes]
+
+        def __init__(self) -> None:
+            self.payloads = {}
+
+        def store_generation_capsule(self, runtime_id: str, generation: int, payload: bytes) -> str:
+            self.payloads[(runtime_id, generation)] = payload
+            return hashlib.sha256(payload).hexdigest()
+
+        def get_generation_capsule(self, runtime_id: str, generation: int) -> bytes | None:
+            return self.payloads.get((runtime_id, generation))
+
+    capsule = _make_capsule(tmp_path)
+    store = OpaqueStore()
+    digest = store_recovery_capsule(
+        store, capsule.runtime_id, capsule.candidate_generation, capsule
+    )
+    assert digest == capsule_sha256(capsule)
+    assert (
+        load_recovery_capsule(
+            store,
+            capsule.runtime_id,
+            capsule.candidate_generation,
+            expected_sha256=digest,
+        )
+        == capsule
+    )
+    with pytest.raises(ValueError, match="identity does not match"):
+        store_recovery_capsule(store, "runtime.other", capsule.candidate_generation, capsule)
+    with pytest.raises(ValueError, match="identity does not match"):
+        store_recovery_capsule(store, capsule.runtime_id, capsule.candidate_generation + 1, capsule)
+
+    altered = capsule.model_copy(update={"runtime_id": "runtime.other"})
+    store.payloads[(capsule.runtime_id, capsule.candidate_generation)] = canonical_capsule_bytes(
+        altered
+    )
+    with pytest.raises(ValueError, match="identity does not match"):
+        load_recovery_capsule(store, capsule.runtime_id, capsule.candidate_generation)
+
+    store.payloads[(capsule.runtime_id, capsule.candidate_generation)] = canonical_capsule_bytes(
+        capsule
+    )
+    with pytest.raises(ValueError, match="digest mismatch"):
+        load_recovery_capsule(
+            store,
+            capsule.runtime_id,
+            capsule.candidate_generation,
+            expected_sha256="0" * 64,
+        )

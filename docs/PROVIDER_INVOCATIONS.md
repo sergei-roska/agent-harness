@@ -122,3 +122,31 @@ Design: decision D3 of [M2 integration design](M2_INTEGRATION_DESIGN.md).
   Run bundle (write order journal, receipt, bundle) and the restart reconciliation of missing rows
   belong to the product runner (M2-03d); other consumers of retained receipts (closure,
   publication, observation audit) are not yet taught about live actions and fail closed on them.
+
+## Product recovery storage (format 4)
+
+Format 4 is the explicit Product-only schema extension. Ordinary
+`SQLiteProviderInvocationStore(..., format_version=4)` construction creates or validates a fresh
+format-4 database; it never upgrades a v3 database. `migrate_provider_invocation_store_v3_to_v4`
+is the standalone, atomic migration. Product resource opening preflights every pinned resource
+before migration, applies the existing v2-to-v3 migration when required, re-preflights the
+invocation database, applies v3-to-v4, and re-preflights again. A failed second stage leaves a
+valid v3 intermediate for a later open to retry.
+
+`generation_capsules` stores bounded opaque ASCII bytes under `(runtime_id, generation)` and
+computes the SHA-256 digest. Exact retries are idempotent; different bytes for the same key
+conflict. Reads verify key, payload bound, ASCII and digest. Provider parsing stays out of the
+state package: Codex `store_recovery_capsule` and `load_recovery_capsule` validate canonical v1
+capsules and their Runtime/generation key, and reads can also check the digest retained by a future
+owner binding. An orphan capsule grants no owner or dispatch authority.
+
+The migration also creates the complete immutable format-4 `provider_process_uses` and
+`provider_process_use_events` tables with capsule binding, foreign keys, indexes and update/delete
+triggers. Their canonical intent/event payloads are bounded to 1 MiB. A task intent payload must
+retain its purpose and exact Project/Task/Run/Attempt key; a quota observation uses a separate
+purpose and observation identity. An observed event must retain `InvocationID` and `ControlGroup`
+or a separately reviewed equivalent. These are schema requirements only: no process-use journal
+API, transition validation, owner ClaimStart binding, dispatch, or recovery is implemented here.
+The v3-to-v4 migration validates every invocation, receipt/session binding, live-action chronology
+and foreign key before and after migration, while preserving all prior invocation and action row
+bytes. See the [process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).

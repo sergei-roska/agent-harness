@@ -1820,3 +1820,26 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   adds no persistence, ClaimStart digest binding, invocation-store migration, scope-unit journal,
   process-boundary wiring, fixed-child composition or Runtime recovery. The Product child remains
   fake-only; live provider operations and M2 restart acceptance remain open.
+
+## 133. M2 Product recovery capsule store and process-use schema implemented offline (2026-11-07)
+
+- Invocation-store format 4 is one complete schema: immutable generation capsules plus the
+  immutable process-use parent and event tables, composite capsule foreign key, lookup indexes,
+  bounded typed fields and update/delete rejection triggers. Intent payloads retain task invocation
+  identity or a separate quota-observation identity; observed events retain manager invocation and
+  cgroup identity. No process-use API or transition logic was added.
+- The provider-neutral invocation store stores opaque bounded ASCII capsule bytes, computes and
+  verifies SHA-256, and supports exact retries while conflicting on different bytes for the same
+  Runtime/generation. Codex wrappers validate canonical capsule v1 and the storage key, with an
+  optional owner-retained digest check on read.
+- The explicit atomic v3-to-v4 migration validates invocations, receipts, session bindings,
+  live-action chronology and foreign keys before/after; it preserves all prior invocation and
+  action row bytes. Product opening preflights all stores before migration, stages v2-to-v3 and
+  v3-to-v4 separately with pinned-identity rechecks, and can retry from a valid v3 intermediate.
+- `uv run --locked pytest -q tests/unit/test_invocation_store_v4.py tests/unit/test_live_action_journal.py tests/unit/test_codex_recovery_capsule.py` passes 49 tests;
+  `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py -k existing_factory`
+  passes 17 tests (87 deselected). Ruff check, format check, strict mypy on nine touched
+  Python files, diff check and ASCII check pass. The full suite was not run.
+- This slice adds no owner ClaimStart capsule binding, dispatch authority, process-boundary wiring,
+  fixed-child changes or Runtime recovery. M2 restart acceptance and live provider operations remain
+  open.

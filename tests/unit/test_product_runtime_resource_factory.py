@@ -293,7 +293,7 @@ def test_existing_factory_composes_only_fake_per_project_resources(tmp_path: Pat
     root = _valid_root(tmp_path)
     resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
     with sqlite3.connect(resources.paths.invocations) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (4,)
     assert [(binding.project_id, binding.role_id) for binding in resources.bindings] == [
         ("project.alpha", ROLE),
         ("project.beta", ROLE),
@@ -336,6 +336,45 @@ def test_existing_factory_composes_only_fake_per_project_resources(tmp_path: Pat
     assert quota.observation.availability == "UNKNOWN"
     assert quota.observation.billing == "UNKNOWN"
     resources.validate()
+
+
+def test_existing_factory_migrates_a_valid_v3_intermediate_to_v4(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path, invocation_version=3)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    with sqlite3.connect(resources.paths.invocations) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (4,)
+
+
+def test_existing_factory_retries_v4_migration_from_v3_intermediate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _valid_root(tmp_path, invocation_version=2)
+
+    def fail_v4(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("injected v4 migration interruption")
+
+    monkeypatch.setattr(product_resources, "migrate_provider_invocation_store_v3_to_v4", fail_v4)
+    with pytest.raises(ProductResourceBindingError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    with sqlite3.connect(root / "invocations.sqlite") as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+
+    monkeypatch.undo()
+    ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    with sqlite3.connect(root / "invocations.sqlite") as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (4,)
+
+
+def test_existing_factory_preflights_all_stores_before_migrating_v2_invocations(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path, invocation_version=2)
+    with sqlite3.connect(root / "tasks.sqlite") as connection:
+        connection.execute("PRAGMA user_version=99")
+    with pytest.raises(ProductResourceStoreError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    with sqlite3.connect(root / "invocations.sqlite") as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
 
 
 def test_parent_launch_binding_uses_metadata_without_opening_other_stores(

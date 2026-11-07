@@ -43,6 +43,7 @@ _MODULES = {
     "SQLiteExecutionStore": "sqlite_execution",
     "SQLiteProviderInvocationStore": "sqlite_invocations",
     "migrate_provider_invocation_store_v2_to_v3": "sqlite_invocations",
+    "migrate_provider_invocation_store_v3_to_v4": "sqlite_invocations",
     "SQLiteRuntimeControlStore": "sqlite_runtime_control",
     "SQLiteFixtureSubmissionStore": "sqlite_submissions",
     "SQLiteTaskStore": "sqlite_tasks",
@@ -107,6 +108,7 @@ __all__ = [
     "SQLiteExecutionStore",
     "SQLiteProviderInvocationStore",
     "migrate_provider_invocation_store_v2_to_v3",
+    "migrate_provider_invocation_store_v3_to_v4",
     "SQLiteTaskStore",
     "migrate_task_store_v1_to_v2",
     "SQLiteRuntimeControlStore",
@@ -231,6 +233,7 @@ if TYPE_CHECKING:
     from agent_harness.state.sqlite_invocations import (  # noqa: F401
         SQLiteProviderInvocationStore,
         migrate_provider_invocation_store_v2_to_v3,
+        migrate_provider_invocation_store_v3_to_v4,
     )
     from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore  # noqa: F401
     from agent_harness.state.sqlite_submissions import SQLiteFixtureSubmissionStore  # noqa: F401

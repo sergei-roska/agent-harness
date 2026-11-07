@@ -209,10 +209,7 @@ def test_v1_and_v2_stores_refuse_each_other_without_migration(tmp_path: Path) ->
         "sqlite_autoindex_invocations_1",
     }
     SQLiteProviderInvocationStore(tmp_path / "other.sqlite", execution, format_version=3)
-    with pytest.raises(ValueError):
-        SQLiteProviderInvocationStore(
-            tmp_path / "other-invalid.sqlite", execution, format_version=4
-        )
+    SQLiteProviderInvocationStore(tmp_path / "format-four.sqlite", execution, format_version=4)
     with pytest.raises(ValueError):
         SQLiteProviderInvocationStore(tmp_path / "other.sqlite", execution, format_version=True)
 

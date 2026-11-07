@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import sqlite3
 import stat
@@ -41,13 +42,24 @@ from agent_harness.state.invocations import (
 
 _FORMAT_ID = "agent-harness-provider-invocation-store"
 _FORMAT_VERSION = 1  # the fixture-run format; other modules preflight against it
-_FORMAT_VERSIONS = (1, 2, 3)
+_FORMAT_VERSIONS = (1, 2, 3, 4)
 _APPLICATION_ID = 1096111174
 _OPAQUE_ID = TypeAdapter(OpaqueId)
 _PROVIDER_TEXT = TypeAdapter(ProviderText)
 _LIVE_TABLE = "invocation_live_actions"
 _TABLES = {"metadata", "invocations"}
 _LIVE_TABLES = {*_TABLES, _LIVE_TABLE}
+_GENERATION_CAPSULES_TABLE = "generation_capsules"
+_PROCESS_USES_TABLE = "provider_process_uses"
+_PROCESS_USE_EVENTS_TABLE = "provider_process_use_events"
+_V4_TABLES = {
+    *_LIVE_TABLES,
+    _GENERATION_CAPSULES_TABLE,
+    _PROCESS_USES_TABLE,
+    _PROCESS_USE_EVENTS_TABLE,
+}
+_MAX_CAPSULE_BYTES = 1024 * 1024
+_MAX_PROCESS_USE_PAYLOAD_BYTES = 1024 * 1024
 _SESSION_COLUMN = "provider_session_ref"
 _SESSION_COLUMN_DDL = (
     "provider_session_ref TEXT CHECK (provider_session_ref IS NULL OR "
@@ -99,6 +111,90 @@ _LIVE_DDL = (
     "AND decision IN ('ALLOW', 'DENY') AND reason IS NOT NULL "
     "AND answer_sent_json IS NOT NULL)))"
 )
+_GENERATION_CAPSULES_DDL = (
+    "CREATE TABLE generation_capsules ("
+    "runtime_id TEXT NOT NULL CHECK(typeof(runtime_id)='text' AND "
+    "length(runtime_id) BETWEEN 1 AND 64), "
+    "generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND "
+    "generation BETWEEN 1 AND 9223372036854775807), "
+    "digest TEXT NOT NULL CHECK(typeof(digest)='text' AND length(digest)=64 AND "
+    "digest NOT GLOB '*[^0-9a-f]*'), "
+    f"payload BLOB NOT NULL CHECK(typeof(payload)='blob' AND "
+    f"length(payload) BETWEEN 1 AND {_MAX_CAPSULE_BYTES}), "
+    "PRIMARY KEY(runtime_id, generation), UNIQUE(runtime_id, generation, digest))"
+)
+_PROCESS_USES_DDL = (
+    "CREATE TABLE provider_process_uses ("
+    "process_use_id TEXT PRIMARY KEY CHECK(typeof(process_use_id)='text' AND "
+    "length(process_use_id) BETWEEN 1 AND 64), "
+    "runtime_id TEXT NOT NULL CHECK(typeof(runtime_id)='text' AND "
+    "length(runtime_id) BETWEEN 1 AND 64), "
+    "owner_generation INTEGER NOT NULL CHECK(typeof(owner_generation)='integer' AND "
+    "owner_generation BETWEEN 1 AND 9223372036854775807), "
+    "capsule_digest TEXT NOT NULL CHECK(typeof(capsule_digest)='text' AND "
+    "length(capsule_digest)=64 AND capsule_digest NOT GLOB '*[^0-9a-f]*'), "
+    "provider_id TEXT NOT NULL CHECK(typeof(provider_id)='text' AND "
+    "length(provider_id) BETWEEN 1 AND 64), "
+    "profile_id TEXT NOT NULL CHECK(typeof(profile_id)='text' AND "
+    "length(profile_id) BETWEEN 1 AND 64), "
+    "unit_name TEXT NOT NULL UNIQUE CHECK(typeof(unit_name)='text' AND "
+    "length(unit_name) BETWEEN 1 AND 255), "
+    f"intent_payload BLOB NOT NULL CHECK(typeof(intent_payload)='blob' AND "
+    f"length(intent_payload) BETWEEN 1 AND {_MAX_PROCESS_USE_PAYLOAD_BYTES}), "
+    "intent_digest TEXT NOT NULL CHECK(typeof(intent_digest)='text' AND "
+    "length(intent_digest)=64 AND intent_digest NOT GLOB '*[^0-9a-f]*'), "
+    "intent_at TEXT NOT NULL CHECK(typeof(intent_at)='text' AND "
+    "length(intent_at) BETWEEN 1 AND 64), "
+    "FOREIGN KEY(runtime_id, owner_generation, capsule_digest) "
+    "REFERENCES generation_capsules(runtime_id, generation, digest))"
+)
+_PROCESS_USE_EVENTS_DDL = (
+    "CREATE TABLE provider_process_use_events ("
+    "process_use_id TEXT NOT NULL CHECK(typeof(process_use_id)='text' AND "
+    "length(process_use_id) BETWEEN 1 AND 64), "
+    "sequence INTEGER NOT NULL CHECK(typeof(sequence)='integer' AND "
+    "sequence BETWEEN 1 AND 9223372036854775807), "
+    "event_kind TEXT NOT NULL CHECK(typeof(event_kind)='text' AND "
+    "event_kind IN ('OBSERVED', 'PROVEN_EMPTY')), "
+    f"event_payload BLOB NOT NULL CHECK(typeof(event_payload)='blob' AND "
+    f"length(event_payload) BETWEEN 1 AND {_MAX_PROCESS_USE_PAYLOAD_BYTES}), "
+    "event_digest TEXT NOT NULL CHECK(typeof(event_digest)='text' AND "
+    "length(event_digest)=64 AND event_digest NOT GLOB '*[^0-9a-f]*'), "
+    "recorded_at TEXT NOT NULL CHECK(typeof(recorded_at)='text' AND "
+    "length(recorded_at) BETWEEN 1 AND 64), "
+    "PRIMARY KEY(process_use_id, sequence), FOREIGN KEY(process_use_id) "
+    "REFERENCES provider_process_uses(process_use_id))"
+)
+_V4_INDEXES = {
+    "provider_process_uses_generation_idx": (
+        "CREATE INDEX provider_process_uses_generation_idx "
+        "ON provider_process_uses(runtime_id, owner_generation)"
+    ),
+    "provider_process_uses_profile_idx": (
+        "CREATE INDEX provider_process_uses_profile_idx "
+        "ON provider_process_uses(runtime_id, profile_id)"
+    ),
+}
+_V4_TRIGGERS = {
+    name: sql
+    for table in (
+        _GENERATION_CAPSULES_TABLE,
+        _PROCESS_USES_TABLE,
+        _PROCESS_USE_EVENTS_TABLE,
+    )
+    for name, sql in (
+        (
+            f"{table}_no_update",
+            f"CREATE TRIGGER {table}_no_update BEFORE UPDATE ON {table} "
+            f"BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END",
+        ),
+        (
+            f"{table}_no_delete",
+            f"CREATE TRIGGER {table}_no_delete BEFORE DELETE ON {table} "
+            f"BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END",
+        ),
+    )
+}
 
 
 class SQLiteProviderInvocationStore(
@@ -111,8 +207,8 @@ class SQLiteProviderInvocationStore(
     """Persist invocation history in an explicit database separate from Run storage.
 
     Format version 1 is the plain invocation journal. Version 2 adds live actions. Version 3
-    adds a queryable provider session binding. Openers refuse other versions; migration is
-    explicit.
+    adds a queryable provider session binding. Version 4 adds generation capsules and the frozen
+    process-use journal schema. Openers refuse other versions; migration is explicit.
     """
 
     def __init__(
@@ -128,12 +224,100 @@ class SQLiteProviderInvocationStore(
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:
             raise ValueError("timeout must be finite and between 0 and 30 seconds")
         if type(format_version) is not int or format_version not in _FORMAT_VERSIONS:
-            raise ValueError("format_version must be 1, 2 or 3")
+            raise ValueError("format_version must be 1, 2, 3 or 4")
         self._format_version = format_version
         self._path = path.resolve()
         self._timeout = float(timeout)
         self._execution_store = execution_store
         self._initialize_or_validate()
+
+    def store_generation_capsule(self, runtime_id: str, generation: int, payload: bytes) -> str:
+        """Retain bounded opaque ASCII capsule bytes under one immutable generation key."""
+        self._require_capsule_key(runtime_id, generation)
+        if self._format_version != 4:
+            raise UnsupportedStorageFormat("generation capsules require invocation store format 4")
+        self._validate_capsule_payload(payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT runtime_id, generation, digest, payload FROM generation_capsules "
+                "WHERE runtime_id=? AND generation=?",
+                (runtime_id, generation),
+            ).fetchone()
+            if row is not None:
+                stored = self._validate_capsule_row(runtime_id, generation, row)
+                if stored == payload:
+                    return digest
+                raise InvocationStoreConflict(
+                    "Runtime generation already has a different recovery capsule"
+                )
+            connection.execute(
+                "INSERT INTO generation_capsules(runtime_id, generation, digest, payload) "
+                "VALUES (?, ?, ?, ?)",
+                (runtime_id, generation, digest, payload),
+            )
+            retained = connection.execute(
+                "SELECT runtime_id, generation, digest, payload FROM generation_capsules "
+                "WHERE runtime_id=? AND generation=?",
+                (runtime_id, generation),
+            ).fetchone()
+            if (
+                retained is None
+                or self._validate_capsule_row(runtime_id, generation, retained) != payload
+            ):
+                raise StorageCorruptionError("recovery capsule was not retained exactly")
+        return digest
+
+    def get_generation_capsule(self, runtime_id: str, generation: int) -> bytes | None:
+        """Read and verify one opaque capsule payload and its retained key/digest."""
+        self._require_capsule_key(runtime_id, generation)
+        if self._format_version != 4:
+            raise UnsupportedStorageFormat("generation capsules require invocation store format 4")
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT runtime_id, generation, digest, payload FROM generation_capsules "
+                "WHERE runtime_id=? AND generation=?",
+                (runtime_id, generation),
+            ).fetchone()
+            return None if row is None else self._validate_capsule_row(runtime_id, generation, row)
+
+    @staticmethod
+    def _require_capsule_key(runtime_id: str, generation: int) -> None:
+        try:
+            _OPAQUE_ID.validate_python(runtime_id)
+        except (ValidationError, ValueError, TypeError) as error:
+            raise ValueError("recovery capsule Runtime ID is invalid") from error
+        if type(generation) is not int or not 1 <= generation <= 2**63 - 1:
+            raise ValueError("recovery capsule generation is invalid")
+
+    @staticmethod
+    def _validate_capsule_payload(payload: object) -> bytes:
+        if not isinstance(payload, bytes) or not 1 <= len(payload) <= _MAX_CAPSULE_BYTES:
+            raise ValueError("recovery capsule payload is outside the supported byte bound")
+        try:
+            payload.decode("ascii")
+        except UnicodeDecodeError as error:
+            raise ValueError("recovery capsule payload must be ASCII") from error
+        return payload
+
+    @classmethod
+    def _validate_capsule_row(cls, runtime_id: str, generation: int, row: sqlite3.Row) -> bytes:
+        if row[0] != runtime_id or row[1] != generation:
+            raise StorageCorruptionError("stored recovery capsule identity does not match key")
+        digest, payload = row[2], row[3]
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(char not in "0123456789abcdef" for char in digest)
+        ):
+            raise StorageCorruptionError("stored recovery capsule digest is malformed")
+        try:
+            checked = cls._validate_capsule_payload(payload)
+        except ValueError as error:
+            raise StorageCorruptionError("stored recovery capsule payload is malformed") from error
+        if hashlib.sha256(checked).hexdigest() != digest:
+            raise StorageCorruptionError("stored recovery capsule digest does not match payload")
+        return checked
 
     def register_invocation(self, plan: ProviderInvocationPlan) -> ProviderInvocationRecord:
         if not isinstance(plan, ProviderInvocationPlan):
@@ -752,6 +936,14 @@ class SQLiteProviderInvocationStore(
                     connection.execute(_LIVE_DDL)
                     for trigger in _TRIGGERS.values():
                         connection.execute(trigger)
+                if self._format_version == 4:
+                    connection.execute(_GENERATION_CAPSULES_DDL)
+                    connection.execute(_PROCESS_USES_DDL)
+                    connection.execute(_PROCESS_USE_EVENTS_DDL)
+                    for index in _V4_INDEXES.values():
+                        connection.execute(index)
+                    for trigger in _V4_TRIGGERS.values():
+                        connection.execute(trigger)
                 connection.executemany(
                     "INSERT INTO metadata(key,value) VALUES (?,?)",
                     (("format_id", _FORMAT_ID), ("format_version", str(self._format_version))),
@@ -779,13 +971,23 @@ class SQLiteProviderInvocationStore(
         version: int,
     ) -> None:
         live = version >= 2
-        expected_tables = _LIVE_TABLES if live else _TABLES
+        expected_tables = _V4_TABLES if version == 4 else _LIVE_TABLES if live else _TABLES
         expected_sql: dict[tuple[str, str], str] = {
             ("table", name): ddl for name, ddl in _DDL.items()
         }
         if live:
             expected_sql[("table", _LIVE_TABLE)] = _LIVE_DDL
             expected_sql.update({("trigger", name): sql for name, sql in _TRIGGERS.items()})
+        if version == 4:
+            expected_sql.update(
+                {
+                    ("table", _GENERATION_CAPSULES_TABLE): _GENERATION_CAPSULES_DDL,
+                    ("table", _PROCESS_USES_TABLE): _PROCESS_USES_DDL,
+                    ("table", _PROCESS_USE_EVENTS_TABLE): _PROCESS_USE_EVENTS_DDL,
+                }
+            )
+            expected_sql.update({("index", name): sql for name, sql in _V4_INDEXES.items()})
+            expected_sql.update({("trigger", name): sql for name, sql in _V4_TRIGGERS.items()})
         if tables != expected_tables or objects != set(expected_sql):
             raise UnsupportedStorageFormat("database schema has unexpected objects")
         for (kind, name), ddl in expected_sql.items():
@@ -802,6 +1004,8 @@ class SQLiteProviderInvocationStore(
                 allowed = {" ".join(expected.split()).upper()}
             if row is None or " ".join(row[0].split()).upper() not in allowed:
                 raise UnsupportedStorageFormat("database table constraints are unsupported")
+        if version == 4 and connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise StorageCorruptionError("invocation database contains a broken foreign key")
         metadata = dict(connection.execute("SELECT key,value FROM metadata").fetchall())
         if metadata != {"format_id": _FORMAT_ID, "format_version": str(version)}:
             raise UnsupportedStorageFormat("database format metadata is unsupported")
@@ -1051,4 +1255,153 @@ def migrate_provider_invocation_store_v2_to_v3(
     return migrated
 
 
-__all__ = ["SQLiteProviderInvocationStore", "migrate_provider_invocation_store_v2_to_v3"]
+def migrate_provider_invocation_store_v3_to_v4(
+    path: Path, execution_store: ExecutionStore, *, timeout: float = 1.0
+) -> None:
+    """Explicitly add the complete capsule and process-use schema to one validated v3 store."""
+    if not isinstance(path, Path) or not path.is_absolute():
+        raise ValueError("migration path must be an absolute pathlib.Path")
+    try:
+        details = path.lstat()
+        resolved = path.resolve(strict=True)
+    except FileNotFoundError as error:
+        raise ValueError("migration database must already exist") from error
+    except OSError as error:
+        raise StorageUnavailable("provider invocation database is busy or unavailable") from error
+    if path != resolved or stat.S_ISLNK(details.st_mode) or not stat.S_ISREG(details.st_mode):
+        raise ValueError("migration path must be a canonical regular database file")
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:
+        raise ValueError("timeout must be finite and between 0 and 30 seconds")
+    validator = object.__new__(SQLiteProviderInvocationStore)
+    validator._format_version = 3
+    validator._path = resolved
+    validator._timeout = float(timeout)
+    validator._execution_store = execution_store
+    with validator._connection(validate=False) as connection:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            app_id = connection.execute("PRAGMA application_id").fetchone()[0]
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            objects = {
+                (row[0], row[1])
+                for row in connection.execute(
+                    "SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                )
+            }
+            tables = {name for kind, name in objects if kind == "table"}
+            if app_id != _APPLICATION_ID or version != 3:
+                raise UnsupportedStorageFormat("database is not the supported invocation v3 format")
+            validator._validate_format(connection, tables, objects, 3)
+            if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise StorageCorruptionError("invocation database contains a broken foreign key")
+
+            rows = connection.execute(
+                "SELECT project_id, task_id, run_id, attempt_id, request_id, plan_json, "
+                "record_json, receipt_digest, provider_session_ref FROM invocations "
+                "ORDER BY project_id, task_id, run_id, attempt_id"
+            ).fetchall()
+            original_invocations = tuple(tuple(row) for row in rows)
+            original_live_actions = tuple(
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT project_id, task_id, run_id, attempt_id, sequence, kind, action_id, "
+                    "intent_json, decision_source, decision, reason, answer_sent_json, recorded_at "
+                    "FROM invocation_live_actions "
+                    "ORDER BY project_id, task_id, run_id, attempt_id, sequence"
+                )
+            )
+            for row in rows:
+                scope = RunScope(project_id=row[0], task_id=row[1], run_id=row[2])
+                key = ProviderInvocationKey(scope=scope, attempt_id=row[3], request_id=row[4])
+                record = validator._decode_row(row[4:8], key)
+                validator._validate_references(record.plan, stored=True)
+                validator._verify_journal(connection, record)
+                stored_ref = None if row[8] is None else _validate_session_ref(row[8])
+                receipt_ref = _receipt_session_ref(record)
+                if receipt_ref is not None and stored_ref != receipt_ref:
+                    raise StorageCorruptionError(
+                        "provider session column conflicts with invocation receipt"
+                    )
+
+            connection.execute(_GENERATION_CAPSULES_DDL)
+            connection.execute(_PROCESS_USES_DDL)
+            connection.execute(_PROCESS_USE_EVENTS_DDL)
+            for ddl in _V4_INDEXES.values():
+                connection.execute(ddl)
+            for ddl in _V4_TRIGGERS.values():
+                connection.execute(ddl)
+            result = connection.execute(
+                "UPDATE metadata SET value='4' WHERE key='format_version' AND value='3'"
+            )
+            if result.rowcount != 1:
+                raise StorageCorruptionError("invocation migration metadata is inconsistent")
+            connection.execute("PRAGMA user_version=4")
+            validator._format_version = 4
+            migrated_objects = {
+                (row[0], row[1])
+                for row in connection.execute(
+                    "SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                )
+            }
+            migrated_tables = {name for kind, name in migrated_objects if kind == "table"}
+            validator._validate_format(connection, migrated_tables, migrated_objects, 4)
+            if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise StorageCorruptionError(
+                    "migrated invocation database has a broken foreign key"
+                )
+
+            after_invocations = tuple(
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT project_id, task_id, run_id, attempt_id, request_id, plan_json, "
+                    "record_json, receipt_digest, provider_session_ref FROM invocations "
+                    "ORDER BY project_id, task_id, run_id, attempt_id"
+                )
+            )
+            if after_invocations != original_invocations:
+                raise StorageCorruptionError(
+                    "invocation migration changed retained invocation bytes"
+                )
+            for row in rows:
+                scope = RunScope(project_id=row[0], task_id=row[1], run_id=row[2])
+                key = ProviderInvocationKey(scope=scope, attempt_id=row[3], request_id=row[4])
+                record = validator._decode_row(row[4:8], key)
+                validator._validate_references(record.plan, stored=True)
+                validator._verify_journal(connection, record)
+                stored_ref = None if row[8] is None else _validate_session_ref(row[8])
+                receipt_ref = _receipt_session_ref(record)
+                if receipt_ref is not None and stored_ref != receipt_ref:
+                    raise StorageCorruptionError(
+                        "provider session column conflicts with invocation receipt"
+                    )
+            migrated_live_actions = tuple(
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT project_id, task_id, run_id, attempt_id, sequence, kind, action_id, "
+                    "intent_json, decision_source, decision, reason, answer_sent_json, recorded_at "
+                    "FROM invocation_live_actions "
+                    "ORDER BY project_id, task_id, run_id, attempt_id, sequence"
+                )
+            )
+            if migrated_live_actions != original_live_actions:
+                raise StorageCorruptionError("invocation migration changed live-action history")
+            connection.commit()
+        except sqlite3.OperationalError as error:
+            if connection.in_transaction:
+                connection.rollback()
+            raise StorageUnavailable("provider invocation migration failed") from error
+        except sqlite3.DatabaseError as error:
+            if connection.in_transaction:
+                connection.rollback()
+            raise StorageCorruptionError("provider invocation migration failed") from error
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
+
+
+__all__ = [
+    "SQLiteProviderInvocationStore",
+    "migrate_provider_invocation_store_v2_to_v3",
+    "migrate_provider_invocation_store_v3_to_v4",
+]

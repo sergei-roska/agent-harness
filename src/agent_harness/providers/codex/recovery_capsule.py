@@ -10,7 +10,7 @@ import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Protocol
 
 from pydantic import (
     AfterValidator,
@@ -275,6 +275,16 @@ class ProfilePaths:
     lock: Path
 
 
+class RecoveryCapsuleStore(Protocol):
+    """Provider-neutral opaque capsule storage port used by the Codex boundary."""
+
+    def store_generation_capsule(self, runtime_id: str, generation: int, payload: bytes) -> str:
+        """Retain opaque bytes and return the computed digest."""
+
+    def get_generation_capsule(self, runtime_id: str, generation: int) -> bytes | None:
+        """Read opaque bytes after generic store integrity validation."""
+
+
 def _json_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
@@ -326,6 +336,51 @@ def verify_capsule_digest(payload: bytes, expected_sha256: str) -> RecoveryCapsu
         or hashlib.sha256(payload).hexdigest() != expected_sha256
     ):
         raise ValueError("capsule digest mismatch")
+    return capsule
+
+
+def store_recovery_capsule(
+    store: RecoveryCapsuleStore,
+    runtime_id: str,
+    generation: int,
+    capsule: RecoveryCapsule,
+) -> str:
+    """Validate Codex capsule identity before storing through the opaque generic boundary."""
+    if not isinstance(capsule, RecoveryCapsule):
+        raise TypeError("capsule must be a RecoveryCapsule")
+    if (
+        not isinstance(runtime_id, str)
+        or type(generation) is not int
+        or capsule.runtime_id != runtime_id
+        or capsule.candidate_generation != generation
+    ):
+        raise ValueError("recovery capsule identity does not match storage key")
+    payload = canonical_capsule_bytes(capsule)
+    digest = hashlib.sha256(payload).hexdigest()
+    retained_digest = store.store_generation_capsule(runtime_id, generation, payload)
+    if retained_digest != digest:
+        raise ValueError("recovery capsule store returned a conflicting digest")
+    return digest
+
+
+def load_recovery_capsule(
+    store: RecoveryCapsuleStore,
+    runtime_id: str,
+    generation: int,
+    *,
+    expected_sha256: str | None = None,
+) -> RecoveryCapsule | None:
+    """Decode canonical bytes and verify key identity plus an optional owner-retained digest."""
+    payload = store.get_generation_capsule(runtime_id, generation)
+    if payload is None:
+        return None
+    capsule = (
+        decode_capsule(payload)
+        if expected_sha256 is None
+        else verify_capsule_digest(payload, expected_sha256)
+    )
+    if capsule.runtime_id != runtime_id or capsule.candidate_generation != generation:
+        raise ValueError("stored recovery capsule identity does not match key")
     return capsule
 
 

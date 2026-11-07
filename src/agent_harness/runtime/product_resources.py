@@ -71,6 +71,7 @@ from agent_harness.state.sqlite_invocations import (
 from agent_harness.state.sqlite_invocations import (
     SQLiteProviderInvocationStore,
     migrate_provider_invocation_store_v2_to_v3,
+    migrate_provider_invocation_store_v3_to_v4,
 )
 from agent_harness.state.sqlite_product_catalog import (
     _FORMAT_APPLICATION_ID as _CATALOG_APP_ID,
@@ -356,7 +357,7 @@ _STORE_FORMATS = (
     _StoreFormat("product-catalog.sqlite", _CATALOG_APP_ID, _CATALOG_VERSION, _CATALOG_FORMAT_ID),
     _StoreFormat("tasks.sqlite", _TASKS_APP_ID, _TASKS_VERSION, _TASKS_FORMAT_ID),
     _StoreFormat("execution.sqlite", _EXECUTION_APP_ID, _EXECUTION_VERSION, _EXECUTION_FORMAT_ID),
-    _StoreFormat("invocations.sqlite", _INVOCATIONS_APP_ID, 3, _INVOCATIONS_FORMAT_ID),
+    _StoreFormat("invocations.sqlite", _INVOCATIONS_APP_ID, 4, _INVOCATIONS_FORMAT_ID),
     _StoreFormat("artifacts.sqlite", _ARTIFACTS_APP_ID, _ARTIFACTS_VERSION, _ARTIFACTS_FORMAT_ID),
 )
 _SQLITE_MAGIC = b"SQLite format 3\x00"
@@ -594,7 +595,9 @@ class ProductRuntimeResourceFactory:
                 identities[store_format.filename],
                 store_format,
                 self._runtime_id,
-                accepted_versions=(2, 3) if store_format.filename == "invocations.sqlite" else (),
+                accepted_versions=(2, 3, 4)
+                if store_format.filename == "invocations.sqlite"
+                else (),
             )
             if store_format.filename == "invocations.sqlite":
                 invocation_version = version
@@ -629,10 +632,27 @@ class ProductRuntimeResourceFactory:
                     identities["invocations.sqlite"],
                     invocation_format,
                     self._runtime_id,
+                    accepted_versions=(3,),
                 )
+                invocation_version = 3
+            if invocation_version == 3:
+                construct(
+                    lambda: migrate_provider_invocation_store_v3_to_v4(paths.invocations, execution)
+                )
+                invocation_format = next(
+                    item for item in _STORE_FORMATS if item.filename == "invocations.sqlite"
+                )
+                _preflight_sqlite(
+                    paths.invocations,
+                    identities["invocations.sqlite"],
+                    invocation_format,
+                    self._runtime_id,
+                    accepted_versions=(4,),
+                )
+                invocation_version = 4
             invocations = construct(
                 lambda: SQLiteProviderInvocationStore(
-                    paths.invocations, execution, format_version=3
+                    paths.invocations, execution, format_version=4
                 )
             )
             artifacts = construct(lambda: SQLiteArtifactContentStore(paths.artifacts))
