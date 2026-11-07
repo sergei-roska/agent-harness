@@ -238,14 +238,39 @@ process, stop a scope, or report process termination/containment; external `clos
 and `termination` remains unknown.
 
 When a server-request handler initiates close, the client starts teardown without awaiting that
-handler. A later supervisor-driven close awaits teardown and joins the recorded handler; caller
-cancellation is deferred until both have completed.
+handler. A later external close from outside the session task group awaits teardown and joins the
+recorded handler; caller cancellation is deferred until both have completed.
 
-This slice does not implement the parent Process supervisor, parent ownership/join of protocol
-reader/stderr/server-request tasks, ProductRunner admission pumping, adapter process-lifecycle
-split, Task/quota/STOP/recovery wiring, or Codex startup selection. The accepted full P2b-2
-coordinator contract remains future integration work. Startup stays `FIXED_FAKE_V1`; M2-S1/S2 and
-live gates remain closed.
+This slice does not implement the parent Process supervisor or adapter-side session close/join
+before parent cleanup, ProductRunner admission pumping, adapter process-lifecycle split,
+Task/quota/STOP/recovery wiring, or Codex startup selection. The accepted P2b-2 contract requires
+that join as part of future integration. Startup stays `FIXED_FAKE_V1`; M2-S1/S2 and live gates
+remain closed.
+
+### Accepted P2b-2 protocol-task ownership clarification
+
+Status: accepted offline after independent Sol review on 2026-11-07. This protocol clarification
+resolves the task ownership boundary introduced by P2b-2a. It does not implement or authorize
+Product/Codex wiring.
+
+`ExternalAppServerClient` owns its protocol reader, stderr and server-request tasks as a private
+session task group. Its `close()` cancels and joins that group, drops restricted wrappers, and does
+not close physical endpoints or control the process or scope. The adapter child must call and await
+`close()` from a task outside the session task group before sending its typed finish/abort request.
+When a handler initiates `close()`, that handler call may return to avoid self-join; the later
+adapter-side `close()` must join the recorded handler and session teardown. If session close remains
+unresolved, no terminal cleanup reply, recovery proof, proof-dependent Task/Run write, or lease
+release is allowed.
+
+The parent supervisor owns the `Process`, physical stream endpoints, process watcher, and the
+admission, abort, stop, teardown and exact-unit cleanup tasks. The owning coordinator tracks and
+joins the adapter child and every parent-owned helper task. Adapter-child completion is permitted
+only after the external session has joined its private task group and received the terminal cleanup
+reply. The terminal reply still requires the exact scope to be proven empty and the profile-lock
+descriptor ordering below to be satisfied. This is structured ownership through the session's
+close/join contract; the supervisor does not receive or manipulate the session's internal task
+handles. A close that blocks or fails to join keeps the operation unresolved and prevents lease or
+Task-lock release.
 
 ### Accepted owner-task coordinator contract
 
@@ -294,16 +319,22 @@ distinct, and a quota observation can never satisfy Task proof.
 
 Future implementation must split protocol/session behavior from subprocess and scope lifecycle, or
 provide equivalent owner-authorized callbacks. `ExternalAppServerClient.start()` does not spawn,
-but the parent Process supervisor is not implemented. The future supervisor alone owns the actual
-`asyncio.subprocess.Process`, reader/stderr/watcher and server-request tasks, teardown task, exact-
-unit stop and final cleanup. It registers and joins every such task under the owning coordinator.
-The external child protocol session receives only restricted stream wrappers; its `close()` drains
-its local protocol tasks and drops those wrappers, but does not close parent-owned physical
-endpoints, trigger teardown, signal the process group, wait on or terminate the process, or
-stop/clear the unit. A child cleanup request is sent through the typed port and awaited; the parent
-performs bounded process teardown, scope observation and task joins before replying. This ownership
-boundary must be enforced by the interfaces, not by convention or by hiding a raw Process handle in
-an object.
+but the parent Process supervisor is not implemented. The external session owns its private
+reader, stderr and server-request tasks and `close()` cancels/joins them before dropping restricted
+wrappers. Its adapter caller must await session close from outside the session task group before it
+sends a typed finish/abort request. This also joins a handler that initiated close. The session does
+not close parent-owned physical endpoints, trigger process teardown, signal the process group, wait
+on or terminate the process, or stop/clear the unit.
+
+The parent supervisor owns the actual `asyncio.subprocess.Process`, physical streams, process
+watcher, teardown, abort, exact-unit stop and final cleanup. It registers and joins every parent-owned
+task under the owning coordinator. A child cleanup request is sent through the typed port and
+awaited; the parent performs bounded process teardown, scope observation and task joins before
+replying. The terminal reply is forbidden until session tasks are joined, exact scope emptiness is
+proven, and the accepted descriptor ordering is satisfied. A blocked session join or any other
+unjoined task keeps admission closed and forbids lease release, proof consumption and Task/Run
+writes. This ownership boundary must be enforced by the interfaces, not by convention or by hiding
+a raw Process handle in an object.
 
 The parent retains ownership of each scope/process handle and all admission, abort, stop and cleanup
 work. The child has no independent scope stop/abort authority; it requests and awaits parent
@@ -321,7 +352,8 @@ independent-lock fallback) may it acquire a profile recovery lock or append/cons
 The same fd ordering applies to success and failure; any unproven scope emptiness or uncertain
 descriptor identity remains unresolved with the fds retained.
 
-The parent process supervisor owns and joins reader, stderr, watcher, teardown, and exact-unit
+The external session owns and joins reader, stderr, and server-request tasks through its awaited
+`close()` contract. The parent process supervisor owns and joins watcher, teardown, and exact-unit
 cleanup tasks. Adapter-side cleanup subprocess/tasks must be structured and joined before the
 adapter child reports completion; the parent tracks and joins that child plus every parent-owned
 launch, abort and cleanup task. A `RECOVERY_REQUIRED` fence may authorize external cleanup of a

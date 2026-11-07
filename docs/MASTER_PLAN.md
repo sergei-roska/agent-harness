@@ -2618,7 +2618,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   close/fatal protocol failure drains session-owned protocol work and drops wrappers without
   closing physical parent-owned endpoints; it returns no termination report and makes no
   containment claim.
-  A handler can initiate close without waiting on itself; a later supervisor close joins that
+  A handler can initiate close without waiting on itself; a later external close joins that
   handler, and cancellation is deferred across teardown and the join.
 - Owned-mode `AppServerClient` remains the default and retains its existing spawn, handshake,
   process-group/scope teardown, and `TerminationReport` behavior. The new external session remains
@@ -2634,10 +2634,29 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   Diff and ASCII checks passed. The full suite was not run.
 - Independent Sol review approved the final slice on 2026-11-07. Source commits:
   `d1113d9`, `6d277db`, `26a2a40`, and `c230bd6`.
-- This slice does not implement the parent Process supervisor, parent ownership/join of protocol
-  reader/stderr/server-request tasks, ProductRunner admission pumping, adapter process-lifecycle
-  split, Task/quota/STOP/recovery wiring, or Codex startup selection. The accepted full P2b-2
-  coordinator remains open; startup stays `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain
-  closed. See the [accepted P2b-2 contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
+- This slice does not implement the parent Process supervisor or adapter-side session close/join
+  before parent cleanup, ProductRunner admission pumping, adapter process-lifecycle split,
+  Task/quota/STOP/recovery wiring, or Codex startup selection. The accepted P2b-2 coordinator
+  remains open; startup stays `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See the
+  [accepted P2b-2 contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
   [M2 delivery map](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
   [Codex client contract](CODEX_APP_SERVER_CLIENT.md), and [README](../README.md).
+
+## 167. M2-P2b-2 protocol-task ownership clarification accepted offline (2026-11-07)
+
+- Clarified layered task ownership after P2b-2a. `ExternalAppServerClient` owns and joins its
+  private reader, stderr and server-request tasks through `close()`. The adapter must await
+  `close()` from outside the protocol task group before sending a typed finish/abort request; a
+  later close joins a handler that initiated close. The parent supervisor owns the process,
+  physical stream endpoints, watcher, admission, abort, stop, teardown and exact-unit cleanup tasks.
+- Terminal cleanup reply still requires joined protocol tasks, joined parent work, exact scope
+  emptiness and the accepted profile-lock descriptor order. A blocked session close keeps the
+  operation unresolved and prevents proof, Task/Run writes and lease release. It grants no process,
+  Codex startup, provider, account, model, paid, or live-action authority.
+- This is a protocol clarification only. The parent supervisor, adapter close/join integration,
+  ProductRunner admission pump, and Task/quota/STOP/recovery wiring remain unimplemented. Startup
+  remains `FIXED_FAKE_V1` and M2-S1/S2 and live gates remain closed.
+- Independent Sol review approved the clarification on 2026-11-07. Documentation structure,
+  consistency, ASCII and diff checks passed. No application tests were run. See [P2b-2 contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-p2b-2-protocol-task-ownership-clarification),
+  [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
+  [Codex client boundary](CODEX_APP_SERVER_CLIENT.md), and [README status](../README.md).

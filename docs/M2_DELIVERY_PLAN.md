@@ -114,13 +114,15 @@ adapter/quota modules or live/systemd/provider/account/model/paid actions.
 
 #### M2-P2b. Define the active-generation Task/quota process-use gate
 
-Status: gate contract, standalone P2b-1 primitive, and P2b-2 owner-task mediation contract accepted
-offline after independent Sol review on 2026-11-07. The P2b-2a external client session slice is
-also implemented and accepted offline. Product/Codex Task/quota launch, STOP and recovery wiring
-remain open. See the
+Status: gate contract, standalone P2b-1 primitive, P2b-2 owner-task mediation contract, and
+P2b-2 protocol-task ownership clarification accepted offline after independent Sol review on
+2026-11-07. The P2b-2a external client session slice is also implemented and accepted offline.
+Product/Codex Task/quota launch, STOP and recovery wiring remain open. See the
 [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate)
-and [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
-recorded in [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).
+and [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation)
+and [protocol-task ownership clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-p2b-2-protocol-task-ownership-clarification),
+recorded in [MASTER_PLAN sections 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07)
+and [167](MASTER_PLAN.md#167-m2-p2b-2-protocol-task-ownership-clarification-accepted-offline-2026-11-07).
 Prerequisites: accepted M2-P1, accepted M2-P2 design, and accepted P2a. The reviewed contract is
 the required basis for a separate runner implementation brief.
 Objective: specify active `RUNNING` owner authority, bounded admission through launcher join and
@@ -190,7 +192,10 @@ proof freshness and lease/Task-lock release. Future implementation acceptance te
 `test_child_reply_exposes_streams_without_process_control`,
 `test_stream_close_does_not_terminate_scope`,
 `test_app_server_start_uses_parent_owned_process_supervisor`,
-`test_parent_joins_reader_stderr_watcher_teardown_and_unit_cleanup`,
+`test_adapter_awaits_external_session_close_before_cleanup_request`,
+`test_handler_initiated_session_close_is_joined_before_terminal_reply`,
+`test_terminal_reply_waits_for_session_join_and_exact_scope_cleanup`,
+`test_supervisor_joins_watcher_teardown_and_unit_cleanup`,
 `test_parent_admission_returns_after_join_and_observation_while_provider_remains_live`,
 `test_stop_waits_through_bounded_join_observation_and_observed_append`,
 `test_parent_duplicate_closes_only_after_exact_scope_empty_and_before_cleanup_reply`,
@@ -204,11 +209,15 @@ proof freshness and lease/Task-lock release. Future implementation acceptance te
 `test_attempt_proof_stays_fresh_until_owner_task_consumes_under_task_lock`. Acceptance must show no
 direct child spawn, no detached pump, exact Task/quota identity separation, no Task mutation on
 uncertainty, no child-owned scope stop/abort, and no local task or lock release after a recovery
-fence while any child/cleanup remains unjoined. Recovery lock/proof follows exact-empty proof,
-duplicate close, child-original close, child join, and confirmation that inherited descriptors are
-gone. Fixed-fake startup and M2-S1/M2-S2/live authority remain closed. Only the narrow P2b-2a client
-session API described below is implemented; full P2b-2 Product/Codex integration remains open. The
-named future implementation acceptance tests have not been run.
+fence while any child/cleanup remains unjoined. The external session owns its private protocol task
+group; the adapter child must await `ExternalAppServerClient.close()` outside that group before
+requesting parent cleanup, including after a handler-initiated close. The parent owns and joins its
+process watcher, teardown, abort, stop, and exact-unit cleanup tasks. A blocked session join prevents
+terminal reply, proof consumption, Task writes, and lease release. Recovery lock/proof follows
+exact-empty proof, duplicate close, child-original close, child join, and confirmation that inherited
+descriptors are gone. Fixed-fake startup and M2-S1/M2-S2/live authority remain closed. Only the
+narrow P2b-2a client session API described below is implemented; full P2b-2 Product/Codex
+integration remains open. The named future implementation acceptance tests have not been run.
 
 ##### M2-P2b-2a. Implement external AppServer session boundary
 
@@ -220,14 +229,17 @@ Boundary: `src/agent_harness/providers/codex/client.py` and
 `tests/unit/test_codex_app_server_client.py` only. `AppServerClient.from_streams()` and
 `ExternalAppServerClient` use wrapped stdin/stdout/stderr capabilities. The session receives no
 `LaunchSpec`, `ScopeLaunch`, `ProfileLock`, `Process`, raw transport/fd, or process-control API. It
-performs initialize and normal JSON-RPC over the supplied streams; supervisor-driven close/failure
+performs initialize and normal JSON-RPC over the supplied streams; external close/failure
 drains session tasks and releases wrappers without closing parent-owned physical endpoints or
 claiming termination or containment. Handler-initiated close starts teardown without self-wait; a
-later supervisor close joins that handler. Owned-mode spawn and teardown semantics remain unchanged.
-Limit: this does not implement the parent Process supervisor or parent ownership/join of protocol
-reader tasks, ProductRunner admission pumping, adapter process-lifecycle split, Task/quota/STOP/
-recovery wiring, or Codex startup selection. Current startup remains `FIXED_FAKE_V1`; live gates
-remain closed. The future P2b-2 integration race tests above have not been run.
+later adapter/supervisor close joins that handler. Owned-mode spawn and teardown semantics remain
+unchanged.
+Limit: this does not implement the parent Process supervisor, adapter-side session close/join before
+parent cleanup, ProductRunner admission pumping, adapter process-lifecycle split, Task/quota/STOP/
+recovery wiring, or Codex startup selection. The session owns its private protocol tasks; accepted
+P2b-2 requires the adapter to join them before requesting parent cleanup. Current startup remains
+`FIXED_FAKE_V1`; live gates remain closed. The future P2b-2 integration race tests above have not
+been run.
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

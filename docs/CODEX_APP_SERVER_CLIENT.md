@@ -89,18 +89,19 @@ await session.close()
 `AppServerStdin` exposes only `write` and `drain`; `AppServerReader` exposes only `read` and
 `readline`. The session receives these wrappers, not `LaunchSpec`, `ScopeLaunch`, `ProfileLock`,
 `asyncio.subprocess.Process`, raw transports or file descriptors. Its `start()` performs the normal
-initialize handshake over the supplied streams and does not spawn. A supervisor-driven close drains
-the session's protocol tasks and releases its wrapper references. It does not close the physical,
-parent-owned endpoints, control the process, stop a scope, or claim termination or containment;
+initialize handshake over the supplied streams and does not spawn. An adapter- or supervisor-driven
+close drains the session's protocol tasks and releases its wrapper references. It does not close
+parent-owned physical endpoints, control the process, stop a scope, or claim termination or containment;
 `ExternalAppServerClient.close()` returns `None` and `session.termination` remains `None`. The
 parent retains and closes endpoints and reports containment from its own observations. If a
 server-request handler initiates close, the session starts draining without waiting on that handler;
-a later supervisor-driven close joins the recorded handler before returning. Cancellation of that
-supervisor close is deferred through protocol teardown and handler join.
+a later close from an adapter or supervisor task outside the protocol task group joins the recorded
+handler before returning. Cancellation of that close is deferred through protocol teardown and
+handler join. The adapter must await this close before requesting parent process cleanup.
 
-This is only a session-boundary primitive. It does not provide the parent process supervisor,
-parent ownership/join of the client's reader, stderr and server-request tasks, ProductRunner's
-request pump, or Task/quota/STOP/recovery wiring. Product startup remains fixed-fake.
+This is only a session-boundary primitive. It does not provide the parent process supervisor, the
+adapter-side close/join integration before parent cleanup, ProductRunner's request pump, or
+Task/quota/STOP/recovery wiring. Product startup remains fixed-fake.
 
 ### Outgoing check
 
