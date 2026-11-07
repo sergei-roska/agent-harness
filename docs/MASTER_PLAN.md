@@ -2020,3 +2020,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   tests/unit/test_codex_manager_context.py` passes 213 tests. Scoped Ruff check/format check, strict
   mypy, `git diff --check`, and ASCII validation of all seven authored files pass. The full
   repository suite and live systemd/busctl queries were not run.
+
+## 142. M2 Codex profile recovery lock implemented offline (2026-11-07)
+
+- Added a standalone primitive that accepts validated concrete v1/v2 recovery capsules and locks
+  only a selected profile's exact pre-existing `profile.lock`. It opens the pinned profiles root by
+  no-follow path components, opens the profile and lock relative to directory descriptors, checks
+  capsule device/inode/owner/mode/kind, runtime ownership, mode 0600 and single-link regular-file
+  status, then acquires exclusive nonblocking `flock`.
+- Contention has a distinct busy error. The held guard retains root/profile/lock descriptors,
+  supports context management and idempotent release, and revalidates named paths and identities
+  while the lock remains held. The primitive does not inspect lock-holder PIDs or mutate lock files.
+- Offline tests cover v1/v2 success, lock contention and lifetime, unchanged bytes/metadata, absent
+  lock, symlink/replacement/hard-link/FIFO, wrong owner/mode, root/profile replacement, capsule
+  mismatch and held-guard revalidation.
+- This is not wired into recovery and does not establish stop ordering, systemd/cgroup observations,
+  `PROVEN_EMPTY`, process absence, journal state or recovery authority. No host service, provider,
+  model or account operation was run.
+- Focused tests and scoped Ruff, format, strict mypy, diff and ASCII checks passed; full-suite
+  verification was not run.

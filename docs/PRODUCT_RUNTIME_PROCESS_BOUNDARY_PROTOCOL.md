@@ -115,6 +115,25 @@ composition, process wiring, or recovery authority. The opaque capsule store nee
 migration; existing v1 capsule bytes are not rewritten or rebuilt. No host systemd query is part of
 capture or verification.
 
+### Exact pre-existing profile recovery lock primitive
+
+`agent_harness.providers.codex.profile_recovery_lock` accepts only a validated concrete v1 or v2
+capsule and a selected profile ID present in that capsule. It opens the capsule-pinned profiles root
+component by component without following symlinks, then opens the selected profile root and its
+existing `profile.lock` relative to retained directory descriptors. It compares directory and lock
+device, inode, owner, mode and kind with the capsule, requires runtime ownership, mode 0600 and a
+single-link regular lock file, then acquires exclusive nonblocking `flock`. It never creates,
+truncates, reads, writes, chmods, unlinks or repairs the lock. Contention is a distinct busy error;
+other unresolved conditions fail closed without inspecting a lock-holder PID.
+
+The held guard retains the directory and lock descriptors, supports idempotent release and context
+management, and exposes `revalidate()` to check that the named root, profile and lock paths still
+refer to the capsule-pinned objects while the lock remains held. This primitive establishes only
+local filesystem identity and lock contention facts. It does not verify that a recorded unit was
+stopped first, observe systemd or cgroups, prove process absence, compose `PROVEN_EMPTY`, write the
+process-use journal, wire Runtime recovery, or grant recovery authority. Callers must preserve the
+ordering in Recovery ordering steps 3-4 and use revalidation before relying on final evidence.
+
 ## Exact process-scope journal
 
 Every provider scope launched by the Product Runtime, including a Task Attempt and a quota

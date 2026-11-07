@@ -34,6 +34,12 @@ Runtime recovery remain open. No live bus query or provider execution is authori
 recovery and M2 exit remain open. See [MASTER_PLAN section
 141](docs/MASTER_PLAN.md#141-m2-codex-exact-user-unit-observer-implemented-offline-2026-11-07).
 
+An offline Codex recovery-lock primitive now opens and exclusively locks only the exact pre-existing
+profile lock pinned by a validated v1/v2 recovery capsule. It detects contention and path/identity
+replacement, and exposes held-guard revalidation. It is standalone: exact-unit stop ordering,
+manager/cgroup observation, `PROVEN_EMPTY` composition, dispatch wiring and recovery authority remain
+unimplemented. See [MASTER_PLAN section 142](docs/MASTER_PLAN.md#142-m2-codex-profile-recovery-lock-implemented-offline-2026-11-07).
+
 A read-only descriptor-based cgroup v2 observer is independently reviewed and accepted.
 It validates the capsule-pinned root and cgroup2 mount, manager-root identity, and only the exact
 expected Codex subtree; absent paths and `cgroup.events` populated values are returned as typed local
