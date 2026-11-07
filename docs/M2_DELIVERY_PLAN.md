@@ -161,21 +161,29 @@ Product wiring, overall P2, and Codex dispatch remain open.
 
 ##### M2-P2b-2. Propose owner-task admission mediation
 
-Status: PROPOSED; not accepted and not an implementation authorization. Independent Sol review is
-required before runner implementation. Prerequisites: accepted P2b contract and accepted P2b-1
-task-affine gate. Objective: mediate Task and quota scope creation in the ProductRunner owning task
-without passing a task-affine lease to adapter children. Boundary: typed request/reply admission
-port, exact launch identity and pinned input validation, duplicated profile-lock fd, bounded intent
-through `OBSERVED` admission, child cancellation/drain, STOP/Handoff ordering, proof freshness and
-lease/Task-lock release.
+Status: PROPOSED amendment to accepted P2b; not accepted and not an implementation authorization.
+Accepted P2b releases admission before scope join and `OBSERVED`; this proposal would hold it through
+bounded join, exact-unit observation and `OBSERVED` append/readback. Fresh independent Sol review is
+required before implementation, and accepted P2b remains unchanged unless that amendment is
+approved. Prerequisites: accepted P2b contract and accepted P2b-1 task-affine gate. Objective:
+mediate Task and quota scope creation in the ProductRunner owning task without passing a task-affine
+lease to adapter children. Boundary: typed request/reply port, exact launch identity/pin validation,
+active flock proof and duplicated profile-lock fd, proposed extended admission, parent-owned process
+lifecycle, cancellation/drain, STOP/Handoff ordering, proof freshness and lease/Task-lock release.
 Proposed race tests: `test_owner_task_mediates_exact_task_launch_and_holds_gate_through_task_writes`,
 `test_owner_task_mediates_quota_launch_with_distinct_observation_identity`,
 `test_profile_lock_fd_is_duplicated_and_revalidated_before_spawn`,
+`test_metadata_only_lock_identity_refuses_without_active_flock_proof`,
+`test_parent_owned_lock_fallback_is_retained_through_scope_lifetime`,
 `test_child_reply_exposes_streams_without_process_control`,
 `test_stream_close_does_not_terminate_scope`,
 `test_app_server_start_uses_parent_owned_process_supervisor`,
 `test_parent_joins_reader_stderr_watcher_teardown_and_unit_cleanup`,
 `test_parent_admission_returns_after_join_and_observation_while_provider_remains_live`,
+`test_stop_waits_through_bounded_join_observation_and_observed_append`,
+`test_parent_duplicate_closes_only_after_exact_scope_empty_and_before_cleanup_reply`,
+`test_child_original_closes_after_cleanup_reply_and_join_precedes_recovery_lock`,
+`test_recovery_lock_waits_for_all_inherited_profile_fds_to_close`,
 `test_canceled_request_before_intent_is_rejected_without_journal_or_spawn`,
 `test_ambiguous_spawn_or_observed_append_closes_admission_without_retry`,
 `test_stop_close_races_queued_and_active_requests_without_handoff_deadlock`,
@@ -183,8 +191,10 @@ Proposed race tests: `test_owner_task_mediates_exact_task_launch_and_holds_gate_
 `test_unjoined_child_prevents_proof_consumption_task_writes_and_stop_confirmation`, and
 `test_attempt_proof_stays_fresh_until_owner_task_consumes_under_task_lock`. Acceptance must show no
 direct child spawn, no detached pump, exact Task/quota identity separation, no Task mutation on
-uncertainty, no child-owned scope stop/abort, and lease release only after all child and cleanup work
-joins. Fixed-fake startup and M2-S1/M2-S2/live authority remain closed. No P2b-2 implementation or
+uncertainty, no child-owned scope stop/abort, and no local task or lock release after a recovery
+fence while any child/cleanup remains unjoined. Recovery lock/proof follows exact-empty proof,
+duplicate close, child-original close, child join, and confirmation that inherited descriptors are
+gone. Fixed-fake startup and M2-S1/M2-S2/live authority remain closed. No P2b-2 implementation or
 checks are claimed.
 
 ### M2-P3. Accept installed process recovery and STOP/drain

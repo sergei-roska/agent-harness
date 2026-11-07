@@ -189,9 +189,13 @@ closed.
 
 ## Proposed M2-P2b-2 owner-task admission mediation
 
-Status: PROPOSED. This proposal is not accepted and does not authorize implementation, Codex startup
-selection, provider execution, or any S1/S2/live authority. Independent Sol review is required
-before runner work. The accepted P2b contract and accepted P2b-1 task-affine gate remain unchanged.
+Status: PROPOSED. This proposal includes an amendment to the accepted P2b admission boundary and is
+not accepted or an implementation authorization. Accepted P2b currently releases admission after
+intent readback and scoped launcher creation, before scope join and later observation. P2b-2
+proposes holding admission through bounded join, exact-unit observation, and `OBSERVED`
+append/readback. This changes the reviewed contract; it requires fresh independent Sol review
+before any implementation. Accepted P2b-1 task-affine gate behavior is unchanged. No Codex startup
+selection, provider execution, or S1/S2/live authority is authorized.
 
 ### Source facts and ownership boundary
 
@@ -228,24 +232,31 @@ keeps its original profile lock open and held until a successful parent reply or
 drained request. The parent compares every field to the active generation and durable records,
 revalidates all resource/provider/settings/capsule pins, and verifies the held lock's fd and path
 identity against the pinned profile. It duplicates the fd, rechecks the duplicate and path identity,
-and uses only that parent-owned duplicate for the scope. The request's fd number, object references,
-or child-supplied identity alone never grants authority.
+and uses only that parent-owned duplicate for the scope. `fstat` and path identity are not proof that
+the fd currently carries an active `flock`. The parent must verify active flock capability on the
+exact pinned file using an independent no-follow open and nonblocking exclusive-lock probe. If the
+probe acquires the lock, the parent retains that fd as its own lock and uses it for the scope. If the
+probe reports contention, the parent may use the duplicated child fd only with a parent-verifiable
+acquisition capability tied to the successful lock operation for that exact open file description.
+If it cannot establish either parent ownership or that active child capability, it refuses before
+intent/spawn. Metadata, a `held` flag, fd number, object reference or path identity alone never
+proves active flock authority.
 
 For each request, the owning task enters `lease.admission()` and revalidates RUNNING phase,
 cancellation unset, owner identity/process, generation, exact Task or quota membership, capsule,
-profile/settings and provider pins. Inside this short section it durably writes and reads back the
-exact intent; performs bounded `systemd-run` creation and bounded `_await_join`; performs a bounded
-exact-unit observation; and appends and reads back the exact `OBSERVED` record within a bounded
-storage deadline. STOP closure waits for this complete bounded section, and no launcher placement,
-unit observation, or journal readback may wait on provider process exit. If any bound is exceeded,
-admission fails closed and remains unresolved. The section ends after placement and observation are
-confirmed, never after provider operation completion. Only then does the parent reply with the live
-process's restricted protocol/stream capability and opaque request ID/result. The reply does not
-contain `asyncio.subprocess.Process`, `ScopeLaunch`, `ProfileLock`, an fd, or process-control methods.
-The child uses only the restricted streams for provider protocol work; it has no direct or ambient
-spawn path. Task and quota launches use the same port, lease, validation and admission sequence;
-their exact journal identities remain distinct, and a quota observation can never satisfy Task
-proof.
+profile/settings and provider pins. As a proposed amendment to accepted P2b, this section would
+durably write and read back the exact intent; perform bounded `systemd-run` creation and bounded
+`_await_join`; perform a bounded exact-unit observation; and append and read back the exact
+`OBSERVED` record within a bounded storage deadline. STOP closure would wait for this complete
+bounded section; no launcher placement, unit observation, or journal readback may wait on provider
+process exit. If any bound is exceeded, admission fails closed and remains unresolved. The
+section ends after placement and observation are confirmed, never after provider operation
+completion. A launch-placement reply returns only the process's restricted protocol/stream
+capability and opaque request ID/result. It does not contain `asyncio.subprocess.Process`,
+`ScopeLaunch`, `ProfileLock`, an fd, or process-control methods. The child uses only restricted
+streams for provider protocol work; it has no direct or ambient spawn path. Task and quota launches
+use the same port, lease, validation and admission sequence; their exact journal identities remain
+distinct, and a quota observation can never satisfy Task proof.
 
 P2b-2 must split protocol/session behavior from subprocess and scope lifecycle, or provide
 equivalent owner-authorized callbacks. `AppServerClient.start()` in a child cannot spawn. The parent
@@ -260,23 +271,34 @@ interfaces, not by convention or by hiding a raw Process handle in an object.
 
 The parent retains ownership of each scope/process handle and all admission, abort, stop and cleanup
 work. The child has no independent scope stop/abort authority; it requests and awaits parent
-resolution. After protocol use, it requests process completion/cleanup from the parent. The
-restricted stream capability exposes no `terminate`, `kill`, `wait`, `Process`, or scope-control
-operation; closing a stream cannot terminate the process or stop/clear the scope. The parent retains
-the actual process handle, waits for exact provider exit or performs the phase-authorized exact
-stop, then observes and joins the process before proof validation or lease release. The child
-retains its original profile lock while awaiting the reply and while using the provider process.
-Adapter-side cleanup subprocess/tasks must be structured and joined before the adapter child
-reports completion; the parent tracks and joins that child plus every parent-owned launch, abort and
-cleanup task.
+resolution. The restricted stream capability exposes no `terminate`, `kill`, `wait`, `Process`, or
+scope-control operation; closing a stream cannot terminate the process or stop/clear the scope.
+Split protocol close from scope teardown: child protocol completion sends a typed finish/abort
+request and waits for a terminal cleanup reply. The parent retains the actual process handle, waits
+for exact provider exit or performs the phase-authorized exact stop, then observes and proves the
+exact scope empty. On normal success and on a resolved abort, it closes its duplicated profile-lock
+fd before sending the terminal cleanup reply. The child keeps its original fd open through that
+reply, then closes it and exits; the owning coordinator joins the child. Only after that join and
+confirmation that every provider-inherited fd is gone may it acquire a profile recovery lock or
+append/consume recovery proof. The same fd ordering applies to success and failure; any unproven
+scope emptiness or uncertain descriptor identity remains unresolved with the fds retained.
 
-On cancellation before reply, the parent either rejects before intent or runs the exact bounded
-abort/observation path; it releases the duplicate only after spawn/abort handling is resolved.
-Ambiguous intent/readback, launcher creation, unit observation, `OBSERVED` append/readback, or reply
-delivery closes admission and stays unresolved. Never retry with a fresh intent or claim that no
-scope exists. An unresolved request receives no live-process success reply; the child is
-cancelled/drained, and the parent retains the lifetime lease and owner lock until every child,
-launcher and cleanup task is joined or the exact generation is recovery-fenced. Unjoined work,
+The parent process supervisor owns and joins reader, stderr, watcher, teardown, and exact-unit
+cleanup tasks. Adapter-side cleanup subprocess/tasks must be structured and joined before the
+adapter child reports completion; the parent tracks and joins that child plus every parent-owned
+launch, abort and cleanup task. A `RECOVERY_REQUIRED` fence may authorize external cleanup of a
+validated exact scope, but it never permits releasing the local lifetime lease, Task lock, owner
+lock, or any child/cleanup task that has not joined. If local work remains unjoined, no proof or
+Task/Run write is allowed. Recovery-lock acquisition and proof append wait until all local tasks
+have joined and all inherited profile-lock descriptors are gone.
+
+On cancellation before launch reply, the parent either rejects before intent or runs the exact
+bounded abort/observation path, closes its duplicate only after exact emptiness is proven, and then
+returns a terminal cleanup reply. The child closes its original only after that reply. Ambiguous
+intent/readback, launcher creation, unit observation, `OBSERVED` append/readback, or reply delivery
+closes admission and stays unresolved. Never retry with a fresh intent or claim that no scope
+exists. The owning coordinator retains the lifetime lease and owner lock until every local child,
+launcher and cleanup task is joined; a recovery fence does not waive that drain. Unjoined work,
 unknown units, changed fd/path identity, or uncertain cancellation produces no proof, Task mutation,
 new launch, or owner `STOPPED` claim.
 
