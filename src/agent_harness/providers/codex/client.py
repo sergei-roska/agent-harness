@@ -1,12 +1,11 @@
-"""Async stdio client for one `codex app-server` process.
+"""Async JSON-RPC client for an owned or externally managed app-server.
 
-The client owns exactly one child process started from an explicit `LaunchSpec`. It performs
-the `initialize` handshake, correlates calls with responses, streams notifications through a
-bounded buffer, answers server-to-client requests through an injected handler (never
-auto-accepting) and terminates the whole process group on close. It reads no ambient
-environment, resolves no executable through PATH and knows nothing about Codex methods beyond
-the handshake and the fallback answers for server requests. See
-docs/CODEX_APP_SERVER_CLIENT.md.
+Owned mode starts one child from an explicit `LaunchSpec` and contains it on close. Externally
+managed mode receives only stdio endpoints, owns the protocol session, and cannot establish
+process containment. Both modes perform the `initialize` handshake, correlate calls, stream
+notifications through a bounded buffer, and answer server requests through an injected handler
+(never auto-accepting). Neither reads ambient environment or resolves an executable through PATH.
+See docs/CODEX_APP_SERVER_CLIENT.md.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType, TracebackType
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar, cast
 
 from agent_harness.providers.codex.jsonrpc import (
     DEFAULT_MAX_LINE_BYTES,
@@ -51,6 +50,7 @@ from agent_harness.providers.codex.launch import (
 )
 
 logger = logging.getLogger(__name__)
+CloseResultT = TypeVar("CloseResultT", covariant=True)
 
 # Standard JSON-RPC error codes used for answers the client itself produces.
 _METHOD_NOT_FOUND = -32601
@@ -237,6 +237,15 @@ class LaunchSpec:
 
 
 @dataclass(frozen=True)
+class AppServerStreams:
+    """Restricted stdio endpoints supplied by an external process supervisor."""
+
+    stdin: asyncio.StreamWriter
+    stdout: asyncio.StreamReader
+    stderr: asyncio.StreamReader
+
+
+@dataclass(frozen=True)
 class ClientLimits:
     """Resource and time bounds. Seconds unless stated."""
 
@@ -293,7 +302,7 @@ class NotificationStream:
     failure that closed the client. Cancelling `__anext__` does not end the stream.
     """
 
-    def __init__(self, client: AppServerClient) -> None:
+    def __init__(self, client: AppServerClient[Any]) -> None:
         self._client = client
 
     def __aiter__(self) -> NotificationStream:
@@ -337,22 +346,27 @@ def _live_group_members(pgid: int) -> bool:
     return False
 
 
-class AppServerClient:
+class AppServerClient[CloseResultT]:
     """One `codex app-server` child driven over newline-delimited JSON-RPC on stdio."""
 
     def __init__(
         self,
-        spec: LaunchSpec,
+        spec: LaunchSpec | None,
         *,
         check_outgoing: OutgoingCheck,
+        streams: AppServerStreams | None = None,
         server_request_handler: ServerRequestHandler | None = None,
         limits: ClientLimits | None = None,
         client_version: str | None = None,
         experimental_api: bool = False,
     ) -> None:
+        if (spec is None) == (streams is None):
+            raise ValueError("provide exactly one of spec or externally managed streams")
         if type(experimental_api) is not bool:
             raise ValueError("experimental_api must be a bool")
         self._spec = spec
+        self._streams = streams
+        self._externally_managed = streams is not None
         self._check_outgoing = check_outgoing
         self._handler = server_request_handler
         self._limits = limits if limits is not None else ClientLimits()
@@ -376,6 +390,8 @@ class AppServerClient:
         self._server_tasks: set[asyncio.Task[None]] = set()
         self._tasks: list[asyncio.Task[None]] = []
         self._teardown_task: asyncio.Task[TerminationReport] | None = None
+        self._external_teardown_task: asyncio.Task[None] | None = None
+        self._external_cleanup_initiator: asyncio.Task[Any] | None = None
         self._termination: TerminationReport | None = None
         self._initialize_result: Mapping[str, Any] | None = None
 
@@ -419,7 +435,7 @@ class AppServerClient:
 
     # ---- lifecycle ----------------------------------------------------------------------
 
-    async def __aenter__(self) -> AppServerClient:
+    async def __aenter__(self) -> AppServerClient[CloseResultT]:
         await self.start()
         return self
 
@@ -431,66 +447,88 @@ class AppServerClient:
     ) -> None:
         await self.close()
 
-    async def start(self) -> Mapping[str, Any]:
-        """Spawn the child and complete the handshake; return the initialize result.
+    @classmethod
+    def from_streams(
+        cls,
+        streams: AppServerStreams,
+        *,
+        check_outgoing: OutgoingCheck,
+        server_request_handler: ServerRequestHandler | None = None,
+        limits: ClientLimits | None = None,
+        client_version: str | None = None,
+        experimental_api: bool = False,
+    ) -> ExternalAppServerClient:
+        """Create a protocol session over endpoints owned by an external supervisor."""
+        return ExternalAppServerClient(
+            streams,
+            check_outgoing=check_outgoing,
+            server_request_handler=server_request_handler,
+            limits=limits,
+            client_version=client_version,
+            experimental_api=experimental_api,
+        )
 
-        On any failure, including cancellation, the child tree is terminated before this
-        raises.
+    async def start(self) -> Mapping[str, Any]:
+        """Start the protocol session and complete initialize; return its result.
+
+        Owned mode spawns and contains the child. Externally managed mode only attaches to
+        supplied streams; process containment remains the supervisor's responsibility.
         """
         if self._state is not ClientState.NEW:
             raise AppServerStateError("client already started")
         self._state = ClientState.STARTING
-        spec = self._spec
-        try:
-            if spec.scope is not None:
-                process = await spawn_scoped(
-                    spec.scope,
-                    spec.argv,
-                    spec.env,
-                    spec.cwd,
-                    limit=self._limits.max_line_bytes,
+        if self._streams is not None:
+            self._stdin = self._streams.stdin
+            self._start_protocol_tasks(self._streams.stdout, self._streams.stderr)
+        else:
+            spec = self._spec
+            assert spec is not None
+            try:
+                if spec.scope is not None:
+                    process = await spawn_scoped(
+                        spec.scope,
+                        spec.argv,
+                        spec.env,
+                        spec.cwd,
+                        limit=self._limits.max_line_bytes,
+                    )
+                else:
+                    process = await asyncio.create_subprocess_exec(
+                        *spec.argv,
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        env=dict(spec.env),
+                        cwd=spec.cwd,
+                        start_new_session=True,
+                        limit=self._limits.max_line_bytes,
+                    )
+            except LaunchBoundaryUnavailableError as exc:
+                boundary = LaunchBoundaryError(exc)
+                self._finish(boundary)
+                self._termination = TerminationReport(
+                    None,
+                    False,
+                    False,
+                    exc.contained,
+                    spec.scope.unit_full if spec.scope else None,
                 )
-            else:
-                process = await asyncio.create_subprocess_exec(
-                    *spec.argv,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    env=dict(spec.env),
-                    cwd=spec.cwd,
-                    start_new_session=True,
-                    limit=self._limits.max_line_bytes,
-                )
-        except LaunchBoundaryUnavailableError as exc:
-            boundary = LaunchBoundaryError(exc)
-            self._finish(boundary)
-            # spawn_scoped killed the launcher and stopped its unit; `contained` says whether
-            # the unit's cgroup was proven empty.
-            self._termination = TerminationReport(
-                None, False, False, exc.contained, spec.scope.unit_full if spec.scope else None
-            )
-            raise boundary from exc
-        except (OSError, ValueError) as exc:
-            error = LaunchError(f"could not start app-server: {type(exc).__name__}")
-            self._finish(error)
-            self._termination = TerminationReport(None, False, False, True)  # nothing started
-            raise error from exc
-        except asyncio.CancelledError:
-            # asyncio kills the leader it was spawning, but no handle reaches us, so the group
-            # cannot be observed: report it as unverified rather than gone.
-            self._finish(ClientClosedError("start cancelled during spawn"))
-            self._termination = TerminationReport(None, False, False, False)
-            raise
-        assert process.stdin is not None
-        assert process.stdout is not None
-        assert process.stderr is not None
-        self._process = process
-        self._stdin = process.stdin
-        loop = asyncio.get_running_loop()
-        stderr_task = loop.create_task(self._stderr_loop(process.stderr))
-        reader = loop.create_task(self._read_loop(process.stdout, stderr_task))
-        watcher = loop.create_task(self._watch_process(reader, stderr_task))
-        self._tasks = [reader, stderr_task, watcher]
+                raise boundary from exc
+            except (OSError, ValueError) as exc:
+                error = LaunchError(f"could not start app-server: {type(exc).__name__}")
+                self._finish(error)
+                self._termination = TerminationReport(None, False, False, True)
+                raise error from exc
+            except asyncio.CancelledError:
+                self._finish(ClientClosedError("start cancelled during spawn"))
+                self._termination = TerminationReport(None, False, False, False)
+                raise
+            assert process.stdin is not None
+            assert process.stdout is not None
+            assert process.stderr is not None
+            self._process = process
+            self._stdin = process.stdin
+            self._start_protocol_tasks(process.stdout, process.stderr, watch_process=True)
         try:
             result = await self._checked_request(
                 "initialize",
@@ -527,15 +565,32 @@ class AppServerClient:
                 raise failure from exc
             raise
 
-    async def close(self) -> TerminationReport:
-        """Close stdin, then escalate TERM/KILL on the process group; always reap.
+    def _start_protocol_tasks(
+        self,
+        stdout: asyncio.StreamReader,
+        stderr: asyncio.StreamReader,
+        *,
+        watch_process: bool = False,
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        stderr_task = loop.create_task(self._stderr_loop(stderr))
+        reader = loop.create_task(self._read_loop(stdout, stderr_task))
+        self._tasks = [reader, stderr_task]
+        if watch_process:
+            self._tasks.append(loop.create_task(self._watch_process(reader, stderr_task)))
 
-        Idempotent. Cancellation of the caller is deferred until teardown completed.
+    async def close(self) -> CloseResultT:
+        """Close the protocol session and, in owned mode, contain and reap the child.
+
+        Cancellation is deferred until session cleanup completes.
         """
         if self._failure is None:
             self._closed_by_caller = True
         self._finish(ClientClosedError("client closed"))
-        return await self._shutdown()
+        report = await self._shutdown()
+        if report is None:
+            raise AppServerStateError("externally managed session has no termination report")
+        return cast(CloseResultT, report)
 
     # ---- calls --------------------------------------------------------------------------
 
@@ -709,28 +764,78 @@ class AppServerClient:
         self._finish(failure)
         if self._process is not None:
             self._ensure_teardown()
+        elif self._externally_managed:
+            task = asyncio.current_task()
+            initiator = (
+                task
+                if task is not None and (task in self._tasks or task in self._server_tasks)
+                else None
+            )
+            self._ensure_external_teardown(initiator=initiator)
 
     def _ensure_teardown(self) -> asyncio.Task[TerminationReport]:
         if self._teardown_task is None:
             self._teardown_task = asyncio.get_running_loop().create_task(self._teardown())
         return self._teardown_task
 
-    async def _shutdown(self) -> TerminationReport:
+    def _ensure_external_teardown(
+        self, *, initiator: asyncio.Task[Any] | None = None
+    ) -> asyncio.Task[None]:
+        if self._external_teardown_task is None:
+            self._external_cleanup_initiator = initiator
+            self._external_teardown_task = asyncio.get_running_loop().create_task(
+                self._close_external_streams()
+            )
+        return self._external_teardown_task
+
+    async def _close_external_streams(self) -> None:
+        streams = self._streams
+        if streams is None:
+            return
+        for task in self._server_tasks:
+            if not task.done() and task is not self._external_cleanup_initiator:
+                task.cancel()
+        for task in self._tasks:
+            if not task.done() and task is not self._external_cleanup_initiator:
+                task.cancel()
+        with contextlib.suppress(Exception):
+            streams.stdin.close()
+        tasks = [task for task in (*self._tasks, *self._server_tasks) if not task.done()]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(self._limits.exit_drain):
+                await streams.stdin.wait_closed()
+        self._streams = None
+        self._stdin = None
+
+    async def _shutdown(self) -> TerminationReport | None:
         """Await teardown to completion even if the caller is cancelled meanwhile."""
+        if self._externally_managed:
+            external_task = self._ensure_external_teardown()
+            cancelled = False
+            while not external_task.done():
+                try:
+                    await asyncio.shield(external_task)
+                except asyncio.CancelledError:
+                    cancelled = True
+            if cancelled:
+                raise asyncio.CancelledError
+            return None
         if self._process is None:
             if self._termination is None:
                 self._termination = TerminationReport(None, False, False, True)
             return self._termination
-        task = self._ensure_teardown()
+        teardown_task = self._ensure_teardown()
         cancelled = False
-        while not task.done():
+        while not teardown_task.done():
             try:
-                await asyncio.shield(task)
+                await asyncio.shield(teardown_task)
             except asyncio.CancelledError:
                 cancelled = True
         if cancelled:
             raise asyncio.CancelledError
-        return task.result()
+        return teardown_task.result()
 
     async def _wait_exit(self, timeout: float) -> int | None:
         """Poll for child exit. Process.wait() is unusable here: it also waits for every pipe
@@ -799,7 +904,9 @@ class AppServerClient:
             if pending_tasks:
                 await asyncio.wait(pending_tasks, timeout=limits.kill_wait)
         finally:
-            scope = self._spec.scope
+            spec = self._spec
+            assert spec is not None
+            scope = spec.scope
             scope_unit = None
             if scope is not None:
                 # The scope cgroup, not the process group, is the owned boundary: stop the
@@ -850,7 +957,10 @@ class AppServerClient:
                 return
             if not line or not line.endswith(b"\n"):
                 # EOF (a trailing fragment without newline is a truncated write at exit).
-                await self._fail_process_gone(stderr_task)
+                if self._process is None:
+                    self._fail(TransportError("app-server stdout closed"))
+                else:
+                    await self._fail_process_gone(stderr_task)
                 return
             try:
                 message = decode_line(line)
@@ -860,6 +970,8 @@ class AppServerClient:
             if self._failure is not None:
                 continue
             self._dispatch(message)
+            if self._failure is not None:
+                return
 
     def _dispatch(self, message: JsonRpcMessage) -> None:
         if isinstance(message, JsonRpcNotification):
@@ -951,3 +1063,34 @@ class AppServerClient:
             return
         async with asyncio.timeout(self._limits.server_request_timeout):
             await self._write(data)
+
+
+class ExternalAppServerClient(AppServerClient[None]):
+    """JSON-RPC session whose process and containment are owned by its caller."""
+
+    def __init__(
+        self,
+        streams: AppServerStreams,
+        *,
+        check_outgoing: OutgoingCheck,
+        server_request_handler: ServerRequestHandler | None = None,
+        limits: ClientLimits | None = None,
+        client_version: str | None = None,
+        experimental_api: bool = False,
+    ) -> None:
+        super().__init__(
+            None,
+            check_outgoing=check_outgoing,
+            streams=streams,
+            server_request_handler=server_request_handler,
+            limits=limits,
+            client_version=client_version,
+            experimental_api=experimental_api,
+        )
+
+    async def close(self) -> None:
+        """Drain protocol work and close stdin without claiming process containment."""
+        if self._failure is None:
+            self._closed_by_caller = True
+        self._finish(ClientClosedError("client closed"))
+        await self._shutdown()

@@ -14,16 +14,19 @@ from typing import Any
 
 import pytest
 
+from agent_harness.providers.codex import client as client_module
 from agent_harness.providers.codex import method_policy
 from agent_harness.providers.codex.client import (
     DECLINE_RESULTS,
     SERVER_REQUEST_METHODS,
     AppServerClient,
     AppServerStateError,
+    AppServerStreams,
     CallTimeoutError,
     ClientClosedError,
     ClientLimits,
     ClientState,
+    ExternalAppServerClient,
     HandshakeError,
     LaunchError,
     LaunchSpec,
@@ -106,7 +109,8 @@ class Rig:
         self.tmp_path = tmp_path
         self.log = tmp_path / "received.log"
         self.policy = Policy()
-        self.clients: list[AppServerClient] = []
+        self.clients: list[AppServerClient[Any]] = []
+        self.external_processes: list[asyncio.subprocess.Process] = []
 
     def spec(self, *flags: str, env: dict[str, str] | None = None) -> LaunchSpec:
         return LaunchSpec(
@@ -123,8 +127,8 @@ class Rig:
         limits: ClientLimits = FAST,
         env: dict[str, str] | None = None,
         experimental_api: bool = False,
-    ) -> AppServerClient:
-        client = AppServerClient(
+    ) -> AppServerClient[Any]:
+        client: AppServerClient[Any] = AppServerClient(
             self.spec(*flags, env=env),
             check_outgoing=policy if policy is not None else self.policy,
             server_request_handler=handler,
@@ -135,10 +139,37 @@ class Rig:
         self.clients.append(client)
         return client
 
-    async def start(self, *flags: str, **kwargs: Any) -> AppServerClient:
+    async def start(self, *flags: str, **kwargs: Any) -> AppServerClient[Any]:
         client = self.build(*flags, **kwargs)
         await client.start()
         return client
+
+    async def start_external(
+        self, *flags: str, limits: ClientLimits = FAST
+    ) -> tuple[ExternalAppServerClient, asyncio.subprocess.Process]:
+        spec = self.spec(*flags)
+        process = await asyncio.create_subprocess_exec(
+            *spec.argv,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=dict(spec.env),
+            cwd=spec.cwd,
+            start_new_session=True,
+            limit=limits.max_line_bytes,
+        )
+        assert process.stdin is not None
+        assert process.stdout is not None
+        assert process.stderr is not None
+        self.external_processes.append(process)
+        client = AppServerClient.from_streams(
+            AppServerStreams(process.stdin, process.stdout, process.stderr),
+            check_outgoing=self.policy,
+            limits=limits,
+            client_version="9.9.9",
+        )
+        self.clients.append(client)
+        return client, process
 
     def received(self) -> list[dict[str, Any]]:
         if not self.log.exists():
@@ -154,9 +185,14 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
         await client.close()
         if client.pid is not None:
             await assert_gone(client.pid)
+    for process in value.external_processes:
+        if process.returncode is None:
+            process.terminate()
+            await process.wait()
+        await assert_gone(process.pid)
 
 
-async def server_reply(client: AppServerClient) -> dict[str, Any]:
+async def server_reply(client: AppServerClient[Any]) -> dict[str, Any]:
     async with asyncio.timeout(3.0):
         async for note in client.notifications:
             if note.method == "test/serverReply":
@@ -166,7 +202,11 @@ async def server_reply(client: AppServerClient) -> dict[str, Any]:
 
 
 async def spawn_grandchild(
-    client: AppServerClient, tmp_path: Path, *, ignore_term: bool, inherit_pipes: bool = False
+    client: AppServerClient[Any],
+    tmp_path: Path,
+    *,
+    ignore_term: bool,
+    inherit_pipes: bool = False,
 ) -> int:
     result = await client.call(
         "test/spawnGrandchild",
@@ -207,7 +247,7 @@ def test_limits_must_be_positive() -> None:
 
 
 async def test_missing_executable_is_a_launch_error(tmp_path: Path) -> None:
-    client = AppServerClient(
+    client: AppServerClient[Any] = AppServerClient(
         LaunchSpec(argv=(str(tmp_path / "missing"),), env={}, cwd=str(tmp_path)),
         check_outgoing=Policy(),
     )
@@ -247,6 +287,72 @@ async def test_handshake_order_and_payload(rig: Rig) -> None:
     assert third["method"] == "test/echo"
     # handshake traffic goes through the outgoing check like everything else
     assert rig.policy.seen == ["initialize", "initialized", "test/echo"]
+
+
+async def test_external_stream_session_runs_protocol_and_leaves_process_to_supervisor(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, process = await rig.start_external()
+    await client.start()
+    await client.call("test/ignoreStdinClose")
+    assert client.state is ClientState.READY
+    assert client._spec is None
+    assert client._process is None
+    assert await client.call("test/echo", {"external": True}) == {"external": True}
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("external protocol session used a process-control API")
+
+    monkeypatch.setattr(client_module, "spawn_scoped", forbidden)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", forbidden)
+    monkeypatch.setattr(os, "killpg", forbidden)
+    monkeypatch.setattr(client_module, "stop_unit_and_prove_empty", forbidden)
+    await client.close()
+    assert client.termination is None
+    assert alive(process.pid)
+
+
+async def test_external_protocol_failure_closes_session_without_containment_claim(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _process = await rig.start_external()
+    await client.start()
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("external protocol session used a process-control API")
+
+    monkeypatch.setattr(client_module, "spawn_scoped", forbidden)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", forbidden)
+    monkeypatch.setattr(os, "killpg", forbidden)
+    monkeypatch.setattr(client_module, "stop_unit_and_prove_empty", forbidden)
+    with pytest.raises(ProtocolViolationError):
+        await client.call("test/raw", {"line": "not-json"})
+    await client.close()
+    assert client.termination is None
+    assert all(task.done() for task in client._tasks)
+
+
+async def test_external_handshake_cancellation_drains_session_only(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _process = await rig.start_external("--no-init")
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("external protocol session used a process-control API")
+
+    monkeypatch.setattr(client_module, "spawn_scoped", forbidden)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", forbidden)
+    monkeypatch.setattr(os, "killpg", forbidden)
+    monkeypatch.setattr(client_module, "stop_unit_and_prove_empty", forbidden)
+    starter = asyncio.create_task(client.start())
+    while not client._tasks:
+        await asyncio.sleep(0)
+    starter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await starter
+    assert client.state is ClientState.CLOSED
+    assert client._process is None and client._spec is None
+    assert client.termination is None
 
 
 async def test_handshake_experimental_api_is_explicitly_opted_in(rig: Rig) -> None:
@@ -814,7 +920,7 @@ async def test_start_cancelled_during_spawn_leaves_a_terminal_failed_state(rig: 
 
 
 async def test_launch_error_reports_a_terminal_termination(tmp_path: Path) -> None:
-    client = AppServerClient(
+    client: AppServerClient[Any] = AppServerClient(
         LaunchSpec(argv=(str(tmp_path / "missing"),), env={}, cwd=str(tmp_path)),
         check_outgoing=Policy(),
     )
