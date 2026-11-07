@@ -25,6 +25,7 @@ from agent_harness.providers.codex.launch import (
 from agent_harness.providers.codex.process_supervisor import (
     ProcessScopeSupervisor,
     Resolution,
+    ScopeResolutionRequest,
 )
 from agent_harness.providers.codex.process_use import new_process_use_unit_identity
 from agent_harness.providers.codex.process_use_launch import ProcessUseLaunchContext
@@ -45,6 +46,7 @@ class _Writer:
     def __init__(self) -> None:
         self.closed = False
         self.waited = False
+        self.close_gate: asyncio.Event | None = None
 
     def write(self, _data: bytes) -> None:
         return None
@@ -56,6 +58,8 @@ class _Writer:
         self.closed = True
 
     async def wait_closed(self) -> None:
+        if self.close_gate is not None:
+            await self.close_gate.wait()
         self.waited = True
 
 
@@ -109,11 +113,28 @@ def _build(tmp_path: Path) -> tuple[ProcessScopeSupervisor, Any, ProfileLockDupl
         join_timeout=capsule.scope.join_timeout,
         poll_interval=capsule.scope.poll_interval,
     )
+    settings = ScopeSettings(
+        systemd_run=settings.systemd_run,
+        systemctl=settings.systemctl,
+        env_binary=settings.env_binary,
+        launcher_path=settings.launcher_path,
+        runtime_dir=settings.runtime_dir,
+        cgroup_root=settings.cgroup_root,
+        command_timeout=0.05,
+        stop_timeout=0.05,
+        kill_wait=settings.kill_wait,
+        join_timeout=settings.join_timeout,
+        poll_interval=settings.poll_interval,
+    )
     scope = ScopeLaunch(settings, duplicate, identity.launch_token, context)
     codex = next(item for item in capsule.executables if item.name == "codex")
     spec = LaunchSpec((codex.identity.physical.path, "app-server"), {}, str(tmp_path), scope)
-    supervisor = ProcessScopeSupervisor(spec)
+    supervisor = ProcessScopeSupervisor(spec, request_id="request.one", result_id="result.one")
     return supervisor, source, duplicate, scope
+
+
+def _request(resolution: str = "ABORT") -> ScopeResolutionRequest:
+    return ScopeResolutionRequest("request.one", "result.one", resolution)
 
 
 async def test_child_receives_only_exact_restricted_stream_wrappers(
@@ -134,21 +155,23 @@ async def test_child_receives_only_exact_restricted_stream_wrappers(
     assert not any(hasattr(streams, name) for name in ("process", "scope", "fd", "stop", "kill"))
     assert not any(hasattr(streams.stdin, name) for name in ("transport", "process", "close", "fd"))
     process.exit()
-    monkeypatch.setattr(supervisor_module, "stop_unit_and_prove_empty", _empty)
-    assert (await supervisor.finish(session_joined=True)).resolution is Resolution.RESOLVED
-    assert not duplicate.held
+    result = await supervisor.finish(_request("FINISH"))
+    assert result.resolution is Resolution.UNRESOLVED
+    assert "fresh emptiness evidence" in result.reason
+    assert duplicate.held
     source.release()
-
-
-async def _empty(_settings: ScopeSettings, _unit: str) -> bool:
-    return True
+    duplicate.release()
 
 
 async def test_launch_refuses_missing_scope_before_spawn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    supervisor, source, duplicate, _scope = _build(tmp_path)
-    supervisor = ProcessScopeSupervisor(LaunchSpec(("/bin/true",), {}, str(tmp_path)))
+    _supervisor, source, duplicate, _scope = _build(tmp_path)
+    supervisor = ProcessScopeSupervisor(
+        LaunchSpec(("/bin/true",), {}, str(tmp_path)),
+        request_id="request.one",
+        result_id="result.one",
+    )
     called = False
 
     async def spawn(*_args: Any, **_kwargs: Any) -> _Process:
@@ -165,59 +188,43 @@ async def test_launch_refuses_missing_scope_before_spawn(
     source.release()
 
 
-async def test_finish_joins_process_and_stops_exact_unit_before_release(
+async def test_finish_retains_lock_when_exact_emptiness_authority_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    supervisor, source, duplicate, scope = _build(tmp_path)
+    supervisor, source, duplicate, _scope = _build(tmp_path)
     process = _Process()
     monkeypatch.setattr(
         supervisor_module, "spawn_scoped", lambda *_args, **_kwargs: _resolved(process)
     )
     await supervisor.start()
-    seen: list[str] = []
-
-    async def stop(_settings: ScopeSettings, unit: str) -> bool:
-        seen.append(unit)
-        return True
-
-    monkeypatch.setattr(supervisor_module, "stop_unit_and_prove_empty", stop)
     process.exit()
-    result = await supervisor.finish(session_joined=True)
-    assert result.resolution is Resolution.RESOLVED
-    assert result.returncode == 0
-    assert seen == [scope.unit_full]
+    result = await supervisor.finish(_request("FINISH"))
+    assert result.resolution is Resolution.UNRESOLVED
     assert process.stdin.closed and process.stdin.waited
-    assert not duplicate.held
+    assert duplicate.held
     source.release()
+    duplicate.release()
 
 
 async def _resolved(value: Any) -> Any:
     return value
 
 
-async def test_abort_unknown_emptiness_retains_lock_and_is_idempotent(
+async def test_abort_without_exact_authority_is_unresolved_and_idempotent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    supervisor, source, duplicate, scope = _build(tmp_path)
+    supervisor, source, duplicate, _scope = _build(tmp_path)
     process = _Process()
     monkeypatch.setattr(
         supervisor_module, "spawn_scoped", lambda *_args, **_kwargs: _resolved(process)
     )
     await supervisor.start()
-    units: list[str] = []
-
-    async def stop(_settings: ScopeSettings, unit: str) -> bool:
-        units.append(unit)
-        return False
-
-    monkeypatch.setattr(supervisor_module, "stop_unit_and_prove_empty", stop)
-    first = await supervisor.abort(session_joined=True)
-    second = await supervisor.abort(session_joined=True)
+    first = await supervisor.abort(_request())
+    second = await supervisor.abort(_request())
     assert first == second
     assert first.resolution is Resolution.UNRESOLVED
-    assert units == [scope.unit_full]
     assert duplicate.held
-    process.exited.set()
+    assert supervisor._watcher is not None and supervisor._watcher.done()
     source.release()
     duplicate.release()
 
@@ -232,14 +239,8 @@ async def test_caller_cancellation_waits_for_parent_cleanup(
     )
     await supervisor.start()
     gate = asyncio.Event()
-
-    async def stop(_settings: ScopeSettings, _unit: str) -> bool:
-        await gate.wait()
-        process.exit()
-        return True
-
-    monkeypatch.setattr(supervisor_module, "stop_unit_and_prove_empty", stop)
-    completion = asyncio.create_task(supervisor.abort(session_joined=True))
+    process.stdin.close_gate = gate
+    completion = asyncio.create_task(supervisor.abort(_request()))
     await asyncio.sleep(0)
     completion.cancel()
     await asyncio.sleep(0)
@@ -248,8 +249,9 @@ async def test_caller_cancellation_waits_for_parent_cleanup(
     gate.set()
     with pytest.raises(asyncio.CancelledError):
         await completion
-    assert not duplicate.held
+    assert duplicate.held
     source.release()
+    duplicate.release()
 
 
 async def test_blocked_watcher_prevents_terminal_result_and_release(
@@ -261,23 +263,69 @@ async def test_blocked_watcher_prevents_terminal_result_and_release(
         supervisor_module, "spawn_scoped", lambda *_args, **_kwargs: _resolved(process)
     )
     await supervisor.start()
-    stop_called = False
-
-    gate = asyncio.Event()
-
-    async def stop(_settings: ScopeSettings, _unit: str) -> bool:
-        nonlocal stop_called
-        stop_called = True
-        await gate.wait()
-        return True
-
-    monkeypatch.setattr(supervisor_module, "stop_unit_and_prove_empty", stop)
-    completion = asyncio.create_task(supervisor.finish(session_joined=True))
+    completion = asyncio.create_task(supervisor.finish(_request("FINISH")))
     await asyncio.sleep(0)
     assert not completion.done()
-    assert not stop_called
     assert duplicate.held
-    process.exit()
-    gate.set()
-    assert (await completion).resolution is Resolution.RESOLVED
+    result = await completion
+    assert result.resolution is Resolution.UNRESOLVED
+    assert duplicate.held
+    assert supervisor._watcher is not None and supervisor._watcher.done()
     source.release()
+    duplicate.release()
+
+
+async def test_completion_waits_for_inflight_spawn_before_resolving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor, source, duplicate, _scope = _build(tmp_path)
+    process = _Process()
+    gate = asyncio.Event()
+
+    async def spawn(*_args: Any, **_kwargs: Any) -> _Process:
+        await gate.wait()
+        return process
+
+    monkeypatch.setattr(supervisor_module, "spawn_scoped", spawn)
+    launching = asyncio.create_task(supervisor.start())
+    await asyncio.sleep(0)
+    completion = asyncio.create_task(supervisor.abort(_request()))
+    await asyncio.sleep(0)
+    assert not launching.done()
+    assert not completion.done()
+    assert duplicate.held
+    gate.set()
+    await launching
+    result = await completion
+    assert result.resolution is Resolution.UNRESOLVED
+    assert duplicate.held
+    assert cast(Any, supervisor._process) is process
+    source.release()
+    duplicate.release()
+
+
+async def test_resolution_request_is_bound_and_cannot_change_kind_or_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor, source, duplicate, _scope = _build(tmp_path)
+    process = _Process()
+    process.exit()
+    monkeypatch.setattr(
+        supervisor_module, "spawn_scoped", lambda *_args, **_kwargs: _resolved(process)
+    )
+    await supervisor.start()
+    with pytest.raises(TypeError, match="exact provider-layer resolution request"):
+        await supervisor.abort(True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="does not match this launch result"):
+        await supervisor.abort(ScopeResolutionRequest("request.other", "result.one", "ABORT"))
+    with pytest.raises(ValueError, match="does not match this launch result"):
+        await supervisor.abort(ScopeResolutionRequest("request.one", "result.other", "ABORT"))
+    request = _request("FINISH")
+    result = await supervisor.finish(request)
+    assert result.resolution is Resolution.UNRESOLVED
+    assert await supervisor.finish(request) == result
+    with pytest.raises(ValueError, match="another identity or kind"):
+        await supervisor.abort(_request("ABORT"))
+    assert duplicate.held
+    source.release()
+    duplicate.release()

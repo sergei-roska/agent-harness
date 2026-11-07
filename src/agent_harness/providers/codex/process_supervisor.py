@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import cast
@@ -13,11 +14,18 @@ from agent_harness.providers.codex.launch import (
     ProfileLockDuplicate,
     ScopeLaunch,
     spawn_scoped,
-    stop_unit_and_prove_empty,
 )
 from agent_harness.providers.codex.process_use import ProcessUseUnitIdentity
 from agent_harness.providers.codex.process_use_launch import ProcessUseLaunchContext
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
+
+_IDENTITY = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$")
+
+
+def _require_identity(value: object) -> str:
+    if type(value) is not str or len(value) > 64 or not _IDENTITY.fullmatch(value):
+        raise ValueError("scope resolution identity is invalid")
+    return value
 
 
 class Resolution(Enum):
@@ -32,25 +40,63 @@ class LifecycleResult:
     reason: str = ""
 
 
-class ProcessScopeSupervisor:
-    """Retain process and cleanup authority in the parent; lend only wrapped stdio."""
+@dataclass(frozen=True, slots=True)
+class ScopeResolutionRequest:
+    """Provider-layer identity only; this value carries no cleanup or session-join authority."""
 
-    def __init__(self, launch_spec: LaunchSpec) -> None:
+    request_id: str
+    result_id: str
+    resolution: str
+
+    def __post_init__(self) -> None:
+        _require_identity(self.request_id)
+        _require_identity(self.result_id)
+        if type(self.resolution) is not str or self.resolution not in ("FINISH", "ABORT"):
+            raise ValueError("scope resolution kind is invalid")
+
+
+class ProcessScopeSupervisor:
+    """Retain process and lock; lend wrapped stdio and fail closed without cleanup authority."""
+
+    def __init__(self, launch_spec: LaunchSpec, *, request_id: str, result_id: str) -> None:
         self._launch_spec = launch_spec
+        self._request_id = _require_identity(request_id)
+        self._result_id = _require_identity(result_id)
         self._scope: ScopeLaunch | None = None
         self._lock: ProfileLockDuplicate | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._streams: AppServerStreams | None = None
         self._watcher: asyncio.Task[int] | None = None
+        self._start_task: asyncio.Task[AppServerStreams] | None = None
         self._completion: asyncio.Task[LifecycleResult] | None = None
-        self._started = False
+        self._resolution_request: ScopeResolutionRequest | None = None
+        self._start_called = False
         self._stdin_closed = False
 
     async def start(self) -> AppServerStreams:
         """Run the journaled scope launch and return only protocol stream capabilities."""
-        if self._started:
-            raise RuntimeError("process supervisor is one-shot")
-        self._started = True
+        if self._start_task is None:
+            if self._start_called:
+                raise RuntimeError("process supervisor is one-shot")
+            self._start_called = True
+            self._start_task = asyncio.create_task(self._start_once(), name="codex-scope-launch")
+        return await self._await_start()
+
+    async def _await_start(self) -> AppServerStreams:
+        assert self._start_task is not None
+        task = self._start_task
+        cancelled = False
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True
+        result = task.result()
+        if cancelled:
+            raise asyncio.CancelledError
+        return result
+
+    async def _start_once(self) -> AppServerStreams:
         scope = self._validated_scope()
         self._scope = scope
         self._lock = cast(ProfileLockDuplicate, scope.lock)
@@ -68,13 +114,13 @@ class ProcessScopeSupervisor:
         )
         return self._streams
 
-    async def finish(self, *, session_joined: bool) -> LifecycleResult:
-        """Resolve after the external session has closed and joined its private tasks."""
-        return await self._complete("FINISH", session_joined=session_joined)
+    async def finish(self, request: ScopeResolutionRequest) -> LifecycleResult:
+        """Handle the owner's request; the owner port must enforce prior adapter session join."""
+        return await self._complete(request)
 
-    async def abort(self, *, session_joined: bool) -> LifecycleResult:
-        """Stop the exact scope after the external session has closed and joined."""
-        return await self._complete("ABORT", session_joined=session_joined)
+    async def abort(self, request: ScopeResolutionRequest) -> LifecycleResult:
+        """Handle the owner's request; the owner port must enforce prior adapter session join."""
+        return await self._complete(request)
 
     def _validated_scope(self) -> ScopeLaunch:
         scope = self._launch_spec.scope
@@ -111,17 +157,44 @@ class ProcessScopeSupervisor:
             ) from error
         return scope
 
-    async def _complete(self, kind: str, *, session_joined: bool) -> LifecycleResult:
-        if session_joined is not True:
-            raise ValueError("external session tasks must be joined before parent cleanup")
-        if self._completion is None:
-            if self._scope is None or self._lock is None:
-                raise RuntimeError("process supervisor has not started")
-            self._completion = asyncio.create_task(
-                self._resolve(kind), name="codex-scope-parent-cleanup"
-            )
-        task = self._completion
+    async def _complete(self, request: ScopeResolutionRequest) -> LifecycleResult:
+        if type(request) is not ScopeResolutionRequest:
+            raise TypeError("scope cleanup requires an exact provider-layer resolution request")
+        if request.request_id != self._request_id or request.result_id != self._result_id:
+            raise ValueError("scope resolution request does not match this launch result")
         cancelled = False
+        if self._completion is None:
+            if self._start_task is None:
+                raise RuntimeError("process supervisor has not started")
+            while not self._start_task.done():
+                try:
+                    await asyncio.shield(self._start_task)
+                except asyncio.CancelledError:
+                    cancelled = True
+            try:
+                self._start_task.result()
+            except BaseException:
+                await self._cancel_join_watcher()
+                result = LifecycleResult(
+                    Resolution.UNRESOLVED, reason="scoped launch did not settle successfully"
+                )
+                if cancelled:
+                    raise asyncio.CancelledError
+                return result
+            if self._scope is None or self._lock is None:
+                result = LifecycleResult(
+                    Resolution.UNRESOLVED, reason="scoped launch pins are unavailable"
+                )
+                if cancelled:
+                    raise asyncio.CancelledError
+                return result
+            self._resolution_request = request
+            self._completion = asyncio.create_task(
+                self._resolve(request.resolution), name="codex-scope-parent-cleanup"
+            )
+        elif request != self._resolution_request:
+            raise ValueError("scope resolution was already requested with another identity or kind")
+        task = self._completion
         while not task.done():
             try:
                 await asyncio.shield(task)
@@ -159,7 +232,6 @@ class ProcessScopeSupervisor:
 
     async def _resolve(self, kind: str) -> LifecycleResult:
         assert self._scope is not None and self._lock is not None
-        process = self._process
         stdin_released = await self._close_stdin()
 
         if kind == "FINISH" and self._watcher is not None:
@@ -167,50 +239,30 @@ class ProcessScopeSupervisor:
                 async with asyncio.timeout(self._scope.settings.command_timeout):
                     await asyncio.shield(self._watcher)
             except TimeoutError:
-                pass
-            except BaseException:
-                return LifecycleResult(Resolution.UNRESOLVED, reason="process watcher did not join")
-
-        try:
-            empty = await stop_unit_and_prove_empty(self._scope.settings, self._scope.unit_full)
-        except BaseException:
-            empty = False
-        if empty is not True:
-            return LifecycleResult(Resolution.UNRESOLVED, reason="exact scope emptiness is unknown")
-
-        if self._watcher is not None and not self._watcher.done():
-            try:
-                async with asyncio.timeout(self._scope.settings.stop_timeout):
-                    await asyncio.shield(self._watcher)
-            except TimeoutError:
-                return LifecycleResult(Resolution.UNRESOLVED, reason="process watcher did not join")
-            except BaseException:
-                return LifecycleResult(Resolution.UNRESOLVED, reason="process watcher did not join")
-        if process is not None:
-            try:
-                # Process.wait() joins the asyncio subprocess transport and its pipe endpoints.
-                async with asyncio.timeout(self._scope.settings.stop_timeout):
-                    returncode = await process.wait()
-            except BaseException:
+                await self._cancel_join_watcher()
                 return LifecycleResult(
-                    Resolution.UNRESOLVED, reason="process pipes did not release"
+                    Resolution.UNRESOLVED, reason="process exit was not observed before the bound"
                 )
-        else:
-            returncode = None
+            except BaseException:
+                await self._cancel_join_watcher()
+                return LifecycleResult(Resolution.UNRESOLVED, reason="process watcher did not join")
+        await self._cancel_join_watcher()
         if not stdin_released:
             return LifecycleResult(Resolution.UNRESOLVED, reason="stdin release is unproven")
+        return LifecycleResult(
+            Resolution.UNRESOLVED,
+            reason="accepted exact-unit cleanup and fresh emptiness evidence are unavailable",
+        )
 
+    async def _cancel_join_watcher(self) -> None:
+        watcher = self._watcher
+        if watcher is None or watcher.done():
+            return
+        watcher.cancel()
         try:
-            self._lock.release()
-        except BaseException:
-            return LifecycleResult(
-                Resolution.UNRESOLVED, reason="profile-lock duplicate release failed"
-            )
-        if self._lock.held:
-            return LifecycleResult(
-                Resolution.UNRESOLVED, reason="profile-lock duplicate remains held"
-            )
-        return LifecycleResult(Resolution.RESOLVED, returncode=returncode)
+            await watcher
+        except asyncio.CancelledError:
+            pass
 
 
-__all__ = ["LifecycleResult", "ProcessScopeSupervisor", "Resolution"]
+__all__ = ["LifecycleResult", "ProcessScopeSupervisor", "Resolution", "ScopeResolutionRequest"]
