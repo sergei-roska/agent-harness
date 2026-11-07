@@ -1915,8 +1915,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   reappearance is rejected. Fresh before/after manager-root identities must both match V2 intent; a
   missing or replaced root remains unresolved. Prior OBSERVED invocation/control-group identity
   must match when supplied.
-- Implementation is pending independent code review; approval of the contract direction is not
-  acceptance of this implementation.
+- Sol independently reviewed and approved this implementation.
 - `uv run --locked pytest -q tests/unit/test_codex_process_use.py tests/unit/test_codex_recovery_capsule.py`
   passes 131 tests. Ruff check, format check, strict mypy on the two touched Python files, diff check
   and ASCII check pass. The full suite was not run.
@@ -1949,3 +1948,25 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   src/agent_harness/providers/codex/cgroup_v2.py tests/unit/test_codex_cgroup_v2.py`, and
   `uv run --locked mypy --strict src/agent_harness/providers/codex/cgroup_v2.py
   tests/unit/test_codex_cgroup_v2.py` pass. Diff and ASCII checks pass. The full suite was not run.
+
+## 139. M2 pinned systemd manager context implemented offline (2026-11-07)
+
+- Added a context-managed read-only observer for the capsule-pinned user manager and exact
+  `user@UID.service`. It verifies the capsule-pinned `systemctl` bytes and executes an immutable
+  sealed snapshot with an explicit minimal environment, strict property parsing, bounded output and
+  timeout. It requires matching manager/service ControlGroup roots and an active exact service with
+  nonzero MainPID.
+- The observer holds pidfd, manager/observer cgroup and mount namespace FDs, the systemctl snapshot
+  FD verified after sealing, the capsule Runtime-directory FD chain and manager-root FD chain through
+  the caller's async context body. It brackets process start time/state/cgroup, reopens and compares
+  namespace paths, rechecks path identities after both manager queries, and fails closed on normal-
+  exit mismatch. Runtime UID mismatch, missing properties, PID reuse/exit, replacement, timeout,
+  output overflow or cancellation remain unresolved. The trusted local system/user-manager endpoint
+  assumption remains.
+- The slice does not query the exact Codex scope, acquire a profile lock, combine observations into
+  PROVEN_EMPTY, write process-use events, wire the Product child or authorize recovery. No host
+  systemd query, provider, model, account or paid operation was run. Sol independently reviewed and
+  approved this slice.
+- `uv run --locked pytest -q tests/unit/test_codex_manager_context.py` passes 34 tests. Ruff check,
+  format check, strict mypy, diff and ASCII checks pass for the two touched Python files. The full
+  repository suite was not run.

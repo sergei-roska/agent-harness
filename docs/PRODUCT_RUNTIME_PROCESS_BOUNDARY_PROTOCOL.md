@@ -193,23 +193,24 @@ subtree is `ABSENT`; an empty property is never proof by itself. Exact-to-pruned
 require that absent result; pruned-to-exact is rejected. Both unit cases still require the exact
 expected subtree path to be absent or report `populated 0`.
 
-These payloads are structural records only. They do not perform system-bus or `/proc` queries,
-inspect mountinfo or cgroup files, prove observation freshness, establish containment, or grant
-recovery authority. Operational use assumes a trusted local system manager and user manager
-endpoint bound to the `user@UID.service` MainPID; PID reuse must fail closed using a complete PID
-and start-time bracket. An operational implementation must hold a pidfd and the manager/observer
-cgroup and mount namespace descriptors through their comparisons, compare namespace device/inode
-with `fstat`, bracket MainPID and process start time, then requery manager, exact-unit and cgroup
-state before accepting. An operational implementation must also open and retain the manager-root
-directory descriptor and compare its complete `PhysicalIdentity` (path, device, inode, owner and
-mode) before and after the check while holding the profile lock. This payload records identity values
-only; it does not open descriptors or perform those comparisons. Only matching cgroup/mount
+These payloads are structural records only; they do not obtain or authenticate the observations they
+record, prove freshness, establish containment, or grant recovery authority. The read-only
+`pinned_manager_anchor` queries the local user manager and exact `user@UID.service`, checks the
+manager/service ControlGroup equation and the MainPID `/init.scope` cgroup, brackets process state
+and start time, and holds pidfd, namespace, Runtime-directory and manager-root descriptors through
+its async context. It reopens namespace and directory paths and re-queries both managers before
+normal exit. The separate cgroup observer validates the capsule-pinned mount and reads the exact
+expected subtree's `cgroup.events`. Neither primitive queries the exact Codex scope, acquires the
+profile lock, validates journal history, composes the facts into `PROVEN_EMPTY`, or authorizes
+recovery. Operational use still assumes trusted local system and user manager endpoints; matching
+ControlGroup strings do not authenticate the user-bus peer as MainPID. Only matching cgroup/mount
 namespaces, a unified cgroup2 mount with root `/`, the exact pinned physical cgroup root, and the
 supported `/init.scope` layout are in scope.
 Missing manager/proc/system-bus properties, manager-root replacement, manager/path/namespace
 replacement, unavailable proc or system-bus access, unknown layout, profile-lock contention, or
-incomplete observations must remain unresolved. This slice supplies none of those operational
-checks. Typed intents bind capsule bytes
+incomplete observations must remain unresolved. The current primitives cover only manager/process
+identity and local cgroup subtree facts; the exact-unit, profile-lock, journal, and coordinator checks
+remain open. Typed intents bind capsule bytes
 through their canonical digest, but do not validate that digest against Product ClaimStart or
 owner-history. The PROVEN_EMPTY transition discriminator and optional previous OBSERVED fields are
 structural only: the coordinator must verify the actual journal predecessor and may pass `None` only
@@ -239,7 +240,29 @@ This observer establishes local cgroup filesystem facts only. It does not establ
 systemd manager's path maps to this mount, prove process absence or freshness, acquire or verify the
 profile lock, or authorize recovery. It does not query systemd, inspect `/proc/<pid>`, or compose with
 the typed `PROVEN_EMPTY` validator or a Runtime coordinator. The next operational slice must provide
-manager/namespace mapping and the coordinator checks before these observations can support recovery.
+the exact-unit, profile-lock and coordinator checks before these observations can support recovery.
+
+## Read-only manager/process anchor
+
+The offline `pinned_manager_anchor` verifies the capsule-pinned `systemctl` bytes, copies them into
+an immutable sealed executable snapshot, and runs that snapshot through `/proc/self/fd` with a
+scrubbed environment. It reads only the user manager's `ControlGroup` and the exact system-manager
+`user@UID.service` identity, load/active state, `ControlGroup`, and `MainPID`. It requires the two
+ControlGroup paths to equal the locator-bearing intent and the current Runtime UID to equal the
+capsule UID.
+
+The anchor pins MainPID with pidfd, parses a strict live process state/start-time pair and one
+unified `/proc/<pid>/cgroup` entry equal to `<ControlGroup>/init.scope`, and compares held manager and
+observer cgroup/mount namespace descriptors. It opens and retains the capsule Runtime-directory and
+manager-root directory chains and rechecks their path identities. The caller's async context body
+runs while these descriptors remain open; normal exit reopens namespace paths, rechecks process
+facts, and re-queries both managers. Timeout, cancellation, oversized output, identity replacement,
+PID exit/reuse, unknown state, or any disagreement fails closed.
+
+This anchor establishes only a bracketed local manager/process observation. It does not query the
+exact Codex scope, stop a unit, acquire the profile lock, read cgroup events, verify journal history,
+or accept `PROVEN_EMPTY`. The trusted local manager endpoint remains an explicit assumption; matching
+ControlGroup values do not authenticate the D-Bus peer. No host systemd query is run by default tests.
 
 ## Recovery ordering
 
