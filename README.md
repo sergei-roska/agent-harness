@@ -26,10 +26,12 @@ V2 intent/OBSERVED contracts and structural PROVEN_EMPTY payload are independent
 accepted. They bind the manager ControlGroup root physical identity and record absent, exact stopped,
 or explicitly pruned stopped-unit snapshots. Cgroup pruning is accepted only with an independent
 ABSENT subtree result. The contracts do not establish fresh OS observations or an empty process
-boundary. Process wiring, fixed-child composition and Runtime recovery remain open. No provider
-execution is authorized. Restart recovery and M2 exit remain open. See
-[MASTER_PLAN section
-137](docs/MASTER_PLAN.md#137-m2-codex-locator-and-proven-empty-evidence-contracts-implemented-offline-2026-11-07).
+boundary. The bounded offline exact-user-unit observer now runs only the v2 capsule-pinned
+`busctl` snapshot and queries `GetUnit` plus exact properties inside the held manager anchor; it
+does not provide Runtime wiring or recovery authority. Process wiring, fixed-child composition and
+Runtime recovery remain open. No live bus query or provider execution is authorized. Restart
+recovery and M2 exit remain open. See [MASTER_PLAN section
+141](docs/MASTER_PLAN.md#141-m2-codex-exact-user-unit-observer-implemented-offline-2026-11-07).
 
 A read-only descriptor-based cgroup v2 observer is independently reviewed and accepted.
 It validates the capsule-pinned root and cgroup2 mount, manager-root identity, and only the exact
@@ -49,9 +51,9 @@ Codex scope, acquire the profile lock, compose a PROVEN_EMPTY proof, or grant re
 Codex recovery capsule v2 now captures and verifies the exact `busctl` executable identity and the
 `busctl-exact-user-unit-v1` observer protocol identity. V1 bytes remain unchanged, and v1 has no
 exact-unit query capability. The locator-bearing process-use intent retains the v2 executable set
-while it is validated. V2 is only an offline capability contract: the exact-unit observer,
-notification channel, profile lock, journal, PROVEN_EMPTY composition, process wiring and recovery
-authority remain unimplemented. See [MASTER_PLAN section
+while it is validated. The exact-unit observer consumes that capability offline. The profile lock,
+journal integration, PROVEN_EMPTY composition, process wiring and recovery authority remain
+unimplemented. See [MASTER_PLAN section
 140](docs/MASTER_PLAN.md#140-m2-recovery-capsule-v2-contract-implemented-offline-2026-11-07).
 
 The Product owner-history contract now retains an optional provider recovery-capsule digest on

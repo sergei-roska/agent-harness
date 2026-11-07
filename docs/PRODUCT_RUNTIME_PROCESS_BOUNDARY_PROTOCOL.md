@@ -377,3 +377,29 @@ Implement in this order:
   before the next generation can claim START.
 - Installed fake-only child restart tests show no provider/model/account/paid operation and make no
   claim of live provider safety or M2 completion.
+
+## Exact user-unit observation slice
+
+The offline Codex exact-unit observer accepts only a concrete locator-bearing V2 process-use intent,
+its exact concrete RecoveryCapsuleV2, the existing generic intent record, and an active pinned
+manager anchor. It revalidates the typed intent/capsule relationship, checks the capsule physical
+identities, opens the exact pinned `busctl` without following symlinks, verifies identity and
+digest, and executes a bounded sealed snapshot through its inherited FD. The child receives only
+an explicit scrubbed environment including the capsule Runtime directory and a fresh private
+notification endpoint. Kernel credentials must identify the exact child PID for any notification.
+
+The only method call is `org.freedesktop.systemd1.Manager.GetUnit(s)` on the user manager for the
+exact intent unit. It is followed by individually named exact Unit properties: `Id`, `Description`,
+`Slice`, `InvocationID`, `LoadState`, `ActiveState`, `SubState`, `Job`, and `ControlGroup`. No unit
+enumeration, `LoadUnit`, introspection, mutation, or fallback is allowed. Only an authenticated
+`org.freedesktop.systemd1.NoSuchUnit` notification from that exact GetUnit invocation can produce
+ABSENT. The present case requires strict typed JSON signatures, exact unit and expected description,
+`codex.slice`, loaded state, a nonzero 32-character InvocationID, a supported stopped state pair,
+`Job == (0, "/")`, and the exact locator ControlGroup. Empty ControlGroup may return the existing
+pruned-stopped variant without claiming why it was pruned.
+
+These are non-atomic read-only observations across separate D-Bus calls. They do not establish
+process absence, nested-cgroup safety, lock ownership, freshness, PROVEN_EMPTY, process containment,
+or recovery authority. Any other bus error, missing error notification, foreign or malformed
+notification, nonzero exit, timeout, cancellation uncertainty, output overflow, signature mismatch,
+or failed revalidation remains unresolved.
