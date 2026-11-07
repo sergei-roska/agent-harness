@@ -2607,3 +2607,37 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
   [P2 delivery map](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
   and [README status](../README.md).
+
+## 166. M2-P2b-2a external AppServer session boundary implemented and accepted offline (2026-11-07)
+
+- Added an external stream-only protocol-session entry point through
+  `AppServerClient.from_streams()` and `ExternalAppServerClient`. `AppServerStdin` exposes only
+  write/drain and `AppServerReader` only read/readline. The session receives no `LaunchSpec`,
+  `ScopeLaunch`, `ProfileLock`, `asyncio.subprocess.Process`, raw transport/fd, or process-control
+  API. It performs the normal initialize handshake over supplied streams. Supervisor-driven
+  close/fatal protocol failure drains session-owned protocol work and drops wrappers without
+  closing physical parent-owned endpoints; it returns no termination report and makes no
+  containment claim.
+  A handler can initiate close without waiting on itself; a later supervisor close joins that
+  handler, and cancellation is deferred across teardown and the join.
+- Owned-mode `AppServerClient` remains the default and retains its existing spawn, handshake,
+  process-group/scope teardown, and `TerminationReport` behavior. The new external session remains
+  separate from that process owner.
+- Focused command `uv run --locked pytest -q tests/unit/test_codex_app_server_client.py` passed 68
+  tests. Coverage includes external handshake/calls, unavailable spawn/control APIs, protocol
+  failure/cancellation, ordinary fake-server survival after session close, handler-initiated close,
+  and supervisor close joining that handler even when caller cancellation arrives during delayed
+  teardown. Scoped checks passed:
+  `uv run --locked ruff check src/agent_harness/providers/codex/client.py tests/unit/test_codex_app_server_client.py`,
+  `uv run --locked ruff format --check src/agent_harness/providers/codex/client.py tests/unit/test_codex_app_server_client.py`,
+  and `uv run --locked mypy src/agent_harness/providers/codex/client.py tests/unit/test_codex_app_server_client.py`.
+  Diff and ASCII checks passed. The full suite was not run.
+- Independent Sol review approved the final slice on 2026-11-07. Source commits:
+  `d1113d9`, `6d277db`, `26a2a40`, and `c230bd6`.
+- This slice does not implement the parent Process supervisor, parent ownership/join of protocol
+  reader/stderr/server-request tasks, ProductRunner admission pumping, adapter process-lifecycle
+  split, Task/quota/STOP/recovery wiring, or Codex startup selection. The accepted full P2b-2
+  coordinator remains open; startup stays `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain
+  closed. See the [accepted P2b-2 contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
+  [M2 delivery map](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
+  [Codex client contract](CODEX_APP_SERVER_CLIENT.md), and [README](../README.md).

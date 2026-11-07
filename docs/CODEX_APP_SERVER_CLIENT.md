@@ -1,12 +1,13 @@
 # Codex app-server stdio client (M2-01b)
 
 Status: implemented transport/session client, covered only by tests against a scriptable fake
-child. It has never been run against the real `codex` binary, performs no Codex method
-policy, creates no threads and is not wired into Runtime or any adapter. It is the building
-block for the Codex provider adapter (`codex app-server`, codex-cli 0.166.0 schema).
+child. Owned mode starts and contains the child; external stream mode owns only the protocol
+session. Neither mode has been run against the real `codex` binary, performs Codex method policy,
+creates threads or is wired into Runtime or an adapter. This is a building block for the Codex
+provider adapter (`codex app-server`, codex-cli 0.166.0 schema).
 
 Code: `src/agent_harness/providers/codex/jsonrpc.py` (framing and message model) and
-`src/agent_harness/providers/codex/client.py` (process, session, teardown).
+`src/agent_harness/providers/codex/client.py` (owned process mode and protocol session).
 Tests: `tests/unit/test_codex_jsonrpc.py`, `tests/unit/test_codex_app_server_client.py`,
 fake child `tests/codex_fake_app_server.py`.
 
@@ -18,8 +19,9 @@ tolerated). Request ids we send are monotonically increasing integers starting a
 request ids may be integers or strings and are echoed verbatim in the answer. Outgoing
 `None` params are omitted. A line above `ClientLimits.max_line_bytes` (default 8 MiB), invalid
 UTF-8/JSON, NaN, a non-object frame, a malformed message shape or a response with an
-unknown id is a fatal `ProtocolViolationError`: the client closes and the child tree is
-terminated. A trailing fragment without newline at EOF is treated as part of the exit.
+unknown id is a fatal `ProtocolViolationError`: the protocol session closes; owned mode also
+terminates the child tree. A trailing fragment without newline at EOF is treated as part of the
+exit.
 Violation messages never echo frame content.
 
 ## Public API (`agent_harness.providers.codex.client`)
@@ -70,7 +72,35 @@ async with client:  # or: await client.start() ... await client.close()
   raises the failure that closed the client. Cancelling `__anext__` leaves the stream usable.
 - `await client.close() -> TerminationReport`; `client.termination`; `client.failure`;
   `await client.wait_closed()`; `client.state` (`NEW/STARTING/READY/CLOSED`); `client.pid`;
-  `client.stderr_tail()` (bounded; may hold provider output, never log it).
+  `client.stderr_tail()` (bounded; may hold provider output, never log it). This return contract
+  describes owned mode; external mode returns no termination report.
+
+### External stream-only session
+
+The parent supervisor can wrap its already-owned stdio endpoints and create a protocol-only client:
+
+```python
+streams = AppServerStreams.from_asyncio_streams(process.stdin, process.stdout, process.stderr)
+session = AppServerClient.from_streams(streams, check_outgoing=policy)
+await session.start()
+await session.close()
+```
+
+`AppServerStdin` exposes only `write` and `drain`; `AppServerReader` exposes only `read` and
+`readline`. The session receives these wrappers, not `LaunchSpec`, `ScopeLaunch`, `ProfileLock`,
+`asyncio.subprocess.Process`, raw transports or file descriptors. Its `start()` performs the normal
+initialize handshake over the supplied streams and does not spawn. A supervisor-driven close drains
+the session's protocol tasks and releases its wrapper references. It does not close the physical,
+parent-owned endpoints, control the process, stop a scope, or claim termination or containment;
+`ExternalAppServerClient.close()` returns `None` and `session.termination` remains `None`. The
+parent retains and closes endpoints and reports containment from its own observations. If a
+server-request handler initiates close, the session starts draining without waiting on that handler;
+a later supervisor-driven close joins the recorded handler before returning. Cancellation of that
+supervisor close is deferred through protocol teardown and handler join.
+
+This is only a session-boundary primitive. It does not provide the parent process supervisor,
+parent ownership/join of the client's reader, stderr and server-request tasks, ProductRunner's
+request pump, or Task/quota/STOP/recovery wiring. Product startup remains fixed-fake.
 
 ### Outgoing check
 
@@ -106,9 +136,10 @@ form of that method's response schema:
 | `item/tool/requestUserInput`, `item/tool/call`, `account/chatgptAuthTokens/refresh`, `attestation/generate`, `currentTime/read` | JSON-RPC error `-32603` (no decline form) |
 
 A handler that raises `CancelledError` on its own (for example an approval future cancelled by
-its owner) is declined the same way; only when the client's own task is being cancelled
-(teardown) is the cancellation propagated, and teardown then closes stdin and kills the
-child, so the request cannot hang. The fallback payloads are validated against the generated
+its owner) is declined the same way; when an owned client's task is being cancelled during
+teardown, cancellation is propagated after the child is terminated. External session teardown
+drains its local protocol tasks without closing parent-owned endpoints or controlling the process.
+The fallback payloads are validated against the generated
 response schemas by a default test that uses the vendored 0.166.0 bundle in
 `tests/fixtures/codex_schema_0_166_0/` (`AGENT_HARNESS_CODEX_SCHEMA_DIR` overrides it).
 
@@ -127,13 +158,13 @@ responses are ignored; more is fatal); `max_concurrent_server_requests` 32;
 
 ## Failure and termination
 
-- Child exit at any time (detected by return code, not by pipe EOF, because a surviving
+- In owned mode, child exit at any time (detected by return code, not by pipe EOF, because a surviving
   grandchild can keep the pipes open) fails every pending call and every later call with
   `ProcessExitedError(exit_code, stderr_tail)`. Output the child wrote before exiting is
   still delivered (bounded by `exit_drain`). `exit_code` is negative for a signal and None
   when stdout closed but the child kept running. `str(error)` carries no stderr text and no
   environment value.
-- Teardown (`close()` or any fatal failure): close stdin, wait `close_grace`; if any
+- Owned-mode teardown (`close()` or any fatal failure): close stdin, wait `close_grace`; if any
   non-zombie member of the process group remains, SIGTERM the group, wait `term_wait`, then
   SIGKILL the group, wait `kill_wait`. Group liveness is observed through `killpg(0)` plus a
   `/proc` scan that ignores zombies. The leader is always reaped. `TerminationReport`
@@ -143,6 +174,9 @@ responses are ignored; more is fatal); `max_concurrent_server_requests` 32;
   For a scoped launch, after the ladder the unit is stopped and `group_gone` means exactly "the
   scope cgroup is empty" (a `setsid` escapee inside the scope is stopped and counted);
   `scope_unit` names the unit (None without a scope).
+- External-mode close and fatal protocol failure drain protocol tasks and release local wrapper
+  references only. Physical endpoints remain parent-owned, `termination` remains `None`, and the
+  session makes no process-exit or containment claim.
 - `start()` cancelled while the process is being spawned leaves `state` CLOSED with
   `failure` set; `termination` reports `group_gone=False` (asyncio kills the leader it was
   spawning but no handle reaches the client, so containment is unverified). A failed launch

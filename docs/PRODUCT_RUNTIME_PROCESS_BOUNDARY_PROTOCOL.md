@@ -81,10 +81,11 @@ boundaries.
 ## Accepted M2-P2b active-generation process-use gate
 
 Status: accepted offline after independent Sol review on 2026-11-07 with no blocking findings.
-The standalone P2b-1 gate primitive is accepted offline; P2b-2 owner-task mediation is also accepted
-offline as a protocol amendment. Product/Codex runner wiring has not started. This contract defines
-a future process-bound composition only; current startup remains `FIXED_FAKE_V1`, and it grants no
-Codex startup selection, provider, account, model, paid, or live-action authority.
+The standalone P2b-1 gate primitive and the P2b-2a external AppServer session boundary are accepted
+offline. The P2b-2 owner-task mediation contract is accepted offline as a protocol amendment, but
+Product/Codex runner wiring has not started. This contract defines a future process-bound
+composition only; current startup remains `FIXED_FAKE_V1`, and it grants no Codex startup selection,
+provider, account, model, paid, or live-action authority.
 
 ### Authority, gate, and lock order
 
@@ -210,12 +211,41 @@ client through `_race` (`adapter.py:846`); `_race` creates and drains child task
 can create a cleanup task (`src/agent_harness/core/product_dispatch.py:83, 142`). Scoped launch
 passes the lock descriptor to `systemd-run` and `_await_join` returns when launcher placement is
 observed, not when the provider process exits (`src/agent_harness/providers/codex/launch.py:609-623`).
-`AppServerClient.start()` currently spawns the process and creates reader, stderr and watcher tasks
-(`src/agent_harness/providers/codex/client.py:434-497`). Its `close()` starts teardown, which signals
-the process group and stops/proves the exact scope unit (`client.py:530-535, 763-815`).
-These existing shapes cannot receive or release the task-affine P2b-1 lease from their child tasks.
-They motivate the accepted mediation contract; this documentation change does not implement it or
-claim the current code already satisfies it.
+Owned-mode `AppServerClient.start()` spawns the process and creates reader, stderr and watcher tasks
+(`src/agent_harness/providers/codex/client.py`). Its owned-mode `close()` starts teardown, which
+signals the process group and stops/proves the exact scope unit. P2b-2a adds an external stream-only
+session entry point, but that session still creates and owns its protocol tasks; it does not
+transfer them to a parent supervisor.
+The existing adapter and ProductRunner child-task shapes cannot pass the task-affine P2b-1 lease
+between their owning tasks. The external session API supplies only protocol streams; it does not
+mediate that lease or transfer protocol-task ownership. These shapes motivate the accepted mediation
+contract; this slice does not implement it or claim the current code already satisfies it.
+
+### M2-P2b-2a implemented external AppServer session boundary
+
+Status: implemented and accepted offline after independent Sol review on 2026-11-07. Source commits:
+`d1113d9`, `6d277db`, `26a2a40`, and `c230bd6`. The focused client command
+`uv run --locked pytest -q tests/unit/test_codex_app_server_client.py` passed 68 tests. Scoped Ruff
+check/format, mypy, diff, and ASCII checks passed; the full suite was not run.
+
+`AppServerClient.from_streams()` returns an `ExternalAppServerClient` over `AppServerStreams`.
+`AppServerStdin` exposes only write/drain and `AppServerReader` only read/readline. The external
+session receives no `LaunchSpec`, `ScopeLaunch`, `ProfileLock`, `asyncio.subprocess.Process`, raw
+transport, file descriptor, or process-control API. It performs the normal initialize handshake
+over the supplied streams. A supervisor-driven close or fatal protocol failure drains local protocol
+tasks and drops wrappers without closing physical parent-owned endpoints. It does not control the
+process, stop a scope, or report process termination/containment; external `close()` returns `None`
+and `termination` remains unknown.
+
+When a server-request handler initiates close, the client starts teardown without awaiting that
+handler. A later supervisor-driven close awaits teardown and joins the recorded handler; caller
+cancellation is deferred until both have completed.
+
+This slice does not implement the parent Process supervisor, parent ownership/join of protocol
+reader/stderr/server-request tasks, ProductRunner admission pumping, adapter process-lifecycle
+split, Task/quota/STOP/recovery wiring, or Codex startup selection. The accepted full P2b-2
+coordinator contract remains future integration work. Startup stays `FIXED_FAKE_V1`; M2-S1/S2 and
+live gates remain closed.
 
 ### Accepted owner-task coordinator contract
 
@@ -262,16 +292,18 @@ streams for provider protocol work; it has no direct or ambient spawn path. Task
 use the same port, lease, validation and admission sequence; their exact journal identities remain
 distinct, and a quota observation can never satisfy Task proof.
 
-Future implementation must split protocol/session behavior from subprocess and scope lifecycle, or provide
-equivalent owner-authorized callbacks. `AppServerClient.start()` in a child cannot spawn. The parent
-process supervisor alone owns the actual `asyncio.subprocess.Process`, reader/stderr/watcher tasks,
-teardown task, exact-unit stop and final cleanup. It registers and joins every such task under the
-owning coordinator. The child protocol client receives only a restricted stream/session interface;
-its `close()` may finish protocol state and close its stream endpoints, but cannot trigger teardown,
-signal the process group, wait on or terminate the process, or stop/clear the unit. A child cleanup
-request is sent through the typed port and awaited; the parent performs bounded process teardown,
-scope observation and task joins before replying. This ownership boundary must be enforced by the
-interfaces, not by convention or by hiding a raw Process handle in an object.
+Future implementation must split protocol/session behavior from subprocess and scope lifecycle, or
+provide equivalent owner-authorized callbacks. `ExternalAppServerClient.start()` does not spawn,
+but the parent Process supervisor is not implemented. The future supervisor alone owns the actual
+`asyncio.subprocess.Process`, reader/stderr/watcher and server-request tasks, teardown task, exact-
+unit stop and final cleanup. It registers and joins every such task under the owning coordinator.
+The external child protocol session receives only restricted stream wrappers; its `close()` drains
+its local protocol tasks and drops those wrappers, but does not close parent-owned physical
+endpoints, trigger teardown, signal the process group, wait on or terminate the process, or
+stop/clear the unit. A child cleanup request is sent through the typed port and awaited; the parent
+performs bounded process teardown, scope observation and task joins before replying. This ownership
+boundary must be enforced by the interfaces, not by convention or by hiding a raw Process handle in
+an object.
 
 The parent retains ownership of each scope/process handle and all admission, abort, stop and cleanup
 work. The child has no independent scope stop/abort authority; it requests and awaits parent
