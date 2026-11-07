@@ -53,7 +53,11 @@ def start_product_runtime(
     owner_identity: RuntimeOwnerIdentity | None = None
     try:
         owner_lock.acquire()
-        resources = ProductRuntimeResourceFactory(state_root, runtime_id).open_existing()
+        resources = ProductRuntimeResourceFactory(
+            state_root,
+            runtime_id,
+            expected_provider_runtime_digest=expected_launch_binding.provider_runtime_digest,
+        ).open_existing()
         _require_launch_binding(resources, owner_lock, expected_launch_binding)
         head = resources.control.get_head()
         owner = head.owner
@@ -310,6 +314,7 @@ def _require_launch_binding(
         control_device=control_identity[0],
         control_inode=control_identity[1],
         resource_digest=resources.fixed_resource_digest(owner_lock_identity),
+        provider_runtime_digest=resources.provider_runtime_observation.launch_digest,
     )
     if actual != expected:
         raise ProductRuntimeStartupError("parent launch binding does not match opened resources")

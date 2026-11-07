@@ -1,9 +1,10 @@
 # Product provider-runtime configuration protocol
 
 Status: accepted design after independent architecture review on 2026-11-07. The strict loader,
-parent-child binding, and active-generation revalidation are not implemented. This design does not
-enable Codex adapter construction, provider dispatch, or any live provider, model, account, paid,
-or external action. The fixed Product child remains fake-only.
+parent-child binding, and active-generation revalidation are implemented offline; independent
+implementation review is pending. This design does not enable Codex adapter construction, provider
+dispatch, or any live provider, model, account, paid, or external action. The fixed Product child
+remains fake-only.
 
 ## Purpose and boundary
 
@@ -48,9 +49,9 @@ exact top-level shape:
       "poll_interval": 0.02
     },
     "client_limits": {
-      "max_line_bytes": 8388608,
+      "max_line_bytes": 1048576,
       "stderr_ring_bytes": 65536,
-      "max_buffered_notifications": 1024,
+      "max_buffered_notifications": 256,
       "max_pending_calls": 256,
       "max_abandoned_calls": 1024,
       "max_concurrent_server_requests": 32,
@@ -74,6 +75,14 @@ including `runtime_dir`; parser defaults do not replace absent file values. The 
 `developer_control` setting is forbidden. Runtime UID and username remain code-owned and are not
 configurable in this file.
 
+Every string value is nonempty ASCII of at most 4096 bytes and contains no NUL. Path values are
+absolute and contain no `..` component. The CLI version must equal the one code-owned supported
+version. All duration values are finite and in `(0, 3600]` seconds, except `poll_interval`, which
+is in `[0.001, 60]`. Client integer bounds are exact: `max_line_bytes` and `stderr_ring_bytes` are
+in `[1, 16777216]`; `max_buffered_notifications` is in `[1, 4096]`, and their product is at most
+`1073741824`; `max_pending_calls` and `max_abandoned_calls` are in `[1, 4096]`; and
+`max_concurrent_server_requests` is in `[1, 256]`. JSON integer fields reject booleans and floats.
+
 Profile IDs and Project/profile membership do not come from this file. A later Codex composition
 must derive them from validated Product catalog/configuration records and require each selected
 profile's provider ID and `profiles_root_ref` to match these settings. The accepted generation
@@ -87,16 +96,17 @@ closed so the file cannot acquire authority through forward-compatible parsing.
 ## Path, metadata, and digest binding
 
 The parent and child read the exact file using bounded no-follow operations. Validation rejects
-symlinked path components, non-regular files, hard links, unsafe owner or permissions, duplicate
-JSON keys, non-UTF-8 input, unsupported fields, overlong values, and file identity changes during
-the read. The canonical path and exact bytes are pinned; whitespace or key-order changes count as a
-new file version. The content digest is SHA-256 over the exact bytes.
+symlinked path components, non-regular files, hard links, wrong ownership, group/world write
+permissions, duplicate JSON keys, non-UTF-8 input, unsupported fields, overlong values, and file
+identity changes during the read. The file must be owner-readable. The canonical path and exact
+bytes are pinned; whitespace or key-order changes count as a new file version. The content digest
+is SHA-256 over the exact bytes.
 
 Every new parent launch passes one required `--provider-runtime-digest` argument. Its value is the
 literal `ABSENT` when the file was absent at pin time, or the lowercase SHA-256 digest when it was
-present and valid. The child independently confirms file presence and digest before any CLAIM_START,
-Task discovery, or store mutation. Add/remove/change races, invalid files, and parent-child version
-mismatch fail closed.
+present and valid. The child independently confirms file presence and digest before opening or
+migrating Product stores, any CLAIM_START, or Task discovery. Add/remove/change races, invalid
+files, and parent-child version mismatch fail closed.
 
 The provider-runtime digest is a separate Product launch binding. It is not added to
 `product_runtime_resource_digest`, the fixed resource digest payload, or the v1 manifest. Existing
@@ -107,11 +117,13 @@ argument before startup.
 ## Active generation checks and recovery
 
 The child retains the validated immutable settings and file identity. It revalidates them under the
-same `GenerationDispatchHandoff` fence used for adapter handoff and STOP. If the file changes,
+same `GenerationDispatchHandoff` fence used for each adapter handoff. If the file changes,
 disappears, becomes unreadable, or no longer passes strict validation, the child durably records
-`RECOVERY_REQUIRED`, cancels current work, and refuses later handoffs. STOP remains available to
-drain outstanding work. Failure to persist the recovery record still refuses handoff and requires
-the established drain/recovery path.
+`RECOVERY_REQUIRED`, cancels current work, refuses later handoffs, and awaits the current visit's
+drain before exiting with an unresolved result. It never rewrites `RECOVERY_REQUIRED` to
+`STOPPING` or claims `STOPPED`; an external STOP may resolve as UNKNOWN while recovery is required.
+Failure to persist the recovery record still refuses handoff and requires the established
+drain/recovery path.
 
 An abandoned generation is recovered only from its own retained capsule digest and capsule bytes.
 The current provider-runtime file cannot reconstruct an earlier capsule or prove that an earlier
@@ -133,7 +145,8 @@ the implementation must not overwrite an orphan capsule or infer that it is unus
 - Existing manifest-v1 parsing, fixed-resource digest bytes, and fixture/empty-owner payload bytes
   remain unchanged.
 - Active-generation revalidation runs inside the generation handoff fence, durably fences changed
-  settings, cancels and drains active work, and leaves STOP usable.
+  settings, cancels and awaits active-work drain, and never falsely confirms STOPPED. An external
+  STOP may resolve UNKNOWN while recovery is required.
 - Provider settings do not select an adapter, grant dispatch or recovery authority, or enable
   live provider activity. Product composition stays fake-only until separately gated.
 - Focused parser, binding, race, compatibility, generation-fence, and fake-only composition checks

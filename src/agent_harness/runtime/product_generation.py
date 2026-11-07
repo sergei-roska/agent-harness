@@ -15,6 +15,7 @@ from agent_harness.providers import FakeProviderAdapter
 from agent_harness.runtime.local import LocalOwnerLock, read_current_process_identity
 from agent_harness.runtime.product_resources import (
     ProductManifestError,
+    ProductProviderRuntimeConfigurationError,
     ProductRuntimeResources,
     _fake_quota_observer,
 )
@@ -213,6 +214,17 @@ class ProductRuntimeGeneration:
             return False
         except Exception:
             self._record_failure("manifest observation is uncertain")
+            return False
+
+        try:
+            self.resources.revalidate_provider_runtime_configuration()
+        except ProductProviderRuntimeConfigurationError:
+            await self._require_recovery(
+                "Product Runtime provider configuration changed or became invalid"
+            )
+            return False
+        except Exception:
+            self._record_failure("provider-runtime configuration observation is uncertain")
             return False
 
         try:

@@ -15,6 +15,7 @@ from agent_harness.runtime.product_launch_binding import (
 )
 from agent_harness.runtime.product_resources import (
     ProductManifestObservation,
+    ProductProviderRuntimeConfigurationLoader,
     ProductResourcePathError,
     ProductResourceStoreError,
     ProductRuntimeManifestLoader,
@@ -57,6 +58,7 @@ class ProductRuntimeCommandService:
         try:
             self._manifest_loader = ProductRuntimeManifestLoader(state_root)
             self._manifest: ProductManifestObservation = self._manifest_loader.load(runtime_id)
+            self._provider_runtime_loader = ProductProviderRuntimeConfigurationLoader(state_root)
             self._root_identity = _safe_root(state_root)
             self._control_path = state_root / "runtime-control.sqlite"
             self._control_identity = _preflight_file(self._control_path)
@@ -155,6 +157,7 @@ class ProductRuntimeCommandService:
         """Return the currently revalidated root, manifest, and control file pins."""
         try:
             self._revalidate()
+            provider_runtime = self._provider_runtime_loader.load()
             root_device, root_inode = self._root_identity
             control_device, control_inode = self._control_identity
             paths = derive_product_runtime_paths(self._state_root)
@@ -199,6 +202,7 @@ class ProductRuntimeCommandService:
                 control_device=control_device,
                 control_inode=control_inode,
                 resource_digest=resource_digest,
+                provider_runtime_digest=provider_runtime.launch_digest,
             )
         except Exception as error:
             raise ProductRuntimeCommandError(

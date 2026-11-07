@@ -20,6 +20,7 @@ from typing import Any, Literal, TypedDict, cast
 import pytest
 
 import agent_harness.runtime.product_owner as product_owner
+import agent_harness.runtime.product_owner_process as product_owner_process
 import agent_harness.runtime.product_recovery as product_recovery
 import agent_harness.runtime.product_resources as product_resources
 import agent_harness.runtime.product_startup as product_startup
@@ -103,6 +104,65 @@ RUNTIME = "runtime.local"
 ROLE = "role.developer"
 PROJECTS = ("project.alpha", "project.beta")
 _TEST_RESOURCE_DIGEST = "d" * 64
+
+
+def _provider_runtime_config() -> dict[str, object]:
+    return {
+        "format": "agent-harness-product-provider-runtime-v1",
+        "provider_id": "provider.codex",
+        "settings": {
+            "cli_version": "0.166.0",
+            "codex_binary": "/usr/bin/codex",
+            "profiles_root": "/home/test/profiles",
+            "path": "/usr/bin:/bin",
+            "busctl_binary": "/usr/bin/busctl",
+            "scope": {
+                "systemd_run": "/usr/bin/systemd-run",
+                "systemctl": "/usr/bin/systemctl",
+                "env_binary": "/usr/bin/env",
+                "launcher_path": "/usr/bin:/bin",
+                "runtime_dir": "/run/user/1000",
+                "cgroup_root": "/sys/fs/cgroup",
+                "command_timeout": 10,
+                "stop_timeout": 10,
+                "kill_wait": 5,
+                "join_timeout": 10,
+                "poll_interval": 0.02,
+            },
+            "client_limits": {
+                "max_line_bytes": 1048576,
+                "stderr_ring_bytes": 65536,
+                "max_buffered_notifications": 256,
+                "max_pending_calls": 256,
+                "max_abandoned_calls": 1024,
+                "max_concurrent_server_requests": 32,
+                "default_call_timeout": 30,
+                "handshake_timeout": 30,
+                "server_request_timeout": 60,
+                "close_grace": 5,
+                "term_wait": 5,
+                "kill_wait": 5,
+                "exit_drain": 0.5,
+            },
+        },
+    }
+
+
+def _write_provider_runtime_config(
+    root: Path,
+    value: dict[str, object] | str | None = None,
+) -> str:
+    payload = (
+        value.encode("ascii")
+        if isinstance(value, str)
+        else json.dumps(
+            value if value is not None else _provider_runtime_config(), separators=(",", ":")
+        ).encode("ascii")
+    )
+    path = root / "product-provider-runtime.json"
+    path.write_bytes(payload)
+    path.chmod(0o600)
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -400,6 +460,251 @@ def test_parent_launch_binding_uses_metadata_without_opening_other_stores(
 
     binding = service.pin_launch_binding()
     assert len(binding.resource_digest) == 64
+    assert binding.provider_runtime_digest == "ABSENT"
+
+
+def test_provider_runtime_config_is_pinned_separately_and_stays_fake_only(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path, invocation_version=4)
+    owner_lock = LocalOwnerLock(root).acquire()
+    owner_lock.close()
+    service = ProductRuntimeCommandService(root, RUNTIME)
+    absent = service.pin_launch_binding()
+    digest = _write_provider_runtime_config(root)
+    binding = service.pin_launch_binding()
+    assert binding.resource_digest == absent.resource_digest
+    assert binding.provider_runtime_digest == digest
+
+    resources = ProductRuntimeResourceFactory(
+        root,
+        RUNTIME,
+        expected_provider_runtime_digest=digest,
+    ).open_existing()
+    assert resources.provider_runtime_observation.digest == digest
+    assert resources.provider_runtime_observation.settings is not None
+    assert resources.provider_runtime_observation.settings.cli_version == "0.166.0"
+    runner = cast(ProductRunner, resources.bindings[0].runner)
+    agent = resources.catalog.get_agent("agent.fake")
+    profile = resources.catalog.get_profile("profile.fake")
+    assert agent is not None and profile is not None
+    adapter = runner._adapter_factory(
+        AdapterContext(
+            task_key=TaskKey(project_id="project.alpha", task_id="task.fake"),
+            agent=agent.agent,
+            profile=profile.profile,
+            workspace_resolver=lambda _reference: root,
+        )
+    )
+    assert isinstance(adapter, FakeProviderAdapter)
+    assert adapter.identity.provider_id == "provider.fake"
+
+
+def test_provider_runtime_binding_mismatch_precedes_store_migration(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path, invocation_version=2)
+    _write_provider_runtime_config(root)
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+    )
+    before = control.get_head()
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    with sqlite3.connect(root / "invocations.sqlite") as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+    assert control.get_head() == before
+
+
+def test_provider_runtime_observation_distinguishes_absent_add_remove_and_change(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    loader = product_resources.ProductProviderRuntimeConfigurationLoader(root)
+    absent = loader.load()
+    assert absent.launch_digest == "ABSENT"
+    digest = _write_provider_runtime_config(root)
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        loader.revalidate(absent)
+
+    present = loader.load()
+    assert present.launch_digest == digest
+    (root / "product-provider-runtime.json").unlink()
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        loader.revalidate(present)
+
+    digest = _write_provider_runtime_config(root)
+    present = loader.load()
+    changed = _provider_runtime_config()
+    cast(dict[str, object], changed["settings"])["path"] = "/usr/local/bin:/usr/bin:/bin"
+    _write_provider_runtime_config(root, changed)
+    assert (
+        hashlib.sha256((root / "product-provider-runtime.json").read_bytes()).hexdigest() != digest
+    )
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        loader.revalidate(present)
+
+
+def test_provider_runtime_loader_accepts_inclusive_poll_interval_lower_bound(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    value = _provider_runtime_config()
+    settings = cast(dict[str, object], value["settings"])
+    scope = cast(dict[str, object], settings["scope"])
+    scope["poll_interval"] = 0.001
+    _write_provider_runtime_config(root, value)
+    observation = product_resources.ProductProviderRuntimeConfigurationLoader(root).load()
+    assert observation.settings is not None
+    assert observation.settings.scope.poll_interval == 0.001
+
+
+@pytest.mark.parametrize(
+    "payload",
+    (
+        '{"format":"agent-harness-product-provider-runtime-v1",'
+        '"provider_id":"provider.codex","provider_id":"provider.codex","settings":{}}',
+        json.dumps({**_provider_runtime_config(), "unknown": True}),
+        json.dumps(
+            {
+                **_provider_runtime_config(),
+                "settings": {
+                    **cast(dict[str, object], _provider_runtime_config()["settings"]),
+                    "scope": {
+                        **cast(
+                            dict[str, object],
+                            cast(dict[str, object], _provider_runtime_config()["settings"])[
+                                "scope"
+                            ],
+                        ),
+                        "poll_interval": 60.001,
+                    },
+                },
+            }
+        ),
+        json.dumps(
+            {
+                **_provider_runtime_config(),
+                "settings": {
+                    **cast(dict[str, object], _provider_runtime_config()["settings"]),
+                    "client_limits": {
+                        **cast(
+                            dict[str, object],
+                            cast(dict[str, object], _provider_runtime_config()["settings"])[
+                                "client_limits"
+                            ],
+                        ),
+                        "max_line_bytes": True,
+                    },
+                },
+            }
+        ),
+        json.dumps(
+            {
+                **_provider_runtime_config(),
+                "settings": {
+                    **cast(dict[str, object], _provider_runtime_config()["settings"]),
+                    "client_limits": {
+                        **cast(
+                            dict[str, object],
+                            cast(dict[str, object], _provider_runtime_config()["settings"])[
+                                "client_limits"
+                            ],
+                        ),
+                        "max_line_bytes": 16777216,
+                        "max_buffered_notifications": 4096,
+                    },
+                },
+            }
+        ),
+    ),
+)
+def test_provider_runtime_loader_rejects_invalid_records(tmp_path: Path, payload: str) -> None:
+    root = _valid_root(tmp_path)
+    _write_provider_runtime_config(root, payload)
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        product_resources.ProductProviderRuntimeConfigurationLoader(root).load()
+
+
+def test_provider_runtime_loader_rejects_unsafe_file_metadata(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    path = root / "product-provider-runtime.json"
+    _write_provider_runtime_config(root)
+    path.chmod(0o666)
+    loader = product_resources.ProductProviderRuntimeConfigurationLoader(root)
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        loader.load()
+
+    path.unlink()
+    _write_provider_runtime_config(root)
+    path.unlink()
+    target = tmp_path / "provider-config-hardlink"
+    target.write_bytes(json.dumps(_provider_runtime_config()).encode())
+    target.chmod(0o600)
+    os.link(target, path)
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        loader.load()
+
+    path.unlink()
+    target = tmp_path / "provider-config-target"
+    target.write_text(json.dumps(_provider_runtime_config()), encoding="ascii")
+    target.chmod(0o600)
+    path.symlink_to(target)
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        loader.load()
+
+
+def test_provider_runtime_loader_rejects_change_during_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _valid_root(tmp_path)
+    path = root / "product-provider-runtime.json"
+    _write_provider_runtime_config(root)
+    original_read = os.read
+    changed = False
+
+    def replace_after_read(descriptor: int, count: int) -> bytes:
+        nonlocal changed
+        block = original_read(descriptor, count)
+        if block and not changed:
+            changed = True
+            path.write_bytes(json.dumps(_provider_runtime_config(), separators=(",", ":")).encode())
+            path.chmod(0o600)
+        return block
+
+    monkeypatch.setattr(os, "read", replace_after_read)
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        product_resources.ProductProviderRuntimeConfigurationLoader(root).load()
+
+
+def test_provider_runtime_child_requires_digest_argument() -> None:
+    parser = product_owner_process._parser()
+    with pytest.raises(SystemExit) as error:
+        parser.parse_args(
+            [
+                "--state-root",
+                "/tmp/state",
+                "--runtime-id",
+                RUNTIME,
+                "--start-command-id",
+                "command.start",
+                "--root-device",
+                "1",
+                "--root-inode",
+                "2",
+                "--manifest-device",
+                "1",
+                "--manifest-inode",
+                "3",
+                "--manifest-sha256",
+                "a" * 64,
+                "--control-device",
+                "1",
+                "--control-inode",
+                "4",
+                "--resource-digest",
+                "b" * 64,
+            ]
+        )
+    assert error.value.code == 2
 
 
 def test_factory_does_not_initialize_replaced_empty_control_database(
@@ -685,6 +990,8 @@ def _launch_binding_arguments(binding: ProductRuntimeLaunchBinding) -> list[str]
         str(binding.control_inode),
         "--resource-digest",
         binding.resource_digest,
+        "--provider-runtime-digest",
+        binding.provider_runtime_digest,
     ]
 
 
@@ -694,6 +1001,7 @@ def _start_product_runtime(
     command_id: str,
     *,
     process_boundary: ProcessBoundary | None = None,
+    provider_runtime_digest: str = "ABSENT",
 ) -> ProductRuntimeGeneration:
     root_stat = state_root.stat()
     manifest = state_root / "product-runtime.json"
@@ -749,6 +1057,7 @@ def _start_product_runtime(
         control_device=control_stat.st_dev,
         control_inode=control_stat.st_ino,
         resource_digest=fixed_digest,
+        provider_runtime_digest=provider_runtime_digest,
     )
     return start_product_runtime(
         state_root,
@@ -1486,6 +1795,68 @@ async def test_manifest_replacement_durably_requires_recovery_before_next_send(
     assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
     assert generation.cancellation.is_set()
     assert not generation.stop_committed
+
+
+@pytest.mark.asyncio
+async def test_provider_config_change_fences_and_owner_loop_awaits_cancelled_work(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, resources, _, _, generation = running_generation
+    visit_started = asyncio.Event()
+    check_provider_config = asyncio.Event()
+    release_active = asyncio.Event()
+    config_check_result: list[bool] = []
+
+    class WaitingScheduler:
+        def __init__(
+            self,
+            *_args: object,
+            owner_is_active: Callable[[], Awaitable[bool]],
+            **_kwargs: object,
+        ) -> None:
+            self._owner_is_active = owner_is_active
+
+        async def run_one(
+            self, _now: datetime, *, cancellation: asyncio.Event | None = None
+        ) -> object:
+            assert cancellation is not None
+            visit_started.set()
+            await check_provider_config.wait()
+            config_check_result.append(await self._owner_is_active())
+            await cancellation.wait()
+            await release_active.wait()
+            return type("Turn", (), {"status": "FENCED"})()
+
+    monkeypatch.setattr(product_owner, "ProductRuntimeScheduler", WaitingScheduler)
+    owner_loop = product_owner.ProductRuntimeOwnerLoop(
+        generation,
+        poll_interval_seconds=0.01,
+        drain_timeout_seconds=1,
+    )
+    owner_task = asyncio.create_task(owner_loop.run_until_stopped())
+    await asyncio.wait_for(visit_started.wait(), timeout=1)
+    _write_provider_runtime_config(root)
+    check_provider_config.set()
+    try:
+        await asyncio.wait_for(generation.cancellation.wait(), timeout=1)
+        head = resources.control.get_head()
+        assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
+        assert config_check_result == [False]
+        assert not owner_task.done()
+        assert not generation.stop_committed
+    finally:
+        release_active.set()
+    result = await asyncio.wait_for(owner_task, timeout=1)
+    assert result.status == "UNKNOWN"
+    final_head = resources.control.get_head()
+    assert final_head.owner is not None and final_head.owner.state == "RECOVERY_REQUIRED"
 
 
 @pytest.mark.asyncio

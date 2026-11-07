@@ -2213,3 +2213,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   recovery wiring, or live operation was added. Implementation must preserve fixed-resource digest
   and fixture/empty-owner bytes, remain fake-only, and pass independent review.
 - Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md).
+
+## 151. M2 Product provider-runtime configuration binding implemented offline (2026-11-07)
+
+- Added strict loading for the optional `product-provider-runtime.json`. It requires the exact
+  Codex settings fields and supported CLI version, bounded ASCII paths/strings and numeric limits,
+  duplicate/unknown-field rejection, no-follow reads, single-link owner-readable metadata, and
+  stable file identity/content checks. ABSENT is distinct from malformed or unsafe files.
+- The parent binds ABSENT or exact file-byte SHA-256 using a separate required
+  `--provider-runtime-digest` child argument. The child verifies it before Product store opens or
+  migrations, Task discovery, or CLAIM_START. The digest is not included in the fixed-resource
+  digest; the v1 manifest and EMPTY_OWNER_ONLY/FIXTURE_DISPATCH payloads are unchanged.
+- Product resources retain the immutable settings and revalidate them inside the shared generation
+  handoff fence. A mismatch durably requires recovery, cancels work, and awaits owner-loop drain.
+  The owner does not rewrite RECOVERY_REQUIRED to STOPPING or claim STOPPED; external STOP may
+  remain UNKNOWN while recovery is required. Product adapter composition stays fake-only.
+- `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py` passes 117 tests;
+  the final provider-config selection passes 13 tests. Scoped Ruff lint/format and full
+  `uv run --locked mypy src tests` pass (252 files). Diff/ASCII checks pass. Independent review is
+  pending; full repository tests and all live provider operations were not run.
+- Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md).

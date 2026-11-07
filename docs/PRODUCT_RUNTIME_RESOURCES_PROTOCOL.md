@@ -16,9 +16,11 @@ the missing generation-pinned provider capsule and exact systemd unit journal. I
 the fixed Product child remains fake-only.
 
 The accepted [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md)
-defines a separate optional Codex settings file and parent-child digest binding needed before a
-later capsule-capture slice. That binding is not implemented and does not change the v1 manifest or
-enable live composition; the fixed Product child remains fake-only.
+defines a separate optional Codex settings file. Its strict offline loader, parent-child digest
+binding, and active-generation handoff revalidation are implemented; independent implementation
+review is pending. The binding does not change the v1 manifest or enable live composition. A
+configuration mismatch fences the generation, cancels and drains current work, and retains
+`RECOVERY_REQUIRED`; it does not claim `STOPPED`. The fixed Product child remains fake-only.
 
 ## Goals and boundaries
 

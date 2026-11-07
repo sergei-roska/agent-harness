@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import stat
@@ -12,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal, TypeVar
+from typing import Annotated, Literal, TypeVar, cast
 from urllib.parse import quote
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationError
@@ -23,6 +24,9 @@ from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import QuotaReading
 from agent_harness.core.workspaces import WorkspaceManager, WorkspaceSettings
 from agent_harness.providers import FakeProviderAdapter
+from agent_harness.providers.codex.client import ClientLimits
+from agent_harness.providers.codex.identity import PROVIDER_ID, PROVIDER_VERSION
+from agent_harness.providers.codex.launch import ScopeSettings
 from agent_harness.runtime.product_launch_binding import product_runtime_resource_digest
 from agent_harness.runtime.product_scheduler import ProductProjectBinding
 from agent_harness.state.product_catalog import ProjectRepositoryRecord
@@ -111,6 +115,7 @@ from agent_harness.state.sqlite_tasks import (
 )
 
 MAX_MANIFEST_BYTES = 65536
+MAX_PROVIDER_RUNTIME_BYTES = 65536
 _GIT_PATH = "/usr/bin:/bin"
 _ID = TypeAdapter(OpaqueId)
 _T = TypeVar("_T")
@@ -128,6 +133,10 @@ class ProductResourceError(Exception):
 
 class ProductManifestError(ProductResourceError):
     """The pre-provisioned Runtime manifest is invalid or changed."""
+
+
+class ProductProviderRuntimeConfigurationError(ProductResourceError):
+    """The optional provider-runtime configuration is invalid or changed."""
 
 
 class ProductResourcePathError(ProductResourceError):
@@ -173,6 +182,10 @@ def _pairs_without_duplicates(pairs: list[tuple[str, object]]) -> dict[str, obje
             raise ValueError("duplicate JSON key")
         result[key] = value
     return result
+
+
+def _reject_json_constant(value: str) -> object:
+    raise ValueError(f"unsupported JSON constant: {value}")
 
 
 def _safe_root(root: Path) -> tuple[int, int]:
@@ -301,6 +314,356 @@ class ProductRuntimeManifestLoader:
             observation.inode,
         ):
             raise ProductManifestError("manifest identity or content changed")
+
+
+@dataclass(frozen=True)
+class ProductProviderRuntimeSettings:
+    """Validated explicit Codex process settings; this model grants no dispatch authority."""
+
+    cli_version: str
+    codex_binary: Path
+    profiles_root: Path
+    path: str
+    busctl_binary: Path
+    scope: ScopeSettings
+    client_limits: ClientLimits
+
+
+@dataclass(frozen=True)
+class ProductProviderRuntimeObservation:
+    """Immutable provider configuration observation pinned to exact bytes and file metadata."""
+
+    settings: ProductProviderRuntimeSettings | None
+    digest: str | None
+    file_identity: tuple[int, int, int, int, int, int, int, int] | None
+
+    @property
+    def launch_digest(self) -> str:
+        return self.digest if self.digest is not None else "ABSENT"
+
+
+_PROVIDER_RUNTIME_FORMAT = "agent-harness-product-provider-runtime-v1"
+_PROVIDER_RUNTIME_NAME = "product-provider-runtime.json"
+_PROVIDER_RUNTIME_SETTING_KEYS = {
+    "cli_version",
+    "codex_binary",
+    "profiles_root",
+    "path",
+    "busctl_binary",
+    "scope",
+    "client_limits",
+}
+_SCOPE_PATH_KEYS = ("systemd_run", "systemctl", "env_binary", "runtime_dir", "cgroup_root")
+_SCOPE_STRING_KEYS = ("launcher_path",)
+_SCOPE_DURATION_KEYS = (
+    "command_timeout",
+    "stop_timeout",
+    "kill_wait",
+    "join_timeout",
+)
+_CLIENT_DURATION_KEYS = (
+    "default_call_timeout",
+    "handshake_timeout",
+    "server_request_timeout",
+    "close_grace",
+    "term_wait",
+    "kill_wait",
+    "exit_drain",
+)
+_CLIENT_INTEGER_BOUNDS = {
+    "max_line_bytes": (1, 16 * 1024 * 1024),
+    "stderr_ring_bytes": (1, 16 * 1024 * 1024),
+    "max_buffered_notifications": (1, 4096),
+    "max_pending_calls": (1, 4096),
+    "max_abandoned_calls": (1, 4096),
+    "max_concurrent_server_requests": (1, 256),
+}
+
+
+def _exact_object(value: object, expected: set[str], label: str) -> dict[str, object]:
+    if type(value) is not dict:
+        raise ProductProviderRuntimeConfigurationError(f"{label} must be an object")
+    result = cast(dict[str, object], value)
+    if set(result) != expected:
+        raise ProductProviderRuntimeConfigurationError(f"{label} fields are invalid")
+    return result
+
+
+def _bounded_text(value: object, label: str) -> str:
+    if (
+        type(value) is not str
+        or not value
+        or not value.isascii()
+        or len(value.encode("ascii")) > 4096
+        or "\x00" in value
+    ):
+        raise ProductProviderRuntimeConfigurationError(f"{label} is invalid")
+    return value
+
+
+def _configuration_path(value: object, label: str) -> Path:
+    text = _bounded_text(value, label)
+    path = Path(text)
+    if not path.is_absolute() or ".." in path.parts:
+        raise ProductProviderRuntimeConfigurationError(f"{label} is invalid")
+    return path
+
+
+def _duration(value: object, label: str, *, poll_interval: bool = False) -> float:
+    lower, upper = (0.001, 60.0) if poll_interval else (0.0, 3600.0)
+    if type(value) not in (int, float):
+        raise ProductProviderRuntimeConfigurationError(f"{label} is outside its bounds")
+    numeric = cast(int | float, value)
+    lower_ok = numeric >= lower if poll_interval else numeric > lower
+    if not lower_ok or numeric > upper or not math.isfinite(numeric):
+        raise ProductProviderRuntimeConfigurationError(f"{label} is outside its bounds")
+    return float(numeric)
+
+
+def _configuration_settings(value: object) -> ProductProviderRuntimeSettings:
+    top = _exact_object(
+        value,
+        {"format", "provider_id", "settings"},
+        "provider-runtime configuration",
+    )
+    if top["format"] != _PROVIDER_RUNTIME_FORMAT or top["provider_id"] != PROVIDER_ID:
+        raise ProductProviderRuntimeConfigurationError("provider-runtime identity is invalid")
+    raw = _exact_object(top["settings"], _PROVIDER_RUNTIME_SETTING_KEYS, "settings")
+    cli_version = _bounded_text(raw["cli_version"], "CLI version")
+    if cli_version != PROVIDER_VERSION:
+        raise ProductProviderRuntimeConfigurationError("Codex CLI version is unsupported")
+    codex_binary = _configuration_path(raw["codex_binary"], "Codex executable")
+    profiles_root = _configuration_path(raw["profiles_root"], "profiles root")
+    app_server_path = _bounded_text(raw["path"], "app-server PATH")
+    busctl_binary = _configuration_path(raw["busctl_binary"], "busctl executable")
+
+    scope_keys = {
+        *_SCOPE_PATH_KEYS,
+        *_SCOPE_STRING_KEYS,
+        *_SCOPE_DURATION_KEYS,
+        "poll_interval",
+    }
+    scope_raw = _exact_object(raw["scope"], scope_keys, "scope settings")
+    scope_paths = {
+        key: _configuration_path(scope_raw[key], f"scope {key}") for key in _SCOPE_PATH_KEYS
+    }
+    launcher_path = _bounded_text(scope_raw["launcher_path"], "scope launcher PATH")
+    scope_durations = {
+        key: _duration(scope_raw[key], f"scope {key}") for key in _SCOPE_DURATION_KEYS
+    }
+    poll_interval = _duration(scope_raw["poll_interval"], "scope poll_interval", poll_interval=True)
+    try:
+        scope = ScopeSettings(
+            systemd_run=scope_paths["systemd_run"],
+            systemctl=scope_paths["systemctl"],
+            env_binary=scope_paths["env_binary"],
+            launcher_path=launcher_path,
+            runtime_dir=scope_paths["runtime_dir"],
+            cgroup_root=scope_paths["cgroup_root"],
+            command_timeout=scope_durations["command_timeout"],
+            stop_timeout=scope_durations["stop_timeout"],
+            kill_wait=scope_durations["kill_wait"],
+            join_timeout=scope_durations["join_timeout"],
+            poll_interval=poll_interval,
+        )
+    except (TypeError, ValueError) as error:
+        raise ProductProviderRuntimeConfigurationError("scope settings are invalid") from error
+
+    client_keys = set(_CLIENT_INTEGER_BOUNDS) | set(_CLIENT_DURATION_KEYS)
+    client_raw = _exact_object(raw["client_limits"], client_keys, "client limits")
+    client_integers: dict[str, int] = {}
+    for key, (minimum, maximum) in _CLIENT_INTEGER_BOUNDS.items():
+        number = client_raw[key]
+        if type(number) is not int or not minimum <= number <= maximum:
+            raise ProductProviderRuntimeConfigurationError(f"client limit {key} is invalid")
+        client_integers[key] = number
+    if (
+        client_integers["max_line_bytes"] * client_integers["max_buffered_notifications"]
+        > 1024 * 1024 * 1024
+    ):
+        raise ProductProviderRuntimeConfigurationError(
+            "client notification buffer exceeds its aggregate bound"
+        )
+    client_durations = {
+        key: _duration(client_raw[key], f"client limit {key}") for key in _CLIENT_DURATION_KEYS
+    }
+    try:
+        client_limits = ClientLimits(
+            max_line_bytes=client_integers["max_line_bytes"],
+            stderr_ring_bytes=client_integers["stderr_ring_bytes"],
+            max_buffered_notifications=client_integers["max_buffered_notifications"],
+            max_pending_calls=client_integers["max_pending_calls"],
+            max_abandoned_calls=client_integers["max_abandoned_calls"],
+            max_concurrent_server_requests=client_integers["max_concurrent_server_requests"],
+            default_call_timeout=client_durations["default_call_timeout"],
+            handshake_timeout=client_durations["handshake_timeout"],
+            server_request_timeout=client_durations["server_request_timeout"],
+            close_grace=client_durations["close_grace"],
+            term_wait=client_durations["term_wait"],
+            kill_wait=client_durations["kill_wait"],
+            exit_drain=client_durations["exit_drain"],
+        )
+    except (TypeError, ValueError) as error:
+        raise ProductProviderRuntimeConfigurationError("client limits are invalid") from error
+    return ProductProviderRuntimeSettings(
+        cli_version=cli_version,
+        codex_binary=codex_binary,
+        profiles_root=profiles_root,
+        path=app_server_path,
+        busctl_binary=busctl_binary,
+        scope=scope,
+        client_limits=client_limits,
+    )
+
+
+def _provider_file_identity(info: os.stat_result) -> tuple[int, int, int, int, int, int, int, int]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_uid,
+        stat.S_IMODE(info.st_mode),
+        info.st_nlink,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def _read_provider_runtime_file(
+    root: Path, root_identity: tuple[int, int]
+) -> tuple[bytes, tuple[int, int, int, int, int, int, int, int]] | None:
+    if sys.platform != "linux" or not hasattr(os, "O_NOFOLLOW"):
+        raise ProductProviderRuntimeConfigurationError("safe configuration reads are unavailable")
+    descriptor: int | None = None
+    root_descriptor: int | None = None
+    try:
+        if _safe_root(root) != root_identity:
+            raise ProductResourcePathError("state root identity changed")
+        root_descriptor = os.open(
+            root,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW,
+        )
+        root_opened = os.fstat(root_descriptor)
+        if (root_opened.st_dev, root_opened.st_ino) != root_identity:
+            raise ProductProviderRuntimeConfigurationError("state root changed during open")
+        try:
+            named = os.stat(
+                _PROVIDER_RUNTIME_NAME,
+                dir_fd=root_descriptor,
+                follow_symlinks=False,
+            )
+        except FileNotFoundError:
+            try:
+                os.stat(_PROVIDER_RUNTIME_NAME, dir_fd=root_descriptor, follow_symlinks=False)
+            except FileNotFoundError:
+                if _safe_root(root) != root_identity:
+                    raise ProductResourcePathError("state root identity changed")
+                return None
+            raise ProductProviderRuntimeConfigurationError(
+                "provider-runtime configuration appeared during absence check"
+            )
+        flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        descriptor = os.open(_PROVIDER_RUNTIME_NAME, flags, dir_fd=root_descriptor)
+        opened = os.fstat(descriptor)
+        expected_identity = _provider_file_identity(opened)
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or opened.st_uid != os.getuid()
+            or opened.st_mode & (stat.S_IWGRP | stat.S_IWOTH | stat.S_ISUID | stat.S_ISGID)
+            or not opened.st_mode & stat.S_IRUSR
+            or opened.st_nlink != 1
+            or _provider_file_identity(named) != expected_identity
+        ):
+            raise ProductProviderRuntimeConfigurationError("configuration metadata is unsafe")
+        if opened.st_size > MAX_PROVIDER_RUNTIME_BYTES:
+            raise ProductProviderRuntimeConfigurationError("configuration exceeds its size limit")
+        chunks = bytearray()
+        while len(chunks) <= MAX_PROVIDER_RUNTIME_BYTES:
+            block = os.read(
+                descriptor,
+                min(8192, MAX_PROVIDER_RUNTIME_BYTES + 1 - len(chunks)),
+            )
+            if not block:
+                break
+            chunks.extend(block)
+        if len(chunks) > MAX_PROVIDER_RUNTIME_BYTES:
+            raise ProductProviderRuntimeConfigurationError("configuration exceeds its size limit")
+        final_named = os.stat(
+            _PROVIDER_RUNTIME_NAME,
+            dir_fd=root_descriptor,
+            follow_symlinks=False,
+        )
+        after = os.fstat(descriptor)
+        if (
+            _provider_file_identity(final_named) != expected_identity
+            or _provider_file_identity(after) != expected_identity
+            or len(chunks) != after.st_size
+            or _safe_root(root) != root_identity
+        ):
+            raise ProductProviderRuntimeConfigurationError("configuration changed during read")
+        return bytes(chunks), expected_identity
+    except (ProductResourceError, ProductProviderRuntimeConfigurationError):
+        raise
+    except FileNotFoundError as error:
+        raise ProductProviderRuntimeConfigurationError(
+            "configuration disappeared during read"
+        ) from error
+    except (OSError, RuntimeError, ValueError) as error:
+        raise ProductProviderRuntimeConfigurationError(
+            "configuration cannot be read safely"
+        ) from error
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        if root_descriptor is not None:
+            os.close(root_descriptor)
+
+
+class ProductProviderRuntimeConfigurationLoader:
+    """Reads the optional provider settings without creating or repairing the file."""
+
+    def __init__(self, state_root: Path) -> None:
+        if not isinstance(state_root, Path):
+            raise ProductResourcePathError("state root must be a Path")
+        self.state_root = state_root
+        self._root_identity = _safe_root(state_root)
+
+    def load(self) -> ProductProviderRuntimeObservation:
+        result = _read_provider_runtime_file(self.state_root, self._root_identity)
+        if result is None:
+            return ProductProviderRuntimeObservation(None, None, None)
+        payload, identity = result
+        try:
+            raw = json.loads(
+                payload.decode("utf-8", errors="strict"),
+                object_pairs_hook=_pairs_without_duplicates,
+                parse_constant=_reject_json_constant,
+            )
+            settings = _configuration_settings(raw)
+        except (
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            RecursionError,
+            TypeError,
+            ValueError,
+        ) as error:
+            raise ProductProviderRuntimeConfigurationError(
+                "configuration content is invalid"
+            ) from error
+        return ProductProviderRuntimeObservation(
+            settings=settings,
+            digest=hashlib.sha256(payload).hexdigest(),
+            file_identity=identity,
+        )
+
+    def revalidate(self, observation: ProductProviderRuntimeObservation) -> None:
+        if not isinstance(observation, ProductProviderRuntimeObservation):
+            raise ProductProviderRuntimeConfigurationError("configuration observation is invalid")
+        current = self.load()
+        if current != observation:
+            raise ProductProviderRuntimeConfigurationError(
+                "configuration identity or content changed"
+            )
 
 
 @dataclass(frozen=True)
@@ -516,6 +879,8 @@ class ProductRuntimeResources:
     directory_identities: tuple[tuple[str, int, int, int, int], ...]
     manifest_loader: ProductRuntimeManifestLoader
     manifest_observation: ProductManifestObservation
+    provider_runtime_loader: ProductProviderRuntimeConfigurationLoader
+    provider_runtime_observation: ProductProviderRuntimeObservation
     bindings: tuple[ProductProjectBinding, ...]
     workspace_managers: tuple[WorkspaceManager, ...]
     control: SQLiteRuntimeControlStore
@@ -529,8 +894,12 @@ class ProductRuntimeResources:
     def revalidate_manifest(self) -> None:
         self.manifest_loader.revalidate(self.manifest_observation)
 
+    def revalidate_provider_runtime_configuration(self) -> None:
+        self.provider_runtime_loader.revalidate(self.provider_runtime_observation)
+
     def validate(self) -> None:
         self.revalidate_manifest()
+        self.revalidate_provider_runtime_configuration()
         self.validate_storage()
 
     def validate_storage(self) -> None:
@@ -570,13 +939,39 @@ class ProductRuntimeResources:
 class ProductRuntimeResourceFactory:
     """Preflight and compose the offline-only Product Runtime from existing local files."""
 
-    def __init__(self, state_root: Path, runtime_id: str) -> None:
+    def __init__(
+        self,
+        state_root: Path,
+        runtime_id: str,
+        *,
+        expected_provider_runtime_digest: str = "ABSENT",
+    ) -> None:
         self._state_root = state_root
         self._runtime_id = runtime_id
+        if type(expected_provider_runtime_digest) is not str or (
+            expected_provider_runtime_digest != "ABSENT"
+            and (
+                len(expected_provider_runtime_digest) != 64
+                or any(
+                    character not in "0123456789abcdef"
+                    for character in expected_provider_runtime_digest
+                )
+            )
+        ):
+            raise ProductProviderRuntimeConfigurationError(
+                "provider-runtime launch digest is invalid"
+            )
+        self._expected_provider_runtime_digest = expected_provider_runtime_digest
 
     def open_existing(self) -> ProductRuntimeResources:
         loader = ProductRuntimeManifestLoader(self._state_root)
         observation = loader.load(self._runtime_id)
+        provider_loader = ProductProviderRuntimeConfigurationLoader(self._state_root)
+        provider_observation = provider_loader.load()
+        if provider_observation.launch_digest != self._expected_provider_runtime_digest:
+            raise ProductProviderRuntimeConfigurationError(
+                "provider-runtime launch binding does not match the opened configuration"
+            )
         paths = derive_product_runtime_paths(self._state_root)
         root_identity = _safe_root(self._state_root)
 
@@ -743,6 +1138,8 @@ class ProductRuntimeResourceFactory:
             ),
             manifest_loader=loader,
             manifest_observation=observation,
+            provider_runtime_loader=provider_loader,
+            provider_runtime_observation=provider_observation,
             bindings=tuple(bindings),
             workspace_managers=tuple(workspace_managers),
             control=control,

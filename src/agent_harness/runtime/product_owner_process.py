@@ -36,6 +36,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--control-device", action="append", type=_identity_value, required=True)
     parser.add_argument("--control-inode", action="append", type=_identity_value, required=True)
     parser.add_argument("--resource-digest", action="append", type=_digest_value, required=True)
+    parser.add_argument(
+        "--provider-runtime-digest",
+        action="append",
+        type=_provider_runtime_digest_value,
+        required=True,
+    )
     return parser
 
 
@@ -62,6 +68,15 @@ def _digest_value(value: str) -> str:
     ):
         raise argparse.ArgumentTypeError("fixed resource digest is invalid")
     return value
+
+
+def _provider_runtime_digest_value(value: str) -> str:
+    if value == "ABSENT":
+        return value
+    try:
+        return _digest_value(value)
+    except argparse.ArgumentTypeError as error:
+        raise argparse.ArgumentTypeError("provider-runtime digest is invalid") from error
 
 
 def _canonical_state_root(value: str) -> Path:
@@ -97,6 +112,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.control_device,
         args.control_inode,
         args.resource_digest,
+        args.provider_runtime_digest,
     )
     if any(len(values) != 1 for values in argument_lists):
         parser.error("each required option must be supplied exactly once")
@@ -113,6 +129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             control_device=args.control_device[0],
             control_inode=args.control_inode[0],
             resource_digest=args.resource_digest[0],
+            provider_runtime_digest=args.provider_runtime_digest[0],
         )
     except (OSError, RuntimeError, ValueError, TypeError, ValidationError):
         return _emit_failure()

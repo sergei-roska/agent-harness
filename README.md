@@ -40,10 +40,13 @@ exit remain open. See [MASTER_PLAN section
 144](docs/MASTER_PLAN.md#144-m2-codex-exact-unit-stop-request-implemented-offline-2026-11-07).
 
 The accepted [Product provider-runtime configuration design](docs/PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md)
-defines a separate optional Codex settings file and exact parent-child digest binding needed before
-capsule capture can be wired to the fixed child. It does not change the v1 Product manifest, create
-a Codex adapter, authorize provider dispatch, or complete process-boundary recovery. The strict
-loader, binding and generation-fence integration are not implemented; Product remains fake-only.
+now has a strict offline loader, separate ABSENT-or-SHA-256 parent-child launch binding, required
+child argument, and per-handoff configuration revalidation. A changed or invalid setting durably
+fences the generation, cancels and drains current work, and leaves recovery unresolved without
+claiming STOPPED. This does not change the v1 Product manifest, create a Codex adapter, authorize
+provider dispatch, or complete process-boundary recovery. Independent implementation review is
+pending; Product remains fake-only. See [MASTER_PLAN section
+151](docs/MASTER_PLAN.md#151-m2-product-provider-runtime-configuration-binding-implemented-offline-2026-11-07).
 
 An offline typed helper can prepare the next `PROVEN_EMPTY` journal event after validating the full
 V2 process-use record, payload digests, canonical intent and optional OBSERVED bytes, and transition

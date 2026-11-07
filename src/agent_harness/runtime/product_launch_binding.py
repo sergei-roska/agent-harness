@@ -27,7 +27,7 @@ _STORE_NAMES = (
 
 @dataclass(frozen=True, slots=True)
 class ProductRuntimeLaunchBinding:
-    """Bounded root, manifest, and control database identities for child startup."""
+    """Bounded Product resource and optional provider-config pins for child startup."""
 
     root_device: int
     root_inode: int
@@ -37,6 +37,7 @@ class ProductRuntimeLaunchBinding:
     control_device: int
     control_inode: int
     resource_digest: str
+    provider_runtime_digest: str = "ABSENT"
 
     def __post_init__(self) -> None:
         for value in (
@@ -56,6 +57,10 @@ class ProductRuntimeLaunchBinding:
         ):
             raise ValueError("launch binding manifest digest is invalid")
         _validate_digest(self.resource_digest, "fixed resource digest")
+        if type(self.provider_runtime_digest) is not str:
+            raise ValueError("provider-runtime digest is invalid")
+        if self.provider_runtime_digest != "ABSENT":
+            _validate_digest(self.provider_runtime_digest, "provider-runtime digest")
 
 
 def product_runtime_resource_digest(
