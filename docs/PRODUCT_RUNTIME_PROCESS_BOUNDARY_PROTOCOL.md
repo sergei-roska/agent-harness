@@ -81,11 +81,12 @@ boundaries.
 ## Accepted M2-P2b active-generation process-use gate
 
 Status: accepted offline after independent Sol review on 2026-11-07 with no blocking findings.
-The standalone P2b-1 gate primitive and the P2b-2a external AppServer session boundary are accepted
-offline. The P2b-2 owner-task mediation contract is accepted offline as a protocol amendment, but
-Product/Codex runner wiring has not started. This contract defines a future process-bound
-composition only; current startup remains `FIXED_FAKE_V1`, and it grants no Codex startup selection,
-provider, account, model, paid, or live-action authority.
+The standalone P2b-1 gate primitive, P2b-2a external AppServer session boundary, and P2b-2b exact
+`OBSERVED` append/readback in the standalone journaled launcher are accepted offline. The P2b-2
+owner-task mediation contract is accepted offline as a protocol amendment, but Product/Codex runner
+wiring has not started. These slices define a future process-bound composition only; current
+startup remains `FIXED_FAKE_V1`, and they grant no Codex startup selection, provider, account, model,
+paid, or live-action authority.
 
 ### Authority, gate, and lock order
 

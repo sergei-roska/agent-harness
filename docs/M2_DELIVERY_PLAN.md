@@ -116,13 +116,15 @@ adapter/quota modules or live/systemd/provider/account/model/paid actions.
 
 Status: gate contract, standalone P2b-1 primitive, P2b-2 owner-task mediation contract, and
 P2b-2 protocol-task ownership clarification accepted offline after independent Sol review on
-2026-11-07. The P2b-2a external client session slice is also implemented and accepted offline.
+2026-11-07. The P2b-2a external client session and P2b-2b standalone exact `OBSERVED` readback
+slices are also implemented and accepted offline.
 Product/Codex Task/quota launch, STOP and recovery wiring remain open. See the
-[accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate)
-and [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation)
-and [protocol-task ownership clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-p2b-2-protocol-task-ownership-clarification),
-recorded in [MASTER_PLAN sections 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07)
-and [167](MASTER_PLAN.md#167-m2-p2b-2-protocol-task-ownership-clarification-accepted-offline-2026-11-07).
+[accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate),
+[accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
+and [protocol-task ownership clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-p2b-2-protocol-task-ownership-clarification).
+Implementation evidence is in [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07),
+[section 167](MASTER_PLAN.md#167-m2-p2b-2-protocol-task-ownership-clarification-accepted-offline-2026-11-07),
+and [section 168](MASTER_PLAN.md#168-m2-p2b-2b-exact-observed-append-and-readback-implemented-and-accepted-offline-2026-11-07).
 Prerequisites: accepted M2-P1, accepted M2-P2 design, and accepted P2a. The reviewed contract is
 the required basis for a separate runner implementation brief.
 Objective: specify active `RUNNING` owner authority, bounded admission through launcher join and
@@ -216,8 +218,9 @@ process watcher, teardown, abort, stop, and exact-unit cleanup tasks. A blocked 
 terminal reply, proof consumption, Task writes, and lease release. Recovery lock/proof follows
 exact-empty proof, duplicate close, child-original close, child join, and confirmation that inherited
 descriptors are gone. Fixed-fake startup and M2-S1/M2-S2/live authority remain closed. Only the
-narrow P2b-2a client session API described below is implemented; full P2b-2 Product/Codex
-integration remains open. The named future implementation acceptance tests have not been run.
+narrow P2b-2a client session and exact standalone `OBSERVED` readback slices described below are
+implemented; full P2b-2 Product/Codex integration remains open. The named future implementation
+acceptance tests have not been run.
 
 ##### M2-P2b-2a. Implement external AppServer session boundary
 
@@ -240,6 +243,24 @@ recovery wiring, or Codex startup selection. The session owns its private protoc
 P2b-2 requires the adapter to join them before requesting parent cleanup. Current startup remains
 `FIXED_FAKE_V1`; live gates remain closed. The future P2b-2 integration race tests above have not
 been run.
+
+##### M2-P2b-2b. Enforce exact OBSERVED append/readback in the standalone launcher
+
+Status: implemented and accepted offline after independent Sol review on 2026-11-07. Source commits:
+`9381420`, `2e22b98`, and `91c9e21`. Boundary:
+`src/agent_harness/providers/codex/process_use_launch.py` and
+`tests/unit/test_codex_process_use_launch.py` only. After the journaled launcher appends `OBSERVED`,
+it now compares the full append acknowledgement and fresh durable readback against the expected
+event: process-use ID, sequence, kind, byte-identical payload, SHA-256 digest, and requested
+`recorded_at`; it also verifies the exact retained intent/digest and single-event history.
+Differences and read errors follow the existing unresolved post-spawn cleanup path and return no
+Process. Tests verify corruption of each event field, missing/read errors, one spawn, cleanup and no
+retry. The focused command `uv run --locked pytest -q tests/unit/test_codex_process_use_launch.py`
+passed 26 tests. Scoped Ruff check/format, focused mypy for source and test files, ASCII and diff
+checks passed. The full suite was not run. This is a standalone launcher guarantee only; it does not
+implement the parent supervisor, ProductRunner mediation, Task/quota integration, STOP or recovery
+wiring, or Codex startup selection. Startup remains `FIXED_FAKE_V1`; live gates remain closed.
+See [MASTER_PLAN section 168](MASTER_PLAN.md#168-m2-p2b-2b-exact-observed-append-and-readback-implemented-and-accepted-offline-2026-11-07).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

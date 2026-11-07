@@ -2660,3 +2660,24 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   consistency, ASCII and diff checks passed. No application tests were run. See [P2b-2 contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-p2b-2-protocol-task-ownership-clarification),
   [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
   [Codex client boundary](CODEX_APP_SERVER_CLIENT.md), and [README status](../README.md).
+
+## 168. M2-P2b-2b exact OBSERVED append and readback implemented and accepted offline (2026-11-07)
+
+- Updated standalone `journaled_spawn_scoped` to compare the complete `OBSERVED` append
+  acknowledgement and durable record readback against the expected event, including process-use
+  ID, sequence, kind, payload bytes, SHA-256 digest, and requested `recorded_at`. It verifies the
+  exact retained intent/digest and one-event history before returning the process.
+- A missing, divergent, malformed or failed readback follows the unresolved post-spawn cleanup
+  path, returns no process and does not retry. Fifteen corruption cases cover append acknowledgement
+  and readback fields, timestamps, missing records and read exceptions; each verifies one spawn and
+  cleanup.
+- Focused command `uv run --locked pytest -q tests/unit/test_codex_process_use_launch.py` passed 26
+  tests. Scoped Ruff check/format, focused mypy for the two owned files, ASCII and `git diff --check`
+  passed. Independent Sol review approved on 2026-11-07. The full suite was not run.
+- This remains a standalone launcher change. ProductRunner mediation, parent process supervision,
+  Task/quota wiring, STOP/recovery integration and Codex startup selection remain open; startup
+  stays `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. No systemd, provider, account,
+  model or paid actions occurred. Source commits: `9381420`, `2e22b98`, and `91c9e21`. See [P2b-2
+  delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
+  [process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
+  and [README status](../README.md).
