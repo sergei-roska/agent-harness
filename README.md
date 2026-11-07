@@ -14,11 +14,11 @@ The offline D9 session-binding foundation is independently accepted: Product inv
 
 The next offline D9 slice continues later same-profile Attempts from the last safe workspace checkpoint using a fresh `thread/start` on the pinned profile. The request includes bounded commits, the actual bounded diff against the workspace base, and the prior final Attempt message when available; inspection failures block registration and dispatch. `provider_session_ref` remains audit evidence, and native resume and cross-profile session-file copying remain unsupported. Focused offline checks cover continuation and the Codex fake server. Live execution and M2 exit remain open; see [MASTER_PLAN section 130](docs/MASTER_PLAN.md#130-m2-d9-checkpoint-continuation-implemented-offline-2026-11-07).
 
-The fixed Product child still has no verified provider ProcessBoundary and stays fake-only. A new
-[provider process-boundary protocol](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md) proposes a
-generation-pinned recovery capsule and exact durable scope-unit intents before any provider scope
-launch. This design awaits independent acceptance; it is not implemented and does not authorize
-live provider execution. Restart recovery and M2 exit remain open.
+The fixed Product child still has no verified provider ProcessBoundary and stays fake-only. The
+accepted [provider process-boundary design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
+requires a generation-pinned recovery capsule and exact durable scope-unit intents before any
+provider scope launch. The design is not implemented and does not authorize live provider
+execution. Restart recovery and M2 exit remain open.
 
 M2-02 remains open for verified account billing and full action mediation. The offline Codex subscription turn guard is independently accepted: a same-client preflight and unsafe in-turn notifications fail closed, while the guard stop remains latched through interrupt and cleanup. UNKNOWN and METERED profiles remain ineligible; no live billing or account behavior is verified. The approved [M2-02a admission gate](docs/DEVELOPER_EXECUTION_GATE.md) continues to refuse Developer execution without the exact mediated binding. The [TaskStore v2 migration and pagination slice](docs/TASK_STORE_PAGINATION_PROTOCOL.md) is independently accepted; it provides explicit byte-preserving v1 migration and bounded Project pages. The [quota-wait reconciliation contract](docs/QUOTA_WAIT_RECONCILIATION_PROTOCOL.md) is independently accepted, and ProductRunner now has bounded one-page discovery, Project-qualified wait records and locked due-visit revalidation. Process-boundary integration and full restart acceptance remain open. Integrated resume/switch evidence, Reviewer/Tester Role and workflow, account profile UI, release workflows and M2 user review remain open. M3 is sequenced after M2 exit. See [MASTER_PLAN sections 108-113](docs/MASTER_PLAN.md#110-m2-product-runtime-owner-and-scheduler-protocol-accepted-2026-11-06).
 

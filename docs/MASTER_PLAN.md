@@ -1798,10 +1798,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The accepted abandoned-generation scan remains fenced when it cannot prove provider process
   containment. Current Codex scope units are not durably bound to a Runtime generation or exact
   Attempt, and the fixed Product child supplies no ProcessBoundary.
-- `docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md` proposes a generation-pinned, secret-free
+- `docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md` defines a generation-pinned, secret-free
   provider recovery capsule and an append-only exact scope-unit intent/observation journal. Recovery
   would stop only the recorded and verified unit, require fresh complete cgroup and profile-lock
   proof, and keep missing, legacy, or mismatched evidence fenced.
-- Status: proposed, pending independent design acceptance. No provider composition is wired to the
-  fixed child; it remains fake-only. No provider, model, account, or paid operation occurred. M2
-  restart acceptance remains open.
+- Status: design independently accepted. No provider composition is wired to the fixed child; it
+  remains fake-only. No provider, model, account, or paid operation occurred. M2 restart acceptance
+  remains open.

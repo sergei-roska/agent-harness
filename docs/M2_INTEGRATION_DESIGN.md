@@ -229,15 +229,16 @@ the actual bounded patch against the workspace base, and fails closed when works
 fails. Focused fake-server coverage checks fresh thread starts, retained session references, and the
 absence of `thread/resume`. This does not implement native resume, live execution, or complete M2.
 
-### D10 provider process recovery evidence (proposed)
+### D10 provider process recovery evidence (accepted design)
 
 The fixed Product child remains fake-only and supplies no ProcessBoundary. The accepted recovery
 scan therefore keeps unresolved dispatched Attempts fenced. A profile-only boundary cannot prove
 that a matching systemd unit belongs to the exact prior generation, and the active child cannot
-reconstruct provider paths/settings from a mutable catalog. The proposed
+reconstruct provider paths/settings from a mutable catalog. The accepted
 [provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md) requires a
 generation-pinned recovery capsule and an exact durable process-use intent before every scope
-launch. It must pass independent design acceptance before implementation or fixed-child wiring.
+launch. Implementation and fixed-child wiring remain gated on the protocol's staged acceptance
+evidence.
 This adds a recovery-only exception to D5: after fresh proof that the prior Runtime owner is absent,
 the recovery child may stop the exact journaled old scope under the Runtime owner lock even while
 that scope holds its profile lock, then prove the cgroup empty and acquire the profile lock. Normal

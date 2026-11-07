@@ -11,7 +11,7 @@ workspace identity and the bounded abandoned-generation recovery scan are implem
 child has no ProcessBoundary, so unresolved dispatched Attempts remain fenced; restart acceptance and
 M2 remain open. This protocol does not complete M2.
 
-The proposed [provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md) adds
+The accepted [provider process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md) adds
 the missing generation-pinned provider capsule and exact systemd unit journal. It is not implemented;
 the fixed Product child remains fake-only.
 

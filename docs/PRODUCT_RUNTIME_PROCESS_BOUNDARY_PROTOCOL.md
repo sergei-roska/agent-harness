@@ -1,9 +1,10 @@
 # Product Runtime provider process-boundary protocol
 
-Status: proposed for independent design acceptance. This protocol is an offline-only design
-amendment to the accepted Product Runtime resource, owner, Codex scope, and abandoned-generation
-recovery protocols. The fixed Product child remains fake-only until implementation and acceptance
-evidence cover this protocol. It authorizes no provider, model, account, paid, or external action.
+Status: accepted design after independent review on 2026-11-07. This protocol is an offline-only
+design amendment to the accepted Product Runtime resource, owner, Codex scope, and
+abandoned-generation recovery protocols. The fixed Product child remains fake-only until
+implementation and acceptance evidence cover this protocol. It authorizes no provider, model,
+account, paid, or external action.
 
 ## Problem
 
