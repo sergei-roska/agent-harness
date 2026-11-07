@@ -216,6 +216,39 @@ async def _read_limited(reader: asyncio.StreamReader, limit: int) -> bytes:
             raise _fail("busctl output exceeds the supported size")
 
 
+async def _cleanup_child(
+    process: asyncio.subprocess.Process,
+    output_tasks: tuple[asyncio.Task[bytes], asyncio.Task[bytes]],
+    endpoint: socket.socket,
+) -> None:
+    try:
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+        await process.wait()
+    finally:
+        for task in output_tasks:
+            if not task.done():
+                task.cancel()
+        try:
+            await asyncio.gather(*output_tasks, return_exceptions=True)
+        finally:
+            endpoint.close()
+
+
+async def _await_cleanup(cleanup_task: asyncio.Task[None]) -> bool:
+    """Finish one retained cleanup task despite repeated caller cancellation."""
+    cancelled_again = False
+    while True:
+        try:
+            await asyncio.shield(cleanup_task)
+            return cancelled_again
+        except asyncio.CancelledError:
+            if cleanup_task.cancelled():
+                raise
+            cancelled_again = True
+
+
 async def _invoke(
     fd: int, capsule: RecoveryCapsuleV2, command: tuple[str, ...]
 ) -> tuple[bytes, str | None]:
@@ -258,19 +291,12 @@ async def _invoke(
             stdout, _stderr = await asyncio.gather(out_task, err_task)
             code = await process.wait()
     except BaseException as error:
-        for task in (out_task, err_task):
-            if not task.done():
-                task.cancel()
-        if process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-        with contextlib.suppress(BaseException):
-            await asyncio.shield(process.wait())
-        with contextlib.suppress(BaseException):
-            await asyncio.gather(out_task, err_task, return_exceptions=True)
-        endpoint.close()
+        cleanup_task = asyncio.create_task(_cleanup_child(process, (out_task, err_task), endpoint))
+        cancelled_during_cleanup = await _await_cleanup(cleanup_task)
         if isinstance(error, asyncio.CancelledError):
             raise
+        if cancelled_during_cleanup:
+            raise asyncio.CancelledError from error
         raise _fail("pinned busctl query timed out or failed", error)
     try:
         bus_error = _read_notification(endpoint, process.pid)

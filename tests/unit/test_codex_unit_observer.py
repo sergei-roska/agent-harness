@@ -514,6 +514,75 @@ async def test_timeout_and_caller_cancellation_reap_child_and_close_resources(
     assert not [task for task in asyncio.all_tasks() if task is not current and not task.done()]
 
 
+@pytest.mark.asyncio
+async def test_repeated_cancellation_waits_for_retained_child_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule, intent, parent, anchor = _prepare_observer(tmp_path, {"mode": "sleep"})
+    endpoints: list[socket.socket] = []
+    descriptors: list[int] = []
+    wait_entered = asyncio.Event()
+    release_wait = asyncio.Event()
+    created_process: asyncio.subprocess.Process | None = None
+    real_create = asyncio.create_subprocess_exec
+    original_socket = observer_module._notification_socket
+    original_open = observer_module._open_busctl
+
+    async def gated_create(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        nonlocal created_process
+        process = await real_create(*args, **kwargs)
+        original_wait = process.wait
+
+        async def gated_wait() -> int:
+            wait_entered.set()
+            await release_wait.wait()
+            return await original_wait()
+
+        setattr(process, "wait", gated_wait)
+        created_process = process
+        return process
+
+    def track_socket() -> tuple[socket.socket, str]:
+        endpoint, path = original_socket()
+        endpoints.append(endpoint)
+        return endpoint, path
+
+    def track_fd(pinned_capsule: Any) -> int:
+        fd = original_open(pinned_capsule)
+        descriptors.append(fd)
+        return fd
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", gated_create)
+    monkeypatch.setattr(observer_module, "_notification_socket", track_socket)
+    monkeypatch.setattr(observer_module, "_open_busctl", track_fd)
+    task = asyncio.create_task(observe_exact_unit(intent, parent, capsule, anchor))
+    pid_path = Path(capsule.runtime_dir.path) / "fake-child.pid"
+    deadline = asyncio.get_running_loop().time() + 3
+    while not pid_path.exists() and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.01)
+    assert pid_path.exists()
+    task.cancel()
+    async with asyncio.timeout(3):
+        await wait_entered.wait()
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        release_wait.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert created_process is not None and created_process.returncode is not None
+    assert endpoints and all(endpoint.fileno() == -1 for endpoint in endpoints)
+    assert descriptors
+    for fd in descriptors:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+    _assert_child_reaped(capsule)
+    current = asyncio.current_task()
+    assert not [
+        pending for pending in asyncio.all_tasks() if pending is not current and not pending.done()
+    ]
+
+
 def test_notifications_authenticate_sender_and_reject_duplicate_or_truncated() -> None:
     endpoint, address = _notification_socket()
     sender = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)

@@ -2017,6 +2017,6 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   containment, or recovery authority. No live bus query or provider operation was run.
 - `uv run --locked pytest -q tests/unit/test_codex_unit_observer.py
   tests/unit/test_codex_recovery_capsule.py tests/unit/test_codex_process_use.py
-  tests/unit/test_codex_manager_context.py` passes 210 tests. Scoped Ruff check/format check, strict
+  tests/unit/test_codex_manager_context.py` passes 211 tests. Scoped Ruff check/format check, strict
   mypy, `git diff --check`, and ASCII validation of all seven authored files pass. The full
   repository suite and live systemd/busctl queries were not run.
