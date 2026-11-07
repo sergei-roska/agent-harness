@@ -134,6 +134,22 @@ proofs produce no Task mutation or new launch. Use disposable fake app-server/pr
 only. Preserve P2a; Codex startup selection and M2-S1/M2-S2/live authority remain closed. The
 contract change is documentation-only; no implementation checks were run.
 
+##### M2-P2b-1. Implement standalone generation process-use gate
+
+Status: implemented offline; independent acceptance pending. This is the first bounded code slice
+under the accepted P2b contract, not acceptance of the full gate or P2 composition.
+Scope: add a standalone async primitive with one exclusive lifetime lease for simulated Task and
+quota uses, a separate short admission section, and monotonic STOP admission closure that does not
+wait for a held lifetime lease. Bind all operations to one exact generation; reject new or queued
+leases and post-close admissions. Guarantee lock release on normal exit, exceptions, and
+cancellation. Keep ProductGeneration, runners, Codex launch/recovery, quota wiring, provider
+startup, systemd, and fixed-fake startup unchanged.
+Result: `src/agent_harness/runtime/product_process_use_gate.py` and its focused asyncio tests are
+implemented. The primitive owns synchronization only; it does not persist intent or invoke a
+provider. Focused acceptance: 7 tests pass in `tests/unit/test_product_process_use_gate.py`; scoped
+Ruff, format, and mypy checks pass. Overall P2 remains incomplete; independent review and subsequent
+composition slices are still required.
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.
