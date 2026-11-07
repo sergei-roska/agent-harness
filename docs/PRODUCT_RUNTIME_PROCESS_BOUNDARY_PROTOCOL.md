@@ -160,9 +160,14 @@ The standalone Codex runner and quota composition can be explicitly supplied a v
 capsule and process-use journal. For those contexts, one shared launch path retains and reads back
 the typed intent before `systemd-run`, binds the token and capsule digest to the exact unit,
 Description and `codex.slice`, and appends exact V2 OBSERVED only after confirmed join. A
-context-free standalone scope retains its prior behavior. This opt-in provider path is offline
-verified only; Product Runtime does not pass the context and remains fixed-fake-only. It does not
-implement Product `ProcessBoundary`, PROVEN_EMPTY, recovery authority, or provider child wiring.
+context-free standalone scope retains its prior behavior. Journaled launches acquire only the
+profile lock, validate capsule and scope settings, then inventory existing profile scopes
+read-only; any existing scope refuses launch without stopping it or writing a new intent. This
+opt-in provider path is offline verified only; Product Runtime does not pass the context and remains
+fixed-fake-only. It does not implement Product `ProcessBoundary`, PROVEN_EMPTY, recovery authority,
+or provider child wiring. Journal behavior checks use injected systemd/observer/process seams and
+local SQLite. Importing the existing adapter/quota test modules also invokes their user-manager
+capability probe, so those test selections are not wholly offline evidence.
 
 Every provider scope launched by the Product Runtime, including a Task Attempt and a quota
 observation, has one durable process-use record in the Product provider invocation store. A

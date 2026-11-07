@@ -2316,7 +2316,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md), and
   [Product Runtime recovery protocol](PRODUCT_RUNTIME_RECOVERY_PROTOCOL.md).
 
-## 156. M2 standalone Codex process-use launch journaling implemented offline (2026-11-07)
+## 156. M2 standalone Codex process-use launch journaling implemented (2026-11-07)
 
 - Added a context-managed prelaunch manager-root capture for an exact validated V2 capsule. It
   brackets equal user-manager and `user@UID.service` ControlGroup paths, MainPID/start time,
@@ -2329,9 +2329,16 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   canonical typed V2 intent is created and read back before `systemd-run`; exact OBSERVED is
   appended only after confirmed join and exact unit observation. Failures leave an unresolved
   intent and do not trigger retry, adoption, or wildcard stop.
-- This slice is offline and opt-in at standalone Codex composition. Product Runtime still supplies
-  no process-use context and remains fixed-fake-only. No Product ProcessBoundary, PROVEN_EMPTY,
-  recovery authority, provider child wiring, or live systemd/provider verification is implemented.
-- Focused test, Ruff, format, strict mypy, diff and ASCII results are recorded with the local topic
-  commit. The full repository suite and live provider operations were not run.
+- Journaled launches take only the profile lock, then check profile scopes read-only after capsule
+  and scope validation. Any existing scope refuses the new launch without stopping it or writing a
+  new intent. Context-free standalone paths retain their prior cleanup behavior.
+- This slice is opt-in at standalone Codex composition. Product Runtime still supplies
+  no process-use context and remains fixed-fake-only. Product ProcessBoundary, PROVEN_EMPTY,
+  recovery authority, provider child wiring, and live-provider acceptance remain open.
+- The focused change selection passes 247 tests; scoped Ruff and format checks, strict mypy on
+  254 source/test files, diff and ASCII checks pass. Importing the selected adapter/quota test
+  modules triggers their existing systemd capability probe, so that selection is not wholly
+  offline. A broader combined selection included real-systemd scope tests and had failures under
+  overlapping test runs; the four reported test IDs passed when rerun serially. No further
+  systemd-backed checks were run. The full repository suite was not run.
 - Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).
