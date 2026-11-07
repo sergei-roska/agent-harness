@@ -502,3 +502,55 @@ recovery. The typed caller-guard protocol has no production implementation in th
 wiring remains prohibited until the recovery coordinator enforces these conditions and offline
 delayed-launch and duplicate-launch failure tests prove them. No live systemd bus, provider
 execution, dispatch, Runtime wiring, or recovery authority is implemented.
+
+## Proposed capsule-bound profile scope inventory (not accepted)
+
+This is a design proposal only. It has not passed independent protocol review and no inventory
+implementation or live query exists. The current V2 capsule capability `busctl-exact-user-unit-v1`
+authorizes only the exact-unit query protocol described above; do not silently extend it to unit
+enumeration.
+
+The proposal keeps the existing `observer_protocol` field set to
+`busctl-exact-user-unit-v1` and adds one optional `profile_scope_inventory_protocol` capsule field
+with the literal identity `busctl-profile-scope-inventory-v1`. The field is absent from older V2
+capsules and must be omitted from canonical serialization when absent, preserving existing V2 bytes
+and digests. Newly captured capsules that contain this field are not readable by older strict V2
+readers; those readers must reject the unknown field rather than ignore it. Inventory is available
+only to a newly captured capsule that explicitly contains this capability, and the owner and each
+process-use intent continue to pin that capsule digest. The exact-unit observer capability remains
+separately required for per-intent identity checks.
+
+The inventory query uses the pinned `busctl` executable, the capsule-pinned user Runtime directory,
+`--user --no-pager --json=short --auto-start=no --allow-interactive-authorization=no
+--expect-reply=yes`, the bounded D-Bus timeout, and an authenticated private error-notification
+socket. Its only method call is
+`org.freedesktop.systemd1.Manager.ListUnits()` at the exact local user manager object path. The
+reply must have the exact signature `a(ssssssouso)`: primary name, description, load state, active
+state, substate, followed unit, object path, job ID, job type, and job object path. The parser must
+validate the JSON type envelope, every structure and field type, unit-name and object-path syntax,
+bounded output, unique primary names, and the complete reply before filtering. Matching scope names
+must include the `.scope` suffix before the canonical Harness parser runs; two matching names that
+refer to the same object path are ambiguous and unresolved. Any malformed, truncated, oversized,
+duplicate, unauthenticated, or failed response remains unresolved.
+
+The method returns all units currently loaded in the user manager, not a server-filtered profile
+set or a complete unit history. The implementation must strictly parse every returned tuple before
+filtering locally using the existing canonical Harness scope-name parser and exact profile ID from
+the validated capsule. A name in the reserved Harness prefix that is malformed or cannot be
+assigned to exactly one profile is unresolved; prefix matches alone are not ownership evidence.
+Every listed known name must map to a fully validated process-use intent and be rechecked through
+the exact-unit observer. Any unknown or mismatched reserved scope leaves recovery fenced and is
+never stopped or adopted. Inventory absence does not prove that the unit cgroup or process is
+absent; complete cgroup-tree observations remain mandatory.
+
+The final inventory must be repeated while the prior Runtime owner is fenced, every one-shot and
+delayed launcher is quiesced, and the exact pre-existing profile lock is held. The known-intent
+inventory must match the validated journal and the exact-unit and cgroup observations must remain
+consistent. Inventory before that fence is only a discovery hint. A concurrent or delayed launch,
+unknown name, changed list, or lock contention leaves the generation fenced.
+
+`Manager.ListUnits` returns units currently loaded by the manager. This documented limitation means
+the inventory cannot establish absence for an unloaded unit, an unloaded unit file, or a cgroup
+left outside the manager's loaded-unit set. This proposal does not change the exact observer's
+no-enumeration behavior, stop units, write journal events, prove `PROVEN_EMPTY`, wire Runtime, or
+grant recovery authority. See the [official systemd D-Bus API reference](https://www.freedesktop.org/software/systemd/man/262/org.freedesktop.systemd1.html).

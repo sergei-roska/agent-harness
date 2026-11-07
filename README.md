@@ -47,6 +47,11 @@ precede the intent, retained predecessor, or final proof facts. The V2 OBSERVED 
 observation timestamp, so its journal time cannot be compared to the source read. See
 [MASTER_PLAN section 146](docs/MASTER_PLAN.md#146-m2-proven_empty-event-input-preparation-implemented-offline-2026-11-07).
 
+A capsule-bound profile scope inventory is proposed for process recovery. The proposal uses a new
+explicit busctl capability for `Manager.ListUnits`; it is not accepted or implemented. That method
+reports loaded units only, so the inventory cannot prove process absence or replace final cgroup
+observations. See [MASTER_PLAN section 147](docs/MASTER_PLAN.md#147-m2-proposed-capsule-bound-profile-scope-inventory).
+
 An offline Codex recovery-lock primitive now opens and exclusively locks only the exact pre-existing
 profile lock pinned by a validated v1/v2 recovery capsule. It detects contention and path/identity
 replacement, and exposes held-guard revalidation. It is standalone: exact-unit stop ordering,

@@ -2114,3 +2114,26 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   preparation remains separate from the operational recovery coordinator.
 - Focused Codex process-use tests passed (129); scoped Ruff, format, strict mypy, diff and ASCII
   checks passed. The full repository suite was not run.
+
+## 147. M2 proposed capsule-bound profile scope inventory
+
+- State: proposed design only. It has not passed independent protocol review and is not implemented.
+- Proposed query: use the capsule-pinned `busctl` to call the exact local user manager's
+  `org.freedesktop.systemd1.Manager.ListUnits` method with bounded, typed JSON output. The method
+  returns all currently loaded units using signature `a(ssssssouso)`. Locally retain only canonical
+  Harness `.scope` names whose parsed profile ID exactly matches the selected profile. Refuse a
+  malformed, duplicate, aliased, mismatched, or reserved-prefix name that cannot be parsed safely.
+- Do not widen `busctl-exact-user-unit-v1`. The design proposes an optional
+  `profile_scope_inventory_protocol` capsule field with value
+  `busctl-profile-scope-inventory-v1`; it is omitted when absent so existing V2 capsule bytes
+  remain unchanged. Newly captured records containing it are not readable by old strict V2
+  readers, which must reject rather than ignore the field. Recovery requires a capsule explicitly
+  captured with this capability; its digest remains pinned by the owner and process-use intent.
+- Compare the inventory to the fully validated process-use journal. Every known unit still needs
+  exact-unit observation. Any unknown or mismatched reserved scope leaves recovery fenced and is
+  never stopped. Repeat the inventory under the Runtime owner fence, enforced one-shot launcher
+  fence, and held profile lock before the final boundary decision.
+- `ListUnits` covers loaded units only. An absent inventory entry is not proof that a unit cgroup
+  or process is absent. Final exact-unit and complete cgroup-tree observations remain required;
+  inventory output overflow, malformed JSON, any bus error, or failed authentication is unresolved.
+- The method contract is documented in the [systemd D-Bus API reference](https://www.freedesktop.org/software/systemd/man/262/org.freedesktop.systemd1.html).
