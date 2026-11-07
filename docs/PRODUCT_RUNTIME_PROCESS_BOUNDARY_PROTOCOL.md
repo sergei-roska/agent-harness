@@ -56,6 +56,17 @@ The owner-control serialization change is Product-only. Existing `EMPTY_OWNER_ON
 size, profile-count, path, owner, mode, inode, and digest bounds must be enforced before the
 capsule can be retained or a generation claimed.
 
+The offline owner-history slice adds an optional Product-only lowercase 64-character SHA-256
+provider recovery-capsule digest to ClaimStart, owner revisions, and RecoverAbandoned. If supplied
+on ClaimStart, it is retained unchanged through owner transitions. Abandoned recovery must supply
+the exact retained digest; every recovery revision keeps it. A generation with no retained capsule
+digest accepts recovery without one and rejects an unexpected digest. EMPTY_OWNER_ONLY and FIXTURE_DISPATCH reject the
+field while preserving their prior serialized bytes. The control store receives only the digest;
+the caller must validate and store capsule bytes through the Codex wrapper before supplying it.
+The fixed child currently supplies no capsule digest, and ClaimStart does not validate capsule
+bytes or prove capsule retention. Provider-unit journaling, process-boundary recovery authority,
+live execution, and M2 exit remain open.
+
 ### Codex recovery capsule v1 contract
 
 The first offline capsule contract uses `agent_harness.providers.codex.recovery_capsule` and does

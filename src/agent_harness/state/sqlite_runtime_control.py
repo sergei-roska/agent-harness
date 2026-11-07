@@ -850,6 +850,12 @@ class SQLiteRuntimeControlStore:
                     raise RuntimeControlStoreConflict(
                         "fixed resource digest is reserved for Product Runtime"
                     )
+                if self._mode != "PRODUCT_DISPATCH" and (
+                    op.provider_recovery_capsule_digest is not None
+                ):
+                    raise RuntimeControlStoreConflict(
+                        "provider recovery capsule digest is reserved for Product Runtime"
+                    )
                 command_record = self._required_command(db, op.command_id)
                 owner_record = self._load_owner(owner_json)
                 self._require_pending(command_record, "START", now)
@@ -902,6 +908,7 @@ class SQLiteRuntimeControlStore:
                     created_at=now,
                     updated_at=now,
                     resource_digest=op.resource_digest,
+                    provider_recovery_capsule_digest=op.provider_recovery_capsule_digest,
                 )
                 owner_json = owner_record.model_dump_json()
                 start_id = op.command_id
@@ -1098,6 +1105,20 @@ class SQLiteRuntimeControlStore:
                 elif op.resource_digest is not None:
                     raise RuntimeControlStoreConflict(
                         "fixed resource digest is reserved for Product Runtime"
+                    )
+                if self._mode == "PRODUCT_DISPATCH":
+                    retained_capsule_digest = (
+                        None
+                        if owner_record is None
+                        else owner_record.provider_recovery_capsule_digest
+                    )
+                    if retained_capsule_digest != op.provider_recovery_capsule_digest:
+                        raise RuntimeControlStoreConflict(
+                            "provider recovery capsule digest does not match the abandoned owner"
+                        )
+                elif op.provider_recovery_capsule_digest is not None:
+                    raise RuntimeControlStoreConflict(
+                        "provider recovery capsule digest is reserved for Product Runtime"
                     )
                 if owner_record is None or owner_record.identity != op.expected_owner_identity:
                     raise RuntimeControlStoreConflict("abandoned owner identity is stale")
@@ -1644,6 +1665,7 @@ class SQLiteRuntimeControlStore:
                 created_at=now,
                 updated_at=now,
                 resource_digest=operation.resource_digest,
+                provider_recovery_capsule_digest=operation.provider_recovery_capsule_digest,
             )
         identity = prior.identity
         if identity.generation != generation:

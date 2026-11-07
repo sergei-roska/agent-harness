@@ -16,6 +16,7 @@ from agent_harness.contracts.runtime import (
     RuntimeCommand,
     RuntimeCommandRecord,
     RuntimeOwnerIdentity,
+    RuntimeOwnerRecord,
 )
 from agent_harness.state import (
     RuntimeControlCommandCursor,
@@ -80,6 +81,7 @@ def command() -> RuntimeCommand:
 
 _MODES = ("EMPTY_OWNER_ONLY", "FIXTURE_DISPATCH", "PRODUCT_DISPATCH")
 _RESOURCE_DIGEST = "a" * 64
+_CAPSULE_DIGEST = "b" * 64
 
 
 def test_default_mode_remains_empty_owner_only(tmp_path: Path) -> None:
@@ -771,6 +773,7 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                     command_id=start.command_id,
                     owner_identity=identity,
                     process_identity=process,
+                    provider_recovery_capsule_digest=_CAPSULE_DIGEST,
                 ),
             )
         )
@@ -784,11 +787,13 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                 owner_identity=identity,
                 process_identity=process,
                 resource_digest=_RESOURCE_DIGEST,
+                provider_recovery_capsule_digest=_CAPSULE_DIGEST,
             ),
         )
     )
     owner = store.get_head().owner
     assert owner is not None and owner.resource_digest == _RESOURCE_DIGEST
+    assert owner.provider_recovery_capsule_digest == _CAPSULE_DIGEST
     store.apply(
         RuntimeControlWriteRequest(
             write_id="write.ready.product",
@@ -812,6 +817,44 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                     state="RECOVERY_REQUIRED",
                     reason="resource mismatch",
                     resource_digest="b" * 64,
+                    provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                ),
+            )
+        )
+    with pytest.raises(
+        RuntimeControlStoreConflict,
+        match="provider recovery capsule digest does not match the abandoned owner",
+    ):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.recover.product.missing-capsule-digest",
+                runtime_id="runtime.test",
+                expected_revision=3,
+                operation=RecoverAbandoned(
+                    expected_owner_identity=identity,
+                    observer_process=observer,
+                    state="RECOVERY_REQUIRED",
+                    reason="capsule digest missing",
+                    resource_digest=_RESOURCE_DIGEST,
+                ),
+            )
+        )
+    with pytest.raises(
+        RuntimeControlStoreConflict,
+        match="provider recovery capsule digest does not match the abandoned owner",
+    ):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.recover.product.wrong-capsule-digest",
+                runtime_id="runtime.test",
+                expected_revision=3,
+                operation=RecoverAbandoned(
+                    expected_owner_identity=identity,
+                    observer_process=observer,
+                    state="RECOVERY_REQUIRED",
+                    reason="capsule digest mismatch",
+                    resource_digest=_RESOURCE_DIGEST,
+                    provider_recovery_capsule_digest="c" * 64,
                 ),
             )
         )
@@ -826,11 +869,13 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                 state="RECOVERY_REQUIRED",
                 reason="owner unavailable",
                 resource_digest=_RESOURCE_DIGEST,
+                provider_recovery_capsule_digest=_CAPSULE_DIGEST,
             ),
         )
     )
     owner = store.get_head().owner
     assert owner is not None and owner.resource_digest == _RESOURCE_DIGEST
+    assert owner.provider_recovery_capsule_digest == _CAPSULE_DIGEST
     assert store.get_head().recovery_only
 
     store.apply(
@@ -844,6 +889,7 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                 state="FAILED",
                 reason="reconciliation complete",
                 resource_digest=_RESOURCE_DIGEST,
+                provider_recovery_capsule_digest=_CAPSULE_DIGEST,
             ),
         )
     )
@@ -870,6 +916,7 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                     owner_identity=next_identity,
                     process_identity=observer,
                     resource_digest="c" * 64,
+                    provider_recovery_capsule_digest="e" * 64,
                 ),
             )
         )
@@ -883,12 +930,14 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
                 owner_identity=next_identity,
                 process_identity=observer,
                 resource_digest=_RESOURCE_DIGEST,
+                provider_recovery_capsule_digest="d" * 64,
             ),
         )
     )
     owner = store.get_head().owner
     assert owner is not None and owner.identity == next_identity
     assert owner.resource_digest == _RESOURCE_DIGEST
+    assert owner.provider_recovery_capsule_digest == "d" * 64
     assert not store.get_head().recovery_only
     saved_command = store.get_command("command.start")
     saved_owner = store.get_head().owner
@@ -897,10 +946,332 @@ def test_product_claim_and_recovery_retain_exact_fixed_resource_digest(
     first_owner = store.get_owner_revision(1, 1)
     completed_recovery = store.get_owner_revision(1, 4)
     assert first_owner is not None and first_owner.resource_digest == _RESOURCE_DIGEST
+    assert first_owner.provider_recovery_capsule_digest == _CAPSULE_DIGEST
     assert completed_recovery is not None
     assert completed_recovery.resource_digest == _RESOURCE_DIGEST
+    assert completed_recovery.provider_recovery_capsule_digest == _CAPSULE_DIGEST
+    first_generation_history = [store.get_owner_revision(1, revision) for revision in range(1, 5)]
+    assert [owner.state for owner in first_generation_history if owner is not None] == [
+        "STARTING",
+        "RUNNING",
+        "RECOVERY_REQUIRED",
+        "FAILED",
+    ]
+    assert all(
+        owner is not None and owner.provider_recovery_capsule_digest == _CAPSULE_DIGEST
+        for owner in first_generation_history
+    )
     old_command = store.get_command_revision("command.start", 1)
     assert old_command is not None and old_command.outcome == "PENDING"
+
+
+def test_absent_capsule_digest_keeps_owner_and_request_json_bytes(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="a" * 64)
+    process = LocalProcessIdentity(
+        boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=8, start_time_ticks=1
+    )
+    observer = process.model_copy(update={"pid": 9})
+    for mode in _MODES:
+        resource_digest = _RESOURCE_DIGEST if mode == "PRODUCT_DISPATCH" else None
+        claim = ClaimStart(
+            command_id="command.start",
+            owner_identity=identity,
+            process_identity=process,
+            resource_digest=resource_digest,
+        )
+        expected_claim = (
+            '{"schema_version":1,"operation":"CLAIM_START","command_id":"command.start",'
+            '"owner_identity":{"schema_version":1,"runtime_id":"runtime.test",'
+            '"generation":1,"owner_token":"' + "a" * 64 + '"},'
+            '"process_identity":{"schema_version":1,"boot_id":'
+            '"01234567-89ab-cdef-0123-456789abcdef","pid":8,"start_time_ticks":1}'
+            + (',"resource_digest":"' + _RESOURCE_DIGEST + '"' if resource_digest else "")
+            + "}"
+        )
+        assert claim.model_dump_json() == expected_claim
+
+        recovery = RecoverAbandoned(
+            expected_owner_identity=identity,
+            observer_process=observer,
+            state="FAILED",
+            reason="done",
+            resource_digest=resource_digest,
+        )
+        expected_recovery = (
+            '{"schema_version":1,"operation":"RECOVER_ABANDONED",'
+            '"expected_owner_identity":{"schema_version":1,"runtime_id":"runtime.test",'
+            '"generation":1,"owner_token":"' + "a" * 64 + '"},'
+            '"observer_process":{"schema_version":1,"boot_id":'
+            '"01234567-89ab-cdef-0123-456789abcdef","pid":9,"start_time_ticks":1},'
+            '"state":"FAILED","reason":"done"'
+            + (',"resource_digest":"' + _RESOURCE_DIGEST + '"' if resource_digest else "")
+            + "}"
+        )
+        assert recovery.model_dump_json() == expected_recovery
+
+        owner = RuntimeOwnerRecord(
+            identity=identity,
+            process=process,
+            state="STARTING",
+            created_at=now,
+            updated_at=now,
+            resource_digest=resource_digest,
+        )
+        expected_owner = (
+            '{"schema_version":1,"identity":{"schema_version":1,"runtime_id":"runtime.test",'
+            '"generation":1,"owner_token":"' + "a" * 64 + '"},'
+            '"process":{"schema_version":1,"boot_id":'
+            '"01234567-89ab-cdef-0123-456789abcdef","pid":8,"start_time_ticks":1},'
+            '"state":"STARTING","created_at":"2026-10-25T00:00:00Z",'
+            '"updated_at":"2026-10-25T00:00:00Z","finished_at":null,"reason":null'
+            + (',"resource_digest":"' + _RESOURCE_DIGEST + '"' if resource_digest else "")
+            + "}"
+        )
+        assert owner.model_dump_json() == expected_owner
+
+
+def test_product_capsule_digest_is_rejected_when_owner_has_none(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "product.sqlite",
+        "runtime.test",
+        mode="PRODUCT_DISPATCH",
+        clock=lambda: now,
+    )
+    start = command()
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.no-capsule",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=start),
+        )
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="a" * 64)
+    process = LocalProcessIdentity(
+        boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=8, start_time_ticks=1
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim.no-capsule",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id=start.command_id,
+                owner_identity=identity,
+                process_identity=process,
+                resource_digest=_RESOURCE_DIGEST,
+            ),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.ready.no-capsule",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=Ready(command_id=start.command_id, owner_identity=identity),
+        )
+    )
+    observer = process.model_copy(update={"pid": 9})
+    with pytest.raises(
+        RuntimeControlStoreConflict,
+        match="provider recovery capsule digest does not match the abandoned owner",
+    ):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.recover.unexpected-capsule",
+                runtime_id="runtime.test",
+                expected_revision=3,
+                operation=RecoverAbandoned(
+                    expected_owner_identity=identity,
+                    observer_process=observer,
+                    state="FAILED",
+                    reason="unexpected capsule digest",
+                    resource_digest=_RESOURCE_DIGEST,
+                    provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                ),
+            )
+        )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.recover.no-capsule",
+            runtime_id="runtime.test",
+            expected_revision=3,
+            operation=RecoverAbandoned(
+                expected_owner_identity=identity,
+                observer_process=observer,
+                state="FAILED",
+                reason="owner had no retained capsule",
+                resource_digest=_RESOURCE_DIGEST,
+            ),
+        )
+    )
+    owner = store.get_head().owner
+    assert owner is not None and owner.provider_recovery_capsule_digest is None
+
+
+def test_non_product_modes_reject_capsule_digest(tmp_path: Path) -> None:
+    for mode in ("EMPTY_OWNER_ONLY", "FIXTURE_DISPATCH"):
+        store = SQLiteRuntimeControlStore(tmp_path / f"{mode}.sqlite", "runtime.test", mode=mode)
+        identity = RuntimeOwnerIdentity(
+            runtime_id="runtime.test", generation=1, owner_token="a" * 64
+        )
+        process = LocalProcessIdentity(
+            boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=8, start_time_ticks=1
+        )
+        with pytest.raises(RuntimeControlStoreConflict, match="reserved for Product Runtime"):
+            store.apply(
+                RuntimeControlWriteRequest(
+                    write_id=f"write.claim.{mode.lower()}",
+                    runtime_id="runtime.test",
+                    expected_revision=0,
+                    operation=ClaimStart(
+                        command_id="command.start",
+                        owner_identity=identity,
+                        process_identity=process,
+                        provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                    ),
+                )
+            )
+        with pytest.raises(RuntimeControlStoreConflict, match="reserved for Product Runtime"):
+            store.apply(
+                RuntimeControlWriteRequest(
+                    write_id=f"write.recover.{mode.lower()}",
+                    runtime_id="runtime.test",
+                    expected_revision=0,
+                    operation=RecoverAbandoned(
+                        expected_owner_identity=identity,
+                        observer_process=process.model_copy(update={"pid": 9}),
+                        state="FAILED",
+                        reason="unsupported mode digest",
+                        provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                    ),
+                )
+            )
+
+
+def test_product_capsule_digest_survives_failure_stop_and_new_generation(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    store = SQLiteRuntimeControlStore(
+        tmp_path / "product.sqlite",
+        "runtime.test",
+        mode="PRODUCT_DISPATCH",
+        clock=lambda: now,
+    )
+    process = LocalProcessIdentity(
+        boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=8, start_time_ticks=1
+    )
+    first = command()
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.first",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=first),
+        )
+    )
+    first_identity = RuntimeOwnerIdentity(
+        runtime_id="runtime.test", generation=1, owner_token="a" * 64
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim.first",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id=first.command_id,
+                owner_identity=first_identity,
+                process_identity=process,
+                resource_digest=_RESOURCE_DIGEST,
+                provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+            ),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.fail.first",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=FailStart(
+                command_id=first.command_id,
+                owner_identity=first_identity,
+                reason="startup failed",
+            ),
+        )
+    )
+    first_owner = store.get_owner_revision(1, 2)
+    assert (
+        first_owner is not None and first_owner.provider_recovery_capsule_digest == _CAPSULE_DIGEST
+    )
+
+    second = first.model_copy(update={"command_id": "command.second", "target_generation": 1})
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.second",
+            runtime_id="runtime.test",
+            expected_revision=3,
+            operation=RegisterCommand(command=second),
+        )
+    )
+    second_identity = RuntimeOwnerIdentity(
+        runtime_id="runtime.test", generation=2, owner_token="c" * 64
+    )
+    second_digest = "d" * 64
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim.second",
+            runtime_id="runtime.test",
+            expected_revision=4,
+            operation=ClaimStart(
+                command_id=second.command_id,
+                owner_identity=second_identity,
+                process_identity=process,
+                resource_digest=_RESOURCE_DIGEST,
+                provider_recovery_capsule_digest=second_digest,
+            ),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.ready.second",
+            runtime_id="runtime.test",
+            expected_revision=5,
+            operation=Ready(command_id=second.command_id, owner_identity=second_identity),
+        )
+    )
+    stop = first.model_copy(
+        update={"command_id": "command.stop", "operation": "STOP", "target_generation": 2}
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.stop",
+            runtime_id="runtime.test",
+            expected_revision=6,
+            operation=RegisterCommand(command=stop),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.begin.stop",
+            runtime_id="runtime.test",
+            expected_revision=7,
+            operation=BeginStop(command_id=stop.command_id, owner_identity=second_identity),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.confirm.stop",
+            runtime_id="runtime.test",
+            expected_revision=8,
+            operation=ConfirmStop(command_id=stop.command_id, owner_identity=second_identity),
+        )
+    )
+    second_owners = [store.get_owner_revision(2, revision) for revision in range(1, 5)]
+    assert all(
+        owner is not None and owner.provider_recovery_capsule_digest == second_digest
+        for owner in second_owners
+    )
 
 
 def test_stop_can_be_confirmed_after_deadline_when_begin_stop_was_eligible(

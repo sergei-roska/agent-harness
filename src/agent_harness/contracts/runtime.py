@@ -66,6 +66,10 @@ ProductResourceDigest = Annotated[
     str,
     StringConstraints(strict=True, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"),
 ]
+ProviderRecoveryCapsuleDigest = Annotated[
+    str,
+    StringConstraints(strict=True, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"),
+]
 
 _PositiveRuntimeGeneration = Annotated[int, Field(strict=True, ge=1, le=MAX_RUNTIME_GENERATION)]
 _ProcessId = Annotated[int, Field(strict=True, ge=1, le=2**31 - 1)]
@@ -104,6 +108,7 @@ class RuntimeOwnerRecord(ContractModel):
     finished_at: AwareUtcTimestamp | None = None
     reason: RuntimeReason | None = None
     resource_digest: ProductResourceDigest | None = None
+    provider_recovery_capsule_digest: ProviderRecoveryCapsuleDigest | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_resource_digest(
@@ -114,6 +119,8 @@ class RuntimeOwnerRecord(ContractModel):
         value = cast(dict[str, object], handler(self))
         if self.resource_digest is None:
             value.pop("resource_digest", None)
+        if self.provider_recovery_capsule_digest is None:
+            value.pop("provider_recovery_capsule_digest", None)
         return value
 
     @model_validator(mode="after")
@@ -225,6 +232,7 @@ __all__ = [
     "RuntimeOwnerIdentity",
     "RuntimeOwnerRecord",
     "ProductResourceDigest",
+    "ProviderRecoveryCapsuleDigest",
     "RuntimeOwnerToken",
     "RuntimeState",
 ]

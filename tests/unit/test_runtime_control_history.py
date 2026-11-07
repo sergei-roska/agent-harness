@@ -92,6 +92,8 @@ def test_global_cutoff_selects_independent_owner_and_command_facts(
             process_identity=LocalProcessIdentity(
                 boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=10, start_time_ticks=1
             ),
+            resource_digest="a" * 64 if mode == "PRODUCT_DISPATCH" else None,
+            provider_recovery_capsule_digest="b" * 64 if mode == "PRODUCT_DISPATCH" else None,
         ),
     )
     _write(store, "write.ready", 3, Ready(command_id="command.start", owner_identity=identity))
@@ -100,11 +102,17 @@ def test_global_cutoff_selects_independent_owner_and_command_facts(
     assert at_claim is not None
     assert at_claim.owner is not None and at_claim.owner.storage_revision == 3
     assert at_claim.owner.record.state == "STARTING"
+    assert at_claim.owner.record.provider_recovery_capsule_digest == (
+        "b" * 64 if mode == "PRODUCT_DISPATCH" else None
+    )
     assert at_claim.command is not None and at_claim.command.storage_revision == 3
     assert at_claim.command.record.outcome == "PENDING"
     at_ready = store.get_history_at(4, owner_generation=1, command_id="command.start")
     assert at_ready is not None
     assert at_ready.owner is not None and at_ready.owner.record.state == "RUNNING"
+    assert at_ready.owner.record.provider_recovery_capsule_digest == (
+        "b" * 64 if mode == "PRODUCT_DISPATCH" else None
+    )
     assert at_ready.command is not None and at_ready.command.record.outcome == "SUCCEEDED"
 
     unrelated = store.get_history_at(4, owner_generation=1, command_id="command.other")

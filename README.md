@@ -19,9 +19,15 @@ accepted [provider process-boundary design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDAR
 requires a generation-pinned recovery capsule and exact durable scope-unit intents before any
 provider scope launch. The isolated Codex capsule contract/capture and Product invocation-store v4
 capsule retention slices now cover canonical bounded capsules and explicit v3-to-v4 migration,
-pending independent acceptance. The v4 process-use tables are schema-only: journal APIs, owner
-ClaimStart binding, fixed-child composition and Runtime recovery remain open. No provider
+pending independent acceptance. The v4 process-use tables are schema-only: journal APIs,
+fixed-child composition and Runtime recovery remain open. No provider
 execution is authorized. Restart recovery and M2 exit remain open. See [MASTER_PLAN section 133](docs/MASTER_PLAN.md#133-m2-product-recovery-capsule-store-and-process-use-schema-implemented-offline-2026-11-07).
+
+The Product owner-history contract now retains an optional provider recovery-capsule digest on
+ClaimStart and requires the exact retained digest for abandoned-owner recovery. This stores only
+the digest: capsule-byte validation at ClaimStart, fixed-child digest construction/wiring,
+provider-unit journaling and recovery authority remain open. EMPTY_OWNER_ONLY and
+FIXTURE_DISPATCH keep their existing payload bytes and reject this Product-only field.
 
 M2-02 remains open for verified account billing and full action mediation. The offline Codex subscription turn guard is independently accepted: a same-client preflight and unsafe in-turn notifications fail closed, while the guard stop remains latched through interrupt and cleanup. UNKNOWN and METERED profiles remain ineligible; no live billing or account behavior is verified. The approved [M2-02a admission gate](docs/DEVELOPER_EXECUTION_GATE.md) continues to refuse Developer execution without the exact mediated binding. The [TaskStore v2 migration and pagination slice](docs/TASK_STORE_PAGINATION_PROTOCOL.md) is independently accepted; it provides explicit byte-preserving v1 migration and bounded Project pages. The [quota-wait reconciliation contract](docs/QUOTA_WAIT_RECONCILIATION_PROTOCOL.md) is independently accepted, and ProductRunner now has bounded one-page discovery, Project-qualified wait records and locked due-visit revalidation. Process-boundary integration and full restart acceptance remain open. Integrated resume/switch evidence, Reviewer/Tester Role and workflow, account profile UI, release workflows and M2 user review remain open. M3 is sequenced after M2 exit. See [MASTER_PLAN sections 108-113](docs/MASTER_PLAN.md#110-m2-product-runtime-owner-and-scheduler-protocol-accepted-2026-11-06).
 
@@ -107,7 +113,7 @@ Humans and development agents should read this README first. Agents must then re
 | [TaskStore pagination protocol](docs/TASK_STORE_PAGINATION_PROTOCOL.md) | Accepted v1-to-v2 migration and bounded Project-scoped Task pages; no Runtime owner or scheduler |
 | [Quota-wait reconciliation protocol](docs/QUOTA_WAIT_RECONCILIATION_PROTOCOL.md) | Accepted bounded discovery and locked due revalidation over authoritative Project Task pages; offline Product owner/scheduler integration is implemented, while process-boundary and restart acceptance remain open |
 | [Product Runtime owner protocol](docs/PRODUCT_RUNTIME_OWNER_PROTOCOL.md) | Accepted offline owner design; child START and fake-only scheduler/STOP drain are implemented; the abandoned-generation scan is accepted, while process-boundary integration and restart acceptance remain open |
-| [Product Runtime control protocol](docs/PRODUCT_RUNTIME_CONTROL_PROTOCOL.md) | Accepted immutable PRODUCT_DISPATCH mode; command registration, fake-only child START/READY, STOP/ConfirmStop coordination and Product-only fixed-resource digest persistence are implemented |
+| [Product Runtime control protocol](docs/PRODUCT_RUNTIME_CONTROL_PROTOCOL.md) | Accepted immutable PRODUCT_DISPATCH mode; command registration, fake-only child START/READY, STOP/ConfirmStop coordination, fixed-resource digest persistence and optional provider recovery-capsule digest history are implemented |
 | [Product Runtime resource and binding protocol](docs/PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md) | Accepted fake-only manifest/resource boundary and generation-persisted digest; Task workspace identity and the recovery scan are implemented, while process-boundary and restart acceptance remain open |
 | [Task closure evidence](docs/TASK_CLOSURE.md) | Post-Run terminal Task states bound to an exact terminal Run revision, the retained receipt and a decoded verified report; journal-side validation on every read |
 | [Task closure coordinator](docs/TASK_CLOSURE_COORDINATOR.md) | Fixture-gated derivation of closure evidence, report selection and recomputation, idempotent terminal Task write |

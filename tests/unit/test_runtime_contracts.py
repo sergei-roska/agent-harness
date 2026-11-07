@@ -16,6 +16,7 @@ from agent_harness.contracts import (
 from agent_harness.contracts.runtime import (
     MAX_RUNTIME_COMMAND_SECONDS,
     MAX_RUNTIME_GENERATION,
+    ProviderRecoveryCapsuleDigest,
     RuntimeCommandOperation,
     RuntimeCommandOutcome,
     RuntimeGeneration,
@@ -108,11 +109,15 @@ def test_generation_token_and_process_boundaries_are_strict() -> None:
     assert process(pid=2**31 - 1, start_time_ticks=2**63 - 1).pid == 2**31 - 1
     assert process(start_time_ticks=0).start_time_ticks == 0
     assert TypeAdapter(RuntimeOwnerToken).validate_python(TOKEN) == TOKEN
+    assert TypeAdapter(ProviderRecoveryCapsuleDigest).validate_python("b" * 64) == "b" * 64
     assert owner_record("RUNNING", reason="r" * 1024).reason == "r" * 1024
 
     for invalid in (True, 1.0, "1", -1, MAX_RUNTIME_GENERATION + 1):
         with pytest.raises(ValidationError):
             TypeAdapter(RuntimeGeneration).validate_python(invalid)
+    for invalid_digest in ("A" * 64, "b" * 63, "b" * 65, "b" * 63 + "g"):
+        with pytest.raises(ValidationError):
+            TypeAdapter(ProviderRecoveryCapsuleDigest).validate_python(invalid_digest)
     for invalid in (True, 0, 2**31, 1.0):
         with pytest.raises(ValidationError):
             process(pid=invalid)

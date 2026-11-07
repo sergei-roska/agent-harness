@@ -1843,3 +1843,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This slice adds no owner ClaimStart capsule binding, dispatch authority, process-boundary wiring,
   fixed-child changes or Runtime recovery. M2 restart acceptance and live provider operations remain
   open.
+
+## 134. M2 Product owner history retains optional recovery-capsule digest (2026-11-07)
+
+- `ProviderRecoveryCapsuleDigest` is a strict lowercase SHA-256 contract field on Product ClaimStart,
+  RuntimeOwnerRecord, and RecoverAbandoned. Absent values are omitted from serialization, preserving
+  existing EMPTY_OWNER_ONLY, FIXTURE_DISPATCH, and Product payload bytes.
+- Product ClaimStart retains exactly its supplied digest in the generation's first owner revision.
+  Abandoned recovery requires an exact digest match when one is retained, rejects an unexpected
+  digest when none is retained, and carries the original digest through every recovery revision.
+  A later generation may supply its own digest and does not inherit the previous owner's digest.
+- `uv run --locked pytest -q tests/unit/test_sqlite_runtime_control.py tests/unit/test_runtime_control_history.py tests/unit/test_runtime_contracts.py`
+  passes 88 tests; focused Product resource checks pass 3 tests (101 deselected). Ruff check and
+  format check pass; strict mypy passes on six touched Python files; diff and ASCII checks pass.
+  The full suite was not run.
+- The fixed child still supplies no capsule digest, and ClaimStart does not validate or prove capsule
+  bytes. Provider-unit journaling, process-boundary recovery authority, live execution, and M2 exit
+  remain open.

@@ -17,6 +17,7 @@ from agent_harness.contracts.common import AwareUtcTimestamp, ContractModel, Opa
 from agent_harness.contracts.runtime import (
     LocalProcessIdentity,
     ProductResourceDigest,
+    ProviderRecoveryCapsuleDigest,
     RuntimeCommand,
     RuntimeCommandRecord,
     RuntimeOwnerIdentity,
@@ -40,6 +41,7 @@ class ClaimStart(ContractModel):
     owner_identity: RuntimeOwnerIdentity
     process_identity: LocalProcessIdentity
     resource_digest: ProductResourceDigest | None = None
+    provider_recovery_capsule_digest: ProviderRecoveryCapsuleDigest | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_resource_digest(
@@ -50,6 +52,8 @@ class ClaimStart(ContractModel):
         value = cast(dict[str, object], handler(self))
         if self.resource_digest is None:
             value.pop("resource_digest", None)
+        if self.provider_recovery_capsule_digest is None:
+            value.pop("provider_recovery_capsule_digest", None)
         return value
 
 
@@ -103,6 +107,7 @@ class RecoverAbandoned(ContractModel):
     state: Literal["RECOVERY_REQUIRED", "STOPPED", "FAILED"]
     reason: str = Field(strict=True, min_length=1, max_length=1024)
     resource_digest: ProductResourceDigest | None = None
+    provider_recovery_capsule_digest: ProviderRecoveryCapsuleDigest | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_resource_digest(
@@ -113,6 +118,8 @@ class RecoverAbandoned(ContractModel):
         value = cast(dict[str, object], handler(self))
         if self.resource_digest is None:
             value.pop("resource_digest", None)
+        if self.provider_recovery_capsule_digest is None:
+            value.pop("provider_recovery_capsule_digest", None)
         return value
 
 
