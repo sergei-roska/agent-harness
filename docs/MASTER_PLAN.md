@@ -2078,3 +2078,19 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   and guard inputs. No live systemd, provider or Runtime operation was run.
 - Focused stopper, manager-context, exact-unit observer and process-use checks pass 211 tests;
   scoped Ruff, format and strict mypy pass. Full-suite verification was not run.
+
+## 145. M2 cgroup v2 observation metadata snapshot implemented offline (2026-11-07)
+
+- Added an additive `observe_cgroup_v2_subtree_snapshot()` API that returns the exact typed subtree
+  result together with the validated cgroup2 mount ID, capsule-pinned physical mount-point
+  identity, and UTC start/completion timestamps from the same descriptor-based observation pass.
+  The existing result-only API and its payload types are unchanged.
+- The snapshot retains local filesystem observations needed by the structural
+  `CodexProvenEmptyProcessUse` payload. Its timestamp bracket describes only that local read; it
+  does not prove systemd mapping, process absence, freshness across observers, profile-lock
+  ownership, or recovery authority. No journal write, `PROVEN_EMPTY` composition, Runtime wiring,
+  or live host operation is added.
+- Offline tests cover ABSENT, populated-empty and populated-nonempty results, exact intent/capsule
+  binding, timestamp order, mount metadata, and mount replacement during the observation bracket.
+- Focused cgroup observer tests and scoped Ruff, format, strict mypy, diff and ASCII checks passed;
+  the full repository suite was not run.

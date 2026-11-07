@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +17,10 @@ from test_codex_recovery_capsule import _make_capsule
 from agent_harness.providers.codex.cgroup_v2 import (
     CgroupSubtreePopulatedNonempty,
     CgroupV2ObservationError,
+    CgroupV2SubtreeSnapshot,
     _parse_mountinfo,
     observe_cgroup_v2_subtree,
+    observe_cgroup_v2_subtree_snapshot,
 )
 from agent_harness.providers.codex.process_use import (
     CgroupSubtreeAbsent,
@@ -145,6 +148,99 @@ def test_observer_returns_exact_populated_zero_and_nonempty_observations(
     with pytest.raises((ValueError, ValidationError)):
         validate_proven_empty_process_use(proof, parent, intent, capsule, None)
     assert root.is_dir()
+
+
+@pytest.mark.parametrize("status", ["ABSENT", "EMPTY", "NONEMPTY"])
+def test_snapshot_retains_one_observation_mount_and_time_bracket(
+    tmp_path: Path, status: str
+) -> None:
+    context = _context(
+        tmp_path,
+        slice_exists=status != "ABSENT",
+        unit_exists=status != "ABSENT",
+        events=b"populated 1\nfrozen 0\n" if status == "NONEMPTY" else b"populated 0\nfrozen 0\n",
+    )
+    capsule, intent, parent, root, _, _, _ = context
+    start = datetime(2026, 11, 7, 10, 0, tzinfo=UTC)
+    finish = start + timedelta(milliseconds=2)
+    clock_values = iter((start, finish))
+    source_calls = 0
+
+    def source() -> str:
+        nonlocal source_calls
+        source_calls += 1
+        return _mountinfo_line(root)
+
+    snapshot = observe_cgroup_v2_subtree_snapshot(
+        intent,
+        parent,
+        capsule,
+        _mountinfo_source=source,
+        _clock=lambda: next(clock_values),
+    )
+
+    assert isinstance(snapshot, CgroupV2SubtreeSnapshot)
+    assert snapshot.observation.control_group == intent.expected_control_group
+    assert (
+        snapshot.observation.status
+        == {
+            "ABSENT": "ABSENT",
+            "EMPTY": "POPULATED",
+            "NONEMPTY": "POPULATED_NONEMPTY",
+        }[status]
+    )
+    assert snapshot.cgroup2_mount_id == 41
+    assert snapshot.cgroup2_mount_point_identity == capsule.cgroup_root
+    assert snapshot.started_at == start
+    assert snapshot.completed_at == finish
+    assert source_calls == 2
+
+
+def test_snapshot_rejects_intent_capsule_and_mount_replacement(
+    tmp_path: Path,
+) -> None:
+    context = _context(tmp_path)
+    capsule, intent, parent, root, _, _, _ = context
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    other_capsule = _make_capsule(other_root)
+    with pytest.raises((ValueError, ValidationError)):
+        observe_cgroup_v2_subtree_snapshot(intent, parent, other_capsule)
+
+    other_intent = _typed_intent_v2(capsule)
+    with pytest.raises((ValueError, ValidationError)):
+        observe_cgroup_v2_subtree_snapshot(intent, _parent_v2(other_intent), capsule)
+
+    lines = iter((_mountinfo_line(root, mount_id=41), _mountinfo_line(root, mount_id=42)))
+    with pytest.raises(CgroupV2ObservationError):
+        observe_cgroup_v2_subtree_snapshot(
+            intent,
+            parent,
+            capsule,
+            _mountinfo_source=lambda: next(lines),
+        )
+
+
+def test_snapshot_model_requires_ordered_utc_bracket(tmp_path: Path) -> None:
+    context = _context(tmp_path)
+    capsule, intent, _, root, _, _, _ = context
+    snapshot = observe_cgroup_v2_subtree_snapshot(
+        intent,
+        context[2],
+        capsule,
+        _mountinfo_source=_source(root),
+    )
+    reversed_bracket = snapshot.model_dump(mode="python")
+    reversed_bracket["completed_at"] = snapshot.started_at - timedelta(seconds=1)
+    with pytest.raises((ValueError, ValidationError)):
+        CgroupV2SubtreeSnapshot.model_validate(reversed_bracket)
+    with pytest.raises((ValueError, ValidationError)):
+        CgroupV2SubtreeSnapshot.model_validate(
+            {
+                **snapshot.model_dump(mode="python"),
+                "started_at": "2026-11-07T10:00:01",
+            }
+        )
 
 
 @pytest.mark.parametrize("missing", ["slice", "unit"])

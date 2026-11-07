@@ -48,10 +48,12 @@ unimplemented. See [MASTER_PLAN section 142](docs/MASTER_PLAN.md#142-m2-codex-pr
 A read-only descriptor-based cgroup v2 observer is independently reviewed and accepted.
 It validates the capsule-pinned root and cgroup2 mount, manager-root identity, and only the exact
 expected Codex subtree; absent paths and `cgroup.events` populated values are returned as typed local
-observations. Nested mounts below the pinned root remain unresolved. These observations do not prove
-systemd manager mapping, process absence, freshness, lock ownership, or recovery authority. No
-process-boundary wiring or live operation is added. See [MASTER_PLAN section
-138](docs/MASTER_PLAN.md#138-m2-read-only-cgroup-v2-subtree-observer-implemented-offline-2026-11-07).
+observations. An additive snapshot API retains the mount ID, capsule-pinned mount-point identity,
+and UTC start/completion times from the same validated observation pass. Nested mounts below the
+pinned root remain unresolved. These observations do not prove systemd manager mapping, process
+absence, lock ownership, or recovery authority; timestamps only bracket the local read.
+`PROVEN_EMPTY` composition and process-boundary wiring remain open. No live operation is added. See
+[MASTER_PLAN sections 138 and 145](docs/MASTER_PLAN.md#145-m2-cgroup-v2-observation-metadata-snapshot-implemented-offline-2026-11-07).
 
 A context-managed Codex manager anchor is implemented offline and independently accepted. It
 executes a sealed snapshot of the capsule-pinned `systemctl`, validates the user manager and exact

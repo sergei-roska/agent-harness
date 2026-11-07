@@ -9,12 +9,13 @@ import sys
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from agent_harness.contracts.common import ContractModel
+from agent_harness.contracts.common import AwareUtcTimestamp, ContractModel
 from agent_harness.providers.codex.process_use import (
     CgroupSubtreeAbsent,
     CgroupSubtreePopulatedEmpty,
@@ -53,6 +54,24 @@ class CgroupSubtreePopulatedNonempty(ContractModel):
 type CgroupV2SubtreeObservation = (
     CgroupSubtreeAbsent | CgroupSubtreePopulatedEmpty | CgroupSubtreePopulatedNonempty
 )
+
+
+class CgroupV2SubtreeSnapshot(ContractModel):
+    """One exact cgroup observation with the mount identity and timing that bracketed it."""
+
+    observation: CgroupV2SubtreeObservation
+    cgroup2_mount_id: int = Field(strict=True, ge=1, le=2**63 - 1)
+    cgroup2_mount_point_identity: PhysicalIdentity
+    started_at: AwareUtcTimestamp
+    completed_at: AwareUtcTimestamp
+
+    @model_validator(mode="after")
+    def validate_snapshot(self) -> CgroupV2SubtreeSnapshot:
+        if self.completed_at < self.started_at:
+            raise ValueError("cgroup observation completion precedes its start")
+        if self.cgroup2_mount_point_identity.kind != "directory":
+            raise ValueError("cgroup2 mount point identity must be a directory")
+        return self
 
 
 @dataclass(frozen=True)
@@ -518,13 +537,17 @@ def _mountinfo_entries(source: Callable[[], bytes | str] | None) -> tuple[_Mount
     return _parse_mountinfo(payload)
 
 
-def observe_cgroup_v2_subtree(
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _observe_cgroup_v2_subtree(
     intent: CodexProcessUseIntentV2,
     parent: ProviderProcessUseIntent,
     capsule: RecoveryCapsule,
     *,
     _mountinfo_source: Callable[[], bytes | str] | None = None,
-) -> CgroupV2SubtreeObservation:
+) -> tuple[CgroupV2SubtreeObservation, _MountInfoEntry, PhysicalIdentity]:
     """Read local cgroup v2 facts under the exact retained ControlGroup path.
 
     The private mountinfo source is a test seam. Production always reads
@@ -611,4 +634,52 @@ def observe_cgroup_v2_subtree(
         )
         if opened_events is not None:
             _verify_opened_file(opened_events)
-        return result
+        return result, first_mount, root_identity
+
+
+def observe_cgroup_v2_subtree(
+    intent: CodexProcessUseIntentV2,
+    parent: ProviderProcessUseIntent,
+    capsule: RecoveryCapsule,
+    *,
+    _mountinfo_source: Callable[[], bytes | str] | None = None,
+) -> CgroupV2SubtreeObservation:
+    """Read only the typed result of one exact cgroup v2 subtree observation."""
+    observation, _, _ = _observe_cgroup_v2_subtree(
+        intent,
+        parent,
+        capsule,
+        _mountinfo_source=_mountinfo_source,
+    )
+    return observation
+
+
+def observe_cgroup_v2_subtree_snapshot(
+    intent: CodexProcessUseIntentV2,
+    parent: ProviderProcessUseIntent,
+    capsule: RecoveryCapsule,
+    *,
+    _mountinfo_source: Callable[[], bytes | str] | None = None,
+    _clock: Callable[[], datetime] | None = None,
+) -> CgroupV2SubtreeSnapshot:
+    """Retain mount metadata and timing from the same validated filesystem observation.
+
+    This is a local filesystem observation only. The returned snapshot does not establish systemd
+    mapping, freshness outside its own bracket, process absence, or recovery authority.
+    """
+    clock = _utc_now if _clock is None else _clock
+    started_at = clock()
+    observation, mount, mount_point_identity = _observe_cgroup_v2_subtree(
+        intent,
+        parent,
+        capsule,
+        _mountinfo_source=_mountinfo_source,
+    )
+    completed_at = clock()
+    return CgroupV2SubtreeSnapshot(
+        observation=observation,
+        cgroup2_mount_id=mount.mount_id,
+        cgroup2_mount_point_identity=mount_point_identity,
+        started_at=started_at,
+        completed_at=completed_at,
+    )

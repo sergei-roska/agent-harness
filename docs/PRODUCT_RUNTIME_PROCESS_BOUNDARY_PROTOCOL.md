@@ -279,6 +279,14 @@ profile lock, or authorize recovery. It does not query systemd, inspect `/proc/<
 the typed `PROVEN_EMPTY` validator or a Runtime coordinator. The next operational slice must provide
 the exact-unit, profile-lock and coordinator checks before these observations can support recovery.
 
+The additive `observe_cgroup_v2_subtree_snapshot()` API retains the typed subtree result, the
+capsule-pinned cgroup2 mount ID and physical mount-point identity, and UTC observation start and
+completion timestamps from that same validated filesystem pass. The existing result-only API and
+payload types are unchanged. The timestamps bound the local read only; they do not establish
+freshness against systemd, a process boundary, a profile lock, or recovery authority. The snapshot
+supplies structural inputs required by `CodexProvenEmptyProcessUse`; evidence collection, journal
+validation, lock ordering, event append, and `PROVEN_EMPTY` composition remain separate and open.
+
 ## Read-only manager/process anchor
 
 The offline `pinned_manager_anchor` verifies the capsule-pinned `systemctl` bytes, copies them into
