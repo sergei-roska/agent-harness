@@ -153,7 +153,39 @@ provider. Leases are task-affine. The current Codex adapter creates child tasks 
 startup and cleanup, so later composition must use owner-task-mediated admission or restructure
 lease ownership and prove child drain; a lease cannot be passed directly to those children. Focused
 acceptance: 9 tests pass in `tests/unit/test_product_process_use_gate.py`; scoped Ruff, format, and
-mypy checks pass. Product wiring, overall P2, and Codex dispatch remain open.
+mypy checks pass:
+`uv run --locked ruff check src/agent_harness/runtime/product_process_use_gate.py tests/unit/test_product_process_use_gate.py`,
+`uv run --locked ruff format --check src/agent_harness/runtime/product_process_use_gate.py tests/unit/test_product_process_use_gate.py`,
+and `uv run --locked mypy src/agent_harness/runtime/product_process_use_gate.py tests/unit/test_product_process_use_gate.py`.
+Product wiring, overall P2, and Codex dispatch remain open.
+
+##### M2-P2b-2. Propose owner-task admission mediation
+
+Status: PROPOSED; not accepted and not an implementation authorization. Independent Sol review is
+required before runner implementation. Prerequisites: accepted P2b contract and accepted P2b-1
+task-affine gate. Objective: mediate Task and quota scope creation in the ProductRunner owning task
+without passing a task-affine lease to adapter children. Boundary: typed request/reply admission
+port, exact launch identity and pinned input validation, duplicated profile-lock fd, bounded intent
+through `OBSERVED` admission, child cancellation/drain, STOP/Handoff ordering, proof freshness and
+lease/Task-lock release.
+Proposed race tests: `test_owner_task_mediates_exact_task_launch_and_holds_gate_through_task_writes`,
+`test_owner_task_mediates_quota_launch_with_distinct_observation_identity`,
+`test_profile_lock_fd_is_duplicated_and_revalidated_before_spawn`,
+`test_child_reply_exposes_streams_without_process_control`,
+`test_stream_close_does_not_terminate_scope`,
+`test_app_server_start_uses_parent_owned_process_supervisor`,
+`test_parent_joins_reader_stderr_watcher_teardown_and_unit_cleanup`,
+`test_parent_admission_returns_after_join_and_observation_while_provider_remains_live`,
+`test_canceled_request_before_intent_is_rejected_without_journal_or_spawn`,
+`test_ambiguous_spawn_or_observed_append_closes_admission_without_retry`,
+`test_stop_close_races_queued_and_active_requests_without_handoff_deadlock`,
+`test_child_cancel_waits_for_abort_scope_and_task_cleanup_before_lease_release`,
+`test_unjoined_child_prevents_proof_consumption_task_writes_and_stop_confirmation`, and
+`test_attempt_proof_stays_fresh_until_owner_task_consumes_under_task_lock`. Acceptance must show no
+direct child spawn, no detached pump, exact Task/quota identity separation, no Task mutation on
+uncertainty, no child-owned scope stop/abort, and lease release only after all child and cleanup work
+joins. Fixed-fake startup and M2-S1/M2-S2/live authority remain closed. No P2b-2 implementation or
+checks are claimed.
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 
