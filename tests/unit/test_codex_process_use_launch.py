@@ -548,8 +548,8 @@ async def test_observed_append_failure_leaves_exact_intent_unresolved(
         ("readback", "exception"),
         ("ack", "process_use_id"),
         ("ack", "sequence"),
-        ("ack", "kind"),
-        ("ack", "payload"),
+        ("ack", "event_kind"),
+        ("ack", "event_payload"),
         ("ack", "event_digest"),
         ("ack", "recorded_at"),
     ],
@@ -587,7 +587,7 @@ async def test_observed_confirmation_failure_kills_spawn_and_refuses_reply(
         return process
 
     try:
-        with pytest.raises(LaunchBoundaryUnavailableError, match="remains unresolved"):
+        with pytest.raises(LaunchBoundaryUnavailableError, match="remains unresolved") as raised:
             await journaled_spawn_scoped(
                 scope,
                 _codex_argv(capsule),
@@ -597,6 +597,11 @@ async def test_observed_confirmation_failure_kills_spawn_and_refuses_reply(
                 _unit_inventory=_empty_inventory,
                 _unit_observer=_UnitObserver(),
                 _spawn=spawn,
+            )
+        if source == "ack":
+            assert isinstance(raised.value.__cause__, ValueError)
+            assert str(raised.value.__cause__) == (
+                "OBSERVED append acknowledgement differs from its payload"
             )
     finally:
         lock.release()
