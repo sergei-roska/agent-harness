@@ -9,7 +9,7 @@ from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
-from test_codex_recovery_capsule import _make_capsule
+from test_codex_recovery_capsule import _make_capsule, _make_v2_capsule
 
 from agent_harness.contracts import RunScope
 from agent_harness.providers.codex.process_use import (
@@ -26,6 +26,7 @@ from agent_harness.providers.codex.process_use import (
     UnitAbsentObservation,
     UnitPresentStoppedObservation,
     UnitPresentStoppedPrunedObservation,
+    _validate_capsule,
     canonical_process_use_intent_bytes,
     canonical_process_use_intent_v2_bytes,
     decode_observed_process_use,
@@ -50,6 +51,7 @@ from agent_harness.providers.codex.process_use import (
 from agent_harness.providers.codex.recovery_capsule import (
     PhysicalIdentity,
     RecoveryCapsule,
+    RecoveryCapsuleV2,
     capsule_sha256,
 )
 from agent_harness.state import ProviderInvocationKey
@@ -79,7 +81,11 @@ def _typed_intent(capsule: RecoveryCapsule) -> TaskAttemptProcessUseIntent:
             runtime_dir=capsule.runtime_dir,
             cgroup_root=capsule.cgroup_root,
         ),
-        expected_executables=capsule.executables,
+        expected_executables=tuple(
+            item
+            for item in capsule.executables
+            if item.name in ("codex", "env", "systemctl", "systemd_run")
+        ),
         invocation_key=ProviderInvocationKey(
             scope=RunScope(project_id="project.one", task_id="task.one", run_id="run.one"),
             attempt_id="attempt.one",
@@ -160,6 +166,7 @@ def _typed_intent_v2(capsule: RecoveryCapsule) -> TaskAttemptProcessUseIntentV2:
             "manager_control_group_root_identity": _manager_root_identity(capsule, root),
             "unit_component": base.unit_name,
             "expected_control_group": f"{root}/codex.slice/{base.unit_name}",
+            "expected_executables": capsule.executables,
         }
     )
     return TaskAttemptProcessUseIntentV2.model_validate(data)
@@ -357,6 +364,29 @@ def test_v2_intent_and_observed_bind_exact_locator_without_upgrading_v1(
     encoded_observed = encode_observed_process_use_v2(observed, parent, intent, capsule)
     assert decode_observed_process_use_v2(encoded_observed, parent, intent, capsule) == observed
     assert validate_observed_process_use_v2(observed, parent, intent, capsule) == observed
+
+
+def test_v2_capsule_survives_process_use_intent_revalidation(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+
+    assert validate_process_use_intent(intent, parent, capsule) == intent
+    checked = _validate_capsule(capsule)
+    assert type(checked) is RecoveryCapsuleV2
+    assert checked.observer_protocol == capsule.observer_protocol
+    assert checked.busctl_path == capsule.busctl_path
+    assert checked.executables == capsule.executables
+
+
+def test_capsule_revalidation_rejects_unrecognized_subclasses(tmp_path: Path) -> None:
+    class UnsupportedCapsule(RecoveryCapsule):
+        unsupported_marker: str = "unsupported"
+
+    capsule = _make_capsule(tmp_path)
+    unsupported = UnsupportedCapsule.model_validate(capsule.model_dump(mode="python"))
+    with pytest.raises(TypeError, match="must be a RecoveryCapsule"):
+        _validate_capsule(unsupported)
 
 
 def test_v2_quota_intent_keeps_distinct_identity_and_locator(tmp_path: Path) -> None:

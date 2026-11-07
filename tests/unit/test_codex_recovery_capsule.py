@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import getpass
 import hashlib
 import json
@@ -22,14 +23,67 @@ from agent_harness.providers.codex.recovery_capsule import (
     PhysicalIdentity,
     ProfilePaths,
     RecoveryCapsule,
+    RecoveryCapsuleV2,
     canonical_capsule_bytes,
     capsule_sha256,
     capture_recovery_capsule,
+    capture_recovery_capsule_v2,
     decode_capsule,
     load_recovery_capsule,
     store_recovery_capsule,
     verify_capsule_digest,
     verify_capsule_physical_identities,
+)
+
+_PRE_V2_V1_FIXTURE_B64 = (
+    "eyJhZGFwdGVyX2lkZW50aXR5IjoiYWdlbnQtaGFybmVzcy1jb2RleC12MSIsImNhbmRpZGF0ZV9nZW5lcmF0aW9uIjozLCJjZ3Jv"
+    "dXBfcm9vdCI6eyJkZXZpY2UiOjUwLCJpbm9kZSI6MzAyMTEyNSwia2luZCI6ImRpcmVjdG9yeSIsIm1vZGUiOjQ0OCwib3duZXJf"
+    "dWlkIjoxMDAwLCJwYXRoIjoiL3RtcC9jYXBzdWxlLXYxLWJhc2VsaW5lLTNoZG5hNmQ1L2Nncm91cCIsInNoYTI1NiI6bnVsbH0s"
+    "ImNsaV9pZGVudGl0eSI6ImNvZGV4LWNsaS1maXh0dXJlLXYxIiwiY2xpZW50Ijp7ImNsb3NlX2dyYWNlIjo1LjAsImRlZmF1bHRf"
+    "Y2FsbF90aW1lb3V0IjozMC4wLCJleGl0X2RyYWluIjowLjUsImhhbmRzaGFrZV90aW1lb3V0IjozMC4wLCJraWxsX3dhaXQiOjUu"
+    "MCwibWF4X2FiYW5kb25lZF9jYWxscyI6MTAyNCwibWF4X2J1ZmZlcmVkX25vdGlmaWNhdGlvbnMiOjEwMjQsIm1heF9jb25jdXJy"
+    "ZW50X3NlcnZlcl9yZXF1ZXN0cyI6MzIsIm1heF9saW5lX2J5dGVzIjo4Mzg4NjA4LCJtYXhfcGVuZGluZ19jYWxscyI6MjU2LCJz"
+    "ZXJ2ZXJfcmVxdWVzdF90aW1lb3V0Ijo2MC4wLCJzdGRlcnJfcmluZ19ieXRlcyI6NjU1MzYsInRlcm1fd2FpdCI6NS4wfSwiZXhl"
+    "Y3V0YWJsZXMiOlt7ImlkZW50aXR5Ijp7InBoeXNpY2FsIjp7ImRldmljZSI6NTAsImlub2RlIjozMDIxMTMxLCJraW5kIjoiZmls"
+    "ZSIsIm1vZGUiOjQ0OCwib3duZXJfdWlkIjoxMDAwLCJwYXRoIjoiL3RtcC9jYXBzdWxlLXYxLWJhc2VsaW5lLTNoZG5hNmQ1L2Jp"
+    "bi9jb2RleCIsInNoYTI1NiI6ImJmNTVjNTA3ODZkYjQzZmIyY2Y5NGQzZjM0YWNjZjc5ZjA4ZGQzZTlmNGExNTBiMTdlOWNiMDc5"
+    "MmU1ZDA0YjEifSwic2hhMjU2IjoiYmY1NWM1MDc4NmRiNDNmYjJjZjk0ZDNmMzRhY2NmNzlmMDhkZDNlOWY0YTE1MGIxN2U5Y2Iw"
+    "NzkyZTVkMDRiMSJ9LCJuYW1lIjoiY29kZXgifSx7ImlkZW50aXR5Ijp7InBoeXNpY2FsIjp7ImRldmljZSI6NTAsImlub2RlIjoz"
+    "MDIxMTM0LCJraW5kIjoiZmlsZSIsIm1vZGUiOjQ0OCwib3duZXJfdWlkIjoxMDAwLCJwYXRoIjoiL3RtcC9jYXBzdWxlLXYxLWJh"
+    "c2VsaW5lLTNoZG5hNmQ1L2Jpbi9lbnYiLCJzaGEyNTYiOiI5NjhhNzIxY2U0Njg1OTFkMmY2NjYxNGNlMmQxY2I2M2U4NjQ3YzA3"
+    "MDZiNzZlNzgyOTZkNWY3N2U3ODM5MmM0In0sInNoYTI1NiI6Ijk2OGE3MjFjZTQ2ODU5MWQyZjY2NjE0Y2UyZDFjYjYzZTg2NDdj"
+    "MDcwNmI3NmU3ODI5NmQ1Zjc3ZTc4MzkyYzQifSwibmFtZSI6ImVudiJ9LHsiaWRlbnRpdHkiOnsicGh5c2ljYWwiOnsiZGV2aWNl"
+    "Ijo1MCwiaW5vZGUiOjMwMjExMzMsImtpbmQiOiJmaWxlIiwibW9kZSI6NDQ4LCJvd25lcl91aWQiOjEwMDAsInBhdGgiOiIvdG1w"
+    "L2NhcHN1bGUtdjEtYmFzZWxpbmUtM2hkbmE2ZDUvYmluL3N5c3RlbWN0bCIsInNoYTI1NiI6IjM5NzZiZjk0MGIxOWQ2ZmJlYzA4"
+    "ZGRhNzIzOGY1MTA1ODNlM2IzYTk5MmQ0MTY4MzBlOWViNDI3Yzc2ZmVjYWEifSwic2hhMjU2IjoiMzk3NmJmOTQwYjE5ZDZmYmVj"
+    "MDhkZGE3MjM4ZjUxMDU4M2UzYjNhOTkyZDQxNjgzMGU5ZWI0MjdjNzZmZWNhYSJ9LCJuYW1lIjoic3lzdGVtY3RsIn0seyJpZGVu"
+    "dGl0eSI6eyJwaHlzaWNhbCI6eyJkZXZpY2UiOjUwLCJpbm9kZSI6MzAyMTEzMiwia2luZCI6ImZpbGUiLCJtb2RlIjo0NDgsIm93"
+    "bmVyX3VpZCI6MTAwMCwicGF0aCI6Ii90bXAvY2Fwc3VsZS12MS1iYXNlbGluZS0zaGRuYTZkNS9iaW4vc3lzdGVtZC1ydW4iLCJz"
+    "aGEyNTYiOiIwNDFiODk3Y2FmZTI1NmUyY2JiZTg3ZjY4NzNjOTI5MTUwMTFmN2NiZDc2MDA5MTZmMzg1MDhiMTMyOWU3MDAxIn0s"
+    "InNoYTI1NiI6IjA0MWI4OTdjYWZlMjU2ZTJjYmJlODdmNjg3M2M5MjkxNTAxMWY3Y2JkNzYwMDkxNmYzODUwOGIxMzI5ZTcwMDEi"
+    "fSwibmFtZSI6InN5c3RlbWRfcnVuIn1dLCJmb3JtYXRfdmVyc2lvbiI6MSwicHJvZmlsZXMiOlt7ImNvZGV4X2hvbWUiOnsiZGV2"
+    "aWNlIjo1MCwiaW5vZGUiOjMwMjExMjcsImtpbmQiOiJkaXJlY3RvcnkiLCJtb2RlIjo0NDgsIm93bmVyX3VpZCI6MTAwMCwicGF0"
+    "aCI6Ii90bXAvY2Fwc3VsZS12MS1iYXNlbGluZS0zaGRuYTZkNS9wcm9maWxlcy9hbHBoYS9jb2RleCIsInNoYTI1NiI6bnVsbH0s"
+    "ImhvbWUiOnsiZGV2aWNlIjo1MCwiaW5vZGUiOjMwMjExMjgsImtpbmQiOiJkaXJlY3RvcnkiLCJtb2RlIjo0NDgsIm93bmVyX3Vp"
+    "ZCI6MTAwMCwicGF0aCI6Ii90bXAvY2Fwc3VsZS12MS1iYXNlbGluZS0zaGRuYTZkNS9wcm9maWxlcy9hbHBoYS9ob21lIiwic2hh"
+    "MjU2IjpudWxsfSwibG9jayI6eyJkZXZpY2UiOjUwLCJpbm9kZSI6MzAyMTEyOSwia2luZCI6ImZpbGUiLCJtb2RlIjozODQsIm93"
+    "bmVyX3VpZCI6MTAwMCwicGF0aCI6Ii90bXAvY2Fwc3VsZS12MS1iYXNlbGluZS0zaGRuYTZkNS9wcm9maWxlcy9hbHBoYS9wcm9m"
+    "aWxlLmxvY2siLCJzaGEyNTYiOm51bGx9LCJwcm9maWxlX2lkIjoiYWxwaGEiLCJwcm9maWxlX3Jvb3QiOnsiZGV2aWNlIjo1MCwi"
+    "aW5vZGUiOjMwMjExMjYsImtpbmQiOiJkaXJlY3RvcnkiLCJtb2RlIjo0NDgsIm93bmVyX3VpZCI6MTAwMCwicGF0aCI6Ii90bXAv"
+    "Y2Fwc3VsZS12MS1iYXNlbGluZS0zaGRuYTZkNS9wcm9maWxlcy9hbHBoYSIsInNoYTI1NiI6bnVsbH19XSwicHJvZmlsZXNfcm9v"
+    "dCI6eyJkZXZpY2UiOjUwLCJpbm9kZSI6MzAyMTEyMywia2luZCI6ImRpcmVjdG9yeSIsIm1vZGUiOjQ0OCwib3duZXJfdWlkIjox"
+    "MDAwLCJwYXRoIjoiL3RtcC9jYXBzdWxlLXYxLWJhc2VsaW5lLTNoZG5hNmQ1L3Byb2ZpbGVzIiwic2hhMjU2IjpudWxsfSwicHJv"
+    "amVjdF9wcm9maWxlcyI6W1sicHJvamVjdC5vbmUiLCJhbHBoYSJdXSwicHJvdmlkZXJfaWQiOiJjb2RleCIsInJ1bnRpbWVfZGly"
+    "Ijp7ImRldmljZSI6NTAsImlub2RlIjozMDIxMTI0LCJraW5kIjoiZGlyZWN0b3J5IiwibW9kZSI6NDQ4LCJvd25lcl91aWQiOjEw"
+    "MDAsInBhdGgiOiIvdG1wL2NhcHN1bGUtdjEtYmFzZWxpbmUtM2hkbmE2ZDUvcnVudGltZSIsInNoYTI1NiI6bnVsbH0sInJ1bnRp"
+    "bWVfaWQiOiJydW50aW1lLmNhcHN1bGUiLCJydW50aW1lX3VpZCI6MTAwMCwicnVudGltZV91c2VybmFtZSI6InNyIiwic2NvcGUi"
+    "OnsiY2dyb3VwX3Jvb3QiOiIvdG1wL2NhcHN1bGUtdjEtYmFzZWxpbmUtM2hkbmE2ZDUvY2dyb3VwIiwiY29tbWFuZF90aW1lb3V0"
+    "IjoxMC4wLCJlbnZfYmluYXJ5IjoiL3RtcC9jYXBzdWxlLXYxLWJhc2VsaW5lLTNoZG5hNmQ1L2Jpbi9lbnYiLCJqb2luX3RpbWVv"
+    "dXQiOjEwLjAsImtpbGxfd2FpdCI6NS4wLCJsYXVuY2hlcl9wYXRoIjoiL3Vzci9iaW46L2JpbiIsInBvbGxfaW50ZXJ2YWwiOjAu"
+    "MDIsInJ1bnRpbWVfZGlyIjoiL3RtcC9jYXBzdWxlLXYxLWJhc2VsaW5lLTNoZG5hNmQ1L3J1bnRpbWUiLCJzdG9wX3RpbWVvdXQi"
+    "OjEwLjAsInN5c3RlbWN0bCI6Ii90bXAvY2Fwc3VsZS12MS1iYXNlbGluZS0zaGRuYTZkNS9iaW4vc3lzdGVtY3RsIiwic3lzdGVt"
+    "ZF9ydW4iOiIvdG1wL2NhcHN1bGUtdjEtYmFzZWxpbmUtM2hkbmE2ZDUvYmluL3N5c3RlbWQtcnVuIn0sInVzZXJfbWFuYWdlciI6"
+    "InN5c3RlbWQtdXNlciJ9"
 )
 
 
@@ -75,6 +129,90 @@ def _make_capsule(tmp_path: Path) -> RecoveryCapsule:
             cgroup_root=cgroup_root,
         ),
         client=ClientLimits(),
+    )
+
+
+def _make_v2_capsule(tmp_path: Path) -> RecoveryCapsuleV2:
+    v1 = _make_capsule(tmp_path)
+    executables = {item.name: Path(item.identity.physical.path) for item in v1.executables}
+    busctl = tmp_path / "bin" / "busctl"
+    busctl.write_bytes(b"busctl fixture\n")
+    busctl.chmod(0o700)
+    return capture_recovery_capsule_v2(
+        runtime_id=v1.runtime_id,
+        candidate_generation=v1.candidate_generation,
+        adapter_identity=v1.adapter_identity,
+        cli_identity=v1.cli_identity,
+        codex_executable=executables["codex"],
+        profiles_root=Path(v1.profiles_root.path),
+        profiles=tuple(
+            ProfilePaths(
+                item.profile_id,
+                Path(item.profile_root.path),
+                Path(item.codex_home.path),
+                Path(item.home.path),
+                Path(item.lock.path),
+            )
+            for item in v1.profiles
+        ),
+        project_profiles=v1.project_profiles,
+        runtime_uid=v1.runtime_uid,
+        runtime_username=v1.runtime_username,
+        scope=ScopeSettings(
+            systemd_run=executables["systemd_run"],
+            systemctl=executables["systemctl"],
+            env_binary=executables["env"],
+            launcher_path=v1.scope.launcher_path,
+            runtime_dir=Path(v1.scope.runtime_dir),
+            cgroup_root=Path(v1.scope.cgroup_root),
+            command_timeout=v1.scope.command_timeout,
+            stop_timeout=v1.scope.stop_timeout,
+            kill_wait=v1.scope.kill_wait,
+            join_timeout=v1.scope.join_timeout,
+            poll_interval=v1.scope.poll_interval,
+        ),
+        client=ClientLimits(**v1.client.model_dump()),
+        busctl_executable=busctl,
+    )
+
+
+def _recapture_v2(capsule: RecoveryCapsuleV2) -> RecoveryCapsuleV2:
+    executables = {item.name: Path(item.identity.physical.path) for item in capsule.executables}
+    return capture_recovery_capsule_v2(
+        runtime_id=capsule.runtime_id,
+        candidate_generation=capsule.candidate_generation,
+        adapter_identity=capsule.adapter_identity,
+        cli_identity=capsule.cli_identity,
+        codex_executable=executables["codex"],
+        busctl_executable=executables["busctl"],
+        profiles_root=Path(capsule.profiles_root.path),
+        profiles=tuple(
+            ProfilePaths(
+                item.profile_id,
+                Path(item.profile_root.path),
+                Path(item.codex_home.path),
+                Path(item.home.path),
+                Path(item.lock.path),
+            )
+            for item in capsule.profiles
+        ),
+        project_profiles=capsule.project_profiles,
+        runtime_uid=capsule.runtime_uid,
+        runtime_username=capsule.runtime_username,
+        scope=ScopeSettings(
+            systemd_run=executables["systemd_run"],
+            systemctl=executables["systemctl"],
+            env_binary=executables["env"],
+            launcher_path=capsule.scope.launcher_path,
+            runtime_dir=Path(capsule.scope.runtime_dir),
+            cgroup_root=Path(capsule.scope.cgroup_root),
+            command_timeout=capsule.scope.command_timeout,
+            stop_timeout=capsule.scope.stop_timeout,
+            kill_wait=capsule.scope.kill_wait,
+            join_timeout=capsule.scope.join_timeout,
+            poll_interval=capsule.scope.poll_interval,
+        ),
+        client=ClientLimits(**capsule.client.model_dump()),
     )
 
 
@@ -130,6 +268,81 @@ def test_capture_is_deterministic_canonical_and_secret_free(tmp_path: Path) -> N
     assert b"secret" not in first.lower()
     assert b"authentication" not in first.lower()
     assert decode_capsule(first) == capsule
+
+
+def test_v1_format_version_and_executable_bytes_are_pinned() -> None:
+    fixture = base64.b64decode(_PRE_V2_V1_FIXTURE_B64)
+    assert len(fixture) == 3540
+    assert hashlib.sha256(fixture).hexdigest() == (
+        "25d6c996e05b2781fb4ac93a1e305f3ce2ed38ff9cac4745928ea9f22ad7cd52"
+    )
+    capsule = decode_capsule(fixture)
+    assert type(capsule) is RecoveryCapsule
+    assert canonical_capsule_bytes(capsule) == fixture
+    assert b'"busctl"' not in fixture
+
+
+def test_v2_capture_pins_busctl_bytes_and_protocol(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    payload = canonical_capsule_bytes(capsule)
+    assert canonical_capsule_bytes(_recapture_v2(capsule)) == payload
+    assert capsule.format_version == 2
+    assert capsule.observer_protocol == "busctl-exact-user-unit-v1"
+    assert capsule.busctl_path == next(
+        item.identity.physical.path for item in capsule.executables if item.name == "busctl"
+    )
+    assert decode_capsule(payload) == capsule
+    assert capsule_sha256(capsule) == hashlib.sha256(payload).hexdigest()
+    verify_capsule_physical_identities(capsule)
+
+    busctl = Path(capsule.busctl_path)
+    busctl.write_bytes(b"changed busctl\n")
+    with pytest.raises(ValueError, match="identity changed"):
+        verify_capsule_physical_identities(capsule)
+
+
+def test_v2_codec_and_storage_keep_subtype_and_reject_invalid_schema(tmp_path: Path) -> None:
+    class OpaqueStore:
+        payloads: dict[tuple[str, int], bytes]
+
+        def __init__(self) -> None:
+            self.payloads = {}
+
+        def store_generation_capsule(self, runtime_id: str, generation: int, payload: bytes) -> str:
+            self.payloads[(runtime_id, generation)] = payload
+            return hashlib.sha256(payload).hexdigest()
+
+        def get_generation_capsule(self, runtime_id: str, generation: int) -> bytes | None:
+            return self.payloads.get((runtime_id, generation))
+
+    capsule = _make_v2_capsule(tmp_path)
+    store = OpaqueStore()
+    digest = store_recovery_capsule(
+        store, capsule.runtime_id, capsule.candidate_generation, capsule
+    )
+    assert (
+        load_recovery_capsule(
+            store, capsule.runtime_id, capsule.candidate_generation, expected_sha256=digest
+        )
+        == capsule
+    )
+
+    data = capsule.model_dump(mode="json")
+    data["format_version"] = 3
+    with pytest.raises(ValueError, match="version is unsupported"):
+        decode_capsule(json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii"))
+    data = capsule.model_dump(mode="json")
+    data["executables"] = data["executables"][1:]
+    with pytest.raises(ValueError, match="malformed"):
+        decode_capsule(json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii"))
+    data = capsule.model_dump(mode="json")
+    data["busctl_path"] = "/usr/bin/busctl"
+    with pytest.raises(ValueError, match="malformed"):
+        decode_capsule(json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii"))
+    data = capsule.model_dump(mode="json")
+    data.pop("observer_protocol")
+    with pytest.raises(ValueError, match="malformed"):
+        decode_capsule(json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii"))
 
 
 def test_physical_capture_rejects_changed_executable_content(tmp_path: Path) -> None:

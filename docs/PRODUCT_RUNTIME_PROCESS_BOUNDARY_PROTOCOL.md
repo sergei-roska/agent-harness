@@ -97,6 +97,24 @@ module is an implementation slice. The separate format-4 storage slice records o
 bytes; ClaimStart digest binding, the process-use journal API, process-boundary wiring, and Runtime
 recovery remain open and unaccepted.
 
+### Codex recovery capsule v2 capability contract
+
+Format version 2 is an additive offline schema. It preserves the v1 record and adds a named,
+digest-verified `busctl` executable identity, its exact canonical path, and the literal observer
+protocol identity `busctl-exact-user-unit-v1`. Capture is explicit and performs the same no-follow
+physical checks as other executables, including regular-file type, single link, safe owner and
+mode, stable replacement checks, and a bounded content digest. Version dispatch retains the v1
+public `RecoveryCapsule` API and decodes v2 as a subtype. Version 1 canonical bytes and digests do
+not change, and v1 does not contain a `busctl` field or provide exact-unit query capability.
+
+Version 2 is only a capability contract. The locator-bearing process-use intent retains the v2
+capsule's exact executable set during validation, including the pinned `busctl` identity; v1
+process-use intents retain their existing four-executable set. This does not implement an exact-unit
+observer, authenticated private BUSERROR notification socket, profile lock, journal, PROVEN_EMPTY
+composition, process wiring, or recovery authority. The opaque capsule store needs no schema
+migration; existing v1 capsule bytes are not rewritten or rebuilt. No host systemd query is part of
+capture or verification.
+
 ## Exact process-scope journal
 
 Every provider scope launched by the Product Runtime, including a Task Attempt and a quota

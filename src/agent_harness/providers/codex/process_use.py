@@ -24,9 +24,11 @@ from agent_harness.contracts.common import AwareUtcTimestamp, ContractModel, Opa
 from agent_harness.providers.codex.launch import unit_name
 from agent_harness.providers.codex.recovery_capsule import (
     MAX_RECOVERY_CAPSULE_BYTES,
+    NamedBusctlExecutable,
     NamedExecutable,
     PhysicalIdentity,
     RecoveryCapsule,
+    RecoveryCapsuleV2,
     capsule_sha256,
 )
 from agent_harness.state.invocations import (
@@ -167,6 +169,9 @@ _INTENT_ADAPTER: TypeAdapter[CodexProcessUseIntent] = TypeAdapter(cast(Any, Code
 class _ProcessUseIntentV2Base(_ProcessUseIntentBase):
     """V2 intent with an exact cgroup locator captured before any launch."""
 
+    expected_executables: tuple[NamedExecutable | NamedBusctlExecutable, ...] = Field(
+        min_length=4, max_length=5
+    )  # type: ignore[assignment]
     payload_version: _VersionTwo = 2
     resolver_version: _VersionOne
     unit_slice: Literal["codex.slice"]
@@ -584,10 +589,11 @@ def _copied_model_data(value: object, active: set[int] | None = None) -> object:
 
 
 def _validate_capsule(capsule: RecoveryCapsule) -> RecoveryCapsule:
-    if not isinstance(capsule, RecoveryCapsule):
+    if type(capsule) not in (RecoveryCapsule, RecoveryCapsuleV2):
         raise TypeError("capsule must be a RecoveryCapsule")
     try:
-        return RecoveryCapsule.model_validate(_copied_model_data(capsule))
+        model = RecoveryCapsuleV2 if type(capsule) is RecoveryCapsuleV2 else RecoveryCapsule
+        return model.model_validate(_copied_model_data(capsule))
     except (ValidationError, TypeError, ValueError) as error:
         raise ValueError("recovery capsule is invalid") from error
 

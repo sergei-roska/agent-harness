@@ -1970,3 +1970,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - `uv run --locked pytest -q tests/unit/test_codex_manager_context.py` passes 34 tests. Ruff check,
   format check, strict mypy, diff and ASCII checks pass for the two touched Python files. The full
   repository suite was not run.
+
+## 140. M2 recovery capsule v2 contract implemented offline (2026-11-07)
+
+- Added strict format version 2 decoding and capture as a subtype of the v1 public model. V2 adds a
+  named, digest-verified `busctl` executable, exact path agreement, and the literal
+  `busctl-exact-user-unit-v1` observer protocol identity. Physical capture and verification use the
+  same no-follow, stable-file checks, owner and mode validation, single-link rule, and bounded
+  digest behavior as the existing executables.
+- V1 schema, serialized output and digest behavior are unchanged. V1 does not have exact-unit query
+  capability. The opaque store remains unchanged and existing capsule bytes require no migration.
+- This slice does not implement the exact-unit observer, notification socket, profile lock, journal,
+  PROVEN_EMPTY composition, process wiring, or recovery authority. No host systemd query, provider,
+  model, account, paid or external action was run. The full M2 milestone remains open.
+- The locator-bearing process-use intent now retains a v2 capsule's named `busctl` executable
+  identity during revalidation; unsupported RecoveryCapsule subclasses still fail closed. V1
+  process-use payloads keep their existing executable set.
+- `uv run --locked pytest -q tests/unit/test_codex_recovery_capsule.py tests/unit/test_codex_process_use.py`
+  passes 136 tests. Ruff check and format check, strict mypy for the four touched Python files, diff
+  check and ASCII check passed. The full repository suite was not run.

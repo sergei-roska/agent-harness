@@ -104,6 +104,11 @@ class NamedExecutable(_CapsuleModel):
     identity: ExecutableIdentity
 
 
+class NamedBusctlExecutable(_CapsuleModel):
+    name: Literal["busctl"]
+    identity: ExecutableIdentity
+
+
 class ProfileIdentity(_CapsuleModel):
     profile_id: OpaqueId
     profile_root: PhysicalIdentity
@@ -195,7 +200,12 @@ class RecoveryCapsule(_CapsuleModel):
     @model_validator(mode="after")
     def validate_sets(self) -> RecoveryCapsule:
         names = tuple(item.name for item in self.executables)
-        if names != ("codex", "env", "systemctl", "systemd_run"):
+        expected_names = (
+            ("codex", "env", "systemctl", "systemd_run")
+            if self.format_version == 1
+            else ("busctl", "codex", "env", "systemctl", "systemd_run")
+        )
+        if names != expected_names:
             raise ValueError("capsule executable set is incomplete or unsupported")
         executable_paths = {item.name: item.identity.physical.path for item in self.executables}
         if (
@@ -264,6 +274,39 @@ class RecoveryCapsule(_CapsuleModel):
         return self
 
 
+class RecoveryCapsuleV2(RecoveryCapsule):
+    """Capability contract for an exact user-unit observer; it grants no observer authority."""
+
+    format_version: Literal[2]  # type: ignore[assignment]
+    executables: tuple[NamedExecutable | NamedBusctlExecutable, ...]  # type: ignore[assignment]
+    busctl_path: _CanonicalPath
+    observer_protocol: Literal["busctl-exact-user-unit-v1"]
+
+    @model_validator(mode="after")
+    def validate_v2_binding(self) -> RecoveryCapsuleV2:
+        paths = {item.name: item.identity.physical.path for item in self.executables}
+        if paths["busctl"] != self.busctl_path:
+            raise ValueError("capsule busctl path disagrees with its executable identity")
+        return self
+
+
+Capsule = RecoveryCapsule | RecoveryCapsuleV2
+
+
+def _validate_capsule(value: object) -> Capsule:
+    if not isinstance(value, dict):
+        raise ValueError("capsule payload is malformed or non-ASCII")
+    version = value.get("format_version")
+    if type(version) is not int:
+        raise ValueError("capsule format version is unsupported")
+    model = {1: RecoveryCapsule, 2: RecoveryCapsuleV2}.get(version)
+    if model is None:
+        raise ValueError("capsule format version is unsupported")
+    if version == 1:
+        return RecoveryCapsule.model_validate(value)
+    return RecoveryCapsuleV2.model_validate(value)
+
+
 @dataclass(frozen=True)
 class ProfilePaths:
     """Explicit paths for one already provisioned Codex profile."""
@@ -302,10 +345,10 @@ def _freeze_json_arrays(value: object) -> object:
     return value
 
 
-def canonical_capsule_bytes(capsule: RecoveryCapsule) -> bytes:
+def canonical_capsule_bytes(capsule: Capsule) -> bytes:
     if not isinstance(capsule, RecoveryCapsule):
         raise TypeError("capsule must be a RecoveryCapsule")
-    capsule = RecoveryCapsule.model_validate(capsule.model_dump(mode="python"))
+    capsule = _validate_capsule(capsule.model_dump(mode="python"))
     payload = json.dumps(
         capsule.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=True
     ).encode("ascii")
@@ -314,17 +357,17 @@ def canonical_capsule_bytes(capsule: RecoveryCapsule) -> bytes:
     return payload
 
 
-def capsule_sha256(capsule: RecoveryCapsule) -> str:
+def capsule_sha256(capsule: Capsule) -> str:
     return hashlib.sha256(canonical_capsule_bytes(capsule)).hexdigest()
 
 
-def decode_capsule(payload: bytes) -> RecoveryCapsule:
+def decode_capsule(payload: bytes) -> Capsule:
     if not isinstance(payload, bytes) or len(payload) > MAX_RECOVERY_CAPSULE_BYTES:
         raise ValueError("capsule payload is missing or exceeds the supported size")
     try:
         value = json.loads(payload.decode("ascii"), object_pairs_hook=_json_pairs)
         value = _freeze_json_arrays(value)
-        capsule = RecoveryCapsule.model_validate(value)
+        capsule = _validate_capsule(value)
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValidationError) as error:
         raise ValueError("capsule payload is malformed or non-ASCII") from error
     if canonical_capsule_bytes(capsule) != payload:
@@ -332,7 +375,7 @@ def decode_capsule(payload: bytes) -> RecoveryCapsule:
     return capsule
 
 
-def verify_capsule_digest(payload: bytes, expected_sha256: str) -> RecoveryCapsule:
+def verify_capsule_digest(payload: bytes, expected_sha256: str) -> Capsule:
     capsule = decode_capsule(payload)
     if (
         not isinstance(expected_sha256, str)
@@ -346,7 +389,7 @@ def store_recovery_capsule(
     store: RecoveryCapsuleStore,
     runtime_id: str,
     generation: int,
-    capsule: RecoveryCapsule,
+    capsule: Capsule,
 ) -> str:
     """Validate Codex capsule identity before storing through the opaque generic boundary."""
     if not isinstance(capsule, RecoveryCapsule):
@@ -372,7 +415,7 @@ def load_recovery_capsule(
     generation: int,
     *,
     expected_sha256: str | None = None,
-) -> RecoveryCapsule | None:
+) -> Capsule | None:
     """Decode canonical bytes and verify key identity plus an optional owner-retained digest."""
     payload = store.get_generation_capsule(runtime_id, generation)
     if payload is None:
@@ -608,7 +651,58 @@ def capture_recovery_capsule(
     return capsule
 
 
-def verify_capsule_physical_identities(capsule: RecoveryCapsule) -> None:
+def capture_recovery_capsule_v2(
+    *,
+    runtime_id: str,
+    candidate_generation: int,
+    adapter_identity: str,
+    cli_identity: str,
+    codex_executable: Path,
+    busctl_executable: Path,
+    profiles_root: Path,
+    profiles: Sequence[ProfilePaths],
+    project_profiles: Sequence[tuple[str, str]],
+    runtime_uid: int,
+    runtime_username: str,
+    scope: ScopeSettings,
+    client: ClientLimits,
+    observer_protocol: Literal["busctl-exact-user-unit-v1"] = "busctl-exact-user-unit-v1",
+) -> RecoveryCapsuleV2:
+    """Capture v1 resources plus the physical busctl identity required by exact-unit queries."""
+    v1 = capture_recovery_capsule(
+        runtime_id=runtime_id,
+        candidate_generation=candidate_generation,
+        adapter_identity=adapter_identity,
+        cli_identity=cli_identity,
+        codex_executable=codex_executable,
+        profiles_root=profiles_root,
+        profiles=profiles,
+        project_profiles=project_profiles,
+        runtime_uid=runtime_uid,
+        runtime_username=runtime_username,
+        scope=scope,
+        client=client,
+    )
+    busctl_physical = _capture_identity(busctl_executable, directory=False, digest=True)
+    if busctl_physical.owner_uid not in (0, v1.runtime_uid):
+        raise ValueError("executable owner is neither root nor the runtime UID")
+    busctl = NamedBusctlExecutable(
+        name="busctl",
+        identity=ExecutableIdentity(physical=busctl_physical, sha256=busctl_physical.sha256 or ""),
+    )
+    value = v1.model_dump(mode="python")
+    value.update(
+        format_version=2,
+        busctl_path=_canonical_path(busctl_executable),
+        observer_protocol=observer_protocol,
+        executables=(busctl, *v1.executables),
+    )
+    capsule = RecoveryCapsuleV2.model_validate(value)
+    canonical_capsule_bytes(capsule)
+    return capsule
+
+
+def verify_capsule_physical_identities(capsule: Capsule) -> None:
     """Recheck all capsule resources without following symlinks or creating paths."""
     _verify_identity(capsule.profiles_root)
     _verify_identity(capsule.runtime_dir)

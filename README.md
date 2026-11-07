@@ -46,6 +46,14 @@ while its caller performs further checks. It revalidates on normal exit. It does
 Codex scope, acquire the profile lock, compose a PROVEN_EMPTY proof, or grant recovery authority. See [MASTER_PLAN section
 139](docs/MASTER_PLAN.md#139-m2-pinned-systemd-manager-context-implemented-offline-2026-11-07).
 
+Codex recovery capsule v2 now captures and verifies the exact `busctl` executable identity and the
+`busctl-exact-user-unit-v1` observer protocol identity. V1 bytes remain unchanged, and v1 has no
+exact-unit query capability. The locator-bearing process-use intent retains the v2 executable set
+while it is validated. V2 is only an offline capability contract: the exact-unit observer,
+notification channel, profile lock, journal, PROVEN_EMPTY composition, process wiring and recovery
+authority remain unimplemented. See [MASTER_PLAN section
+140](docs/MASTER_PLAN.md#140-m2-recovery-capsule-v2-contract-implemented-offline-2026-11-07).
+
 The Product owner-history contract now retains an optional provider recovery-capsule digest on
 ClaimStart and requires the exact retained digest for abandoned-owner recovery. This stores only
 the digest: capsule-byte validation at ClaimStart, fixed-child digest construction/wiring,
