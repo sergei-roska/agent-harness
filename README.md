@@ -17,8 +17,9 @@ startup still selects only `FIXED_FAKE_V1`. Existing process-bound owners now pa
 profile coordinator and an exact typed Task/Attempt resolver bound to the current-pass journal
 records before Project recovery. This does not select Codex at startup or authorize provider
 execution or external actions; fixed-child launch wiring and end-to-end Codex Task restart remain
-open. The proposed M2-P2 selection and composition contract is awaiting independent review; it
-changes no code and does not alter fixed-fake startup. See [MASTER_PLAN sections 158, 160 and 161](docs/MASTER_PLAN.md#161-m2-typed-taskattempt-process-boundary-binding-implemented-offline-2026-11-07)
+open. The first independent review found two blocking ambiguities in the proposed M2-P2 selection
+channel and cancellation behavior. The revised contract awaits independent re-review; it changes no
+code and does not alter fixed-fake startup. See [MASTER_PLAN sections 158, 160 and 161](docs/MASTER_PLAN.md#161-m2-typed-taskattempt-process-boundary-binding-implemented-offline-2026-11-07)
 and the [proposed P2 contract](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#proposed-m2-p2-fixed-child-composition-and-selection-contract).
 
 The M1 fake-provider end-to-end milestone is accepted. M2 remains in progress: the library path has Codex composition, recovery, quota waiting and profile switching foundations, plus existing-only Product START/STOP registration, the child START handshake, fake-only scheduling with STOP/drain confirmation, a fixed child process entrypoint, and a parent process controller. The accepted [Product Runtime process controller protocol](docs/PRODUCT_RUNTIME_PROCESS_CONTROLLER_PROTOCOL.md) governs the implementation. Existing process-bound owner recovery now binds Task/Attempt decisions to exact current-pass journal evidence, but fixed-child Codex launch wiring and end-to-end Codex Task restart acceptance remain open. Live process containment, live acceptance, account UI, and release-candidate review remain open. See [MASTER_PLAN sections 123 and 161](docs/MASTER_PLAN.md#161-m2-typed-taskattempt-process-boundary-binding-implemented-offline-2026-11-07).

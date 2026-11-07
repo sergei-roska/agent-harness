@@ -17,17 +17,25 @@ Legacy Product owners without a basis remain fenced.
 
 ## Proposed M2-P2 fixed-child composition and selection contract
 
-Status: proposed for independent review; not accepted or implemented. This proposal narrows the
-fixed-child composition stage already required by M2-P2. It does not change current startup or
-grant provider authority.
+Status: proposed; the first independent review found two blocking ambiguities, and this revision is
+awaiting independent re-review. The proposal is not accepted or implemented. It narrows the
+fixed-child composition stage already required by M2-P2 and does not change current startup or grant
+provider authority.
 
-Ordinary Product startup remains `FIXED_FAKE_V1`, whether provider-runtime settings are absent or
-present. The presence of settings, a retained capsule, or a child command-line value alone cannot
-select Codex. A future process-bound selection must be an explicit code-owned parent decision,
-included in the parent-child launch binding and revalidated by the child before `CLAIM_START`. The
-selection, fixed-resource digest, and exact provider-runtime digest must describe the same launch.
-Any absent, changed, invalid, or mismatched value refuses the claim; there is no fallback between
-the fixed-fake and process-bound bases.
+The ordinary Product control API and command service always record `FIXED_FAKE_V1`, regardless of
+provider-runtime settings. The presence of settings, a retained capsule, or a child command-line or
+environment value alone cannot select Codex. Until M2-S1 and M2-S2 pass, `CODEX_PROCESS_BOUND_V1`
+may be selected only through an internal test-composition injection that is not exposed by the
+normal control API, CLI, or environment. That injection is bound to disposable fake app-server and
+profile inputs and cannot be used for a live provider process.
+
+The parent-owned selection is durably recorded in the pending Product START command and included in
+the parent-child launch binding. Before `CLAIM_START`, the child reads the exact pending START record
+and verifies that its selection, fixed-resource digest, and exact provider-runtime digest match the
+launch binding and opened resources. Any absent, changed, invalid, or mismatched value refuses the
+claim; there is no fallback between the fixed-fake and process-bound bases. After M2-S1 and M2-S2,
+ordinary Codex selection still requires a code-owned admission decision from the separate reviewed
+gate, recorded through the same pending START and launch-binding path.
 
 `CODEX_PROCESS_BOUND_V1` may be claimed only after the child opens the exact provider-runtime
 observation pinned by that launch, captures or reuses the immutable candidate-generation capsule,
@@ -52,10 +60,14 @@ fixed-fake proof is not a fallback.
 
 At each Task or quota handoff, revalidate the provider-runtime observation and owner fence before
 persisting launch intent and again after the exact scope join, before accepting the observed launch
-result. Changed settings, missing or invalid pins, cancellation, or uncertain process evidence close
-the generation handoff, cancel and drain in-flight work, and leave the owner in recovery; the
-handoff must not accept the Task or quota result. Recovery of a prior process-bound owner continues
-to use its prior retained capsule and complete journal, never a newly captured capsule.
+result. Changed or invalid pins, or ambiguous/uncertain handoff evidence (including a missing
+observation), close the generation fence, cancel and drain in-flight work, and leave the owner in
+recovery; the handoff must not accept the Task or quota result. An ordinary accepted STOP or
+cancellation follows the existing [STOP/drain confirmation protocol](PRODUCT_RUNTIME_OWNER_PROTOCOL.md):
+STOP is durably fenced, active work drains, and STOPPED is recorded only when the owner exit and
+drain are proven. Cancellation alone does not force recovery fencing or imply `RECOVERY_REQUIRED`.
+Recovery of a prior process-bound owner continues to use its prior retained capsule and complete
+journal, never a newly captured capsule.
 
 Implementation and installed-child acceptance must use a disposable fake app-server and fake
 profile resources with no provider account or model turn. The fake-server path must not be selectable
