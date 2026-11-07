@@ -56,6 +56,35 @@ The owner-control serialization change is Product-only. Existing `EMPTY_OWNER_ON
 size, profile-count, path, owner, mode, inode, and digest bounds must be enforced before the
 capsule can be retained or a generation claimed.
 
+### Codex recovery capsule v1 contract
+
+The first offline capsule contract uses `agent_harness.providers.codex.recovery_capsule` and does
+not persist capsules or grant Runtime authority. Its exact JSON record has format version 1,
+provider ID `codex`, Runtime ID, positive candidate generation, explicit adapter and CLI identity
+strings, named identities for `codex`, `systemd-run`, `systemctl`, and `env`, profiles-root and
+profile-root, `CODEX_HOME`, `HOME`, and lock physical identities, Project/profile membership, explicit runtime UID and username, the
+`systemd-user` manager discriminator, runtime-directory and cgroup-root identities, all
+`ScopeSettings` values, and all `ClientLimits` values. Executable records require SHA-256 of the
+opened file content. The launcher environment is limited to the explicitly recorded PATH and
+XDG_RUNTIME_DIR values; no ambient environment is read.
+
+Canonical encoding is compact ASCII JSON with recursively sorted object keys, escaped non-ASCII
+characters, no insignificant whitespace, arrays in contract order, and SHA-256 over the exact
+bytes. The decoder rejects duplicate keys, extra or missing fields, noncanonical bytes,
+unsupported versions, invalid identities, and digest mismatch. Capsule bytes are limited to 1 MiB,
+the selected profile set to 64 entries, Project/profile membership to 16,384 entries, and each
+encoded path to 4,096 ASCII bytes. Executables are capped at 512 MiB for streaming digest capture.
+
+Capture takes explicit settings, runtime identity, profile paths, and Project/profile membership.
+It requires a pre-existing profiles root and profile roots/homes with the runtime UID and mode
+0700, profile lock files with that UID and mode 0600, and an explicit runtime directory with that
+UID and mode 0700. Executables, lock files, runtime/cgroup directories, and profile paths are
+opened without following symlinks and are never created or repaired. Executables must be root-owned
+or runtime-owned, executable, and not group/world writable. Verification compares device, inode,
+owner, mode, and executable content digest against the captured capsule. This contract/capture
+module is an implementation slice only; storage, ClaimStart digest binding, the unit journal,
+process-boundary wiring, and Runtime recovery remain open and unaccepted.
+
 ## Exact process-scope journal
 
 Every provider scope launched by the Product Runtime, including a Task Attempt and a quota

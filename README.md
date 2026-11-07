@@ -17,8 +17,11 @@ The next offline D9 slice continues later same-profile Attempts from the last sa
 The fixed Product child still has no verified provider ProcessBoundary and stays fake-only. The
 accepted [provider process-boundary design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
 requires a generation-pinned recovery capsule and exact durable scope-unit intents before any
-provider scope launch. The design is not implemented and does not authorize live provider
-execution. Restart recovery and M2 exit remain open.
+provider scope launch. An isolated pure Codex capsule contract/capture slice now covers the
+versioned bounded encoding and physical identity checks, pending independent acceptance. Storage,
+ClaimStart binding, the unit journal, fixed-child composition and Runtime recovery remain open;
+this slice does not authorize provider execution. Restart recovery and M2 exit remain open. See
+[MASTER_PLAN section 132](docs/MASTER_PLAN.md#132-m2-codex-recovery-capsule-contract-and-capture-implemented-offline-2026-11-07).
 
 M2-02 remains open for verified account billing and full action mediation. The offline Codex subscription turn guard is independently accepted: a same-client preflight and unsafe in-turn notifications fail closed, while the guard stop remains latched through interrupt and cleanup. UNKNOWN and METERED profiles remain ineligible; no live billing or account behavior is verified. The approved [M2-02a admission gate](docs/DEVELOPER_EXECUTION_GATE.md) continues to refuse Developer execution without the exact mediated binding. The [TaskStore v2 migration and pagination slice](docs/TASK_STORE_PAGINATION_PROTOCOL.md) is independently accepted; it provides explicit byte-preserving v1 migration and bounded Project pages. The [quota-wait reconciliation contract](docs/QUOTA_WAIT_RECONCILIATION_PROTOCOL.md) is independently accepted, and ProductRunner now has bounded one-page discovery, Project-qualified wait records and locked due-visit revalidation. Process-boundary integration and full restart acceptance remain open. Integrated resume/switch evidence, Reviewer/Tester Role and workflow, account profile UI, release workflows and M2 user review remain open. M3 is sequenced after M2 exit. See [MASTER_PLAN sections 108-113](docs/MASTER_PLAN.md#110-m2-product-runtime-owner-and-scheduler-protocol-accepted-2026-11-06).
 

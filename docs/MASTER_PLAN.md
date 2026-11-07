@@ -1805,3 +1805,18 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Status: design independently accepted. No provider composition is wired to the fixed child; it
   remains fake-only. No provider, model, account, or paid operation occurred. M2 restart acceptance
   remains open.
+
+## 132. M2 Codex recovery capsule contract and capture implemented offline (2026-11-07)
+
+- `feat/m2-codex-recovery-capsule-contract` adds the Codex-specific immutable v1 capsule model,
+  bounded canonical ASCII JSON and SHA-256 codec, explicit capture from Codex scope/client settings
+  and a bounded profile set, and no-follow physical identity verification. Executable identities
+  bind content digests; paths, profiles, memberships and payload have explicit limits.
+- Eight focused disposable-path tests cover deterministic capture/encoding, digest and
+  canonical-input rejection, scope/profile validation, changed executable bytes, symlink
+  and FIFO replacement, and wrong-owner/wrong-mode physical identities. Ruff check/format and
+  strict mypy on touched source/tests pass; the full repository suite was not run.
+- This is a pure contract/capture implementation slice and is pending independent acceptance. It
+  adds no persistence, ClaimStart digest binding, invocation-store migration, scope-unit journal,
+  process-boundary wiring, fixed-child composition or Runtime recovery. The Product child remains
+  fake-only; live provider operations and M2 restart acceptance remain open.
