@@ -2162,8 +2162,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   consulted during implementation. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
   describes child cgroups as directories and defines recursive `cgroup.events populated`; the
   [systemd `systemd-run` reference](https://www.freedesktop.org/software/systemd/man/262/systemd-run.html)
-  documents `--slice`, but also marks it unsupported in `--scope` mode. The future launcher must
-  separately establish the actual scope placement under `codex.slice`. Scanner implementation and
+  documents `--slice` for assigning a new `.scope` to the requested slice. The future launcher must
+  still verify actual placement under `codex.slice` during integration. Scanner implementation and
   its tests require independent review.
 
 ## 148. M2 profile-scope inventory capability in capsule V2 implemented offline (2026-11-07)
@@ -2194,7 +2194,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The UTC snapshot records selected unit names and physical identities, slice identity (or typed
   absence), cgroup2 mount ID/root identity and observation bounds. It grants no process-absence,
   journal, stop, `PROVEN_EMPTY`, Runtime or recovery authority. No host query was performed.
-- The future launcher still must establish exact scope placement under `codex.slice`; upstream
-  `systemd-run` does not support its `--slice` option in `--scope` mode.
+- Upstream `systemd-run` documents `--slice` for `.scope` placement. The future launcher still must
+  verify exact placement under `codex.slice` during integration.
 - Focused cgroup observer tests passed 41 cases; scoped Ruff check/format, mypy, diff and ASCII
   checks passed. Full suite was not run. Independent review remains required.

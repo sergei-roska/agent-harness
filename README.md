@@ -52,7 +52,9 @@ scanner are implemented. The typed snapshot requires the opt-in V2 capsule capab
 the locator-bearing intent, and brackets the complete direct-child listing with mount and physical
 identity checks. It is inventory observation only: it does not prove process absence or authorize
 recovery. `Manager.ListUnits` remains discovery-only; final exact-unit and recursive `cgroup.events`
-observations remain required. Evidence collection and Runtime wiring remain open. See [MASTER_PLAN
+observations remain required. systemd documents `--slice` for scope placement; the future launcher
+still needs integration verification that scopes land under `codex.slice`. Evidence collection and
+Runtime wiring remain open. See [MASTER_PLAN
 sections 147-149](docs/MASTER_PLAN.md#149-m2-capsule-bound-cgroup-scope-directory-inventory-implemented-offline-2026-11-07).
 
 An offline Codex recovery-lock primitive now opens and exclusively locks only the exact pre-existing

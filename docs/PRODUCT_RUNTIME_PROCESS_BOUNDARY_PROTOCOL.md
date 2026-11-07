@@ -573,8 +573,8 @@ inventory observation only: it does not prove process absence, write a journal r
 compose `PROVEN_EMPTY`, wire into Runtime, or authorize recovery. The [Linux cgroup v2 documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 describes child cgroups as directories and `cgroup.events populated` as recursive over descendants;
 the [systemd `systemd-run` reference](https://www.freedesktop.org/software/systemd/man/262/systemd-run.html)
-documents `--slice`, but marks it unsupported in `--scope` mode. Therefore the future launcher must
-separately establish the exact scope placement under `codex.slice`; the scanner only inventories
+documents `--slice` for assigning a new `.scope` to the requested slice. The future launcher must
+still verify exact placement under `codex.slice` during integration; the scanner only inventories
 that accepted layout. These sources inform implementation but do not replace independent review of
 the implementation and tests. No live query, journal write, stop operation, `PROVEN_EMPTY`
 composition, Runtime wiring, or recovery authority is added by this implementation.
