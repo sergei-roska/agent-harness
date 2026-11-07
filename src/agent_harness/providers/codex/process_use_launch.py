@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import signal
 import threading
@@ -337,6 +338,23 @@ async def journaled_spawn_scoped(
             stored = context.journal.append_process_use_event(event)
             if stored.event_payload != payload or stored.event_kind != "OBSERVED":
                 raise ValueError("OBSERVED append acknowledgement differs from its payload")
+            readback = context.journal.get_process_use(parent.process_use_id)
+            if (
+                readback is None
+                or readback.intent != parent
+                or readback.intent_digest != hashlib.sha256(parent.intent_payload).hexdigest()
+                or len(readback.events) != 1
+            ):
+                raise ValueError("OBSERVED process-use readback differs from the expected record")
+            observed = readback.events[0]
+            if (
+                observed.process_use_id != parent.process_use_id
+                or observed.sequence != 1
+                or observed.event_kind != "OBSERVED"
+                or observed.event_payload != payload
+                or observed.event_digest != hashlib.sha256(payload).hexdigest()
+            ):
+                raise ValueError("OBSERVED process-use readback differs from the expected event")
         except BaseException as error:
             await _kill_spawned_group(process, scope.settings.kill_wait)
             if isinstance(error, asyncio.CancelledError):

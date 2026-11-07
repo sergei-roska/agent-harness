@@ -67,6 +67,7 @@ class _Journal:
         self.event: ProviderProcessUseEvent | None = None
         self.fail_create = False
         self.fail_append = False
+        self.post_append_readback: str | None = None
 
     def create_process_use_intent(
         self, intent: ProviderProcessUseIntent
@@ -85,10 +86,38 @@ class _Journal:
 
     def get_process_use(self, process_use_id: str) -> ProviderProcessUseRecord | None:
         if self.backing is not None:
-            return self.backing.get_process_use(process_use_id)
-        if self.record is None or self.record.intent.process_use_id != process_use_id:
+            record = self.backing.get_process_use(process_use_id)
+        elif self.record is None or self.record.intent.process_use_id != process_use_id:
             return None
-        return self.record
+        else:
+            record = self.record
+        if self.event is None or self.post_append_readback is None:
+            return record
+        mode = self.post_append_readback
+        if mode == "exception":
+            raise OSError("readback failed")
+        if mode == "missing":
+            return None
+        if record is None:
+            return None
+        if mode == "sequence":
+            event = self.event.model_copy(update={"sequence": 2})
+            return record.model_copy(update={"events": (event,)})
+        if mode == "kind":
+            event = self.event.model_copy(update={"event_kind": "PROVEN_EMPTY"})
+            return record.model_copy(update={"events": (event,)})
+        if mode == "payload":
+            event = self.event.model_copy(update={"event_payload": b"{}"})
+            return record.model_copy(update={"events": (event,)})
+        if mode == "intent":
+            intent = record.intent.model_copy(update={"provider_id": "different-provider"})
+            return record.model_copy(update={"intent": intent})
+        if mode == "intent_digest":
+            return record.model_copy(update={"intent_digest": "0" * 64})
+        if mode == "event_digest":
+            event = self.event.model_copy(update={"event_digest": "0" * 64})
+            return record.model_copy(update={"events": (event,)})
+        return record
 
     def list_process_uses(
         self,
@@ -484,6 +513,68 @@ async def test_observed_append_failure_leaves_exact_intent_unresolved(
     assert journal.record.events == ()
     assert journal.event is None
     assert killed == [process.pid]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "missing",
+        "sequence",
+        "kind",
+        "payload",
+        "intent",
+        "intent_digest",
+        "event_digest",
+        "exception",
+    ],
+)
+async def test_observed_readback_failure_kills_spawn_and_refuses_reply(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    setup = _setup(tmp_path, capsule=capsule)
+    journal = _Journal()
+    journal.post_append_readback = failure
+    context = new_task_launch_context(
+        capsule, journal, _typed_intent_v2(capsule).invocation_key, "alpha"
+    )
+    scope, lock = _scope_and_lock(capsule, context)
+    killed: list[int] = []
+    monkeypatch.setattr(os, "killpg", lambda pid, _signal: killed.append(pid))
+    process = SimpleNamespace(pid=987654322)
+
+    async def wait() -> None:
+        return None
+
+    process.wait = wait
+    spawn_calls = 0
+
+    async def spawn(*_args: Any) -> Any:
+        nonlocal spawn_calls
+        spawn_calls += 1
+        return process
+
+    try:
+        with pytest.raises(LaunchBoundaryUnavailableError, match="remains unresolved"):
+            await journaled_spawn_scoped(
+                scope,
+                _codex_argv(capsule),
+                {},
+                "/tmp",
+                _manager_capture=_root_context(capsule, setup),
+                _unit_inventory=_empty_inventory,
+                _unit_observer=_UnitObserver(),
+                _spawn=spawn,
+            )
+    finally:
+        lock.release()
+
+    assert spawn_calls == 1
+    assert killed == [process.pid]
+    assert journal.record is not None and len(journal.record.events) == 1
 
 
 @pytest.mark.asyncio
