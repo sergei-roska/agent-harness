@@ -281,6 +281,7 @@ class RecoveryCapsuleV2(RecoveryCapsule):
     executables: tuple[NamedExecutable | NamedBusctlExecutable, ...]  # type: ignore[assignment]
     busctl_path: _CanonicalPath
     observer_protocol: Literal["busctl-exact-user-unit-v1"]
+    provider_runtime_digest: _DIGEST | None = None
     profile_scope_inventory_protocol: (
         Literal["cgroup-v2-codex-slice-directory-inventory-v1"] | None
     ) = None
@@ -353,9 +354,11 @@ def canonical_capsule_bytes(capsule: Capsule) -> bytes:
         raise TypeError("capsule must be a RecoveryCapsule")
     capsule = _validate_capsule(capsule.model_dump(mode="python"))
     value = capsule.model_dump(mode="json")
-    if type(capsule) is RecoveryCapsuleV2 and capsule.profile_scope_inventory_protocol is None:
-        # Preserve the pre-extension V2 canonical field set when the capability is absent.
-        value.pop("profile_scope_inventory_protocol")
+    if type(capsule) is RecoveryCapsuleV2:
+        for optional_field in ("provider_runtime_digest", "profile_scope_inventory_protocol"):
+            if getattr(capsule, optional_field) is None:
+                # Preserve the legacy V2 canonical field set when an additive field is absent.
+                value.pop(optional_field)
     payload = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(
         "ascii"
     )
@@ -674,6 +677,7 @@ def capture_recovery_capsule_v2(
     scope: ScopeSettings,
     client: ClientLimits,
     observer_protocol: Literal["busctl-exact-user-unit-v1"] = "busctl-exact-user-unit-v1",
+    provider_runtime_digest: str | None = None,
     profile_scope_inventory_protocol: (
         Literal["cgroup-v2-codex-slice-directory-inventory-v1"] | None
     ) = None,
@@ -705,6 +709,7 @@ def capture_recovery_capsule_v2(
         format_version=2,
         busctl_path=_canonical_path(busctl_executable),
         observer_protocol=observer_protocol,
+        provider_runtime_digest=provider_runtime_digest,
         profile_scope_inventory_protocol=profile_scope_inventory_protocol,
         executables=(busctl, *v1.executables),
     )

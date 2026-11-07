@@ -2250,3 +2250,15 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   model, account, paid, or external action is authorized.
 - This is an accepted protocol addition only; capsule schema, capture, and ClaimStart wiring remain
   open. Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md).
+
+## 153. M2 RecoveryCapsuleV2 provider-runtime digest field implemented offline (2026-11-07)
+
+- Added optional lowercase SHA-256 `provider_runtime_digest` to RecoveryCapsuleV2 and its explicit
+  capture helper. When absent, canonical encoding omits it and preserves all existing v1/v2 bytes
+  and digests. A present digest is encoded and changes the capsule digest; explicit JSON null is
+  noncanonical. Version 1 shape and fixture bytes are unchanged.
+- `uv run --locked pytest -q tests/unit/test_codex_recovery_capsule.py` passes 24 tests. Scoped
+  Ruff lint/format and `uv run --locked mypy src tests` pass (252 source files). Diff/ASCII checks
+  pass. Product startup capture, exact orphan reuse validation, and ClaimStart binding remain open;
+  no provider/model/account operation was run. Independent review is pending.
+- Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md).

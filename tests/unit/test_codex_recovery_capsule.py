@@ -180,6 +180,7 @@ def _make_v2_capsule(tmp_path: Path) -> RecoveryCapsuleV2:
 def _recapture_v2(
     capsule: RecoveryCapsuleV2,
     *,
+    provider_runtime_digest: str | None = None,
     profile_scope_inventory_protocol: Literal["cgroup-v2-codex-slice-directory-inventory-v1"]
     | None = None,
 ) -> RecoveryCapsuleV2:
@@ -219,6 +220,7 @@ def _recapture_v2(
             poll_interval=capsule.scope.poll_interval,
         ),
         client=ClientLimits(**capsule.client.model_dump()),
+        provider_runtime_digest=provider_runtime_digest,
         profile_scope_inventory_protocol=profile_scope_inventory_protocol,
     )
 
@@ -313,6 +315,8 @@ def test_v2_optional_inventory_capability_preserves_legacy_bytes_and_digest(
 ) -> None:
     capsule = _make_v2_capsule(tmp_path)
     value = capsule.model_dump(mode="json")
+    assert value["provider_runtime_digest"] is None
+    value.pop("provider_runtime_digest")
     assert value["profile_scope_inventory_protocol"] is None
     value.pop("profile_scope_inventory_protocol")
     legacy_bytes = json.dumps(
@@ -326,6 +330,49 @@ def test_v2_optional_inventory_capability_preserves_legacy_bytes_and_digest(
 
     explicit_null = dict(value)
     explicit_null["profile_scope_inventory_protocol"] = None
+    with pytest.raises(ValueError, match="not canonical"):
+        decode_capsule(
+            json.dumps(
+                explicit_null, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            ).encode("ascii")
+        )
+
+
+def test_v2_provider_runtime_digest_is_captured_and_bound_to_canonical_bytes(
+    tmp_path: Path,
+) -> None:
+    legacy = _make_v2_capsule(tmp_path)
+    digest = "a" * 64
+    bound = _recapture_v2(legacy, provider_runtime_digest=digest)
+    payload = canonical_capsule_bytes(bound)
+
+    assert bound.provider_runtime_digest == digest
+    assert json.loads(payload)["provider_runtime_digest"] == digest
+    assert decode_capsule(payload) == bound
+    assert capsule_sha256(bound) == hashlib.sha256(payload).hexdigest()
+    assert canonical_capsule_bytes(_recapture_v2(bound, provider_runtime_digest=digest)) == payload
+
+    changed = _recapture_v2(legacy, provider_runtime_digest="b" * 64)
+    assert canonical_capsule_bytes(changed) != payload
+    assert capsule_sha256(changed) != capsule_sha256(bound)
+
+    without_digest = json.loads(payload)
+    without_digest.pop("provider_runtime_digest")
+    assert json.dumps(
+        without_digest, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("ascii") == canonical_capsule_bytes(legacy)
+
+
+def test_v2_provider_runtime_digest_rejects_invalid_values_and_null_json(
+    tmp_path: Path,
+) -> None:
+    legacy = _make_v2_capsule(tmp_path)
+    for invalid in ("A" * 64, "a" * 63, "g" * 64, 123):
+        with pytest.raises(ValidationError):
+            _recapture_v2(legacy, provider_runtime_digest=invalid)  # type: ignore[arg-type]
+
+    explicit_null = json.loads(canonical_capsule_bytes(legacy))
+    explicit_null["provider_runtime_digest"] = None
     with pytest.raises(ValueError, match="not canonical"):
         decode_capsule(
             json.dumps(

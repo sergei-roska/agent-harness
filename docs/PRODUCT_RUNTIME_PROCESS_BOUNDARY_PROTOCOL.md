@@ -122,7 +122,9 @@ An optional lowercase SHA-256 `provider_runtime_digest` field binds a V2 capsule
 `product-provider-runtime.json` bytes used to prepare the candidate generation. It is omitted when
 absent, preserving all legacy v1/v2 canonical bytes and digests. New configuration-backed Product
 claims require an exact match with the launch pin; older strict readers reject newly captured
-records carrying this field. No secret values or database migration are added.
+records carrying this field. The V2 contract and capture helper implement this additive field
+offline; Product startup capture, immutable-store reuse validation, and ClaimStart binding remain
+open. No secret values or database migration are added.
 
 ### Exact pre-existing profile recovery lock primitive
 

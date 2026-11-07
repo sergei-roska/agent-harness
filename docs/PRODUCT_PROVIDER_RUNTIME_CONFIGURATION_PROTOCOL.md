@@ -139,11 +139,12 @@ The existing capsule also does not encode every Codex process setting: in partic
 app-server PATH could therefore produce the same candidate-generation capsule bytes and appear to
 be an exact immutable-store retry.
 
-Add the optional lowercase SHA-256 field `provider_runtime_digest` to `RecoveryCapsuleV2`. Omit the
-field from canonical serialization when absent, preserving all existing v1/v2 capsule bytes and
-digests. A new Product capsule captured while the provider configuration file is present must set
-the field to the exact digest from the same validated configuration observation used to derive its
-settings. Before storing/reusing the candidate capsule and before `CLAIM_START`, require its field
+The optional lowercase SHA-256 field `provider_runtime_digest` is implemented in `RecoveryCapsuleV2`
+and its offline capture helper. The field is omitted from canonical serialization when absent,
+preserving all existing v1/v2 capsule bytes and digests. A new Product capsule captured while the
+provider configuration file is present must set the field to the exact digest from the same
+validated configuration observation used to derive its settings. Before storing/reusing the
+candidate capsule and before `CLAIM_START`, require its field
 to match the launch binding's provider-runtime digest, as well as its Runtime ID and candidate
 generation. A hexadecimal digest must match exactly; `ABSENT` matches only an omitted field. Omit
 the field when absent and reject explicit JSON null so existing canonicalization stays unique.
@@ -158,8 +159,9 @@ any captured physical identity differs, fail closed until a separately accepted 
 protocol exists. The field is optional and omitted when configuration is absent, preserving
 legacy canonical bytes; absent configuration continues to construct only the fake adapter.
 
-This additive V2 field has not yet been implemented. It grants no dispatch, recovery, or provider
-execution authority by itself.
+The V2 field and capture parameter grant no dispatch, recovery, or provider execution authority by
+themselves. Product generation capture, orphan-reuse validation, and `CLAIM_START` wiring remain
+unimplemented.
 
 The V2 digest field is accepted protocol only. Capsule capture, exact-store reuse validation, and
 `CLAIM_START` capsule-digest binding remain later implementation work. The invocation store's
