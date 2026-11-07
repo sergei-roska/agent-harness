@@ -32,9 +32,12 @@ manager anchor bound to the exact capsule digest; it does not provide Runtime wi
 authority. Process wiring, fixed-child composition and Runtime recovery remain open. The observer
 can now return a strictly verified exact `PRESENT_ACTIVE` identity candidate for `active/running`;
 this remains read-only, cannot satisfy `PROVEN_EMPTY`, and enables no stop or recovery action. No
-live bus query or provider execution is authorized. Restart recovery and M2 exit remain open. See
-[MASTER_PLAN section
-143](docs/MASTER_PLAN.md#143-m2-codex-active-unit-observation-implemented-offline-2026-11-07).
+live bus query or provider execution is authorized. A standalone recovery-only exact-unit stop
+request reobserves the active identity twice and can run only the fixed exact-unit command through
+the pinned manager anchor. Its typed caller guard is a contract only; no production guard, Runtime
+wiring, dispatch, stopped-state proof or recovery authority is provided. Restart recovery and M2
+exit remain open. See [MASTER_PLAN section
+144](docs/MASTER_PLAN.md#144-m2-codex-exact-unit-stop-request-implemented-offline-2026-11-07).
 
 An offline Codex recovery-lock primitive now opens and exclusively locks only the exact pre-existing
 profile lock pinned by a validated v1/v2 recovery capsule. It detects contention and path/identity

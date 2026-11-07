@@ -2054,3 +2054,27 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   provider, model, account, paid or external operation was run.
 - Focused tests and scoped Ruff check/format, strict mypy, diff and ASCII checks passed; the full
   repository suite was not run.
+
+## 144. M2 Codex exact-unit stop request implemented offline (2026-11-07)
+
+- Added a standalone recovery-only stop request for a concrete V2 process-use intent. It validates
+  the generic parent, exact capsule and anchor binding, obtains a fresh exact-unit observation, and
+  returns without mutation for absent or stopped units. For active units it verifies exact intent
+  identity, compares retained OBSERVED identity when present, acquires and holds the typed caller
+  guard, performs a final fresh observation, then runs the anchor's one fixed systemctl stop
+  operation while the guard remains held. An absent or stopped first observation returns `NO_STOP`
+  without acquiring the guard; this does not authorize recovery.
+- The stop operation uses only the sealed capsule-pinned systemctl descriptor, scrubbed manager
+  environment, bounded output, no stdin and the pinned stop timeout. Timeout or cancellation kills
+  and reaps the local child. Anchor validation brackets the command. Command completion is not
+  evidence of process termination.
+- The caller guard is a protocol only; there is no always-true production implementation. The
+  caller must already fence the prior owner and every cooperating or delayed launcher, validate
+  the complete journal history, ensure one unit-creation attempt per intent and never replay an
+  ambiguous launch. Runtime wiring remains gated on enforcing these conditions and testing delayed
+  and duplicate-launch failures. The helper does not acquire the profile lock, prove cgroup
+  emptiness, establish PROVEN_EMPTY or grant recovery authority.
+- Offline focused checks cover no-stop paths, exact active identity, final InvocationID change,
+  and guard inputs. No live systemd, provider or Runtime operation was run.
+- Focused stopper, manager-context, exact-unit observer and process-use checks pass 210 tests;
+  scoped Ruff, format and strict mypy pass. Full-suite verification was not run.

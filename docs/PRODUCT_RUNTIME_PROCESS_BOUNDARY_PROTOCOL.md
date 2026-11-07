@@ -440,3 +440,43 @@ process absence, nested-cgroup safety, lock ownership, freshness, PROVEN_EMPTY, 
 or recovery authority. Any other bus error, missing error notification, foreign or malformed
 notification, nonzero exit, timeout, cancellation uncertainty, output overflow, signature mismatch,
 or failed revalidation remains unresolved.
+
+## Standalone exact-unit stop request
+
+The offline `request_stop_exact_unit()` helper accepts only a concrete locator-bearing V2 intent,
+its exact generic parent and RecoveryCapsuleV2, an active capsule-bound manager anchor, an explicit
+caller guard, and an optional typed retained OBSERVED payload. The optional OBSERVED payload is
+validated through the shared process-use validator. If the caller passes `None`, it must already
+have validated the full journal history and established that this intent has no OBSERVED event.
+
+The helper first obtains a fresh observation and returns `NO_STOP` for ABSENT or an already terminal
+unit without acquiring the caller guard. `NO_STOP` is not proof of process absence and cannot
+authorize recovery. For `PRESENT_ACTIVE`, the helper verifies exact intent-bound description, unit
+and ControlGroup identity, and compares a retained OBSERVED InvocationID and ControlGroup when
+supplied. It then acquires the caller guard, which must retain the exact Runtime owner fence and
+launcher quiescence through one more fresh exact-unit observation and the stop request. The final
+observation must match the initial and retained identities; the helper then revalidates the manager
+anchor. The anchor exposes no generic command callback: its private stop
+capability is bound to the exact intent unit and invokes only the sealed capsule-pinned systemctl
+snapshot with `--user --no-pager --no-ask-password stop <unit>`, scrubbed environment, bounded
+output, no stdin, and the capsule stop timeout. It revalidates the manager anchor after command
+completion. Nonzero exit, timeout, cancellation, output overflow, identity mismatch, closed or
+changed anchor, and uncertainty fail closed. Timeout and cancellation kill and reap the local
+systemctl child; the systemd stop job may already have begun.
+
+`COMMAND_COMPLETED` means only that the local systemctl command returned success. It does not prove
+that the unit stopped, its cgroup is empty, the boundary is `PROVEN_EMPTY`, or recovery is
+authorized. The helper does not acquire the profile lock. The caller still must make fresh exact
+unit and cgroup observations, perform the initial empty-scope check, then acquire the exact profile
+lock and repeat final observations while holding that lock.
+
+The helper does not establish its caller preconditions. Before acting on any observation as recovery
+evidence, the prior Runtime owner must be fenced; each intent must get at most one unit-creation
+attempt; ambiguous launches must never be replayed; every cooperating or delayed launcher that can
+create the reserved unit name must be fenced before the final observation and stop; every new launch
+must use fresh process-use IDs and unit names; and retained journal history must be fully validated.
+The initial read is only a stop-target candidate (or a no-stop hint), and `NO_STOP` never authorizes
+recovery. The typed caller-guard protocol has no production implementation in this slice. Runtime
+wiring remains prohibited until the recovery coordinator enforces these conditions and offline
+delayed-launch and duplicate-launch failure tests prove them. No live systemd bus, provider
+execution, dispatch, Runtime wiring, or recovery authority is implemented.

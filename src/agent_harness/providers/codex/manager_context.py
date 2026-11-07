@@ -13,7 +13,7 @@ import select
 import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import ExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Protocol, cast
@@ -102,6 +102,10 @@ class PinnedManagerAnchor:
     _capsule_digest: str
     _revalidator: Callable[[], Awaitable[ManagerAnchorSnapshot]]
     _held_fds: tuple[int, ...]
+    _systemctl_fd: int = -1
+    _stop_unit_name: str = ""
+    _stop_environment: Mapping[str, str] = field(default_factory=dict)
+    _stop_timeout: float = 0.0
     after: ManagerAnchorSnapshot | None = None
     _closed: bool = False
 
@@ -119,6 +123,33 @@ class PinnedManagerAnchor:
         ):
             raise ManagerContextUnavailableError("manager or process identity changed")
         return snapshot
+
+    async def _stop_exact_unit(self) -> None:
+        """Run the one fixed exact-unit stop operation through this anchor's sealed snapshot."""
+        if self._closed:
+            raise ManagerContextUnavailableError("pinned manager context is already closed")
+        unit_name = self._stop_unit_name
+        if (
+            not isinstance(unit_name, str)
+            or not unit_name.endswith(".scope")
+            or not unit_name.isascii()
+            or any(character.isspace() or character == "\x00" for character in unit_name)
+        ):
+            raise ManagerContextUnavailableError("exact unit name is malformed")
+        argv = (
+            f"/proc/self/fd/{self._systemctl_fd}",
+            "--user",
+            "--no-pager",
+            "--no-ask-password",
+            "stop",
+            unit_name,
+        )
+        await _run_systemctl_stop(
+            argv,
+            self._stop_environment,
+            self._stop_timeout,
+            pass_fds=(self._systemctl_fd,),
+        )
 
     @property
     def held_descriptor_count(self) -> int:
@@ -652,6 +683,87 @@ async def _run_systemctl_query(
     return stdout
 
 
+async def _run_systemctl_stop(
+    argv: tuple[str, ...],
+    env: Mapping[str, str],
+    timeout: float,
+    *,
+    pass_fds: tuple[int, ...],
+) -> None:
+    """Execute only the anchor-owned stop invocation with bounded output and cleanup."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *argv,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=dict(env),
+            limit=MAX_SYSTEMCTL_OUTPUT_BYTES + 1,
+            pass_fds=pass_fds,
+        )
+    except (OSError, ValueError) as error:
+        raise _unavailable("pinned systemctl stop could not be started", error)
+    if process.stdout is None or process.stderr is None:
+        if process.returncode is None:
+            process.kill()
+        await process.wait()
+        raise _unavailable("pinned systemctl stop has no bounded output pipes")
+    stdout_task = asyncio.create_task(_read_bounded(process.stdout, MAX_SYSTEMCTL_OUTPUT_BYTES))
+    stderr_task = asyncio.create_task(_read_bounded(process.stderr, MAX_SYSTEMCTL_OUTPUT_BYTES))
+    try:
+        async with asyncio.timeout(timeout):
+            await asyncio.gather(stdout_task, stderr_task)
+            returncode = await process.wait()
+    except BaseException as error:
+        cleanup = asyncio.create_task(
+            _cleanup_systemctl_stop_child(process, (stdout_task, stderr_task))
+        )
+        await _await_systemctl_stop_cleanup(cleanup)
+        if isinstance(error, TimeoutError):
+            raise _unavailable("pinned systemctl stop timed out", error)
+        if isinstance(error, asyncio.CancelledError):
+            raise
+        if isinstance(error, ManagerContextUnavailableError):
+            raise error
+        raise _unavailable("pinned systemctl stop failed", error)
+    if returncode != 0:
+        raise _unavailable("pinned systemctl stop returned an error")
+
+
+async def _discard_systemctl_output(reader: asyncio.StreamReader) -> None:
+    while await reader.read(8192):
+        pass
+
+
+async def _cleanup_systemctl_stop_child(
+    process: asyncio.subprocess.Process,
+    output_tasks: tuple[asyncio.Task[bytes], asyncio.Task[bytes]],
+) -> None:
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+    for reader_task in output_tasks:
+        if not reader_task.done():
+            reader_task.cancel()
+    await asyncio.gather(*output_tasks, return_exceptions=True)
+    assert process.stdout is not None and process.stderr is not None
+    drains = (
+        asyncio.create_task(_discard_systemctl_output(process.stdout)),
+        asyncio.create_task(_discard_systemctl_output(process.stderr)),
+    )
+    await asyncio.gather(process.wait(), *drains)
+
+
+async def _await_systemctl_stop_cleanup(cleanup: asyncio.Task[None]) -> None:
+    while True:
+        try:
+            await asyncio.shield(cleanup)
+            return
+        except asyncio.CancelledError:
+            if cleanup.cancelled():
+                raise
+
+
 def _proc_path(proc_root: Path, pid: int, filename: str) -> str:
     if filename not in {"stat", "cgroup"}:
         raise _unavailable("unsupported manager proc filename")
@@ -1006,6 +1118,13 @@ async def pinned_manager_anchor(
             _capsule_digest=capsule_sha256(capsule),
             _revalidator=revalidate,
             _held_fds=held_fds,
+            _systemctl_fd=systemctl_fd,
+            _stop_unit_name=checked_intent.unit_name,
+            _stop_environment={
+                "PATH": capsule.scope.launcher_path,
+                "XDG_RUNTIME_DIR": capsule.runtime_dir.path,
+            },
+            _stop_timeout=capsule.scope.stop_timeout,
         )
         try:
             yield anchor
