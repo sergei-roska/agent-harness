@@ -326,3 +326,29 @@ def test_codex_storage_wrapper_validates_capsule_identity_on_write_and_read(
             capsule.candidate_generation,
             expected_sha256="0" * 64,
         )
+
+
+def test_codex_storage_wrapper_revalidates_copied_models_before_storage(
+    tmp_path: Path,
+) -> None:
+    class OpaqueStore:
+        payloads: dict[tuple[str, int], bytes]
+
+        def __init__(self) -> None:
+            self.payloads = {}
+
+        def store_generation_capsule(self, runtime_id: str, generation: int, payload: bytes) -> str:
+            self.payloads[(runtime_id, generation)] = payload
+            return hashlib.sha256(payload).hexdigest()
+
+        def get_generation_capsule(self, runtime_id: str, generation: int) -> bytes | None:
+            return self.payloads.get((runtime_id, generation))
+
+    capsule = _make_capsule(tmp_path)
+    invalid = capsule.model_copy(update={"format_version": 999})
+    store = OpaqueStore()
+    with pytest.raises(ValueError):
+        canonical_capsule_bytes(invalid)
+    with pytest.raises(ValueError):
+        store_recovery_capsule(store, capsule.runtime_id, capsule.candidate_generation, invalid)
+    assert store.payloads == {}

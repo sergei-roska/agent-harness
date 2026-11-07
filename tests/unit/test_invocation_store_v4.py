@@ -145,6 +145,23 @@ def test_v3_and_v4_openers_refuse_opposite_formats_without_mutation(tmp_path: Pa
     assert v4_path.read_bytes() == v4_bytes
 
 
+def test_v4_schema_validation_preserves_event_kind_literal_case(tmp_path: Path) -> None:
+    configuration = SQLiteConfigurationStore(tmp_path / "config.sqlite")
+    execution = SQLiteExecutionStore(tmp_path / "execution.sqlite", configuration)
+    path = tmp_path / "v4.sqlite"
+    SQLiteProviderInvocationStore(path, execution, format_version=4)
+    with sqlite3.connect(path) as connection:
+        connection.execute("PRAGMA writable_schema=ON")
+        connection.execute(
+            "UPDATE sqlite_master SET sql=replace(sql, 'OBSERVED', 'observed') "
+            "WHERE type='table' AND name='provider_process_use_events'"
+        )
+    mutated = path.read_bytes()
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteProviderInvocationStore(path, execution, format_version=4)
+    assert path.read_bytes() == mutated
+
+
 def test_capsule_storage_is_opaque_bounded_idempotent_and_conflict_checked(
     tmp_path: Path,
 ) -> None:

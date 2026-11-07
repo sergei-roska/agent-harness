@@ -995,14 +995,24 @@ class SQLiteProviderInvocationStore(
                 "SELECT sql FROM sqlite_master WHERE type=? AND name=?", (kind, name)
             ).fetchone()
             expected = ddl
-            if version >= 3 and kind == "table" and name == "invocations":
+            if version == 4 and kind == "table" and name == "invocations":
+                allowed = {
+                    " ".join(value.split())
+                    for value in (_v3_invocations_ddl(), _v3_migrated_invocations_ddl())
+                }
+            elif version >= 3 and kind == "table" and name == "invocations":
                 allowed = {
                     " ".join(value.split()).upper()
                     for value in (_v3_invocations_ddl(), _v3_migrated_invocations_ddl())
                 }
+            elif version == 4:
+                allowed = {" ".join(expected.split())}
             else:
                 allowed = {" ".join(expected.split()).upper()}
-            if row is None or " ".join(row[0].split()).upper() not in allowed:
+            actual_sql = " ".join(row[0].split()) if row is not None else None
+            if version != 4 and actual_sql is not None:
+                actual_sql = actual_sql.upper()
+            if row is None or actual_sql not in allowed:
                 raise UnsupportedStorageFormat("database table constraints are unsupported")
         if version == 4 and connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise StorageCorruptionError("invocation database contains a broken foreign key")

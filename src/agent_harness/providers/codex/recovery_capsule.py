@@ -303,6 +303,9 @@ def _freeze_json_arrays(value: object) -> object:
 
 
 def canonical_capsule_bytes(capsule: RecoveryCapsule) -> bytes:
+    if not isinstance(capsule, RecoveryCapsule):
+        raise TypeError("capsule must be a RecoveryCapsule")
+    capsule = RecoveryCapsule.model_validate(capsule.model_dump(mode="python"))
     payload = json.dumps(
         capsule.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=True
     ).encode("ascii")
