@@ -101,6 +101,9 @@ from agent_harness.providers.codex.launch import (
     ScopeSettings,
     acquire_profile,
 )
+from agent_harness.providers.codex.process_use_launch import (
+    new_task_launch_context,
+)
 from agent_harness.providers.codex.profile_home import (
     CodexConfigLayerError,
     CodexLaunchSpec,
@@ -110,7 +113,9 @@ from agent_harness.providers.codex.profile_home import (
     validate_config_read_layers,
 )
 from agent_harness.providers.codex.quota import subscription_guard_safe
+from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
 from agent_harness.roles.developer import DEVELOPER_REVISION
+from agent_harness.state.invocations import ProcessUseJournalStore, ProviderInvocationKey
 
 # Kick-off user text. The task itself travels as thread developerInstructions; the request
 # contract has no separate prompt field, so this fixed text only starts the turn.
@@ -241,6 +246,8 @@ class CodexAdapterSettings:
     max_progress_text_bytes: int = 4096
     max_action_argument_bytes: int = 32768
     developer_control: DeveloperControlSettings | None = None
+    process_use_capsule: RecoveryCapsuleV2 | None = None
+    process_use_journal: ProcessUseJournalStore | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.codex_binary, Path) or not isinstance(self.profiles_root, Path):
@@ -255,6 +262,8 @@ class CodexAdapterSettings:
             self.developer_control, DeveloperControlSettings
         ):
             raise ValueError("developer_control must be DeveloperControlSettings")
+        if (self.process_use_capsule is None) != (self.process_use_journal is None):
+            raise ValueError("process-use capsule and journal must be configured together")
         if self.interrupt_grace_seconds <= 0 or self.approval_timeout_seconds <= 0:
             raise ValueError("grace and approval timeouts must be positive")
         if self.max_progress_events < 2 or self.max_progress_text_bytes < 16:
@@ -789,7 +798,28 @@ class CodexAppServerAdapter:
         except (CodexProfileHomeError, OSError) as error:
             raise self._profile_refusal(error) from None
         try:
-            scope = ScopeLaunch(settings.scope, lock, request.attempt_id)
+            if (
+                settings.process_use_capsule is not None
+                and settings.process_use_journal is not None
+            ):
+                process_use_context = new_task_launch_context(
+                    settings.process_use_capsule,
+                    settings.process_use_journal,
+                    ProviderInvocationKey(
+                        scope=request.scope,
+                        attempt_id=request.attempt_id,
+                        request_id=request.request_id,
+                    ),
+                    request.profile_id,
+                )
+                scope = ScopeLaunch(
+                    settings.scope,
+                    lock,
+                    process_use_context.identity.launch_token,
+                    process_use_context,
+                )
+            else:
+                scope = ScopeLaunch(settings.scope, lock, request.attempt_id)
         except ValueError:
             raise _Refused(
                 _Outcome(

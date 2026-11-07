@@ -154,6 +154,16 @@ ordering in Recovery ordering steps 3-4 and use revalidation before relying on f
 
 ## Exact process-scope journal
 
+### Current standalone Codex implementation status (2026-11-07)
+
+The standalone Codex runner and quota composition can be explicitly supplied a validated V2
+capsule and process-use journal. For those contexts, one shared launch path retains and reads back
+the typed intent before `systemd-run`, binds the token and capsule digest to the exact unit,
+Description and `codex.slice`, and appends exact V2 OBSERVED only after confirmed join. A
+context-free standalone scope retains its prior behavior. This opt-in provider path is offline
+verified only; Product Runtime does not pass the context and remains fixed-fake-only. It does not
+implement Product `ProcessBoundary`, PROVEN_EMPTY, recovery authority, or provider child wiring.
+
 Every provider scope launched by the Product Runtime, including a Task Attempt and a quota
 observation, has one durable process-use record in the Product provider invocation store. A
 versioned additive store extension retains these records without rewriting existing invocation

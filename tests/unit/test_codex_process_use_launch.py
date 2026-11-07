@@ -1,0 +1,501 @@
+"""Offline tests for the journal-first Codex scoped launch path."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+from test_codex_manager_context import _setup
+from test_codex_process_use import _typed_intent_v2
+from test_codex_recovery_capsule import _make_v2_capsule
+from test_invocation_store_v4 import _v4_store
+
+import agent_harness.providers.codex.process_use_launch as process_use_launch_module
+from agent_harness.providers.codex.launch import (
+    LaunchBoundaryUnavailableError,
+    ScopeLaunch,
+    ScopeSettings,
+    build_scope_argv,
+    try_lock_profile,
+)
+from agent_harness.providers.codex.manager_context import (
+    PrelaunchManagerRoot,
+    prelaunch_manager_root,
+)
+from agent_harness.providers.codex.process_use import (
+    UnitAbsentObservation,
+    UnitPresentActiveObservation,
+    decode_process_use_intent_v2,
+    expected_unit_description,
+)
+from agent_harness.providers.codex.process_use_launch import (
+    ProcessUseLaunchContext,
+    journaled_spawn_scoped,
+    new_quota_launch_context,
+    new_task_launch_context,
+)
+from agent_harness.providers.codex.recovery_capsule import (
+    RecoveryCapsuleV2,
+    canonical_capsule_bytes,
+)
+from agent_harness.state.invocations import (
+    ProcessUseJournalStore,
+    ProviderProcessUseCursor,
+    ProviderProcessUseEvent,
+    ProviderProcessUseEventInput,
+    ProviderProcessUseIntent,
+    ProviderProcessUsePage,
+    ProviderProcessUseRecord,
+)
+
+
+class _Journal:
+    def __init__(self, backing: ProcessUseJournalStore | None = None) -> None:
+        self.backing = backing
+        self.record: ProviderProcessUseRecord | None = None
+        self.event: ProviderProcessUseEvent | None = None
+        self.fail_create = False
+        self.fail_append = False
+
+    def create_process_use_intent(
+        self, intent: ProviderProcessUseIntent
+    ) -> ProviderProcessUseRecord:
+        if self.fail_create:
+            raise OSError("intent write failed")
+        if self.backing is not None:
+            self.record = self.backing.create_process_use_intent(intent)
+            return self.record
+        self.record = ProviderProcessUseRecord(
+            intent=intent,
+            intent_digest=hashlib.sha256(intent.intent_payload).hexdigest(),
+            events=(),
+        )
+        return self.record
+
+    def get_process_use(self, process_use_id: str) -> ProviderProcessUseRecord | None:
+        if self.backing is not None:
+            return self.backing.get_process_use(process_use_id)
+        if self.record is None or self.record.intent.process_use_id != process_use_id:
+            return None
+        return self.record
+
+    def list_process_uses(
+        self,
+        runtime_id: str,
+        owner_generation: int,
+        *,
+        limit: int = 64,
+        cursor: ProviderProcessUseCursor | None = None,
+    ) -> ProviderProcessUsePage:
+        raise NotImplementedError
+
+    def append_process_use_event(
+        self, event: ProviderProcessUseEventInput
+    ) -> ProviderProcessUseEvent:
+        if self.fail_append:
+            raise OSError("event write acknowledgement lost")
+        if self.backing is not None:
+            self.event = self.backing.append_process_use_event(event)
+            self.record = self.backing.get_process_use(event.process_use_id)
+            return self.event
+        self.event = ProviderProcessUseEvent(
+            process_use_id=event.process_use_id,
+            sequence=event.sequence,
+            event_kind=event.event_kind,
+            event_payload=event.event_payload,
+            event_digest=hashlib.sha256(event.event_payload).hexdigest(),
+            recorded_at=event.recorded_at,
+        )
+        assert self.record is not None
+        self.record = ProviderProcessUseRecord(
+            intent=self.record.intent,
+            intent_digest=self.record.intent_digest,
+            events=(self.event,),
+        )
+        return self.event
+
+
+def _sqlite_journal(tmp_path: Path, capsule: RecoveryCapsuleV2) -> _Journal:
+    store = _v4_store(tmp_path)
+    store.store_generation_capsule(
+        capsule.runtime_id,
+        capsule.candidate_generation,
+        canonical_capsule_bytes(capsule),
+    )
+    return _Journal(store)
+
+
+def _root_context(capsule: RecoveryCapsuleV2, setup: tuple[Any, ...]) -> Callable[..., Any]:
+    @asynccontextmanager
+    async def capture(_: RecoveryCapsuleV2) -> AsyncIterator[PrelaunchManagerRoot]:
+        async with prelaunch_manager_root(capsule, **setup[7]) as root:
+            yield root
+
+    return capture
+
+
+def _scope_and_lock(
+    capsule: RecoveryCapsuleV2,
+    context: ProcessUseLaunchContext,
+) -> tuple[ScopeLaunch, Any]:
+    profile_id = context.identity.unit_name.removeprefix("agent-harness-").split("-", 1)[0]
+    lock = try_lock_profile(Path(capsule.profiles_root.path), profile_id)
+    assert lock is not None
+    settings = ScopeSettings(
+        systemd_run=Path(capsule.scope.systemd_run),
+        systemctl=Path(capsule.scope.systemctl),
+        env_binary=Path(capsule.scope.env_binary),
+        launcher_path=capsule.scope.launcher_path,
+        runtime_dir=Path(capsule.runtime_dir.path),
+        cgroup_root=Path(capsule.cgroup_root.path),
+        command_timeout=capsule.scope.command_timeout,
+        stop_timeout=capsule.scope.stop_timeout,
+        kill_wait=capsule.scope.kill_wait,
+        join_timeout=capsule.scope.join_timeout,
+        poll_interval=capsule.scope.poll_interval,
+    )
+    return (
+        ScopeLaunch(settings, lock, context.identity.launch_token, context),
+        lock,
+    )
+
+
+def _codex_argv(capsule: RecoveryCapsuleV2) -> tuple[str, ...]:
+    codex = next(item for item in capsule.executables if item.name == "codex")
+    return (codex.identity.physical.path, "app-server")
+
+
+class _UnitObserver:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def __call__(self, intent: Any, _parent: Any, _capsule: Any, _anchor: Any) -> Any:
+        self.calls += 1
+        if self.calls == 1:
+            return UnitAbsentObservation(
+                status="ABSENT",
+                unit_name=intent.unit_name,
+                load_state="not-found",
+                observed_at=datetime.now(UTC),
+            )
+        return UnitPresentActiveObservation(
+            status="PRESENT_ACTIVE",
+            unit_id=intent.unit_name,
+            unit_name=intent.unit_name,
+            description=expected_unit_description(
+                intent.process_use_id, intent.launch_token, intent.capsule_digest
+            ),
+            slice="codex.slice",
+            invocation_id="0123456789abcdef0123456789abcdef",
+            load_state="loaded",
+            active_state="active",
+            sub_state="running",
+            job_id=0,
+            job_path="/",
+            control_group=intent.expected_control_group,
+            observed_at=datetime.now(UTC),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["task", "quota"])
+async def test_journaled_scope_retains_intent_before_spawn_and_appends_observed(
+    tmp_path: Path, lane: str
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    setup = _setup(tmp_path, capsule=capsule)
+    base = _typed_intent_v2(capsule)
+    journal = _sqlite_journal(tmp_path, capsule)
+    if lane == "task":
+        context = new_task_launch_context(capsule, journal, base.invocation_key, "alpha")
+    else:
+        context = new_quota_launch_context(capsule, journal, "quota.observation.1", "alpha")
+    scope, lock = _scope_and_lock(capsule, context)
+    observer = _UnitObserver()
+    spawn_calls: list[tuple[str, ...]] = []
+
+    async def spawn(
+        actual_scope: ScopeLaunch,
+        argv: tuple[str, ...],
+        env: dict[str, str],
+        cwd: str,
+        description: str,
+        limit: int,
+    ) -> Any:
+        assert journal.record is not None and not journal.record.events
+        assert journal.record.intent.process_use_id.startswith("codex.process-use.")
+        command = build_scope_argv(actual_scope, argv, env, description=description)
+        spawn_calls.append(command)
+        assert f"--unit={actual_scope.unit}" in command
+        assert "--slice=codex.slice" in command
+        assert f"--description={description}" in command
+        assert actual_scope.process_use_context is not None
+        scoped_context = cast(ProcessUseLaunchContext, actual_scope.process_use_context)
+        assert scoped_context.identity.launch_token in description
+        assert limit > 0 and cwd == "/tmp"
+        return SimpleNamespace(pid=123)
+
+    try:
+        process = await journaled_spawn_scoped(
+            scope,
+            _codex_argv(capsule),
+            {"PATH": "/usr/bin"},
+            "/tmp",
+            _manager_capture=_root_context(capsule, setup),
+            _unit_observer=observer,
+            _spawn=spawn,
+        )
+    finally:
+        lock.release()
+    assert process.pid == 123
+    assert journal.record is not None and journal.event is not None
+    assert journal.event.event_kind == "OBSERVED"
+    assert journal.record.events == (journal.event,)
+    assert len(spawn_calls) == 1
+    if lane == "task":
+        retained = decode_process_use_intent_v2(
+            journal.record.intent.intent_payload, journal.record.intent, capsule
+        )
+        assert retained.purpose == "TASK_ATTEMPT"
+        assert retained.invocation_key == base.invocation_key
+    else:
+        retained = decode_process_use_intent_v2(
+            journal.record.intent.intent_payload, journal.record.intent, capsule
+        )
+        assert retained.purpose == "QUOTA_OBSERVATION"
+        assert retained.quota_observation_id == "quota.observation.1"
+
+
+@pytest.mark.asyncio
+async def test_intent_write_failure_refuses_spawn(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    setup = _setup(tmp_path, capsule=capsule)
+    base = _typed_intent_v2(capsule)
+    journal = _Journal()
+    journal.fail_create = True
+    context = new_task_launch_context(capsule, journal, base.invocation_key, "alpha")
+    scope, lock = _scope_and_lock(capsule, context)
+    observer = _UnitObserver()
+    spawned = False
+
+    async def spawn(*_args: Any) -> Any:
+        nonlocal spawned
+        spawned = True
+        return SimpleNamespace(pid=123)
+
+    try:
+        with pytest.raises(LaunchBoundaryUnavailableError):
+            await journaled_spawn_scoped(
+                scope,
+                _codex_argv(capsule),
+                {},
+                "/tmp",
+                _manager_capture=_root_context(capsule, setup),
+                _unit_observer=observer,
+                _spawn=spawn,
+            )
+    finally:
+        lock.release()
+    assert not spawned
+    assert journal.record is None
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_join_keeps_intent_unresolved(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    setup = _setup(tmp_path, capsule=capsule)
+    base = _typed_intent_v2(capsule)
+    journal = _Journal()
+    context = new_task_launch_context(capsule, journal, base.invocation_key, "alpha")
+    scope, lock = _scope_and_lock(capsule, context)
+    observer = _UnitObserver()
+
+    async def ambiguous_spawn(*_args: Any) -> Any:
+        raise LaunchBoundaryUnavailableError("join acknowledgement was lost", contained=False)
+
+    try:
+        with pytest.raises(LaunchBoundaryUnavailableError):
+            await journaled_spawn_scoped(
+                scope,
+                _codex_argv(capsule),
+                {},
+                "/tmp",
+                _manager_capture=_root_context(capsule, setup),
+                _unit_observer=observer,
+                _spawn=ambiguous_spawn,
+            )
+    finally:
+        lock.release()
+    assert journal.record is not None and journal.record.events == ()
+    assert observer.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_observed_append_failure_leaves_exact_intent_unresolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    setup = _setup(tmp_path, capsule=capsule)
+    journal = _Journal()
+    journal.fail_append = True
+    context = new_quota_launch_context(capsule, journal, "quota.observation.2", "alpha")
+    scope, lock = _scope_and_lock(capsule, context)
+    observer = _UnitObserver()
+    killed: list[int] = []
+    monkeypatch.setattr(
+        os,
+        "killpg",
+        lambda pid, _signal: killed.append(pid),
+    )
+    process = SimpleNamespace(pid=987654321)
+
+    async def wait() -> None:
+        return None
+
+    process.wait = wait
+
+    async def spawn(*_args: Any) -> Any:
+        assert journal.record is not None
+        return process
+
+    try:
+        with pytest.raises(LaunchBoundaryUnavailableError):
+            await journaled_spawn_scoped(
+                scope,
+                _codex_argv(capsule),
+                {},
+                "/tmp",
+                _manager_capture=_root_context(capsule, setup),
+                _unit_observer=observer,
+                _spawn=spawn,
+            )
+    finally:
+        lock.release()
+    assert journal.record is not None
+    assert journal.record.intent.process_use_id == context.identity.process_use_id
+    assert journal.record.events == ()
+    assert journal.event is None
+    assert killed == [process.pid]
+
+
+@pytest.mark.asyncio
+async def test_exact_preexisting_unit_refuses_without_spawn(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    setup = _setup(tmp_path, capsule=capsule)
+    base = _typed_intent_v2(capsule)
+    journal = _Journal()
+    context = new_task_launch_context(capsule, journal, base.invocation_key, "alpha")
+    scope, lock = _scope_and_lock(capsule, context)
+    spawned = False
+
+    async def existing_unit(intent: Any, *_args: Any) -> UnitPresentActiveObservation:
+        return UnitPresentActiveObservation(
+            status="PRESENT_ACTIVE",
+            unit_id=intent.unit_name,
+            unit_name=intent.unit_name,
+            description=expected_unit_description(
+                intent.process_use_id, intent.launch_token, intent.capsule_digest
+            ),
+            slice="codex.slice",
+            invocation_id="0123456789abcdef0123456789abcdef",
+            load_state="loaded",
+            active_state="active",
+            sub_state="running",
+            job_id=0,
+            job_path="/",
+            control_group=intent.expected_control_group,
+            observed_at=datetime.now(UTC),
+        )
+
+    async def spawn(*_args: Any) -> Any:
+        nonlocal spawned
+        spawned = True
+        return SimpleNamespace(pid=987654321)
+
+    try:
+        with pytest.raises(LaunchBoundaryUnavailableError):
+            await journaled_spawn_scoped(
+                scope,
+                _codex_argv(capsule),
+                {},
+                "/tmp",
+                _manager_capture=_root_context(capsule, setup),
+                _unit_observer=existing_unit,
+                _spawn=spawn,
+            )
+    finally:
+        lock.release()
+    assert not spawned
+    assert journal.record is not None and journal.record.events == ()
+
+
+@pytest.mark.asyncio
+async def test_capsule_scope_bounds_are_checked_before_manager_capture(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    base = _typed_intent_v2(capsule)
+    context = new_task_launch_context(capsule, _Journal(), base.invocation_key, "alpha")
+    scope, lock = _scope_and_lock(capsule, context)
+    mismatched = ScopeLaunch(
+        replace(scope.settings, launcher_path="/different/path"),
+        lock,
+        context.identity.launch_token,
+        context,
+    )
+    manager_called = False
+
+    @asynccontextmanager
+    async def manager_capture(_: RecoveryCapsuleV2) -> AsyncIterator[PrelaunchManagerRoot]:
+        nonlocal manager_called
+        manager_called = True
+        raise AssertionError("manager capture must not start for mismatched scope settings")
+        yield cast(PrelaunchManagerRoot, None)
+
+    try:
+        with pytest.raises(LaunchBoundaryUnavailableError):
+            await journaled_spawn_scoped(
+                mismatched,
+                _codex_argv(capsule),
+                {},
+                "/tmp",
+                _manager_capture=manager_capture,
+            )
+    finally:
+        lock.release()
+    assert not manager_called
+
+
+@pytest.mark.asyncio
+async def test_spawn_scoped_routes_explicit_context_to_journal_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    base = _typed_intent_v2(capsule)
+    journal = _Journal()
+    context = new_task_launch_context(capsule, journal, base.invocation_key, "alpha")
+    scope, lock = _scope_and_lock(capsule, context)
+    called = False
+    expected = SimpleNamespace(pid=456)
+
+    async def journaled(*args: Any, **kwargs: Any) -> Any:
+        nonlocal called
+        called = True
+        assert args[0] is scope
+        return expected
+
+    monkeypatch.setattr(process_use_launch_module, "journaled_spawn_scoped", journaled)
+    try:
+        from agent_harness.providers.codex.launch import spawn_scoped
+
+        process = await spawn_scoped(scope, ("codex",), {}, "/tmp")
+    finally:
+        lock.release()
+    assert called
+    assert id(process) == id(expected)

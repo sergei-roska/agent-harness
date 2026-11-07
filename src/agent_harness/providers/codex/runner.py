@@ -42,6 +42,8 @@ from agent_harness.providers.codex.quota import (
     observe_codex_quota_scoped,
     scoped_quota_settings,
 )
+from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
+from agent_harness.state.invocations import ProcessUseJournalStore
 
 LIVE_VERIFICATION = {
     "0.166.0": {
@@ -76,6 +78,8 @@ class CodexRunnerSettings:
     scope: ScopeSettings
     client_limits: ClientLimits = ClientLimits()
     developer_control: DeveloperControlSettings | None = None
+    process_use_capsule: RecoveryCapsuleV2 | None = None
+    process_use_journal: ProcessUseJournalStore | None = None
 
     def __post_init__(self) -> None:
         if self.cli_version not in LIVE_VERIFICATION:
@@ -93,6 +97,10 @@ class CodexRunnerSettings:
         ):
             raise CodexCompositionRefused(
                 "developer_control must be explicit DeveloperControlSettings"
+            )
+        if (self.process_use_capsule is None) != (self.process_use_journal is None):
+            raise CodexCompositionRefused(
+                "process-use capsule and journal must be configured together"
             )
 
 
@@ -141,6 +149,8 @@ def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerCompositio
                 scope=settings.scope,
                 client_limits=settings.client_limits,
                 developer_control=settings.developer_control,
+                process_use_capsule=settings.process_use_capsule,
+                process_use_journal=settings.process_use_journal,
             )
         )
 
@@ -151,6 +161,8 @@ def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerCompositio
             settings.path,
             scope=settings.scope,
             limits=settings.client_limits,
+            process_use_capsule=settings.process_use_capsule,
+            process_use_journal=settings.process_use_journal,
         )
         result = await observe_codex_quota_scoped(quota_settings, profile_id)
         if result.cli_version != settings.cli_version:

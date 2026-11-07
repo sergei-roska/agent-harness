@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from test_codex_process_use import _parent_v2, _typed_intent_v2
-from test_codex_recovery_capsule import _make_capsule, _recapture
+from test_codex_recovery_capsule import _make_capsule, _make_v2_capsule, _recapture
 
 from agent_harness.providers.codex.manager_context import (
     _F_GET_SEALS,
@@ -28,6 +28,7 @@ from agent_harness.providers.codex.manager_context import (
     _parse_property_output,
     _run_systemctl_query,
     pinned_manager_anchor,
+    prelaunch_manager_root,
 )
 from agent_harness.providers.codex.recovery_capsule import (
     PhysicalIdentity,
@@ -234,6 +235,34 @@ async def test_anchor_holds_descriptors_and_revalidates_on_normal_exit(tmp_path:
     for fd in anchor._held_fds:
         with pytest.raises(OSError):
             os.fstat(fd)
+
+
+@pytest.mark.asyncio
+async def test_prelaunch_manager_root_is_held_without_stop_capability(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    setup = _setup(tmp_path, capsule=capsule)
+    capture = None
+    async with prelaunch_manager_root(capsule, **setup[7]) as held:
+        capture = held
+        assert held.control_group == setup[1].manager_control_group_root
+        assert held.physical_identity == setup[1].manager_control_group_root_identity
+        assert held.anchor._stop_capability is None
+        assert await held.anchor.revalidate()
+    assert capture is not None and capture.anchor.after is None
+    with pytest.raises(ManagerContextUnavailableError):
+        await capture.anchor.revalidate()
+
+
+@pytest.mark.asyncio
+async def test_prelaunch_manager_root_rejects_replaced_root(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    setup = _setup(tmp_path, capsule=capsule)
+    manager_path = setup[3]
+    with pytest.raises(ManagerContextUnavailableError):
+        async with prelaunch_manager_root(capsule, **setup[7]) as held:
+            manager_path.rename(manager_path.with_name("manager.old"))
+            manager_path.mkdir(mode=0o700)
+            await held.anchor.revalidate()
 
 
 @pytest.mark.asyncio

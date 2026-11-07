@@ -5,9 +5,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from test_codex_recovery_capsule import _make_v2_capsule
 
 import agent_harness.providers.codex.launch as launch_module
 import agent_harness.providers.codex.runner as runner_module
@@ -20,12 +21,14 @@ from agent_harness.providers.codex.adapter import (
 )
 from agent_harness.providers.codex.identity import PROVIDER_ID
 from agent_harness.providers.codex.launch import ProfileHolder, ProfileLock, ScopeSettings
-from agent_harness.providers.codex.quota import CodexQuotaError
+from agent_harness.providers.codex.quota import CodexQuotaError, CodexQuotaResult
+from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
 from agent_harness.providers.codex.runner import (
     CodexCompositionRefused,
     CodexRunnerSettings,
     compose_codex_runner,
 )
+from agent_harness.state.invocations import ProcessUseJournalStore
 
 NOW = datetime(2026, 11, 4, tzinfo=UTC)
 
@@ -88,6 +91,59 @@ def test_composition_is_lazy_and_binds_each_adapter_to_task_context(tmp_path: Pa
     assert adapter._settings.scope is not None
     assert adapter._settings.codex_binary == tmp_path / "codex"
     assert adapter._settings.profiles_root == tmp_path / "profiles"
+
+
+def test_composition_passes_explicit_process_use_context_to_task_adapter(tmp_path: Path) -> None:
+    capsule: RecoveryCapsuleV2 = _make_v2_capsule(tmp_path)
+    journal = cast(ProcessUseJournalStore, object())
+    configured = CodexRunnerSettings(
+        codex_binary=tmp_path / "codex",
+        profiles_root=tmp_path / "profiles",
+        path="/usr/bin:/bin",
+        cli_version="0.166.0",
+        scope=ScopeSettings(),
+        process_use_capsule=capsule,
+        process_use_journal=journal,
+    )
+    adapter = compose_codex_runner(configured).adapter_factory(context(tmp_path))
+    assert isinstance(adapter, CodexAppServerAdapter)
+    assert adapter._settings.process_use_capsule is capsule
+    assert adapter._settings.process_use_journal is journal
+
+
+@pytest.mark.asyncio
+async def test_composition_passes_explicit_process_use_context_to_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    journal = cast(ProcessUseJournalStore, object())
+    configured = CodexRunnerSettings(
+        codex_binary=tmp_path / "codex",
+        profiles_root=tmp_path / "profiles",
+        path="/usr/bin:/bin",
+        cli_version="0.166.0",
+        scope=ScopeSettings(),
+        process_use_capsule=capsule,
+        process_use_journal=journal,
+    )
+
+    async def observe(settings: Any, _profile_id: str) -> CodexQuotaResult:
+        assert settings.process_use_capsule is capsule
+        assert settings.process_use_journal is journal
+        return CodexQuotaResult(
+            observation=QuotaObservation(
+                availability="UNKNOWN", observed_at=NOW, billing="UNKNOWN"
+            ),
+            snapshot=None,
+            unknown_reason="OTHER_BUCKET_REACHED",
+            cli_version="0.166.0",
+            observed_at=NOW,
+        )
+
+    monkeypatch.setattr(runner_module, "observe_codex_quota_scoped", observe)
+    composition = compose_codex_runner(configured)
+    reading = await composition.observe_quota("profile.codex")
+    assert reading.observation.availability == "UNKNOWN"
 
 
 @pytest.mark.parametrize("version", ["0.165.0", "0.166.1", "unknown"])

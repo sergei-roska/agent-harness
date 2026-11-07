@@ -41,11 +41,14 @@ from agent_harness.providers.codex.launch import (
     acquire_profile,
 )
 from agent_harness.providers.codex.method_policy import check_outgoing
+from agent_harness.providers.codex.process_use_launch import new_quota_launch_context
 from agent_harness.providers.codex.profile_home import (
     CodexProfileLayout,
     prepare_launch,
     validate_config_read_layers,
 )
+from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
+from agent_harness.state.invocations import ProcessUseJournalStore
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +119,12 @@ class CodexQuotaSettings:
     # leftover units) and runs the app-server in a systemd user scope. None keeps the direct,
     # unlocked launch.
     scope: ScopeSettings | None = None
+    process_use_capsule: RecoveryCapsuleV2 | None = None
+    process_use_journal: ProcessUseJournalStore | None = None
+
+    def __post_init__(self) -> None:
+        if (self.process_use_capsule is None) != (self.process_use_journal is None):
+            raise ValueError("process-use capsule and journal must be configured together")
 
 
 def scoped_quota_settings(
@@ -125,6 +134,8 @@ def scoped_quota_settings(
     *,
     scope: ScopeSettings | None = None,
     limits: ClientLimits | None = None,
+    process_use_capsule: RecoveryCapsuleV2 | None = None,
+    process_use_journal: ProcessUseJournalStore | None = None,
 ) -> CodexQuotaSettings:
     """The construction path for any live use: the scope is always set (default settings)."""
     return CodexQuotaSettings(
@@ -133,6 +144,8 @@ def scoped_quota_settings(
         path,
         limits=limits if limits is not None else ClientLimits(),
         scope=scope if scope is not None else ScopeSettings(),
+        process_use_capsule=process_use_capsule,
+        process_use_journal=process_use_journal,
     )
 
 
@@ -600,7 +613,21 @@ async def _observe_locked(
     )
     scope = None
     if lock is not None and settings.scope is not None:
-        scope = ScopeLaunch(settings.scope, lock, f"quota{secrets.token_hex(8)}")
+        if settings.process_use_capsule is not None and settings.process_use_journal is not None:
+            process_use_context = new_quota_launch_context(
+                settings.process_use_capsule,
+                settings.process_use_journal,
+                f"codex.quota.{secrets.token_hex(16)}",
+                profile_id,
+            )
+            scope = ScopeLaunch(
+                settings.scope,
+                lock,
+                process_use_context.identity.launch_token,
+                process_use_context,
+            )
+        else:
+            scope = ScopeLaunch(settings.scope, lock, f"quota{secrets.token_hex(8)}")
     spec = LaunchSpec(argv=launch.argv, env=launch.env, cwd=str(launch.layout.home), scope=scope)
     client = AppServerClient(spec, check_outgoing=check_outgoing, limits=settings.limits)
     result: CodexQuotaResult | None = None

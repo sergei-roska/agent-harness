@@ -99,6 +99,86 @@ def new_process_use_unit_identity(profile_id: str) -> ProcessUseUnitIdentity:
     )
 
 
+def build_process_use_intent_v2(
+    capsule: RecoveryCapsuleV2,
+    profile_id: str,
+    manager_control_group_root: str,
+    manager_control_group_root_identity: PhysicalIdentity,
+    *,
+    invocation_key: ProviderInvocationKey | None = None,
+    quota_observation_id: str | None = None,
+    intent_at: datetime,
+    identity: ProcessUseUnitIdentity | None = None,
+) -> tuple[CodexProcessUseIntentV2, ProviderProcessUseIntent]:
+    """Build one typed V2 Task or quota intent from captured, capsule-bound identities."""
+    if type(capsule) is not RecoveryCapsuleV2:
+        raise ValueError("process-use launch requires an exact V2 recovery capsule")
+    profile = next((entry for entry in capsule.profiles if entry.profile_id == profile_id), None)
+    if profile is None:
+        raise ValueError("process-use profile is not selected by the capsule")
+    if (invocation_key is None) == (quota_observation_id is None):
+        raise ValueError("exactly one Task invocation key or quota observation ID is required")
+    identity = identity or new_process_use_unit_identity(profile_id)
+    if identity.unit_name != f"{unit_name(profile_id, identity.launch_token)}.scope":
+        raise ValueError("process-use unit identity does not match the selected profile")
+    manager = CodexManagerNamespace(
+        user_manager=capsule.user_manager,
+        runtime_uid=capsule.runtime_uid,
+        runtime_dir=capsule.runtime_dir,
+        cgroup_root=capsule.cgroup_root,
+    )
+    common = {
+        "process_use_id": identity.process_use_id,
+        "runtime_id": capsule.runtime_id,
+        "owner_generation": capsule.candidate_generation,
+        "capsule_digest": capsule_sha256(capsule),
+        "provider_id": "provider.codex",
+        "profile_id": profile_id,
+        "unit_name": identity.unit_name,
+        "launch_token": identity.launch_token,
+        "profile_root": profile.profile_root,
+        "profile_lock": profile.lock,
+        "manager_namespace": manager,
+        "expected_executables": capsule.executables,
+        "payload_version": 2,
+        "resolver_version": 1,
+        "unit_slice": "codex.slice",
+        "manager_control_group_root": manager_control_group_root,
+        "manager_control_group_root_identity": manager_control_group_root_identity,
+        "unit_component": identity.unit_name,
+        "expected_control_group": (
+            f"{manager_control_group_root}/codex.slice/{identity.unit_name}"
+        ),
+    }
+    if invocation_key is not None:
+        intent: CodexProcessUseIntentV2 = TaskAttemptProcessUseIntentV2.model_validate(
+            {**common, "purpose": "TASK_ATTEMPT", "invocation_key": invocation_key}
+        )
+    else:
+        assert quota_observation_id is not None
+        intent = QuotaObservationProcessUseIntentV2.model_validate(
+            {
+                **common,
+                "purpose": "QUOTA_OBSERVATION",
+                "quota_observation_id": quota_observation_id,
+            }
+        )
+    payload = canonical_process_use_intent_v2_bytes(intent)
+    parent = ProviderProcessUseIntent(
+        process_use_id=intent.process_use_id,
+        runtime_id=intent.runtime_id,
+        owner_generation=intent.owner_generation,
+        capsule_digest=intent.capsule_digest,
+        provider_id=intent.provider_id,
+        profile_id=intent.profile_id,
+        unit_name=intent.unit_name,
+        intent_payload=payload,
+        intent_at=intent_at,
+    )
+    validate_process_use_intent_v2(intent, parent, capsule)
+    return intent, parent
+
+
 def expected_unit_description(process_use_id: str, launch_token: str, capsule_digest: str) -> str:
     """Return the exact future systemd Description value bound to this retained intent."""
     return (

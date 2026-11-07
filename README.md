@@ -14,10 +14,13 @@ The offline D9 session-binding foundation is independently accepted: Product inv
 
 The next offline D9 slice continues later same-profile Attempts from the last safe workspace checkpoint using a fresh `thread/start` on the pinned profile. The request includes bounded commits, the actual bounded diff against the workspace base, and the prior final Attempt message when available; inspection failures block registration and dispatch. `provider_session_ref` remains audit evidence, and native resume and cross-profile session-file copying remain unsupported. Focused offline checks cover continuation and the Codex fake server. Live execution and M2 exit remain open; see [MASTER_PLAN section 130](docs/MASTER_PLAN.md#130-m2-d9-checkpoint-continuation-implemented-offline-2026-11-07).
 
-The fixed Product child still has no verified provider ProcessBoundary and stays fake-only. The
-accepted [provider process-boundary design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
+An offline standalone Codex scope-launch path can opt into a retained V2 capsule and process-use
+journal. It records Task or quota intent before `systemd-run`, then appends the exact observed unit
+after confirmed scope join. Product Runtime does not pass this context and remains fake-only; its
+provider ProcessBoundary, recovery proof and child wiring remain open. The accepted
+[provider process-boundary design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
 requires a generation-pinned recovery capsule and exact durable scope-unit intents before any
-provider scope launch. The isolated Codex capsule contract/capture, Product invocation-store v4
+Product Runtime provider scope launch. The isolated Codex capsule contract/capture, Product invocation-store v4
 capsule retention, provider-neutral process-use journal API, and typed Codex Task/quota intent and
 OBSERVED payload slices have passed independent review and are accepted. They cover canonical
 bounded capsules, explicit v3-to-v4 migration, opaque journal payloads, append-only event

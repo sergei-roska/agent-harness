@@ -2315,3 +2315,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Source: [Product provider-runtime configuration protocol](PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md),
   [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md), and
   [Product Runtime recovery protocol](PRODUCT_RUNTIME_RECOVERY_PROTOCOL.md).
+
+## 156. M2 standalone Codex process-use launch journaling implemented offline (2026-11-07)
+
+- Added a context-managed prelaunch manager-root capture for an exact validated V2 capsule. It
+  brackets equal user-manager and `user@UID.service` ControlGroup paths, MainPID/start time,
+  pidfd, `/init.scope`, mount/cgroup namespaces, Runtime directory, and no-follow cgroup-root
+  identities. Its held anchor has no stop capability and revalidates before scope creation and
+  before OBSERVED retention.
+- The explicit standalone Codex runner/quota settings accept the capsule and format-4 process-use
+  journal. Task scopes retain their exact invocation key; quota scopes get a distinct observation
+  ID. Both use the same random token in the unit name and Description, and `codex.slice`. The
+  canonical typed V2 intent is created and read back before `systemd-run`; exact OBSERVED is
+  appended only after confirmed join and exact unit observation. Failures leave an unresolved
+  intent and do not trigger retry, adoption, or wildcard stop.
+- This slice is offline and opt-in at standalone Codex composition. Product Runtime still supplies
+  no process-use context and remains fixed-fake-only. No Product ProcessBoundary, PROVEN_EMPTY,
+  recovery authority, provider child wiring, or live systemd/provider verification is implemented.
+- Focused test, Ruff, format, strict mypy, diff and ASCII results are recorded with the local topic
+  commit. The full repository suite and live provider operations were not run.
+- Source: [Product Runtime process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md).

@@ -10,10 +10,11 @@ import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from scope_support import profile_units_cleanup, requires_user_manager
+from test_codex_recovery_capsule import _make_v2_capsule
 
 from agent_harness.providers.codex.client import AppServerClient, ClientLimits, TerminationReport
 from agent_harness.providers.codex.launch import ScopeSettings, list_profile_units, try_lock_profile
@@ -34,6 +35,8 @@ from agent_harness.providers.codex.quota import (
     observe_codex_quota_scoped,
     scoped_quota_settings,
 )
+from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
+from agent_harness.state.invocations import ProcessUseJournalStore
 
 FAKE = Path(__file__).resolve().parents[1] / "codex_quota_fake_server.py"
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
@@ -735,6 +738,27 @@ def test_scoped_quota_settings_always_carry_a_scope(tmp_path: Path) -> None:
     assert (
         scoped_quota_settings(Path("/bin/true"), tmp_path, "/bin", limits=limits).limits is limits
     )
+
+
+def test_scoped_quota_settings_pass_process_use_context(tmp_path: Path) -> None:
+    capsule: RecoveryCapsuleV2 = _make_v2_capsule(tmp_path)
+    journal = cast(ProcessUseJournalStore, object())
+    settings = scoped_quota_settings(
+        Path("/bin/true"),
+        tmp_path,
+        "/usr/bin:/bin",
+        process_use_capsule=capsule,
+        process_use_journal=journal,
+    )
+    assert settings.process_use_capsule is capsule
+    assert settings.process_use_journal is journal
+    with pytest.raises(ValueError, match="configured together"):
+        scoped_quota_settings(
+            Path("/bin/true"),
+            tmp_path,
+            "/usr/bin:/bin",
+            process_use_capsule=capsule,
+        )
 
 
 async def test_scoped_entry_point_refuses_unscoped_settings_before_touching_anything(

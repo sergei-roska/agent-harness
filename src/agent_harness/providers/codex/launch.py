@@ -26,6 +26,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
+from typing import Any
 
 from agent_harness.providers.codex.profile_home import (
     CodexProfileHomePathError,
@@ -493,6 +494,7 @@ class ScopeLaunch:
     settings: ScopeSettings
     lock: ProfileLock
     launch_id: str
+    process_use_context: Any | None = None
     unit: str = field(init=False)
 
     def __post_init__(self) -> None:
@@ -506,12 +508,16 @@ class ScopeLaunch:
 
 
 def build_scope_argv(
-    scope: ScopeLaunch, argv: Sequence[str], env: Mapping[str, str]
+    scope: ScopeLaunch,
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    description: str | None = None,
 ) -> tuple[str, ...]:
     """`systemd-run --user --scope ... -- env -i <exact pairs> <argv>`."""
     settings = scope.settings
     pairs = tuple(f"{key}={value}" for key, value in sorted(env.items()))
-    return (
+    command = (
         str(settings.systemd_run),
         "--user",
         "--scope",
@@ -523,6 +529,14 @@ def build_scope_argv(
         "-i",
         *pairs,
         *argv,
+    )
+    if description is None:
+        return command
+    return (
+        *command[:6],
+        "--slice=codex.slice",
+        f"--description={description}",
+        *command[6:],
     )
 
 
@@ -559,7 +573,7 @@ async def _await_join(process: asyncio.subprocess.Process, scope: ScopeLaunch) -
         await asyncio.sleep(0.002)
 
 
-async def spawn_scoped(
+async def _spawn_scoped_unjournaled(
     scope: ScopeLaunch,
     argv: Sequence[str],
     env: Mapping[str, str],
@@ -614,3 +628,19 @@ async def spawn_scoped(
             raise asyncio.CancelledError from None
         raise
     return process
+
+
+async def spawn_scoped(
+    scope: ScopeLaunch,
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    cwd: str,
+    *,
+    limit: int = 2**16,
+) -> asyncio.subprocess.Process:
+    """Start through the retained process-use journal when context is supplied."""
+    if scope.process_use_context is None:
+        return await _spawn_scoped_unjournaled(scope, argv, env, cwd, limit=limit)
+    from agent_harness.providers.codex.process_use_launch import journaled_spawn_scoped
+
+    return await journaled_spawn_scoped(scope, argv, env, cwd, limit=limit)

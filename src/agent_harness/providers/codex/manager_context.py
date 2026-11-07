@@ -32,7 +32,10 @@ from agent_harness.providers.codex.recovery_capsule import (
     MAX_EXECUTABLE_BYTES,
     PhysicalIdentity,
     RecoveryCapsule,
+    RecoveryCapsuleV2,
+    canonical_capsule_bytes,
     capsule_sha256,
+    decode_capsule,
     verify_capsule_physical_identities,
 )
 from agent_harness.state.invocations import ProviderProcessUseIntent
@@ -93,6 +96,15 @@ class ManagerAnchorSnapshot(ContractModel):
     observer_mount_namespace: NamespaceDeviceInode
     manager_control_group_root_identity: PhysicalIdentity
     observed_at: AwareUtcTimestamp
+
+
+@dataclass(frozen=True)
+class PrelaunchManagerRoot:
+    """Capsule-bound manager locator and held anchor captured before a process-use intent."""
+
+    control_group: str
+    physical_identity: PhysicalIdentity
+    anchor: PinnedManagerAnchor
 
 
 @dataclass
@@ -803,12 +815,12 @@ def _read_process_facts(
 
 def _open_manager_root(
     capsule: RecoveryCapsule,
-    intent: CodexProcessUseIntentV2,
     manager_root: str,
+    expected_identity: PhysicalIdentity,
     stack: ExitStack,
 ) -> tuple[list[_OpenedDirectory], int, PhysicalIdentity]:
     root_path = capsule.cgroup_root.path
-    expected_cgroup_path = intent.manager_control_group_root_identity.path
+    expected_cgroup_path = expected_identity.path
     relative = manager_root.lstrip("/")
     expected_path = str(Path(root_path) / relative) if relative else root_path
     if expected_path != expected_cgroup_path:
@@ -839,7 +851,7 @@ def _open_manager_root(
         directories.append(directory)
         parent_fd = fd
     manager_identity = _identity(expected_cgroup_path, os.fstat(parent_fd))
-    if manager_identity != intent.manager_control_group_root_identity:
+    if manager_identity != expected_identity:
         raise _unavailable("manager ControlGroup root physical identity changed")
     return directories, parent_fd, manager_identity
 
@@ -965,7 +977,7 @@ def _snapshot(
 async def _capture_stable_snapshot(
     *,
     capsule: RecoveryCapsule,
-    intent: CodexProcessUseIntentV2,
+    manager_root_identity: PhysicalIdentity,
     systemctl_fd: int,
     service_unit: str,
     expected_manager_root: str,
@@ -990,9 +1002,7 @@ async def _capture_stable_snapshot(
         expected_service.main_pid, namespace_fds, namespace_opener
     )
     _verify_directory_chain(directories)
-    if _identity(intent.manager_control_group_root_identity.path, os.fstat(manager_fd)) != (
-        intent.manager_control_group_root_identity
-    ):
+    if _identity(manager_root_identity.path, os.fstat(manager_fd)) != manager_root_identity:
         raise _unavailable("manager ControlGroup root descriptor changed")
 
     user_root, service = await _query_manager_pair(
@@ -1074,7 +1084,7 @@ async def pinned_manager_anchor(
             raise _unavailable("system manager returned the wrong user service")
 
         directories, manager_fd, manager_identity = _open_manager_root(
-            capsule, checked_intent, expected_root, stack
+            capsule, expected_root, checked_intent.manager_control_group_root_identity, stack
         )
         pidfd = pidfd_opener(service_before.main_pid)
         stack.callback(os.close, pidfd)
@@ -1083,7 +1093,7 @@ async def pinned_manager_anchor(
 
         before = await _capture_stable_snapshot(
             capsule=capsule,
-            intent=checked_intent,
+            manager_root_identity=checked_intent.manager_control_group_root_identity,
             systemctl_fd=systemctl_fd,
             service_unit=service_unit,
             expected_manager_root=expected_root,
@@ -1104,7 +1114,7 @@ async def pinned_manager_anchor(
         async def revalidate() -> ManagerAnchorSnapshot:
             return await _capture_stable_snapshot(
                 capsule=capsule,
-                intent=checked_intent,
+                manager_root_identity=checked_intent.manager_control_group_root_identity,
                 systemctl_fd=systemctl_fd,
                 service_unit=service_unit,
                 expected_manager_root=expected_root,
@@ -1152,5 +1162,127 @@ async def pinned_manager_anchor(
             raise
         else:
             anchor.after = await anchor.revalidate()
+        finally:
+            anchor._closed = True
+
+
+@asynccontextmanager
+async def prelaunch_manager_root(
+    capsule: RecoveryCapsuleV2,
+    *,
+    _query_runner: _QueryRunner | None = None,
+    _proc_reader: _ProcReader | None = None,
+    _namespace_opener: _NamespaceOpener | None = None,
+    _pidfd_opener: _PidfdOpener | None = None,
+    _proc_root: Path = Path("/proc"),
+) -> AsyncIterator[PrelaunchManagerRoot]:
+    """Capture and hold the manager cgroup root before a locator-bearing intent exists."""
+    if type(capsule) is not RecoveryCapsuleV2:
+        raise _unavailable("prelaunch manager capture requires an exact V2 capsule")
+    try:
+        checked_capsule = decode_capsule(canonical_capsule_bytes(capsule))
+    except (TypeError, ValueError) as error:
+        raise _unavailable("prelaunch capsule is invalid", error)
+    if type(checked_capsule) is not RecoveryCapsuleV2:
+        raise _unavailable("prelaunch manager capture requires an exact V2 capsule")
+    if os.getuid() != checked_capsule.runtime_uid or os.geteuid() != checked_capsule.runtime_uid:
+        raise _unavailable("manager observer UID does not match the pinned Runtime UID")
+    runner = _run_systemctl_query if _query_runner is None else _query_runner
+    proc_reader = _read_proc_file if _proc_reader is None else _proc_reader
+    namespace_opener = _namespace_opener or _open_namespace_fd
+    pidfd_opener = _pidfd_opener or _open_pidfd
+    service_unit = f"user@{checked_capsule.runtime_uid}.service"
+    with ExitStack() as stack:
+        systemctl_fd = _open_pinned_systemctl(checked_capsule, stack)
+        runtime_directories, runtime_fd = _open_verified_directory(
+            checked_capsule.runtime_dir, stack
+        )
+        verify_capsule_physical_identities(checked_capsule)
+        manager_root, service = await _query_manager_pair(
+            checked_capsule,
+            systemctl_fd,
+            service_unit,
+            runtime_fd,
+            runtime_directories,
+            runner,
+        )
+        if service.unit_id != service_unit or service.control_group != manager_root:
+            raise _unavailable("user and system manager ControlGroup roots do not match")
+        expected_path = str(Path(checked_capsule.cgroup_root.path) / manager_root.lstrip("/"))
+        directories, root_fd = _open_directory_chain(checked_capsule.cgroup_root.path, stack)
+        if (
+            _identity(checked_capsule.cgroup_root.path, os.fstat(root_fd))
+            != checked_capsule.cgroup_root
+        ):
+            raise _unavailable("capsule cgroup root physical identity changed")
+        parent_fd = root_fd
+        current_path = checked_capsule.cgroup_root.path.rstrip("/")
+        for name in manager_root.strip("/").split("/"):
+            if not name:
+                continue
+            current_path = f"{current_path}/{name}"
+            try:
+                fd = os.open(
+                    name,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    dir_fd=parent_fd,
+                )
+            except OSError as error:
+                raise _unavailable("cannot open a manager ControlGroup component safely", error)
+            stack.callback(os.close, fd)
+            directories.append(
+                _OpenedDirectory(
+                    fd=fd,
+                    path=current_path,
+                    parent_fd=parent_fd,
+                    name=name,
+                    identity=_identity(current_path, os.fstat(fd)),
+                )
+            )
+            parent_fd = fd
+        manager_identity = _identity(expected_path, os.fstat(parent_fd))
+        pidfd = pidfd_opener(service.main_pid)
+        stack.callback(os.close, pidfd)
+        _recheck_pidfd(pidfd)
+        namespace_fds = _open_namespace_set(service.main_pid, stack, namespace_opener)
+
+        async def capture() -> ManagerAnchorSnapshot:
+            return await _capture_stable_snapshot(
+                capsule=checked_capsule,
+                manager_root_identity=manager_identity,
+                systemctl_fd=systemctl_fd,
+                service_unit=service_unit,
+                expected_manager_root=manager_root,
+                expected_service=service,
+                manager_fd=parent_fd,
+                manager_identity=manager_identity,
+                directories=directories,
+                runtime_fd=runtime_fd,
+                runtime_directories=runtime_directories,
+                pidfd=pidfd,
+                proc_root=_proc_root,
+                proc_reader=proc_reader,
+                namespace_fds=namespace_fds,
+                namespace_opener=namespace_opener,
+                runner=runner,
+            )
+
+        before = await capture()
+        anchor = PinnedManagerAnchor(
+            before=before,
+            _capsule_digest=capsule_sha256(checked_capsule),
+            _revalidator=capture,
+            _held_fds=(
+                systemctl_fd,
+                pidfd,
+                *namespace_fds.values(),
+                parent_fd,
+                *(directory.fd for directory in directories),
+                runtime_fd,
+                *(directory.fd for directory in runtime_directories),
+            ),
+        )
+        try:
+            yield PrelaunchManagerRoot(manager_root, manager_identity, anchor)
         finally:
             anchor._closed = True
