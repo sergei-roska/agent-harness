@@ -2094,3 +2094,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   binding, timestamp order, mount metadata, and mount replacement during the observation bracket.
 - Focused cgroup observer tests and scoped Ruff, format, strict mypy, diff and ASCII checks passed;
   the full repository suite was not run.
+
+## 146. M2 PROVEN_EMPTY event input preparation implemented offline (2026-11-07)
+
+- Added a pure typed helper that copies and validates one complete provider-neutral process-use
+  record against its exact generic parent, locator-bearing V2 intent, and RecoveryCapsuleV2. It
+  verifies the stored intent digest and canonical intent bytes, every retained event digest and
+  canonical payload, and the full typed history.
+- Only an intent-only record may prepare `INTENT_TO_PROVEN_EMPTY` at sequence 1, and only a record
+  with one validated V2 `OBSERVED` event may prepare `OBSERVED_TO_PROVEN_EMPTY` at sequence 2.
+  Terminal, malformed, digest-mismatched, noncanonical, unsupported, or mismatched histories are
+  rejected. The helper validates and canonically encodes the typed evidence before returning a
+  `ProviderProcessUseEventInput` with the exact process-use ID.
+- The new event timestamp must not precede the intent, stored predecessor, or final exact-unit and
+  filesystem evidence times. `CodexObservedProcessUseV2` has no source observation timestamp, so its
+  journal `recorded_at` cannot be checked against the original read time and remains audit time.
+- The helper does not append to storage, collect or authenticate OS observations, acquire locks,
+  enforce owner/launcher fencing, wire Runtime recovery, or grant recovery authority. Event
+  preparation remains separate from the operational recovery coordinator.
+- Focused Codex process-use tests passed (129); scoped Ruff, format, strict mypy, diff and ASCII
+  checks passed. The full repository suite was not run.

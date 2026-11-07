@@ -39,6 +39,14 @@ wiring, dispatch, stopped-state proof or recovery authority is provided. Restart
 exit remain open. See [MASTER_PLAN section
 144](docs/MASTER_PLAN.md#144-m2-codex-exact-unit-stop-request-implemented-offline-2026-11-07).
 
+An offline typed helper can prepare the next `PROVEN_EMPTY` journal event after validating the full
+V2 process-use record, payload digests, canonical intent and optional OBSERVED bytes, and transition
+history. It returns an event input only; it does not collect operating-system evidence, append to
+the journal, acquire locks, compose a recovery proof, or grant authority. Event timestamps must not
+precede the intent, retained predecessor, or final proof facts. The V2 OBSERVED payload carries no
+observation timestamp, so its journal time cannot be compared to the source read. See
+[MASTER_PLAN section 146](docs/MASTER_PLAN.md#146-m2-proven_empty-event-input-preparation-implemented-offline-2026-11-07).
+
 An offline Codex recovery-lock primitive now opens and exclusively locks only the exact pre-existing
 profile lock pinned by a validated v1/v2 recovery capsule. It detects contention and path/identity
 replacement, and exposes held-guard revalidation. It is standalone: exact-unit stop ordering,

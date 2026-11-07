@@ -230,6 +230,20 @@ subtree is `ABSENT`; an empty property is never proof by itself. Exact-to-pruned
 require that absent result; pruned-to-exact is rejected. Both unit cases still require the exact
 expected subtree path to be absent or report `populated 0`.
 
+The pure `proven_empty_event_input()` helper accepts only a fully validated V2 process-use record,
+its exact generic parent, locator-bearing intent, RecoveryCapsuleV2, typed evidence, and event time.
+It revalidates the stored intent and event digests, canonical intent and OBSERVED payload bytes,
+full event chronology, and the typed evidence against the exact predecessor. It prepares sequence 1
+for an intent-only record or sequence 2 for one validated V2 OBSERVED record. Existing
+PROVEN_EMPTY, malformed history, V1 OBSERVED payloads, digest mismatches, or noncanonical payloads
+are rejected. The helper only returns a provider-neutral event input; it does not append the event,
+collect or authenticate operating-system evidence, acquire a lock, or grant recovery authority.
+The new event time must not precede the intent, retained event predecessor, or final exact-unit and
+filesystem facts in the evidence. Retained V2 OBSERVED payloads do not carry `observed_at`, so their
+journal `recorded_at` cannot be compared to the source read time in this slice; it remains audit
+time only. Evidence collection, owner/launcher fencing, profile-lock ordering, and the actual
+journal append remain separate coordinator responsibilities and open work.
+
 These payloads are structural records only; they do not obtain or authenticate the observations they
 record, prove freshness, establish containment, or grant recovery authority. The read-only
 `pinned_manager_anchor` queries the local user manager and exact `user@UID.service`, checks the

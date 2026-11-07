@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -35,6 +36,7 @@ from agent_harness.state.invocations import (
     ProviderInvocationKey,
     ProviderProcessUseEventInput,
     ProviderProcessUseIntent,
+    ProviderProcessUseRecord,
 )
 
 MAX_PROCESS_USE_PAYLOAD_BYTES = MAX_RECOVERY_CAPSULE_BYTES
@@ -1206,3 +1208,112 @@ def observed_event_input(
         event_payload=payload,
         recorded_at=recorded_at,
     )
+
+
+def proven_empty_event_input(
+    record: ProviderProcessUseRecord,
+    parent: ProviderProcessUseIntent,
+    intent: CodexProcessUseIntentV2,
+    capsule: RecoveryCapsuleV2,
+    evidence: CodexProvenEmptyProcessUse,
+    recorded_at: datetime,
+) -> ProviderProcessUseEventInput:
+    """Prepare a validated next PROVEN_EMPTY journal event without appending it."""
+    if not isinstance(record, ProviderProcessUseRecord):
+        raise TypeError("record must be a ProviderProcessUseRecord")
+    if type(capsule) is not RecoveryCapsuleV2:
+        raise TypeError("PROVEN_EMPTY event preparation requires RecoveryCapsuleV2")
+    try:
+        checked_record = ProviderProcessUseRecord.model_validate(_copied_model_data(record))
+    except (ValidationError, TypeError, ValueError) as error:
+        raise ValueError("process-use record is invalid") from error
+    checked_parent = _validate_parent(parent)
+    checked_capsule = _validate_capsule(capsule)
+    if checked_record.intent != checked_parent:
+        raise ValueError("process-use record intent differs from the exact generic parent")
+    if (
+        checked_record.intent_digest
+        != hashlib.sha256(checked_record.intent.intent_payload).hexdigest()
+    ):
+        raise ValueError("process-use intent digest does not match its payload")
+    decoded_intent = decode_process_use_intent_v2(
+        checked_record.intent.intent_payload,
+        checked_parent,
+        checked_capsule,
+    )
+    checked_intent = validate_process_use_intent_v2(intent, checked_parent, checked_capsule)
+    if decoded_intent != checked_intent:
+        raise ValueError("recorded process-use intent differs from the supplied V2 intent")
+
+    previous_observed: CodexObservedProcessUseV2 | None = None
+    previous_recorded_at = checked_record.intent.intent_at
+    for stored_event in checked_record.events:
+        if stored_event.recorded_at < previous_recorded_at:
+            raise ValueError("process-use event timestamps are not chronological")
+        if stored_event.event_digest != hashlib.sha256(stored_event.event_payload).hexdigest():
+            raise ValueError("process-use event digest does not match its payload")
+        if stored_event.event_kind == "OBSERVED":
+            previous_observed = decode_observed_process_use_v2(
+                stored_event.event_payload,
+                checked_parent,
+                checked_intent,
+                checked_capsule,
+            )
+        else:
+            stored_evidence = decode_proven_empty_process_use(
+                stored_event.event_payload,
+                checked_parent,
+                checked_intent,
+                checked_capsule,
+                previous_observed,
+            )
+            latest_fact_at = max(
+                stored_evidence.unit_observation_after.observed_at,
+                stored_evidence.filesystem_check_completed_at,
+            )
+            if stored_event.recorded_at < latest_fact_at:
+                raise ValueError("PROVEN_EMPTY event was recorded before its evidence")
+        previous_recorded_at = stored_event.recorded_at
+
+    if not checked_record.events:
+        previous_observed = None
+        sequence = 1
+    elif len(checked_record.events) == 1 and checked_record.events[0].event_kind == "OBSERVED":
+        if previous_observed is None:
+            raise ValueError("process-use OBSERVED history is unsupported")
+        sequence = 2
+    else:
+        raise ValueError("process-use history is terminal or unsupported")
+
+    payload = encode_proven_empty_process_use(
+        evidence,
+        checked_parent,
+        checked_intent,
+        checked_capsule,
+        previous_observed,
+    )
+    event_input = ProviderProcessUseEventInput(
+        process_use_id=checked_record.intent.process_use_id,
+        sequence=sequence,
+        event_kind="PROVEN_EMPTY",
+        event_payload=payload,
+        recorded_at=recorded_at,
+    )
+    checked_evidence = decode_proven_empty_process_use(
+        payload,
+        checked_parent,
+        checked_intent,
+        checked_capsule,
+        previous_observed,
+    )
+    latest_fact_at = max(
+        checked_evidence.unit_observation_after.observed_at,
+        checked_evidence.filesystem_check_completed_at,
+    )
+    if event_input.recorded_at < checked_record.intent.intent_at:
+        raise ValueError("PROVEN_EMPTY event precedes its process-use intent")
+    if checked_record.events and event_input.recorded_at < checked_record.events[-1].recorded_at:
+        raise ValueError("PROVEN_EMPTY event timestamp precedes its retained predecessor")
+    if event_input.recorded_at < latest_fact_at:
+        raise ValueError("PROVEN_EMPTY event was recorded before its evidence")
+    return event_input

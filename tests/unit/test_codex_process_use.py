@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -43,6 +44,7 @@ from agent_harness.providers.codex.process_use import (
     expected_unit_description,
     new_process_use_unit_identity,
     observed_event_input,
+    proven_empty_event_input,
     validate_observed_process_use,
     validate_observed_process_use_v2,
     validate_process_use_intent,
@@ -56,7 +58,12 @@ from agent_harness.providers.codex.recovery_capsule import (
     capsule_sha256,
 )
 from agent_harness.state import ProviderInvocationKey
-from agent_harness.state.invocations import ProviderProcessUseIntent
+from agent_harness.state.invocations import (
+    ProviderProcessUseEvent,
+    ProviderProcessUseEventInput,
+    ProviderProcessUseIntent,
+    ProviderProcessUseRecord,
+)
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
 
@@ -186,6 +193,28 @@ def _parent_v2(
         unit_name=intent.unit_name,
         intent_payload=canonical_process_use_intent_v2_bytes(intent),
         intent_at=NOW,
+    )
+
+
+def _process_use_record(
+    parent: ProviderProcessUseIntent,
+    events: tuple[ProviderProcessUseEvent, ...] = (),
+) -> ProviderProcessUseRecord:
+    return ProviderProcessUseRecord(
+        intent=parent,
+        intent_digest=hashlib.sha256(parent.intent_payload).hexdigest(),
+        events=events,
+    )
+
+
+def _stored_process_use_event(event: ProviderProcessUseEventInput) -> ProviderProcessUseEvent:
+    return ProviderProcessUseEvent(
+        process_use_id=event.process_use_id,
+        sequence=event.sequence,
+        event_kind=event.event_kind,
+        event_payload=event.event_payload,
+        event_digest=hashlib.sha256(event.event_payload).hexdigest(),
+        recorded_at=event.recorded_at,
     )
 
 
@@ -518,6 +547,284 @@ def test_proven_empty_supports_direct_and_observed_followup_round_trips(
         ).subtree_result.status
         == "ABSENT"
     )
+
+
+def test_proven_empty_event_input_prepares_direct_and_observed_transitions(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    direct_record = _process_use_record(parent)
+    direct_evidence = _empty_evidence(intent, capsule)
+
+    direct_event = proven_empty_event_input(
+        direct_record, parent, intent, capsule, direct_evidence, NOW + timedelta(seconds=4)
+    )
+    assert direct_event.process_use_id == intent.process_use_id
+    assert direct_event.sequence == 1
+    assert direct_event.event_kind == "PROVEN_EMPTY"
+    assert (
+        decode_proven_empty_process_use(direct_event.event_payload, parent, intent, capsule, None)
+        == direct_evidence
+    )
+
+    observed = _observation_v2(intent, capsule)
+    observed_event_input_value = ProviderProcessUseEventInput(
+        process_use_id=intent.process_use_id,
+        sequence=1,
+        event_kind="OBSERVED",
+        event_payload=encode_observed_process_use_v2(observed, parent, intent, capsule),
+        recorded_at=NOW,
+    )
+    observed_record = _process_use_record(
+        parent, (_stored_process_use_event(observed_event_input_value),)
+    )
+    followup = _empty_evidence(intent, capsule, previous_observed=observed)
+    followup_event = proven_empty_event_input(
+        observed_record, parent, intent, capsule, followup, NOW + timedelta(seconds=4)
+    )
+    assert followup_event.process_use_id == intent.process_use_id
+    assert followup_event.sequence == 2
+    assert followup_event.event_kind == "PROVEN_EMPTY"
+    assert (
+        decode_proven_empty_process_use(
+            followup_event.event_payload, parent, intent, capsule, observed
+        )
+        == followup
+    )
+
+
+def test_proven_empty_event_input_rejects_record_parent_and_digest_mismatches(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    record = _process_use_record(parent)
+    evidence = _empty_evidence(intent, capsule)
+
+    with pytest.raises(ValueError, match="intent digest"):
+        proven_empty_event_input(
+            record.model_copy(update={"intent_digest": "0" * 64}),
+            parent,
+            intent,
+            capsule,
+            evidence,
+            NOW,
+        )
+
+    other_intent = _typed_intent_v2(capsule)
+    other_parent = _parent_v2(other_intent)
+    with pytest.raises(ValueError, match="generic parent"):
+        proven_empty_event_input(record, other_parent, other_intent, capsule, evidence, NOW)
+
+    noncanonical_parent = parent.model_copy(update={"intent_payload": parent.intent_payload + b" "})
+    noncanonical_record = _process_use_record(noncanonical_parent)
+    with pytest.raises(ValueError, match="not canonical"):
+        proven_empty_event_input(
+            noncanonical_record,
+            noncanonical_parent,
+            intent,
+            capsule,
+            evidence,
+            NOW,
+        )
+
+
+def test_proven_empty_event_input_rejects_observed_digest_and_canonical_mismatches(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    observed = _observation_v2(intent, capsule)
+    observed_payload = encode_observed_process_use_v2(observed, parent, intent, capsule)
+    event_input = ProviderProcessUseEventInput(
+        process_use_id=intent.process_use_id,
+        sequence=1,
+        event_kind="OBSERVED",
+        event_payload=observed_payload,
+        recorded_at=NOW,
+    )
+    stored_event = _stored_process_use_event(event_input)
+    record = _process_use_record(parent, (stored_event,))
+    evidence = _empty_evidence(intent, capsule, previous_observed=observed)
+
+    corrupted_event = stored_event.model_copy(update={"event_digest": "0" * 64})
+    with pytest.raises(ValueError, match="event digest"):
+        proven_empty_event_input(
+            _process_use_record(parent, (corrupted_event,)),
+            parent,
+            intent,
+            capsule,
+            evidence,
+            NOW,
+        )
+
+    noncanonical_payload = observed_payload + b" "
+    noncanonical_event = event_input.model_copy(update={"event_payload": noncanonical_payload})
+    with pytest.raises(ValueError, match="not canonical"):
+        proven_empty_event_input(
+            _process_use_record(parent, (_stored_process_use_event(noncanonical_event),)),
+            parent,
+            intent,
+            capsule,
+            evidence,
+            NOW,
+        )
+
+    with pytest.raises(ValueError, match="transition"):
+        proven_empty_event_input(
+            record, parent, intent, capsule, _empty_evidence(intent, capsule), NOW
+        )
+
+    malformed_record = record.model_copy(
+        update={"events": (stored_event.model_copy(update={"sequence": 2}),)}
+    )
+    with pytest.raises(ValueError, match="process-use record is invalid"):
+        proven_empty_event_input(malformed_record, parent, intent, capsule, evidence, NOW)
+
+
+def test_proven_empty_event_input_rejects_terminal_or_unsupported_history(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    direct = _empty_evidence(intent, capsule)
+    direct_payload = encode_proven_empty_process_use(direct, parent, intent, capsule, None)
+    terminal_direct = ProviderProcessUseEventInput(
+        process_use_id=intent.process_use_id,
+        sequence=1,
+        event_kind="PROVEN_EMPTY",
+        event_payload=direct_payload,
+        recorded_at=NOW + timedelta(seconds=4),
+    )
+    with pytest.raises(ValueError, match="terminal or unsupported"):
+        proven_empty_event_input(
+            _process_use_record(parent, (_stored_process_use_event(terminal_direct),)),
+            parent,
+            intent,
+            capsule,
+            direct,
+            NOW + timedelta(seconds=5),
+        )
+
+    observed = _observation_v2(intent, capsule)
+    observed_input_value = ProviderProcessUseEventInput(
+        process_use_id=intent.process_use_id,
+        sequence=1,
+        event_kind="OBSERVED",
+        event_payload=encode_observed_process_use_v2(observed, parent, intent, capsule),
+        recorded_at=NOW,
+    )
+    observed_record = _process_use_record(
+        parent, (_stored_process_use_event(observed_input_value),)
+    )
+    followup = _empty_evidence(intent, capsule, previous_observed=observed)
+    terminal_followup = proven_empty_event_input(
+        observed_record, parent, intent, capsule, followup, NOW + timedelta(seconds=4)
+    )
+    terminal_record = _process_use_record(
+        parent,
+        (
+            _stored_process_use_event(observed_input_value),
+            _stored_process_use_event(terminal_followup),
+        ),
+    )
+    with pytest.raises(ValueError, match="terminal or unsupported"):
+        proven_empty_event_input(
+            terminal_record, parent, intent, capsule, followup, NOW + timedelta(seconds=5)
+        )
+
+    retrograde_terminal = ProviderProcessUseEventInput(
+        process_use_id=intent.process_use_id,
+        sequence=2,
+        event_kind="PROVEN_EMPTY",
+        event_payload=encode_proven_empty_process_use(
+            followup, parent, intent, capsule, previous_observed=observed
+        ),
+        recorded_at=NOW + timedelta(seconds=4),
+    )
+    retrograde_record = _process_use_record(
+        parent,
+        (
+            _stored_process_use_event(
+                observed_input_value.model_copy(update={"recorded_at": NOW + timedelta(seconds=5)})
+            ),
+            _stored_process_use_event(retrograde_terminal),
+        ),
+    )
+    with pytest.raises(ValueError, match="timestamps are not chronological"):
+        proven_empty_event_input(
+            retrograde_record, parent, intent, capsule, followup, NOW + timedelta(seconds=7)
+        )
+
+    legacy_root = tmp_path / "legacy"
+    legacy_root.mkdir()
+    legacy_capsule = _make_capsule(legacy_root)
+    legacy_intent = _typed_intent(legacy_capsule)
+    legacy_parent = _parent(legacy_intent)
+    legacy_observed_payload = encode_observed_process_use(
+        _observation(legacy_intent, legacy_capsule),
+        legacy_parent,
+        legacy_intent,
+        legacy_capsule,
+    )
+    legacy_event_input = ProviderProcessUseEventInput(
+        process_use_id=intent.process_use_id,
+        sequence=1,
+        event_kind="OBSERVED",
+        event_payload=legacy_observed_payload,
+        recorded_at=NOW,
+    )
+    with pytest.raises(ValueError, match="OBSERVED V2 payload is invalid"):
+        proven_empty_event_input(
+            _process_use_record(parent, (_stored_process_use_event(legacy_event_input),)),
+            parent,
+            intent,
+            capsule,
+            followup,
+            NOW,
+        )
+
+
+def test_proven_empty_event_input_enforces_event_and_evidence_time_order(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    direct = _empty_evidence(intent, capsule)
+    record = _process_use_record(parent)
+
+    with pytest.raises(ValueError, match="recorded before its evidence"):
+        proven_empty_event_input(
+            record, parent, intent, capsule, direct, NOW + timedelta(seconds=2)
+        )
+
+    observed = _observation_v2(intent, capsule)
+    observed_input_value = ProviderProcessUseEventInput(
+        process_use_id=intent.process_use_id,
+        sequence=1,
+        event_kind="OBSERVED",
+        event_payload=encode_observed_process_use_v2(observed, parent, intent, capsule),
+        recorded_at=NOW + timedelta(seconds=5),
+    )
+    observed_record = _process_use_record(
+        parent, (_stored_process_use_event(observed_input_value),)
+    )
+    followup = _empty_evidence(intent, capsule, previous_observed=observed)
+    with pytest.raises(ValueError, match="precedes its retained predecessor"):
+        proven_empty_event_input(
+            observed_record,
+            parent,
+            intent,
+            capsule,
+            followup,
+            NOW + timedelta(seconds=4),
+        )
 
 
 def test_proven_empty_rejects_active_exact_unit_observation(tmp_path: Path) -> None:
