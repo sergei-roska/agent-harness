@@ -345,6 +345,64 @@ def test_v2_codec_and_storage_keep_subtype_and_reject_invalid_schema(tmp_path: P
         decode_capsule(json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii"))
 
 
+def test_v2_rejects_wrong_protocol_extra_fields_executables_and_digest(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    invalid_records = []
+
+    data = capsule.model_dump(mode="json")
+    data["observer_protocol"] = "busctl-best-effort"
+    invalid_records.append(data)
+
+    data = capsule.model_dump(mode="json")
+    data["unexpected"] = "value"
+    invalid_records.append(data)
+
+    data = capsule.model_dump(mode="json")
+    data["executables"].append(data["executables"][0])
+    invalid_records.append(data)
+
+    data = capsule.model_dump(mode="json")
+    data["executables"][0]["identity"]["sha256"] = "0" * 64
+    invalid_records.append(data)
+
+    for record in invalid_records:
+        payload = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii")
+        with pytest.raises(ValueError, match="malformed"):
+            decode_capsule(payload)
+
+
+def test_v2_rejects_noncanonical_whitespace(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    payload = json.dumps(capsule.model_dump(mode="json"), sort_keys=True).encode("ascii")
+    with pytest.raises(ValueError, match="not canonical"):
+        decode_capsule(payload)
+
+
+def test_v2_busctl_rejects_unsafe_mode_during_capture_and_verification(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    Path(capsule.busctl_path).chmod(0o720)
+    with pytest.raises(ValueError, match="permissions are unsafe"):
+        _recapture_v2(capsule)
+    with pytest.raises(ValueError, match="permissions are unsafe"):
+        verify_capsule_physical_identities(capsule)
+
+
+def test_v2_busctl_rejects_hard_links_during_capture_and_verification(
+    tmp_path: Path,
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    busctl = Path(capsule.busctl_path)
+    busctl.with_name("busctl.link").hardlink_to(busctl)
+    with pytest.raises(ValueError, match="unsupported type or link count"):
+        _recapture_v2(capsule)
+    with pytest.raises(ValueError, match="unsupported type or link count"):
+        verify_capsule_physical_identities(capsule)
+
+
 def test_physical_capture_rejects_changed_executable_content(tmp_path: Path) -> None:
     capsule = _make_capsule(tmp_path)
     verify_capsule_physical_identities(capsule)
