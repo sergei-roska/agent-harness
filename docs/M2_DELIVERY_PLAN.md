@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `a8b60e2`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `db75c29`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -451,7 +451,8 @@ provider, systemd, account, model, paid, or external action is part of this desi
 
 ##### M2-P2b-2j. Expose a scoped Product Task-lock identity capability
 
-Status: implemented offline, pending independent review. Boundary: `core/product_runner.py` and
+Status: implemented and accepted offline after independent Sol review on 2026-11-08. Commits:
+`d8288fa`, `7f3ebdb`, and `23b1dad`. Boundary: `core/product_runner.py` and
 `tests/unit/test_product_runner.py`; no Runtime owner, Codex, systemd, provider, or process-use
 dispatch wiring. While `_lock()` owns its existing Project/Task flock, it yields an opaque
 task-affine capability exposing only a copied `TaskKey` and revalidation. Revalidation checks the
@@ -465,11 +466,10 @@ post-release, and replaced-path use fail closed; existing nonblocking lock acqui
 behavior remains unchanged. Focused ProductRunner tests and scoped locked-tool checks are required.
 Evidence: `uv run --locked pytest -q tests/unit/test_product_runner.py` passed 71 tests, including
 refusal of direct construction, a lost flock with a competing holder, and original descriptor reuse.
-Scoped Ruff
-lint/format and mypy passed, as did `git diff --check` and ASCII checks. The full repository suite
-was not run. This prerequisite alone does not issue the active-owner cleanup guard or change
-fake-only startup.
-See [MASTER_PLAN section 177](MASTER_PLAN.md#177-m2-p2b-2j-scoped-product-task-lock-capability-implemented-pending-review-2026-11-08).
+Scoped Ruff lint/format and mypy passed, as did `git diff --check` and ASCII checks. Independent Sol
+review approved the final capability design and ran the focused tests plus Ruff/diff checks. The full
+repository suite was not run. This prerequisite alone does not issue the active-owner cleanup guard
+or change fake-only startup. See [MASTER_PLAN section 177](MASTER_PLAN.md#177-m2-p2b-2j-scoped-product-task-lock-capability-implemented-and-accepted-offline-2026-11-08).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

@@ -2874,7 +2874,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   composition and M2 exit remain open. See the [accepted contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2i-active-owner-process-cleanup-authority-contract)
   and [M2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
 
-## 177. M2-P2b-2j scoped Product Task-lock capability implemented pending review (2026-11-08)
+## 177. M2-P2b-2j scoped Product Task-lock capability implemented and accepted offline (2026-11-08)
 
 - `ProductRunner._lock()` now yields an opaque capability only while its existing Project/Task
   flock is held. It exposes a copied `TaskKey` and a revalidation method, checks the current
@@ -2888,6 +2888,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   holder, plus reuse of the closed original descriptor number. `uv run --locked pytest -q tests/unit/test_product_runner.py`
   passed 71 tests. Scoped Ruff lint/format and mypy,
   `git diff --check`, and ASCII checks passed; the full repository suite was not run.
+- Independent Sol review approved after verifying that direct and unregistered construction fail,
+  the retained duplicate witness detects a competing flock holder, and reuse of the original
+  descriptor number cannot retarget validation or cleanup. Sol reran all 71 focused tests plus Ruff
+  and diff checks; no blocking findings remain. Commits: `d8288fa`, `7f3ebdb`, and `23b1dad`.
 - This capability grants no process stop, cleanup, recovery, or provider authority. No Codex,
   systemd, process-use dispatch, active-cleanup guard, or startup selection is wired; Product startup
-  remains `FIXED_FAKE_V1`. Independent review is pending.
+  remains `FIXED_FAKE_V1`. M2-P2b-2i active cleanup guard issuance and Product/Codex wiring remain
+  open.

@@ -42,6 +42,9 @@ with ProductRunner or the supervisor. The supervisor retains an internal `UNRESO
 because active Product cleanup authority, exact-unit stop, and fresh cgroup emptiness evidence are
 not wired; it sends no child-facing terminal reply in that state. The active-owner cleanup
 authority design is independently accepted offline, but implementation remains open.
+ProductRunner now provides an independently accepted task-affine Task-lock identity capability; it
+grants no process cleanup authority and remains a prerequisite for the active-owner guard. See
+[MASTER_PLAN section 177](docs/MASTER_PLAN.md#177-m2-p2b-2j-scoped-product-task-lock-capability-implemented-and-accepted-offline-2026-11-08).
 Product/Codex Task/quota, STOP and recovery wiring remain open. The lease is
 task-affine; full integration must account for adapter children, process lifecycle and descriptor
 release ordering. Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2 and
