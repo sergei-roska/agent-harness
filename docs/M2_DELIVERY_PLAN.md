@@ -700,12 +700,13 @@ implement P3 installed-child recovery, or close S1/S2/live admission.
 
 ##### M2-P2b-2r. Select immutable owner pins by exact Project/profile
 
-Status: implementation candidate pending independent review. The coordinator accepts either the
-existing single-pin API or a frozen pin set keyed by exact Project/profile membership. Task and
+Status: independently reviewed and accepted offline on 2026-11-08. The coordinator accepts either
+the existing single-pin API or a frozen pin set keyed by exact Project/profile membership. Task and
 quota operations resolve the matching pins before binding or child/handler invocation; each
 binding retains its own selected pins while shared coordinator state remains unchanged. Entries
-must share owner/process/basis/resource/settings/provider and exact capsule identity. This slice
-does not wire ProductRuntimeGeneration, Codex quota, START, or live process use.
+must share owner/process/basis/resource/settings/provider and exact capsule identity. Focused tests
+passed 96 cases and independent Sol review added multi-mapping probes. This slice does not wire
+ProductRuntimeGeneration, Codex quota, START, or live process use.
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
