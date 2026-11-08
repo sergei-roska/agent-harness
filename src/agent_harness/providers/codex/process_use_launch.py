@@ -145,9 +145,9 @@ async def _spawn_without_stop_authority(
         )
     except (OSError, ValueError):
         raise LaunchBoundaryUnavailableError("systemd-run could not be started") from None
-    if _on_spawn is not None:
-        _on_spawn(process)
     try:
+        if _on_spawn is not None:
+            _on_spawn(process)
         await _await_join(process, scope)
     except BaseException as error:
         await _kill_spawned_group(process, settings.kill_wait)
@@ -304,7 +304,8 @@ async def journaled_spawn_scoped(
         description = expected_unit_description(
             typed_intent.process_use_id, typed_intent.launch_token, typed_intent.capsule_digest
         )
-        if _spawn is _spawn_without_stop_authority:
+        spawn_owns_callback = _spawn is _spawn_without_stop_authority
+        if spawn_owns_callback:
             process = await _spawn(
                 scope,
                 argv,
@@ -316,9 +317,9 @@ async def journaled_spawn_scoped(
             )
         else:
             process = await _spawn(scope, argv, env, cwd, description, limit)
-            if _on_spawn is not None:
-                _on_spawn(process)
         try:
+            if not spawn_owns_callback and _on_spawn is not None:
+                _on_spawn(process)
             await manager_root.anchor.revalidate()
             unit = await _unit_observer(decoded, parent, capsule, manager_root.anchor)
             if not isinstance(unit, (UnitPresentActiveObservation, UnitPresentStoppedObservation)):

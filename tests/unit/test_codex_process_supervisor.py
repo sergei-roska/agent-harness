@@ -188,6 +188,7 @@ def _patch_journaled_launch(
     process: _Process,
     observer: _UnitObserver | None = None,
     join: Any = None,
+    spawn: Any = None,
 ) -> None:
     monkeypatch.setattr(
         ScopeSettings,
@@ -216,6 +217,7 @@ def _patch_journaled_launch(
         _on_spawn: Any = None,
         **kwargs: Any,
     ) -> Any:
+        spawn_options = {} if spawn is None else {"_spawn": spawn}
         return await actual(
             scope,
             argv,
@@ -226,6 +228,7 @@ def _patch_journaled_launch(
             _unit_inventory=_empty_inventory,
             _unit_observer=observer if observer is not None else _UnitObserver(),
             _on_spawn=_on_spawn,
+            **spawn_options,
             **kwargs,
         )
 
@@ -592,6 +595,53 @@ async def test_journaled_launch_cancellation_retains_process_and_joins_watcher(
     assert result.resolution is Resolution.UNRESOLVED
     assert watcher.done()
     assert cast(Any, supervisor._process) is process
+    assert duplicate.held
+    source.release()
+    duplicate.release()
+
+
+@pytest.mark.parametrize("use_injected_spawn", [False, True])
+async def test_spawn_retention_callback_failure_runs_process_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    use_injected_spawn: bool,
+) -> None:
+    supervisor, source, duplicate, _scope, capsule, setup, _journal = _build_journaled(tmp_path)
+    process = _Process()
+    killed: list[Any] = []
+    original_retain = supervisor._retain_process
+
+    def retain_then_fail(process_arg: Any) -> None:
+        original_retain(process_arg)
+        raise RuntimeError("simulated owner retention failure")
+
+    async def injected_spawn(*_args: Any, **_kwargs: Any) -> _Process:
+        return process
+
+    async def cleanup(process_arg: Any, _timeout: float) -> None:
+        killed.append(process_arg)
+        process.exit()
+
+    monkeypatch.setattr(supervisor, "_retain_process", retain_then_fail)
+    monkeypatch.setattr(process_use_launch_module, "_kill_spawned_group", cleanup)
+    _patch_journaled_launch(
+        monkeypatch,
+        supervisor=supervisor,
+        capsule=capsule,
+        setup=setup,
+        process=process,
+        join=lambda *_args: pytest.fail("failed retention must precede scope join"),
+        spawn=injected_spawn if use_injected_spawn else None,
+    )
+    with pytest.raises(LaunchBoundaryUnavailableError) as error:
+        await supervisor.start()
+    assert error.value.contained is False
+    assert killed == [process]
+    request = ScopeResolutionRequest("request.journal", "result.journal", "ABORT")
+    result = await supervisor.abort(request)
+    assert result.resolution is Resolution.UNRESOLVED
+    assert cast(Any, supervisor._process) is process
+    assert supervisor._watcher is not None and supervisor._watcher.done()
     assert duplicate.held
     source.release()
     duplicate.release()
