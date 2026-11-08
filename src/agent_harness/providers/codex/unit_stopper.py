@@ -142,3 +142,77 @@ async def request_stop_exact_unit(
             unit_name=checked.unit_name,
             invocation_id=final_active.invocation_id,
         )
+
+
+async def _request_stop_active_exact_unit(
+    guard: object,
+    anchor: PinnedManagerAnchor,
+) -> UnitStopResult:
+    """Stop one OBSERVED unit under the Product coordinator's active owner guard."""
+    from agent_harness.runtime.product_owner_operation import (
+        _is_owner_issued_active_cleanup_guard,
+        _ProductOwnerActiveCleanupGuard,
+    )
+
+    if type(
+        guard
+    ) is not _ProductOwnerActiveCleanupGuard or not _is_owner_issued_active_cleanup_guard(guard):
+        raise TypeError("active exact-unit stop requires Product owner-issued authority")
+    if type(anchor) is not PinnedManagerAnchor:
+        raise TypeError("active exact-unit stop requires a pinned manager anchor")
+    evidence, pins = guard._stop_facts()
+    intent = evidence.typed_intent
+    parent = evidence.process_use_record.intent
+    capsule = pins.capsule
+    observed = evidence.observed
+    if (
+        type(intent) not in (TaskAttemptProcessUseIntentV2, QuotaObservationProcessUseIntentV2)
+        or type(capsule) is not RecoveryCapsuleV2
+        or anchor.capsule_digest != pins.capsule_digest
+    ):
+        raise ExactUnitObservationError("active stop evidence differs from its owner pins")
+    checked = validate_process_use_intent(intent, parent, capsule)
+    observed = validate_observed_process_use_v2(observed, parent, checked, capsule)
+    if anchor.before.model_dump(exclude={"observed_at"}) != pins.manager_anchor_identity.model_dump(
+        exclude={"observed_at"}
+    ):
+        raise ExactUnitObservationError("live manager anchor differs from retained identity")
+    anchor._require_stop_unit(checked.unit_name)
+    verify_capsule_physical_identities(capsule)
+
+    await guard.revalidate(anchor)
+    first = await observe_exact_unit(checked, parent, capsule, anchor)
+    if isinstance(
+        first,
+        (UnitAbsentObservation, UnitPresentStoppedObservation, UnitPresentStoppedPrunedObservation),
+    ):
+        await guard.revalidate(anchor)
+        return UnitStopResult(status="NO_STOP", unit_name=checked.unit_name)
+    initial_active = _active_identity(first, checked)
+    if (
+        initial_active.invocation_id != observed.invocation_id
+        or initial_active.control_group != observed.control_group
+    ):
+        raise ExactUnitObservationError("fresh unit differs from retained OBSERVED identity")
+
+    await guard.revalidate(anchor)
+    final = await observe_exact_unit(checked, parent, capsule, anchor)
+    final_active = _active_identity(final, checked)
+    if (
+        final_active.invocation_id != initial_active.invocation_id
+        or final_active.control_group != initial_active.control_group
+        or final_active.invocation_id != observed.invocation_id
+        or final_active.control_group != observed.control_group
+    ):
+        raise ExactUnitObservationError("exact unit identity changed before stop")
+    await guard.revalidate(anchor)
+    guard._mark_stop_attempted()
+    try:
+        await anchor._stop_exact_unit(checked.unit_name)
+    finally:
+        await guard.revalidate(anchor)
+    return UnitStopResult(
+        status="COMMAND_COMPLETED",
+        unit_name=checked.unit_name,
+        invocation_id=final_active.invocation_id,
+    )

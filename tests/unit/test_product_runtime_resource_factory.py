@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -16,11 +17,16 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, TypedDict, cast
 
 import pytest
+from test_codex_process_use import _manager_root_identity, _observation_v2
+from test_codex_process_use_recovery import _manager_snapshot
 
+import agent_harness.providers.codex.unit_stopper as unit_stopper
 import agent_harness.runtime.product_owner as product_owner
+import agent_harness.runtime.product_owner_operation as product_owner_operation
 import agent_harness.runtime.product_owner_process as product_owner_process
 import agent_harness.runtime.product_recovery as product_recovery
 import agent_harness.runtime.product_resources as product_resources
@@ -48,6 +54,29 @@ from agent_harness.core.product_runner_types import (
 from agent_harness.core.workspaces import WorkspaceManager
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.base import DispatchHandoffResult
+from agent_harness.providers.codex.client import (
+    AppServerReader,
+    AppServerStdin,
+    AppServerStreams,
+    ExternalAppServerClient,
+    OutgoingVerdict,
+)
+from agent_harness.providers.codex.launch import (
+    ProfileLock,
+    acquire_profile_lock_only,
+)
+from agent_harness.providers.codex.manager_context import (
+    ManagerAnchorSnapshot,
+    PinnedManagerAnchor,
+    _ExactUnitStopCapability,
+)
+from agent_harness.providers.codex.process_use import (
+    TaskAttemptProcessUseIntentV2,
+    UnitPresentActiveObservation,
+    build_process_use_intent_v2,
+    encode_observed_process_use_v2,
+    expected_unit_description,
+)
 from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsuleV2,
     load_recovery_capsule,
@@ -61,14 +90,31 @@ from agent_harness.runtime.product_control import ProductRuntimeCommandService
 from agent_harness.runtime.product_generation import (
     ProductRuntimeGeneration,
     ProductRuntimeGenerationError,
+    _ProductGenerationOperationSource,
 )
 from agent_harness.runtime.product_launch_binding import (
     ProductRuntimeLaunchBinding,
     product_runtime_resource_digest,
 )
+from agent_harness.runtime.product_owner_operation import (
+    OwnerOperationLaunchEvidence,
+    ProductOwnerOperationCoordinator,
+    ProductOwnerOperationError,
+    ProductOwnerOperationPins,
+    TaskOwnerOperation,
+    _OwnerOperationBinding,
+)
 from agent_harness.runtime.product_process_controller import (
     ProductRuntimeProcessCommandResult,
     ProductRuntimeProcessController,
+)
+from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+from agent_harness.runtime.product_process_use_requests import (
+    HeldProfileLockIdentity,
+    ProcessUseLaunchPlacement,
+    ProcessUseResolutionRequest,
+    ProcessUseTerminalReply,
+    TaskProcessUseLaunchRequest,
 )
 from agent_harness.runtime.product_resources import (
     ProductResourceBindingError,
@@ -81,7 +127,11 @@ from agent_harness.runtime.product_startup import (
     ProductRuntimeStartupError,
     start_product_runtime,
 )
-from agent_harness.state.invocations import InvocationStoreConflict, ProviderInvocationKey
+from agent_harness.state.invocations import (
+    InvocationStoreConflict,
+    ProviderInvocationKey,
+    ProviderProcessUseEventInput,
+)
 from agent_harness.state.product_catalog import (
     CatalogAgent,
     CatalogProfile,
@@ -2316,6 +2366,385 @@ async def test_begin_stop_serializes_with_handoff_and_fences_later_send(
     result, _ = await _handoff(generation, later_send)
     assert result.status == "NOT_STARTED"
     assert not sent_again
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_anchor_change", ["none", "cancellation", "profile_lock"])
+async def test_generation_operation_source_reads_codex_running_head_and_rejects_unverified_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    final_anchor_change: str,
+) -> None:
+    root = _valid_root(tmp_path)
+    provider_digest, _profiles_root = _configure_codex_capsule(root)
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=provider_digest
+    ).open_existing()
+    owner_lock = LocalOwnerLock(root).acquire()
+    identity = RuntimeOwnerIdentity(
+        runtime_id=RUNTIME,
+        generation=1,
+        owner_token="c" * 64,
+    )
+    profile_lock: ProfileLock | None = None
+    try:
+        capsule_digest = resources.capture_provider_recovery_capsule(1)
+        assert capsule_digest is not None
+        capsule = load_recovery_capsule(
+            resources.invocations, RUNTIME, 1, expected_sha256=capsule_digest
+        )
+        assert isinstance(capsule, RecoveryCapsuleV2)
+        now = datetime.now(UTC)
+        start = RuntimeCommand(
+            command_id="command.start.codex-source",
+            runtime_id=RUNTIME,
+            actor_ref="user.owner",
+            operation="START",
+            target_generation=0,
+            requested_at=now,
+            deadline=now + timedelta(hours=1),
+            execution_basis="CODEX_PROCESS_BOUND_V1",
+        )
+        _apply_control(resources.control, RegisterCommand(command=start))
+        owner_file = (root / "runtime-owner.lock").stat()
+        resource_digest = resources.fixed_resource_digest(
+            (
+                owner_file.st_dev,
+                owner_file.st_ino,
+                owner_file.st_uid,
+                stat.S_IMODE(owner_file.st_mode),
+            )
+        )
+        _apply_control(
+            resources.control,
+            ClaimStart(
+                command_id=start.command_id,
+                owner_identity=identity,
+                process_identity=read_current_process_identity(),
+                resource_digest=resource_digest,
+                provider_recovery_capsule_digest=capsule_digest,
+                execution_basis="CODEX_PROCESS_BOUND_V1",
+            ),
+        )
+        _apply_control(
+            resources.control, Ready(command_id=start.command_id, owner_identity=identity)
+        )
+        manager_root = (
+            f"/user.slice/user-{capsule.runtime_uid}.slice/user@{capsule.runtime_uid}.service"
+        )
+        typed = SimpleNamespace(
+            manager_control_group_root=manager_root,
+            manager_control_group_root_identity=_manager_root_identity(capsule, manager_root),
+        )
+        pins = ProductOwnerOperationPins(
+            owner_identity=identity,
+            owner_process=read_current_process_identity(),
+            execution_basis="CODEX_PROCESS_BOUND_V1",
+            resource_digest=resource_digest,
+            provider_id="provider.codex",
+            profile_id="profile.codex",
+            settings_digest=resources.provider_runtime_observation.digest or "",
+            capsule=capsule,
+            capsule_digest=capsule_digest,
+            manager_anchor_identity=_manager_snapshot(typed, capsule, now),
+        )
+        key = TaskKey(project_id=PROJECTS[0], task_id="task.phase-source")
+        invocation_key = ProviderInvocationKey(
+            scope=RunScope(project_id=PROJECTS[0], task_id=key.task_id, run_id="run.phase"),
+            attempt_id="attempt.phase",
+            request_id="request.phase",
+        )
+        operation = TaskOwnerOperation(
+            task_key=key,
+            invocation_key=invocation_key,
+            attempt_id=invocation_key.attempt_id,
+            plan_digest="e" * 64,
+            profile_id="profile.codex",
+        )
+        runner = cast(ProductRunner, resources.bindings[0].runner)
+        gate = ProductProcessUseGate("1")
+        lease = await gate.acquire("1")
+        with runner._lock(key) as task_lock:
+            owner_task = asyncio.current_task()
+            assert owner_task is not None
+            binding = _OwnerOperationBinding(
+                owner_task=owner_task,
+                task_key=key,
+                task_lock=task_lock,
+                lease=lease,
+                generation="1",
+                pins=pins,
+                kind="TASK",
+                operation=operation,
+            )
+            source = _ProductGenerationOperationSource(
+                resources, owner_lock, identity, asyncio.Event()
+            )
+            source.validate(binding, for_launch=True)
+
+            typed_intent, parent_intent = build_process_use_intent_v2(
+                capsule,
+                "profile.codex",
+                manager_root,
+                _manager_root_identity(capsule, manager_root),
+                invocation_key=invocation_key,
+                intent_at=now,
+            )
+            assert isinstance(typed_intent, TaskAttemptProcessUseIntentV2)
+            request_profile_lock = capsule.profiles[0].lock
+            lock_identity = HeldProfileLockIdentity(
+                profile_id="profile.codex",
+                device=request_profile_lock.device,
+                inode=request_profile_lock.inode,
+                uid=request_profile_lock.owner_uid,
+                file_type=stat.S_IFREG,
+                mode=request_profile_lock.mode,
+                link_count=1,
+            )
+            request = TaskProcessUseLaunchRequest(
+                request_id="owner.source.request",
+                runtime_id=RUNTIME,
+                generation_id="1",
+                capsule_digest=capsule_digest,
+                provider_id="provider.codex",
+                profile_id="profile.codex",
+                settings_digest=resources.provider_runtime_observation.digest or "",
+                argv=("/usr/bin/codex", "app-server"),
+                environment={"PATH": "/usr/bin"},
+                cwd="/tmp/project",
+                profile_lock=lock_identity,
+                invocation_key=invocation_key,
+                attempt_id=invocation_key.attempt_id,
+                plan_digest="e" * 64,
+            )
+            acquired_profile_lock = acquire_profile_lock_only(
+                Path(capsule.profiles_root.path), "profile.codex"
+            )
+            assert isinstance(acquired_profile_lock, ProfileLock)
+            profile_lock = acquired_profile_lock
+            resources.invocations.create_process_use_intent(parent_intent)
+            observed = _observation_v2(typed_intent, capsule)
+            event = resources.invocations.append_process_use_event(
+                ProviderProcessUseEventInput(
+                    process_use_id=parent_intent.process_use_id,
+                    sequence=1,
+                    event_kind="OBSERVED",
+                    event_payload=encode_observed_process_use_v2(
+                        observed, parent_intent, typed_intent, capsule
+                    ),
+                    recorded_at=now,
+                )
+            )
+            record = resources.invocations.get_process_use(parent_intent.process_use_id)
+            assert record is not None and record.events == (event,)
+            streams = AppServerStreams(
+                AppServerStdin(cast(Any, object())),
+                AppServerReader(asyncio.StreamReader()),
+                AppServerReader(asyncio.StreamReader()),
+            )
+            placement = ProcessUseLaunchPlacement(request.request_id, "result.source", streams)
+            session = ExternalAppServerClient(
+                streams, check_outgoing=lambda _method, _params: OutgoingVerdict(True)
+            )
+            receipt = await session.close()
+            assert receipt is not None
+
+            class _Supervisor:
+                async def finish(self, *_args: Any, **_kwargs: Any) -> None:
+                    return None
+
+                async def abort(self, *_args: Any, **_kwargs: Any) -> None:
+                    return None
+
+            evidence = OwnerOperationLaunchEvidence(
+                placement=placement,
+                supervisor=_Supervisor(),
+                supervisor_request_id=placement.request_id,
+                supervisor_result_id=placement.result_id,
+                typed_intent=typed_intent,
+                process_use_record=record,
+                observed=observed,
+                observed_event=event,
+                manager_anchor_identity=_manager_snapshot(typed_intent, capsule, now),
+            )
+            binding.launch_request = request
+            binding.profile_lock = profile_lock
+            binding.launch_evidence = evidence
+            binding.placement = placement
+            binding.session_join = receipt
+            binding.resolution_request = ProcessUseResolutionRequest(
+                request_id=request.request_id,
+                result_id=placement.result_id,
+                resolution="ABORT",
+            )
+            coordinator = ProductOwnerOperationCoordinator(
+                "1",
+                pins,
+                lambda _request, _lock: asyncio.sleep(0, result=evidence),
+                lambda _request, _receipt: asyncio.sleep(0, result=None),
+                generation_source=source,
+            )
+            coordinator._active_binding = binding
+            bad_streams = AppServerStreams(
+                AppServerStdin(cast(Any, object())),
+                AppServerReader(asyncio.StreamReader()),
+                AppServerReader(asyncio.StreamReader()),
+            )
+            bad_receipt = await ExternalAppServerClient(
+                bad_streams, check_outgoing=lambda _method, _params: OutgoingVerdict(True)
+            ).close()
+            assert bad_receipt is not None
+            binding.session_join = bad_receipt
+            with pytest.raises(ProductOwnerOperationError, match="joined placement"):
+                coordinator._issue_active_cleanup_guard()
+            binding.session_join = receipt
+
+            guard = coordinator._issue_active_cleanup_guard()
+            assert guard._stop_facts()[0] is evidence
+            foreign_result: list[type[BaseException] | None] = []
+
+            async def foreign_task() -> None:
+                try:
+                    coordinator._issue_active_cleanup_guard()
+                except BaseException as error:
+                    foreign_result.append(type(error))
+
+            await asyncio.create_task(foreign_task())
+            assert foreign_result == [ProductOwnerOperationError]
+
+            anchor_revalidation_count = 0
+
+            async def revalidate_anchor() -> ManagerAnchorSnapshot:
+                nonlocal anchor_revalidation_count
+                anchor_revalidation_count += 1
+                if anchor_revalidation_count == 3:
+                    if final_anchor_change == "cancellation":
+                        source.cancellation.set()
+                    elif final_anchor_change == "profile_lock":
+                        assert profile_lock is not None
+                        profile_lock.release()
+                return pins.manager_anchor_identity
+
+            anchor = PinnedManagerAnchor(
+                before=pins.manager_anchor_identity,
+                _capsule_digest=capsule_digest,
+                _revalidator=revalidate_anchor,
+                _held_fds=(),
+            )
+            object.__setattr__(
+                anchor,
+                "_stop_capability",
+                _ExactUnitStopCapability(
+                    unit_name=typed_intent.unit_name,
+                    systemctl_fd=-1,
+                    environment={"PATH": "/usr/bin"},
+                    timeout=10,
+                ),
+            )
+            stop_calls: list[str] = []
+
+            async def stop_exact(unit_name: str) -> None:
+                stop_calls.append(unit_name)
+                raise RuntimeError("simulated ambiguous exact stop result")
+
+            object.__setattr__(anchor, "_stop_exact_unit", stop_exact)
+            forged_guard = type(guard)(coordinator, binding)
+            with pytest.raises(TypeError, match="owner-issued authority"):
+                await unit_stopper._request_stop_active_exact_unit(forged_guard, anchor)
+
+            @contextlib.asynccontextmanager
+            async def pinned_anchor(_intent: object, _parent: object, _capsule: object) -> Any:
+                yield anchor
+
+            monkeypatch.setattr(product_owner_operation, "pinned_manager_anchor", pinned_anchor)
+            active_observation = UnitPresentActiveObservation(
+                status="PRESENT_ACTIVE",
+                unit_id=typed_intent.unit_name,
+                unit_name=typed_intent.unit_name,
+                description=expected_unit_description(
+                    typed_intent.process_use_id,
+                    typed_intent.launch_token,
+                    typed_intent.capsule_digest,
+                ),
+                slice="codex.slice",
+                invocation_id=observed.invocation_id,
+                load_state="loaded",
+                active_state="active",
+                sub_state="running",
+                job_id=0,
+                job_path="/",
+                control_group=typed_intent.expected_control_group,
+                observed_at=now,
+            )
+            observation_count = 0
+
+            async def observe_exact(*_args: Any) -> object:
+                nonlocal observation_count
+                observation_count += 1
+                return active_observation
+
+            monkeypatch.setattr(unit_stopper, "observe_exact_unit", observe_exact)
+            if final_anchor_change != "none":
+                with pytest.raises(ProductOwnerOperationError, match="authority revalidation"):
+                    await coordinator.stop_active_exact_unit()
+                assert stop_calls == []
+                assert binding.unresolved and not binding.stop_attempted
+            else:
+                with pytest.raises(RuntimeError, match="ambiguous exact stop"):
+                    await coordinator.stop_active_exact_unit()
+                assert stop_calls == [typed_intent.unit_name]
+                assert binding.stop_attempted
+            assert observation_count == 2
+            assert binding.unresolved
+            assert binding.manager_anchor is anchor
+            assert (
+                coordinator._deliver_terminal_reply(
+                    binding,
+                    ProcessUseTerminalReply(
+                        request_id=request.request_id,
+                        result_id=placement.result_id,
+                        resolution="RESOLVED",
+                    ),
+                )
+                is None
+            )
+            assert binding.terminal_reply is None and binding.unresolved
+            with pytest.raises(ProductOwnerOperationError):
+                await coordinator.stop_active_exact_unit()
+
+            stop = RuntimeCommand(
+                command_id="command.stop.unverified-source",
+                runtime_id=RUNTIME,
+                actor_ref="user.owner",
+                operation="STOP",
+                target_generation=1,
+                requested_at=now,
+                deadline=now + timedelta(hours=1),
+            )
+            _apply_control(resources.control, RegisterCommand(command=stop))
+            _apply_control(
+                resources.control,
+                BeginStop(command_id=stop.command_id, owner_identity=identity),
+            )
+            await gate.close_admission("1")
+            with pytest.raises(ProductRuntimeGenerationError, match="STOPPING authority"):
+                source.validate(binding, for_launch=False)
+            source._mark_stop_verified(stop.command_id)
+            source.cancellation.set()
+            source.validate(binding, for_launch=False)
+            _apply_control(
+                resources.control,
+                RequireRecovery(owner_identity=identity, reason="test recovery fence"),
+            )
+            with pytest.raises(ProductRuntimeGenerationError, match="recovery transition"):
+                source.validate(binding, for_launch=False)
+            source._mark_recovery_verified()
+            source.validate(binding, for_launch=False)
+        gate.release(lease)
+    finally:
+        if profile_lock is not None:
+            profile_lock.release()
+        owner_lock.close()
 
 
 @pytest.mark.asyncio

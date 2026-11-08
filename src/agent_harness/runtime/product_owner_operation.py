@@ -6,15 +6,23 @@ import asyncio
 import hashlib
 import os
 import stat
+import weakref
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar, cast
 
 from agent_harness.contracts.runtime import LocalProcessIdentity, RuntimeOwnerIdentity
-from agent_harness.providers.codex.client import ExternalAppServerJoinReceipt
+from agent_harness.providers.codex.client import (
+    ExternalAppServerJoinReceipt,
+    external_session_join_receipt_matches,
+)
 from agent_harness.providers.codex.launch import ProfileLock
-from agent_harness.providers.codex.manager_context import ManagerAnchorSnapshot
+from agent_harness.providers.codex.manager_context import (
+    ManagerAnchorSnapshot,
+    PinnedManagerAnchor,
+    pinned_manager_anchor,
+)
 from agent_harness.providers.codex.process_use import (
     CodexObservedProcessUseV2,
     CodexProcessUseIntentV2,
@@ -264,12 +272,105 @@ class _OwnerOperationBinding:
     pins: ProductOwnerOperationPins
     kind: OperationKind
     operation: TaskOwnerOperation | QuotaOwnerOperation
+    profile_lock: ProfileLock | None = None
     launch_request: LaunchRequest | None = None
     placement: ProcessUseLaunchPlacement | None = None
     launch_evidence: OwnerOperationLaunchEvidence | None = None
     session_join: ExternalAppServerJoinReceipt | None = None
+    resolution_request: ProcessUseResolutionRequest | None = None
     terminal_reply: ProcessUseTerminalReply | None = None
     unresolved: bool = False
+    cleanup_attempted: bool = False
+    stop_attempted: bool = False
+    stop_result: object | None = None
+    manager_anchor: PinnedManagerAnchor | None = None
+    manager_anchor_context: Any | None = None
+
+
+class _ProductOwnerActiveCleanupGuard:
+    """Coordinator-issued authority for one retained owner operation and exact anchor."""
+
+    __slots__ = ("_coordinator", "_binding", "__weakref__")
+
+    def __init__(
+        self,
+        coordinator: ProductOwnerOperationCoordinator,
+        binding: _OwnerOperationBinding,
+    ):
+        self._coordinator = coordinator
+        self._binding = binding
+
+    def _evidence(self) -> OwnerOperationLaunchEvidence:
+        evidence = self._binding.launch_evidence
+        if evidence is None or self._binding.placement is None:
+            raise ProductOwnerOperationError("active cleanup requires verified OBSERVED evidence")
+        return evidence
+
+    async def revalidate(self, anchor: PinnedManagerAnchor) -> None:
+        binding = self._binding
+        self._coordinator._require_owner_binding(binding)
+        evidence = self._evidence()
+        if type(anchor) is not PinnedManagerAnchor:
+            raise ProductOwnerOperationError("active cleanup requires a pinned manager anchor")
+        if anchor.capsule_digest != binding.pins.capsule_digest or (
+            anchor.before.model_dump(exclude={"observed_at"})
+            != binding.pins.manager_anchor_identity.model_dump(exclude={"observed_at"})
+        ):
+            raise ProductOwnerOperationError("live manager anchor differs from retained identity")
+        lock_source = binding.profile_lock
+        request = binding.launch_request
+        if lock_source is None or request is None:
+            raise ProductOwnerOperationError("active cleanup lost its held profile lock")
+        self._coordinator._validate_launch(binding, request, lock_source)
+        evidence.validate_for(binding.pins, binding.operation)
+        source = self._coordinator._generation_source
+        if source is None:
+            raise ProductOwnerOperationError("generation-owned phase source is unavailable")
+        try:
+            await anchor.revalidate()
+            self._coordinator._require_owner_binding(binding)
+            self._coordinator._validate_launch(binding, request, lock_source)
+            evidence.validate_for(binding.pins, binding.operation)
+            source.validate(binding, for_launch=False)
+        except Exception as error:
+            raise ProductOwnerOperationError(
+                "active cleanup authority revalidation failed"
+            ) from error
+
+    def _stop_facts(
+        self,
+    ) -> tuple[OwnerOperationLaunchEvidence, ProductOwnerOperationPins]:
+        self._coordinator._require_owner_binding(self._binding)
+        return self._evidence(), self._binding.pins
+
+    def _mark_stop_attempted(self) -> None:
+        binding = self._binding
+        self._coordinator._require_owner_binding(binding)
+        source = self._coordinator._generation_source
+        if source is None:
+            raise ProductOwnerOperationError("generation-owned phase source is unavailable")
+        lock_source = binding.profile_lock
+        request = binding.launch_request
+        if lock_source is None or request is None:
+            raise ProductOwnerOperationError("active cleanup lost its held profile lock")
+        try:
+            self._coordinator._validate_launch(binding, request, lock_source)
+            source.validate(binding, for_launch=False)
+        except Exception as error:
+            raise ProductOwnerOperationError(
+                "generation phase changed before exact stop"
+            ) from error
+        if binding.stop_attempted:
+            raise ProductOwnerOperationError("exact-unit stop is one-shot for this binding")
+        binding.stop_attempted = True
+        binding.unresolved = True
+
+
+_ACTIVE_CLEANUP_GUARDS: weakref.WeakSet[_ProductOwnerActiveCleanupGuard] = weakref.WeakSet()
+
+
+def _is_owner_issued_active_cleanup_guard(value: object) -> bool:
+    return type(value) is _ProductOwnerActiveCleanupGuard and value in _ACTIVE_CLEANUP_GUARDS
 
 
 class _ChildRequestPort:
@@ -328,6 +429,8 @@ class ProductOwnerOperationCoordinator:
         pins: ProductOwnerOperationPins,
         launch_handler: LaunchHandler,
         resolution_handler: ResolutionHandler,
+        *,
+        generation_source: object | None = None,
     ) -> None:
         if type(generation) is not str or not generation:
             raise ProductOwnerOperationError("generation identity is required")
@@ -341,12 +444,120 @@ class ProductOwnerOperationCoordinator:
         self._pins = pins
         self._launch_handler = launch_handler
         self._resolution_handler = resolution_handler
+        if generation_source is not None:
+            from agent_harness.runtime.product_generation import _ProductGenerationOperationSource
+
+            if type(generation_source) is not _ProductGenerationOperationSource:
+                raise ProductOwnerOperationError(
+                    "active cleanup requires the concrete Product generation source"
+                )
+            if generation_source.generation != generation:
+                raise ProductOwnerOperationError("generation source differs from coordinator")
+        self._generation_source = generation_source
+        self._active_binding: _OwnerOperationBinding | None = None
         self._port = _ChildRequestPort()
         self._run_lock = asyncio.Lock()
 
     @property
     def generation(self) -> str:
         return self._generation
+
+    def _issue_active_cleanup_guard(self) -> _ProductOwnerActiveCleanupGuard:
+        """Issue internal stop authority only for the current owner-held OBSERVED binding."""
+        binding = self._active_binding
+        if binding is None:
+            raise ProductOwnerOperationError("there is no active owner operation")
+        self._require_owner_binding(binding)
+        if self._generation_source is None:
+            raise ProductOwnerOperationError("generation-owned phase source is unavailable")
+        evidence = binding.launch_evidence
+        if evidence is None or binding.placement is None:
+            raise ProductOwnerOperationError("active cleanup requires exact OBSERVED evidence")
+        if binding.terminal_reply is not None:
+            raise ProductOwnerOperationError("active cleanup cannot follow a terminal reply")
+        request = binding.resolution_request
+        receipt = binding.session_join
+        if (
+            request is None
+            or receipt is None
+            or request.request_id != binding.placement.request_id
+            or request.result_id != binding.placement.result_id
+            or evidence.placement.streams is not binding.placement.streams
+            or not external_session_join_receipt_matches(binding.placement.streams, receipt)
+        ):
+            raise ProductOwnerOperationError(
+                "active cleanup requires the exact joined placement resolution"
+            )
+        if binding.cleanup_attempted or binding.stop_attempted:
+            raise ProductOwnerOperationError("active cleanup was already attempted")
+        try:
+            self._generation_source.validate(binding, for_launch=False)
+        except Exception as error:
+            raise ProductOwnerOperationError("generation phase does not permit cleanup") from error
+        guard = _ProductOwnerActiveCleanupGuard(self, binding)
+        _ACTIVE_CLEANUP_GUARDS.add(guard)
+        return guard
+
+    def _deliver_terminal_reply(
+        self,
+        binding: _OwnerOperationBinding,
+        reply: ProcessUseTerminalReply,
+    ) -> ProcessUseTerminalReply | None:
+        if self._generation_source is not None or binding.cleanup_attempted:
+            binding.unresolved = True
+            return None
+        binding.terminal_reply = reply
+        binding.unresolved = False
+        return reply
+
+    async def stop_active_exact_unit(self) -> object:
+        """Acquire a live pinned anchor and stop only the exact retained operation unit."""
+        from agent_harness.providers.codex.unit_stopper import (
+            UnitStopResult,
+            _request_stop_active_exact_unit,
+        )
+
+        binding = self._active_binding
+        if binding is None:
+            raise ProductOwnerOperationError("there is no active owner operation")
+        if isinstance(binding.stop_result, UnitStopResult) and (
+            binding.stop_result.status == "NO_STOP"
+        ):
+            self._require_owner_binding(binding)
+            if self._generation_source is None:
+                raise ProductOwnerOperationError("generation-owned phase source is unavailable")
+            request = binding.resolution_request
+            receipt = binding.session_join
+            if (
+                request is None
+                or receipt is None
+                or binding.placement is None
+                or request.request_id != binding.placement.request_id
+                or request.result_id != binding.placement.result_id
+                or not external_session_join_receipt_matches(binding.placement.streams, receipt)
+                or binding.manager_anchor is None
+            ):
+                raise ProductOwnerOperationError("retained no-stop evidence is incomplete")
+            self._generation_source.validate(binding, for_launch=False)
+            await binding.manager_anchor.revalidate()
+            return binding.stop_result
+        guard = self._issue_active_cleanup_guard()
+        evidence = guard._evidence()
+        parent = evidence.process_use_record.intent
+        context = pinned_manager_anchor(evidence.typed_intent, parent, guard._binding.pins.capsule)
+        try:
+            anchor = await context.__aenter__()
+            binding.manager_anchor_context = context
+            binding.manager_anchor = anchor
+            result = await _request_stop_active_exact_unit(guard, anchor)
+        except BaseException:
+            binding.unresolved = True
+            raise
+        binding.cleanup_attempted = True
+        binding.unresolved = True
+        if result.status == "NO_STOP":
+            binding.stop_result = result
+        return result
 
     @property
     def port(self) -> OwnerProcessUsePort:
@@ -425,6 +636,14 @@ class ProductOwnerOperationCoordinator:
             kind=kind,
             operation=operation,
         )
+        if self._generation_source is not None:
+            try:
+                self._generation_source.validate(binding, for_launch=True)
+            except Exception as error:
+                raise ProductOwnerOperationError(
+                    "generation does not admit this operation"
+                ) from error
+        self._active_binding = binding
 
         async def launch(
             request: LaunchRequest, lock_source: ProfileLock
@@ -436,11 +655,19 @@ class ProductOwnerOperationCoordinator:
             try:
                 async with lease.admission(self._generation):
                     task_lock.revalidate(key)
+                    if self._generation_source is not None:
+                        try:
+                            self._generation_source.validate(binding, for_launch=True)
+                        except Exception as error:
+                            raise ProductProcessUseRequestRejected(
+                                "generation phase does not admit process use"
+                            ) from error
                     try:
                         self._validate_launch(binding, request, lock_source)
                     except ProductOwnerOperationError as error:
                         raise ProductProcessUseRequestRejected(str(error)) from error
                     binding.launch_request = request
+                    binding.profile_lock = lock_source
                     handler_entered = True
                     evidence = await self._launch_handler(request, lock_source)
                     task_lock.revalidate(key)
@@ -451,6 +678,9 @@ class ProductOwnerOperationCoordinator:
                             "owner launch evidence differs from its request"
                         )
                     evidence.validate_for(binding.pins, binding.operation)
+                    binding.launch_evidence = evidence
+                    if self._generation_source is not None:
+                        self._generation_source.validate(binding, for_launch=True)
             except ProductProcessUseRequestRejected:
                 raise
             except asyncio.CancelledError as error:
@@ -490,6 +720,7 @@ class ProductOwnerOperationCoordinator:
                     raise ProductOwnerOperationError("operation has a conflicting resolution")
                 return binding.terminal_reply
             binding.session_join = receipt
+            binding.resolution_request = request
             try:
                 reply = await self._resolution_handler(request, receipt)
             except BaseException:
@@ -503,9 +734,7 @@ class ProductOwnerOperationCoordinator:
             ):
                 binding.unresolved = True
                 raise ProductOwnerOperationError("terminal reply differs from retained placement")
-            binding.terminal_reply = reply
-            binding.unresolved = False
-            return reply
+            return self._deliver_terminal_reply(binding, reply)
 
         pump = ProductProcessUseRequestPump(
             request_kind=kind,
@@ -521,11 +750,17 @@ class ProductOwnerOperationCoordinator:
             finally:
                 self._port._unbind(channel)
 
-        return await pump.run_with_port(with_channel)
+        try:
+            return await pump.run_with_port(with_channel)
+        finally:
+            if not binding.unresolved and self._active_binding is binding:
+                self._active_binding = None
 
     def _require_owner_binding(self, binding: _OwnerOperationBinding) -> None:
         if asyncio.current_task() is not binding.owner_task:
             raise ProductOwnerOperationError("only the owning Product task may route requests")
+        if self._active_binding is not binding:
+            raise ProductOwnerOperationError("owner operation binding is no longer active")
         binding.task_lock.revalidate(binding.task_key)
         if binding.lease._owner_task is not binding.owner_task or (
             binding.lease.generation != binding.generation

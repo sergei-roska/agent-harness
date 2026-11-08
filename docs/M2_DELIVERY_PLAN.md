@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `4b9d55d`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `8769c41`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -618,20 +618,37 @@ request-pump, ProductRunner and resource-factory suite passed 246 tests; scoped 
 mypy passed. Diff, ASCII and docs checks pass. The implementation is accepted offline. See
 [MASTER_PLAN section 183](MASTER_PLAN.md#183-m2-p2b-2n-productrunner-owner-operation-coordinator-accepted-offline-2026-11-08).
 
-The approved sequence identifies the remaining separately scoped implementation tasks:
+##### M2-P2b-2o. Issue the active cleanup guard and exact-unit stop
 
-1. Active guard issuer and active-only exact stop entrypoint. Depends on reviewed 2n. Verify owner,
-   basis, resource/provider/settings/capsule pins, phase transitions, journal/OBSERVED identity,
-   live manager-anchor matching and revalidation immediately around exact stop. Keep
-   `RecoveryStopGuard` recovery-only.
-2. Exact-unit and cgroup empty-boundary proof, supervisor reply and descriptor ordering, and
-   Task/quota/STOP/recovery composition. Depends on reviewed 2n and active guard plus the accepted
-   supervisor and request-pump primitives. Verify helper/session joins, no reply on uncertainty,
-   proof ordering and STOP arbitration before any Task/Run write.
+Status: implemented and accepted offline after independent Sol review on 2026-11-08. Baseline:
+`8769c41`. The private Product owner coordinator issues an active cleanup guard only from its
+retained owner binding after exact resolution request and external-session join receipt. A concrete
+generation-owned source revalidates the current owner lock/process/control phase, process-use
+lease, Task lock, resource/provider/settings/capsule pins, and exact current intent/OBSERVED journal
+record. The active-only stop path acquires its own capsule-pinned live manager anchor, compares it
+to the retained manager identity, validates exact OBSERVED unit identity, and rechecks the lock,
+phase, journal and manager after awaited anchor validation immediately before stop. A stop attempt
+is one-shot. Uncertainty retains the binding, lease, locks and anchor. `RecoveryStopGuard` and
+`request_stop_exact_unit` remain recovery-only.
 
-Each slice needs its own implementation brief, focused offline failure tests and independent
-review. All three retain `FIXED_FAKE_V1` startup; they do not authorize live systemd, provider,
-account, model, or paid operation.
+Evidence: the combined focused owner-operation, stopper and Product resource-factory suite passed
+162 tests before the final targeted regressions; the latest verifier/guard/stop regression set
+passed 4 tests in 1.83s. Scoped Ruff, format and mypy passed for five Python files; diff and ASCII
+checks passed. Sol approved the race corrections with no remaining blocker. This offline seam does
+not add cgroup emptiness proof, descriptor release, or full Task/quota/STOP/recovery composition.
+Resolution callbacks with the generation source cannot send terminal RESOLVED without the later
+2p proof. Startup remains `FIXED_FAKE_V1`; no process-bound START selection or live systemd,
+provider, account, model or paid operation is enabled. See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08).
+
+##### M2-P2b-2p. Prove exact scope emptiness and compose terminal resolution
+
+Next implementation slice. Depends on accepted 2o plus the supervisor, request-pump and owner
+binding primitives. Add exact-unit and cgroup empty-boundary proof, supervisor reply and descriptor
+ordering, and Task/quota/STOP/recovery composition. Keep unresolved cleanup without terminal reply
+or resource release; arbitrate proof against STOP before any dependent Task/Run write. Verify helper
+and session joins, exact journal evidence, cancellation and lock/lease retention using offline
+fixtures. This does not select process-bound Product startup or enable live systemd/provider,
+account, model or paid operation. Do not create or start M3 as part of this slice.
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

@@ -34,6 +34,177 @@ class ProductRuntimeGenerationError(Exception):
     """The current Product Runtime generation is fenced or cannot stop safely."""
 
 
+class _ProductGenerationOperationSource:
+    """Generation-owned verifier over the current control head and invocation journal."""
+
+    def __init__(
+        self,
+        resources: ProductRuntimeResources,
+        owner_lock: LocalOwnerLock,
+        owner_identity: RuntimeOwnerIdentity,
+        cancellation: asyncio.Event,
+    ) -> None:
+        self.resources = resources
+        self.owner_lock = owner_lock
+        self.owner_identity = owner_identity
+        self.generation = str(owner_identity.generation)
+        self.cancellation = cancellation
+        self._stop_committed = False
+        self._stop_command_id: str | None = None
+        self._recovery_recorded = False
+
+    def _mark_stop_verified(self, command_id: str) -> None:
+        self.owner_lock.validate_for_root(
+            self.resources.paths.state_root,
+            (self.resources.root_device, self.resources.root_inode),
+        )
+        self.resources.validate_storage()
+        head = self.resources.control.get_head()
+        stop = getattr(head, "stop_command", None)
+        if (
+            getattr(head, "runtime_id", None) != self.owner_identity.runtime_id
+            or getattr(head, "recovery_only", True)
+            or getattr(getattr(head, "owner", None), "identity", None) != self.owner_identity
+            or getattr(getattr(head, "owner", None), "state", None) != "STOPPING"
+            or stop is None
+            or stop.outcome != "PENDING"
+            or stop.command.operation != "STOP"
+            or stop.command.target_generation != self.owner_identity.generation
+            or stop.command.command_id != command_id
+            or self.resources.control.get_command(command_id) != stop
+        ):
+            raise ProductRuntimeGenerationError("STOPPING transition cannot be recorded")
+        self._stop_committed = True
+        self._stop_command_id = command_id
+
+    def _mark_recovery_verified(self) -> None:
+        self.owner_lock.validate_for_root(
+            self.resources.paths.state_root,
+            (self.resources.root_device, self.resources.root_inode),
+        )
+        self.resources.validate_storage()
+        head = self.resources.control.get_head()
+        owner = getattr(head, "owner", None)
+        if (
+            getattr(head, "runtime_id", None) != self.owner_identity.runtime_id
+            or getattr(head, "recovery_only", True)
+            or owner is None
+            or owner.identity != self.owner_identity
+            or owner.state != "RECOVERY_REQUIRED"
+            or owner.process != read_current_process_identity()
+        ):
+            raise ProductRuntimeGenerationError("recovery transition cannot be recorded")
+        self._recovery_recorded = True
+
+    def validate(self, binding: object, *, for_launch: bool) -> None:
+        """Re-read generation authority and retained process-use evidence."""
+        from agent_harness.providers.codex.recovery_capsule import (
+            load_recovery_capsule,
+            verify_capsule_physical_identities,
+        )
+        from agent_harness.runtime.product_owner_operation import _OwnerOperationBinding
+
+        if type(binding) is not _OwnerOperationBinding:
+            raise ProductRuntimeGenerationError("owner operation binding is invalid")
+        if asyncio.current_task() is not binding.owner_task:
+            raise ProductRuntimeGenerationError("owner operation is outside its owning task")
+        if (
+            binding.generation != self.generation
+            or binding.pins.owner_identity != self.owner_identity
+            or binding.lease._owner_task is not binding.owner_task
+            or binding.lease.generation != self.generation
+            or binding.lease._gate._active_lease is not binding.lease
+        ):
+            raise ProductRuntimeGenerationError("owner operation identity is no longer current")
+        binding.task_lock.revalidate(binding.task_key)
+        self.owner_lock.validate_for_root(
+            self.resources.paths.state_root,
+            (self.resources.root_device, self.resources.root_inode),
+        )
+        self.resources.validate_storage()
+        self.resources.revalidate_manifest()
+        self.resources.revalidate_provider_runtime_configuration()
+        if read_current_process_identity() != binding.pins.owner_process:
+            raise ProductRuntimeGenerationError("owner process identity changed")
+
+        head = self.resources.control.get_head()
+        owner = getattr(head, "owner", None)
+        pins = binding.pins
+        if (
+            getattr(head, "runtime_id", None) != self.owner_identity.runtime_id
+            or getattr(head, "recovery_only", True)
+            or owner is None
+            or owner.identity != self.owner_identity
+            or owner.process != pins.owner_process
+            or owner.execution_basis != "CODEX_PROCESS_BOUND_V1"
+            or owner.resource_digest != pins.resource_digest
+            or owner.provider_recovery_capsule_digest != pins.capsule_digest
+            or pins.execution_basis != "CODEX_PROCESS_BOUND_V1"
+            or self.resources.provider_runtime_observation.digest != pins.settings_digest
+        ):
+            raise ProductRuntimeGenerationError("durable owner or provider pins changed")
+        capsule = load_recovery_capsule(
+            self.resources.invocations,
+            self.owner_identity.runtime_id,
+            self.owner_identity.generation,
+            expected_sha256=pins.capsule_digest,
+        )
+        if capsule != pins.capsule:
+            raise ProductRuntimeGenerationError("retained recovery capsule changed")
+        verify_capsule_physical_identities(capsule)
+
+        phase = getattr(owner, "state", None)
+        if for_launch:
+            if (
+                phase != "RUNNING"
+                or self.cancellation.is_set()
+                or self._stop_committed
+                or self._recovery_recorded
+                or binding.lease._gate.admission_closed
+            ):
+                raise ProductRuntimeGenerationError("new process-use admission is not RUNNING")
+        elif phase == "RUNNING":
+            if (
+                self.cancellation.is_set()
+                or self._stop_committed
+                or self._recovery_recorded
+                or binding.lease._gate.admission_closed
+            ):
+                raise ProductRuntimeGenerationError("RUNNING phase is inconsistent with its fence")
+        elif phase == "STOPPING":
+            stop = getattr(head, "stop_command", None)
+            if (
+                not self._stop_committed
+                or not self._stop_command_id
+                or not self.cancellation.is_set()
+                or stop is None
+                or stop.outcome != "PENDING"
+                or stop.command.operation != "STOP"
+                or stop.command.target_generation != self.owner_identity.generation
+                or stop.command.command_id != self._stop_command_id
+                or self.resources.control.get_command(self._stop_command_id) != stop
+                or not binding.lease._gate.admission_closed
+            ):
+                raise ProductRuntimeGenerationError("STOPPING authority is not verified")
+        elif phase == "RECOVERY_REQUIRED":
+            if (
+                not self._recovery_recorded
+                or not self.cancellation.is_set()
+                or not binding.lease._gate.admission_closed
+            ):
+                raise ProductRuntimeGenerationError("recovery transition is not verified")
+        else:
+            raise ProductRuntimeGenerationError("durable owner phase does not permit cleanup")
+
+        evidence = binding.launch_evidence
+        if evidence is not None:
+            process_use_id = evidence.process_use_record.intent.process_use_id
+            current = self.resources.invocations.get_process_use(process_use_id)
+            if current != evidence.process_use_record:
+                raise ProductRuntimeGenerationError("process-use journal evidence changed")
+            evidence.validate_for(pins, binding.operation)
+
+
 class ProductRuntimeGeneration:
     """Bind one already-running owner generation to all Project runners and one fence."""
 
@@ -69,6 +240,10 @@ class ProductRuntimeGeneration:
         self._recovery_recorded = False
         self._failure: str | None = None
         self._stop_committed = False
+        self._stop_command_id: str | None = None
+        self._operation_source = _ProductGenerationOperationSource(
+            resources, owner_lock, owner_identity, self.cancellation
+        )
         self._owner_loop_claim_lock = threading.Lock()
         self._owner_loop_claimed = False
 
@@ -185,7 +360,6 @@ class ProductRuntimeGeneration:
                     self.resources.control.apply(request)
                 except RuntimeControlStoreConflict:
                     continue
-                self._stop_committed = True
                 self._validate_owner_lock()
                 self.resources.validate_storage()
                 stopped = self.resources.control.get_head()
@@ -197,6 +371,9 @@ class ProductRuntimeGeneration:
                     or stopped.stop_command.command.command_id != command_id
                 ):
                     raise ProductRuntimeGenerationError("durable STOP state could not be verified")
+                self._operation_source._mark_stop_verified(command_id)
+                self._stop_committed = True
+                self._stop_command_id = command_id
                 return
             raise ProductRuntimeGenerationError("STOP control head kept changing")
 
@@ -314,6 +491,7 @@ class ProductRuntimeGeneration:
                     raise ProductRuntimeGenerationError(
                         "durable recovery state could not be verified"
                     )
+                self._operation_source._mark_recovery_verified()
                 self._recovery_recorded = True
                 return
             raise ProductRuntimeGenerationError("recovery control head kept changing")
@@ -337,6 +515,10 @@ class ProductRuntimeGeneration:
             self.resources.paths.state_root,
             (self.resources.root_device, self.resources.root_inode),
         )
+
+    def _validate_owner_operation(self, binding: object, *, for_launch: bool) -> None:
+        """Delegate operation validation to this generation's retained concrete source."""
+        self._operation_source.validate(binding, for_launch=for_launch)
 
     def _owner_operation_coordinator_for_runner(
         self,
