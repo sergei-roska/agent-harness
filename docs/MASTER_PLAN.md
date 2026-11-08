@@ -2967,7 +2967,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Based on `develop` baseline `b693e8a`, this docs-only entry links the
   [M2-S1 evidence inventory](M2_LIVE_ADMISSION.md) and corrects the stale
   [Codex profile-home note](CODEX_PROFILE_HOME.md) about config-layer validation: current
-  `adapter.py` calls the validator after `initialize` and before account/quota/thread setup.
+  `adapter.py` validates the account after `initialize`, then calls the config-layer validator
+  before quota/thread setup.
 - The inventory separates offline source/test evidence from the historical 2026-11-04 live
   record. The old run used the earlier adapter/configuration path, consumed its ten-thread
   allowance, and recorded `/tmp` write bypass and bundled skills in the model context. Current
