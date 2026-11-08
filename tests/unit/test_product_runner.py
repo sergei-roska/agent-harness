@@ -173,6 +173,23 @@ async def test_task_lock_capability_revalidates_only_its_bound_task(tmp_path: Pa
             capability.revalidate(env.key(task_id="task.other"))
 
 
+async def test_task_lock_capability_cannot_be_forged_by_direct_construction(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    from agent_harness.core.product_runner import _ProductTaskLockCapability
+
+    env = make_env(tmp_path)
+    owner = asyncio.current_task()
+    assert owner is not None
+    with pytest.raises(RunnerRefused, match="issued only by ProductRunner._lock"):
+        _ProductTaskLockCapability(env.key(), owner, -1, tmp_path / "fake.lock", 1, 2)
+    forged = object.__new__(_ProductTaskLockCapability)
+    with pytest.raises(RunnerRefused, match="no longer held"):
+        forged.revalidate()
+
+
 async def test_task_lock_capability_rejects_foreign_task_use(tmp_path: Path) -> None:
     import asyncio
 
@@ -209,6 +226,29 @@ async def test_task_lock_capability_rejects_replaced_lock_path(tmp_path: Path) -
         lock_path.write_bytes(b"replacement")
         with pytest.raises(RunnerRefused, match="path identity changed"):
             capability.revalidate()
+
+
+async def test_task_lock_capability_rejects_a_competing_flock_holder(tmp_path: Path) -> None:
+    import fcntl
+    import os
+
+    import agent_harness.core.product_runner as product_runner_module
+
+    env = make_env(tmp_path)
+    key = env.key()
+    lock_path = env.state_root / "runner-locks" / key.project_id / f"{key.task_id}.lock"
+
+    with env.runner._lock(key) as capability:
+        state = product_runner_module._PRODUCT_TASK_LOCK_CAPABILITIES[capability]
+        fcntl.flock(state.descriptor, fcntl.LOCK_UN)
+        competing_descriptor = os.open(lock_path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            fcntl.flock(competing_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with pytest.raises(RunnerRefused, match="flock is no longer held"):
+                capability.revalidate()
+        finally:
+            fcntl.flock(competing_descriptor, fcntl.LOCK_UN)
+            os.close(competing_descriptor)
 
 
 # ---- quota gate, switching, waiting -----------------------------------------------------

@@ -2877,13 +2877,16 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 ## 177. M2-P2b-2j scoped Product Task-lock capability implemented pending review (2026-11-08)
 
 - `ProductRunner._lock()` now yields an opaque capability only while its existing Project/Task
-  flock is held. It exposes a copied `TaskKey` and a revalidation method, captures the descriptor's
-  device/inode identity, checks the opened descriptor against the current non-followed lock path,
-  and expires on context exit. The fd is not exposed.
+  flock is held. It exposes a copied `TaskKey` and a revalidation method, checks the current
+  exclusive flock on the exact captured descriptor, validates descriptor/path device/inode
+  identity, and expires on context exit. `_lock()` registers the instance with its private active
+  capability state; direct construction and unregistered instances are refused. The fd is not
+  exposed through the capability API.
 - Focused ProductRunner tests cover successful scoped use, wrong Task, foreign-task use, use after
-  release, and lock-path replacement. `uv run --locked pytest -q tests/unit/test_product_runner.py`
-  passed 68 tests. Scoped Ruff lint/format and mypy, `git diff --check`, and ASCII checks passed;
-  the full repository suite was not run.
+  release, lock-path replacement, direct-construction refusal, and a lost flock with a competing
+  holder. `uv run --locked pytest -q tests/unit/test_product_runner.py` passed 70 tests. Scoped Ruff
+  lint/format and mypy, `git diff --check`, and ASCII checks passed; the full repository suite was not
+  run.
 - This capability grants no process stop, cleanup, recovery, or provider authority. No Codex,
   systemd, process-use dispatch, active-cleanup guard, or startup selection is wired; Product startup
   remains `FIXED_FAKE_V1`. Independent review is pending.
