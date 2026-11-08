@@ -591,6 +591,14 @@ placement may expose only the accepted restricted stream wrappers; owner resourc
 coordinator's private operation state. The retained manager-anchor identity is a pin only, not a
 live exact-stop capability.
 
+For Product Task and quota launches, pass that retained snapshot into the journaled launch context.
+The launcher captures a fresh capsule-bound `PrelaunchManagerRoot` and compares the complete
+`ManagerAnchorSnapshot`, excluding only `observed_at`, before persisting intent or spawning. A
+missing or changed snapshot refuses before the process-use journal is mutated or a process is
+started. The held capture remains subject to the launcher's existing revalidation around spawn and
+observation. Non-Product callers may omit this optional expected snapshot and retain their existing
+launch behavior.
+
 The binding identifies exactly one operation kind. A Task operation records the complete
 ProviderInvocationKey, exact Attempt ID, retained invocation plan digest, provider/profile and
 settings pins. The invocation scope's Project and Task must exactly equal both the enclosing

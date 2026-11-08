@@ -9,6 +9,13 @@ and the [M3-M7 execution map](docs/POST_M2_DELIVERY_PLAN.md). They identify depe
 boundaries, failure evidence and user decisions. They are planning documents; product support and
 milestone acceptance still require the evidence recorded below and in MASTER_PLAN.
 
+M2-P2b-2w adds a private async ProductRuntime composition preparer from the retained V2 capsule,
+provider digest and a closed, revalidated manager snapshot. Journaled Task/quota launches compare
+the fresh manager snapshot with that pin before persisting intent or spawning. This remains partial
+offline evidence: startup still selects `FIXED_FAKE_V1`, the typed Task boundary refuses without
+accepted current-pass recovery evidence, and START selection and installed recovery remain open.
+See [MASTER_PLAN section 213](docs/MASTER_PLAN.md#213-m2-p2b-2w-private-process-bound-owner-composition-accepted-offline-2026-11-09).
+
 An M2 UI extension proposal is available at
 [docs/ui-review/m2-proposal/README.md](docs/ui-review/m2-proposal/README.md) for user review. It
 remains a static fixture; the account, Task, and Runtime screens are not product controls.
