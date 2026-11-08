@@ -2878,15 +2878,16 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 
 - `ProductRunner._lock()` now yields an opaque capability only while its existing Project/Task
   flock is held. It exposes a copied `TaskKey` and a revalidation method, checks the current
-  exclusive flock on the exact captured descriptor, validates descriptor/path device/inode
-  identity, and expires on context exit. `_lock()` registers the instance with its private active
-  capability state; direct construction and unregistered instances are refused. The fd is not
-  exposed through the capability API.
+  exclusive flock through a retained duplicate witness for the captured lock file, validates
+  witness/path device/inode identity, and expires on context exit. `_lock()` closes the original
+  numeric descriptor before yielding, preventing descriptor reuse from retargeting validation or
+  release. It registers the instance with its private active capability state; direct construction
+  and unregistered instances are refused. The fd is not exposed through the capability API.
 - Focused ProductRunner tests cover successful scoped use, wrong Task, foreign-task use, use after
   release, lock-path replacement, direct-construction refusal, and a lost flock with a competing
-  holder. `uv run --locked pytest -q tests/unit/test_product_runner.py` passed 70 tests. Scoped Ruff
-  lint/format and mypy, `git diff --check`, and ASCII checks passed; the full repository suite was not
-  run.
+  holder, plus reuse of the closed original descriptor number. `uv run --locked pytest -q tests/unit/test_product_runner.py`
+  passed 71 tests. Scoped Ruff lint/format and mypy,
+  `git diff --check`, and ASCII checks passed; the full repository suite was not run.
 - This capability grants no process stop, cleanup, recovery, or provider authority. No Codex,
   systemd, process-use dispatch, active-cleanup guard, or startup selection is wired; Product startup
   remains `FIXED_FAKE_V1`. Independent review is pending.

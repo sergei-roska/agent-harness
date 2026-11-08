@@ -168,6 +168,7 @@ async def test_task_lock_capability_revalidates_only_its_bound_task(tmp_path: Pa
     with env.runner._lock(key) as capability:
         assert capability.task_key == key
         assert not hasattr(capability, "fd")
+        assert not hasattr(capability, "_state_for")
         capability.revalidate(key)
         with pytest.raises(RunnerRefused, match="different Task"):
             capability.revalidate(env.key(task_id="task.other"))
@@ -249,6 +250,38 @@ async def test_task_lock_capability_rejects_a_competing_flock_holder(tmp_path: P
         finally:
             fcntl.flock(competing_descriptor, fcntl.LOCK_UN)
             os.close(competing_descriptor)
+
+
+async def test_task_lock_capability_uses_anchor_after_original_fd_is_reused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import os
+
+    env = make_env(tmp_path)
+    key = env.key()
+    original_dup = os.dup
+    original_descriptor: int | None = None
+
+    def capture_dup(descriptor: int) -> int:
+        nonlocal original_descriptor
+        original_descriptor = descriptor
+        return original_dup(descriptor)
+
+    monkeypatch.setattr(os, "dup", capture_dup)
+    replacement_descriptor: int | None = None
+    with env.runner._lock(key) as capability:
+        assert original_descriptor is not None
+        with pytest.raises(OSError):
+            os.fstat(original_descriptor)
+        replacement_descriptor = os.open(os.devnull, os.O_RDONLY)
+        assert replacement_descriptor == original_descriptor
+        capability.revalidate(key)
+
+    assert replacement_descriptor is not None
+    try:
+        os.fstat(replacement_descriptor)
+    finally:
+        os.close(replacement_descriptor)
 
 
 # ---- quota gate, switching, waiting -----------------------------------------------------

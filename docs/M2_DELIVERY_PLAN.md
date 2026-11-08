@@ -455,15 +455,17 @@ Status: implemented offline, pending independent review. Boundary: `core/product
 `tests/unit/test_product_runner.py`; no Runtime owner, Codex, systemd, provider, or process-use
 dispatch wiring. While `_lock()` owns its existing Project/Task flock, it yields an opaque
 task-affine capability exposing only a copied `TaskKey` and revalidation. Revalidation checks the
-current exclusive flock on the exact captured descriptor and the descriptor/path device/inode
-identity; context exit expires the capability. It exposes no fd and grants no stop, cleanup,
-recovery, or provider authority.
+current exclusive flock through a retained duplicate witness for the captured lock file and the
+witness/path device/inode identity. `_lock()` closes the original numeric descriptor before yielding,
+so descriptor reuse cannot retarget capability validation or release. Context exit expires the
+capability. It exposes no fd and grants no stop, cleanup, recovery, or provider authority.
 
 Accept: exact identity and in-context revalidation succeed; wrong Task, foreign asyncio task,
 post-release, and replaced-path use fail closed; existing nonblocking lock acquisition and release
 behavior remains unchanged. Focused ProductRunner tests and scoped locked-tool checks are required.
-Evidence: `uv run --locked pytest -q tests/unit/test_product_runner.py` passed 70 tests, including
-refusal of direct construction and a lost captured flock with a competing holder. Scoped Ruff
+Evidence: `uv run --locked pytest -q tests/unit/test_product_runner.py` passed 71 tests, including
+refusal of direct construction, a lost flock with a competing holder, and original descriptor reuse.
+Scoped Ruff
 lint/format and mypy passed, as did `git diff --check` and ASCII checks. The full repository suite
 was not run. This prerequisite alone does not issue the active-owner cleanup guard or change
 fake-only startup.
