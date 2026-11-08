@@ -1190,6 +1190,10 @@ authorized scope. Claim only the behavior actually observed, with remaining gaps
 
 ### M2-W1. Agree Reviewer/Tester individually
 
+Status: draft v1 is prepared in [docs/roles/reviewer-tester.md](roles/reviewer-tester.md) and
+awaits user review. It is explicitly not accepted, implemented, registered or active. The proposal
+recommends an immutable read-only result snapshot and recorded Developer check evidence until a
+confined check runner is verified.
 Depends on: the user participating in R0; discussion can proceed alongside infrastructure.
 Boundary: one proposed `docs/roles/reviewer-tester.md`, followed by one versioned Role change.
 Result: agree purpose, inputs/output verdict and findings, instructions, tools, permissions, skills,
