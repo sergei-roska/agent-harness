@@ -3435,8 +3435,12 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   OBSERVATION_FAILED; discovery still returned the Task after the first failure, the observer ran
   four times across the two visits, and the Task remained WAITING_FOR_QUOTA. This confirms an
   immediate retry loop when the wait index is lost and observation is unavailable.
+- The probe covered a missing index. Source inspection confirms the same immediate rediscovery
+  when an existing wait record is already expired: observation failure does not advance its
+  next_check_at value.
 - No provider, process, account, network, or model action was used. No source behavior changed.
 - Required follow-up: define and implement a durable retry schedule for observation failures on a
-  waiting Task, separate from evidence that quota is exhausted. The schedule must survive owner
-  restart and preserve a fresh quota check before dispatch. M2-R1 remains open until this and the
-  integrated owner-driven resume/switch path are accepted.
+  waiting Task, separate from evidence that quota is exhausted. Discovery must respect the retry
+  time before and after owner restart; the later visit must perform fresh observation before any
+  dispatch. M2-R1 remains open until this and the integrated owner-driven resume/switch path are
+  accepted.

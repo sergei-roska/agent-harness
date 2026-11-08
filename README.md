@@ -98,8 +98,8 @@ and [MASTER_PLAN section 196](docs/MASTER_PLAN.md#196-m2-p2b-2t-private-generati
 A focused M2-R1 regression also verifies that a missing or unreadable quota-wait index causes a
 fresh quota observation; a still-exhausted profile restores the wait without dispatch. Integrated
 owner-driven resume and profile switching remain open. The fake-server Codex/ProductRunner suite
-also passes. A separate gap remains: observer failure after a lost wait index leaves the Task due
-again immediately. See [M2-R1](docs/M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch).
+also passes. A separate gap remains: observer failure after a missing or expired wait index leaves
+the Task due again immediately. See [M2-R1](docs/M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch).
 M2-P2b-2p adds exact unit and cgroup subtree emptiness proof, retained process/session/output
 settlement, and proof-gated terminal resolution. The owner validates two exact unit observations
 around a complete cgroup snapshot, revalidates the manager anchor and owner evidence, drains
