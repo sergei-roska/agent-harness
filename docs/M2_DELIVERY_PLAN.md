@@ -1008,8 +1008,11 @@ durable assertions; its own rerun could not complete in its restricted environme
 
 ### M2-P3j. Recover parent death after START intent and before child spawn
 
-Status: implemented offline; independent review pending. Extend the installed-wheel fixed-fake
-fixture with a fourth isolated state root. In a subprocess using the installed wheel, call the
+Status: implemented and independently reviewed offline. A 2026-11-09 recheck timed out after 120
+seconds in the broader installed smoke; the same timeout reproduced on unchanged `develop`. At
+timeout, the first START remained PENDING at generation 0 with no owner. Current-environment
+reproducibility is unverified. The installed-wheel fixed-fake fixture has a fourth isolated state
+root. In a subprocess using the installed wheel, the test calls the
 public process controller for the pending START and inject a hard exit at its launch boundary,
 after a fresh inspection verifies the exact command is PENDING, generation remains 0, there is no
 owner or process, and the owner lock is AVAILABLE. Emit a marker at that boundary before `os._exit`
@@ -1024,7 +1027,8 @@ process-scope creation, process-tree containment, cancellation or full P3 accept
 Verification: `uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py
 -k claim_failures` passed 1 test with 17 deselected; the full touched module passed 18 tests. The
 test builds and installs the locked wheel in an external Python 3.13.12 environment. Independent
-review is pending. See [MASTER_PLAN section 210](MASTER_PLAN.md#210-m2-p3j-parent-crash-after-start-intent-before-child-spawn-implemented-offline-2026-11-08).
+review approved the source and assertions. The 2026-11-09 recheck did not complete and is not
+acceptance evidence. See [MASTER_PLAN section 210](MASTER_PLAN.md#210-m2-p3j-parent-crash-after-start-intent-before-child-spawn-implemented-offline-2026-11-08).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

@@ -190,8 +190,11 @@ P3j adds a hard exit at the installed parent controller's launch boundary after 
 PENDING and before child spawn. A marker verifies the exit point; retrying the same command reaches
 generation 1 and STOPPED without changing Task, Run or workspace facts or creating Attempts or
 provider invocations. The focused smoke and full touched module passed on 2026-11-08; independent
-review is pending. It does not establish systemd scopes, process-tree containment, cancellation or
-full P3 acceptance. See [P3j evidence](docs/MASTER_PLAN.md#210-m2-p3j-parent-crash-after-start-intent-before-child-spawn-implemented-offline-2026-11-08).
+review approved the source and assertions. A 2026-11-09 repeat timed out after 120 seconds in the
+broader installed smoke, also reproduced on unchanged `develop`; the timed-out fixture remained at
+generation 0 with the first START PENDING and no owner. Current-environment reproducibility remains
+unverified. It does not establish systemd scopes, process-tree containment, cancellation or full P3
+acceptance. See [P3j evidence](docs/MASTER_PLAN.md#210-m2-p3j-parent-crash-after-start-intent-before-child-spawn-implemented-offline-2026-11-08).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not
