@@ -95,6 +95,12 @@ release a Task/profile lock or generation lease without the concrete scope proof
 controller and commands remain FIXED_FAKE_V1. This seam does not establish successful active cleanup,
 installed-child recovery, process-bound START, or live execution. See [M2-P2b-2t](docs/M2_DELIVERY_PLAN.md#m2-p2b-2t-add-a-private-offline-productruntimegeneration-test-composition-seam)
 and [MASTER_PLAN section 196](docs/MASTER_PLAN.md#196-m2-p2b-2t-private-generation-composition-test-seam-accepted-offline-2026-11-08).
+A focused offline integration probe now runs one Task through a generation-built ProductRunner and
+its owner coordinator using an instrumented test adapter, synthetic `OBSERVED` evidence, and inert
+streams. It verifies the correlated launch/resolution route and that unresolved state retains the
+Task/profile locks and generation lease. It does not call `CodexAppServerAdapter.execute` or prove
+boundary emptiness, cleanup, host containment, or process-bound START. See [M2-P2b-2u](docs/M2_DELIVERY_PLAN.md#m2-p2b-2u-exercise-one-generation-task-through-the-owner-coordinator-offline)
+and [MASTER_PLAN section 207](docs/MASTER_PLAN.md#207-m2-p2b-2u-generation-task-coordinator-route-accepted-offline-2026-11-08).
 A focused M2-R1 regression also verifies that a missing or unreadable quota-wait index causes a
 fresh quota observation; a still-exhausted profile restores the wait without dispatch. The bounded
 observer-retry slice is accepted offline. It adds a separate durable retry schedule, retry-aware

@@ -71,10 +71,12 @@ end-to-end restart acceptance remain open.
 Status: P2 composition design, P2a, P2b gate contract/standalone primitive, and P2b-2 contracts
 and implementation slices through 2p plus the Task-side 2q adapter are accepted offline after
 independent review. The latest 2n owner-operation coordinator, 2o active cleanup guard/exact stop,
-and 2p exact-scope proof/terminal resolution are independently accepted by Sol. Overall
-composition remains incomplete: ProductRuntime generation wiring, quota mediation, process-bound
-START selection, and installed recovery integration remain open. Startup remains `FIXED_FAKE_V1`,
-and M2-S1/S2 and live gates remain closed. See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
+and 2p exact-scope proof/terminal resolution are independently accepted by Sol. Project/profile
+pin selection, owner-mediated quota observation, and the private generation test-composition seam
+are also accepted; 2u adds one offline ProductRunner Task-to-coordinator route probe using an
+instrumented adapter. Overall composition remains incomplete: production ProductRuntime Codex
+composition, process-bound START selection, and installed recovery integration remain open. Startup
+remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
 [section 185](MASTER_PLAN.md#185-m2-p2b-2p-exact-scope-empty-proof-and-terminal-resolution-accepted-offline-2026-11-08),
 the [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
 and [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).
@@ -740,6 +742,28 @@ Evidence: the focused composition regressions passed 9 tests; the complete
 `test_product_runtime_resource_factory.py` suite passed 153 tests, owner-operation tests passed 25,
 and Codex runner/quota tests passed 148. Full Ruff lint and format checks plus mypy for 270 source
 files passed. Full repository pytest was not run. See [MASTER_PLAN section 196](MASTER_PLAN.md#196-m2-p2b-2t-private-generation-composition-test-seam-accepted-offline-2026-11-08).
+
+##### M2-P2b-2u. Exercise one generation Task through the owner coordinator offline
+
+Status: independently reviewed and accepted offline on 2026-11-08. One Task runs through a
+ProductRuntimeGeneration-built ProductRunner and its shared owner coordinator. A test adapter
+receives the ProductRunner request and Attempt, submits a typed generation-pinned launch request,
+and requests correlated ABORT resolution after inert session streams join. A synthetic durable
+`OBSERVED` event supplies the owner evidence. The test verifies exact Project/profile and
+invocation/Attempt binding, selected generation and capsule pins, launch plan digest, the joined
+session receipt, and retention of the unresolved binding, Task/profile locks, and generation lease.
+The forked test child bounds the intentionally pending visit and its process-held locks.
+
+This is a ProductRunner-to-coordinator route probe. Its instrumented adapter does not call
+`CodexAppServerAdapter.execute`; it does not establish boundary proof, successful cleanup, unit or
+cgroup emptiness, host containment, process-bound START selection, or live execution. The injected
+boundary callback is not called. No provider process, model turn, account action, or external write
+ran.
+
+Evidence: `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py` passed
+158 tests. The focused test passed 1 test with 157 deselected. Ruff lint and format checks for the
+touched test plus `git diff --check` passed. Full repository pytest and mypy were not run. See
+[MASTER_PLAN section 207](MASTER_PLAN.md#207-m2-p2b-2u-generation-task-coordinator-route-accepted-offline-2026-11-08).
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
