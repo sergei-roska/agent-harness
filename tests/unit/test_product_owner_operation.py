@@ -60,6 +60,7 @@ from agent_harness.runtime.product_owner_operation import (
     ProductOwnerOperationCoordinator,
     ProductOwnerOperationError,
     ProductOwnerOperationPins,
+    ProductOwnerOperationPinSet,
     QuotaOwnerOperation,
     TaskOwnerOperation,
 )
@@ -98,7 +99,7 @@ class _Supervisor:
         return None
 
 
-def _capsule(tmp_path: Path) -> RecoveryCapsuleV2:
+def _capsule(tmp_path: Path, *, include_second_profile: bool = False) -> RecoveryCapsuleV2:
     original = _make_v2_capsule(tmp_path)
     profile_root = Path(original.profiles_root.path) / "profile.alpha"
     profile_root.mkdir(mode=0o700)
@@ -108,6 +109,21 @@ def _capsule(tmp_path: Path) -> RecoveryCapsuleV2:
     home.mkdir(mode=0o700)
     lock = profile_root / "profile.lock"
     lock.touch(mode=0o600)
+    profiles = [ProfilePaths("profile.alpha", profile_root, codex_home, home, lock)]
+    memberships = [(PROJECT, "profile.alpha")]
+    if include_second_profile:
+        second_root = Path(original.profiles_root.path) / "profile.beta"
+        second_root.mkdir(mode=0o700)
+        second_codex = second_root / "codex"
+        second_codex.mkdir(mode=0o700)
+        second_home = second_root / "home"
+        second_home.mkdir(mode=0o700)
+        second_lock = second_root / "profile.lock"
+        second_lock.touch(mode=0o600)
+        profiles.append(
+            ProfilePaths("profile.beta", second_root, second_codex, second_home, second_lock)
+        )
+        memberships.append(("project.second", "profile.beta"))
     executables = {item.name: Path(item.identity.physical.path) for item in original.executables}
     return capture_recovery_capsule_v2(
         runtime_id=original.runtime_id,
@@ -117,8 +133,8 @@ def _capsule(tmp_path: Path) -> RecoveryCapsuleV2:
         codex_executable=executables["codex"],
         busctl_executable=executables["busctl"],
         profiles_root=Path(original.profiles_root.path),
-        profiles=(ProfilePaths("profile.alpha", profile_root, codex_home, home, lock),),
-        project_profiles=((PROJECT, "profile.alpha"),),
+        profiles=tuple(profiles),
+        project_profiles=tuple(memberships),
         runtime_uid=original.runtime_uid,
         runtime_username=original.runtime_username,
         scope=ScopeSettings(
@@ -140,11 +156,18 @@ def _capsule(tmp_path: Path) -> RecoveryCapsuleV2:
     )
 
 
-def _pins(capsule: RecoveryCapsuleV2) -> ProductOwnerOperationPins:
+def _pins(
+    capsule: RecoveryCapsuleV2, *, profile_id: str = "profile.alpha"
+) -> ProductOwnerOperationPins:
     typed, _parent = _typed_intent(
         capsule,
+        profile_id=profile_id,
         invocation_key=ProviderInvocationKey(
-            scope=RunScope(project_id=PROJECT, task_id="task.one", run_id="run.one"),
+            scope=RunScope(
+                project_id=PROJECT if profile_id == "profile.alpha" else "project.second",
+                task_id="task.one",
+                run_id="run.one",
+            ),
             attempt_id="attempt.one",
             request_id="request.one",
         ),
@@ -159,7 +182,7 @@ def _pins(capsule: RecoveryCapsuleV2) -> ProductOwnerOperationPins:
         execution_basis="CODEX_PROCESS_BOUND_V1",
         resource_digest="b" * 64,
         provider_id="provider.codex",
-        profile_id="profile.alpha",
+        profile_id=profile_id,
         settings_digest="c" * 64,
         capsule=capsule,
         capsule_digest=capsule_sha256(capsule),
@@ -172,11 +195,12 @@ def _typed_intent(
     *,
     invocation_key: ProviderInvocationKey | None = None,
     observation_id: str | None = None,
+    profile_id: str = "profile.alpha",
 ) -> tuple[Any, Any]:
     root = f"/user.slice/user-{capsule.runtime_uid}.slice/user@{capsule.runtime_uid}.service"
     return build_process_use_intent_v2(
         capsule,
-        "profile.alpha",
+        profile_id,
         root,
         _manager_root_identity(capsule, root),
         invocation_key=invocation_key,
@@ -303,7 +327,7 @@ def _request(
     )
 
 
-def _task_operation(key: Any) -> TaskOwnerOperation:
+def _task_operation(key: Any, *, profile_id: str = "profile.alpha") -> TaskOwnerOperation:
     invocation = ProviderInvocationKey(
         scope=RunScope(project_id=key.project_id, task_id=key.task_id, run_id="run.one"),
         attempt_id="attempt.one",
@@ -314,8 +338,179 @@ def _task_operation(key: Any) -> TaskOwnerOperation:
         invocation_key=invocation,
         attempt_id=invocation.attempt_id,
         plan_digest="d" * 64,
-        profile_id="profile.alpha",
+        profile_id=profile_id,
     )
+
+
+class _TaskLock:
+    def revalidate(self, _key: TaskKey) -> None:
+        return None
+
+
+async def test_pin_set_selects_exact_project_profile_per_binding(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, include_second_profile=True)
+    alpha = _pins(capsule)
+    beta = _pins(capsule, profile_id="profile.beta")
+    pin_set = ProductOwnerOperationPinSet(
+        ((PROJECT, "profile.alpha", alpha), ("project.second", "profile.beta", beta))
+    )
+    generation = str(capsule.candidate_generation)
+    gate = ProductProcessUseGate(generation)
+
+    async def no_launch(*_args: Any) -> Any:
+        pytest.fail("launch handler must not run")
+
+    async def no_resolve(*_args: Any) -> Any:
+        pytest.fail("resolution handler must not run")
+
+    coordinator = ProductOwnerOperationCoordinator(
+        generation,
+        pin_set,
+        no_launch,
+        no_resolve,
+    )
+    expected = (
+        (TaskKey(project_id=PROJECT, task_id="task.one"), "profile.alpha", alpha),
+        (TaskKey(project_id="project.second", task_id="task.two"), "profile.beta", beta),
+    )
+    for key, profile_id, selected in expected:
+
+        async def child(_port: Any, *, expected_pins: ProductOwnerOperationPins = selected) -> None:
+            binding = coordinator._active_binding
+            assert binding is not None
+            assert binding.pins is expected_pins
+
+        lease = await gate.acquire(generation)
+        try:
+            await coordinator.run_task(
+                _task_operation(key, profile_id=profile_id),
+                task_lock=_TaskLock(),
+                lease=lease,
+                child=child,
+            )
+        finally:
+            gate.release(lease)
+    assert coordinator._pins is pin_set
+    assert pin_set.entries == (
+        (PROJECT, "profile.alpha", alpha),
+        ("project.second", "profile.beta", beta),
+    )
+
+
+async def test_quota_operation_resolves_pins_by_enclosing_project_and_profile(
+    tmp_path: Path,
+) -> None:
+    capsule = _capsule(tmp_path, include_second_profile=True)
+    alpha = _pins(capsule)
+    beta = _pins(capsule, profile_id="profile.beta")
+    pin_set = ProductOwnerOperationPinSet(
+        ((PROJECT, "profile.alpha", alpha), ("project.second", "profile.beta", beta))
+    )
+    generation = str(capsule.candidate_generation)
+    gate = ProductProcessUseGate(generation)
+
+    async def no_launch(*_args: Any) -> Any:
+        pytest.fail("launch handler must not run")
+
+    async def no_resolve(*_args: Any) -> Any:
+        pytest.fail("resolution handler must not run")
+
+    coordinator = ProductOwnerOperationCoordinator(generation, pin_set, no_launch, no_resolve)
+    key = TaskKey(project_id="project.second", task_id="task.quota")
+
+    async def child(_port: Any) -> None:
+        binding = coordinator._active_binding
+        assert binding is not None
+        assert binding.pins is beta
+
+    lease = await gate.acquire(generation)
+    try:
+        await coordinator.run_quota(
+            QuotaOwnerOperation(
+                task_key=key,
+                observation_id="quota.observation.second",
+                profile_id="profile.beta",
+            ),
+            task_lock=_TaskLock(),
+            lease=lease,
+            child=child,
+        )
+    finally:
+        gate.release(lease)
+    assert coordinator._pins is pin_set
+
+
+@pytest.mark.parametrize(
+    ("project_id", "profile_id"),
+    (("project.missing", "profile.alpha"), (PROJECT, "profile.beta")),
+)
+async def test_pin_set_refuses_missing_project_profile_before_child_or_handlers(
+    tmp_path: Path, project_id: str, profile_id: str
+) -> None:
+    capsule = _capsule(tmp_path, include_second_profile=True)
+    alpha = _pins(capsule)
+    beta = _pins(capsule, profile_id="profile.beta")
+    pin_set = ProductOwnerOperationPinSet(
+        ((PROJECT, "profile.alpha", alpha), ("project.second", "profile.beta", beta))
+    )
+    generation = str(capsule.candidate_generation)
+    gate = ProductProcessUseGate(generation)
+    handler_calls: list[str] = []
+
+    async def launch_handler(*_args: Any) -> Any:
+        handler_calls.append("launch")
+
+    async def resolution_handler(*_args: Any) -> Any:
+        handler_calls.append("resolve")
+
+    coordinator = ProductOwnerOperationCoordinator(
+        generation,
+        pin_set,
+        launch_handler,
+        resolution_handler,
+    )
+    child_calls: list[bool] = []
+    key = TaskKey(project_id=project_id, task_id="task.foreign")
+    lease = await gate.acquire(generation)
+    try:
+
+        async def child(_port: Any) -> None:
+            child_calls.append(True)
+
+        with pytest.raises(ProductOwnerOperationError, match="Project/profile"):
+            await coordinator.run_task(
+                _task_operation(key, profile_id=profile_id),
+                task_lock=_TaskLock(),
+                lease=lease,
+                child=child,
+            )
+    finally:
+        gate.release(lease)
+    assert child_calls == []
+    assert handler_calls == []
+    assert coordinator._active_binding is None
+
+
+def test_pin_set_rejects_duplicate_and_capsule_mismatched_entries(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, include_second_profile=True)
+    alpha = _pins(capsule)
+    with pytest.raises(ProductOwnerOperationError, match="duplicate"):
+        ProductOwnerOperationPinSet(
+            ((PROJECT, "profile.alpha", alpha), (PROJECT, "profile.alpha", alpha))
+        )
+    with pytest.raises(ProductOwnerOperationError, match="profile differs"):
+        ProductOwnerOperationPinSet(((PROJECT, "profile.beta", alpha),))
+    with pytest.raises(ProductOwnerOperationError, match="omits"):
+        ProductOwnerOperationPinSet(((PROJECT, "profile.alpha", alpha),))
+    (tmp_path / "other").mkdir()
+    other_capsule = _capsule(tmp_path / "other", include_second_profile=True)
+    with pytest.raises(ProductOwnerOperationError, match="generation identities"):
+        ProductOwnerOperationPinSet(
+            (
+                (PROJECT, "profile.alpha", alpha),
+                ("project.second", "profile.beta", _pins(other_capsule, profile_id="profile.beta")),
+            )
+        )
 
 
 def _ambiguous_owner_child(root: str, connection: Any) -> None:

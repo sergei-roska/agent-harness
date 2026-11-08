@@ -77,6 +77,9 @@ retains the binding, lease, locks and anchor; a source-backed callback cannot se
 RESOLVED without the 2p scope proof. `RecoveryStopGuard` remains recovery-only. This is accepted
 offline after independent Sol review. `ProductRuntimeGeneration` remains `FIXED_FAKE_V1` and does
 not expose Codex process-use operations; startup tests assert its runners hold no coordinator.
+M2-P2b-2r is an implementation candidate pending independent review: owner operations can select
+immutable pins by exact Project/profile membership while retaining the existing single-pin API.
+ProductRuntimeGeneration, START and live process-use wiring remain outside that candidate.
 M2-P2b-2p adds exact unit and cgroup subtree emptiness proof, retained process/session/output
 settlement, and proof-gated terminal resolution. The owner validates two exact unit observations
 around a complete cgroup snapshot, revalidates the manager anchor and owner evidence, drains

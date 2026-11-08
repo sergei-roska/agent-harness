@@ -1293,3 +1293,14 @@ still verify exact placement under `codex.slice` during integration; the scanner
 that accepted layout. These sources inform implementation but do not replace independent review of
 the implementation and tests. No live query, journal write, stop operation, `PROVEN_EMPTY`
 composition, Runtime wiring, or recovery authority is added by this implementation.
+
+## Candidate: immutable profile-specific owner pins
+
+The coordinator may retain one immutable pin set keyed by exact `(Project, profile)` membership
+from a single capsule and generation. It resolves pins from the enclosing Task's Project and the
+Task or quota operation profile before creating a binding. Each binding retains its selected
+immutable pins for later validation, evidence and cleanup; shared coordinator state is never
+mutated per operation. A missing membership refuses before child or launch-handler invocation.
+Single-pin coordinator callers remain supported. This amendment is an implementation candidate
+pending independent review and does not wire ProductRuntimeGeneration, quota composition, startup,
+or live process-use authority.
