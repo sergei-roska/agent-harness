@@ -124,8 +124,10 @@ P2b-2 protocol-task ownership clarification accepted offline after independent S
 P2b-2c acquisition-backed profile-lock duplication, P2b-2d typed owner request boundary, and
 P2b-2e owner profile-lock capability bridge are also implemented and accepted offline.
 The active owner-operation cleanup path now proves exact scope emptiness and gates terminal
-resolution through 2p. Product/Codex Task/quota dispatch and installed STOP/recovery lifecycle
-integration remain open; the current Product startup is still fixed-fake only. See the
+resolution through 2p. Task-side owner-mediated Codex adapter support is implemented and accepted
+offline in 2q; Product Runtime generation wiring and quota mediation remain open. Installed
+STOP/recovery lifecycle integration remains open; the current Product startup is still fixed-fake
+only. See the
 [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate),
 [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
 and [protocol-task ownership clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-p2b-2-protocol-task-ownership-clarification).
@@ -664,6 +666,37 @@ approved with no blocking findings. The full repository suite was not run. This 
 seam: Product startup stays `FIXED_FAKE_V1`; process-bound START selection, P3 installed-child
 recovery acceptance, live systemd/provider, account, model and paid operations remain closed. M2
 remains open. Do not create or start M3 as part of this slice.
+
+##### M2-P2b-2q. Route the Codex Task adapter through owner process-use requests
+
+Implemented and accepted offline after independent Sol review on 2026-11-08. When an owner port is supplied with the complete
+V2 capsule and journal settings, the Task adapter binds the launch request to the invocation,
+Attempt, exact ProductRunner plan digest, candidate generation, retained capsule/settings digests,
+prepared launch argv/environment/cwd and held profile lock. It uses only the restricted streams
+from the owner, joins the external AppServer session, then requires an exact matching RESOLVED
+reply before returning a normal result. Both port requests execute inline in the tracked child
+task. An entered launch without placement and any missing/mismatched resolution retain the child
+profile lock; only the pump's typed pre-handler refusal/cancellation releases it as proven no
+launch. Errors do not fall back to child process spawning or profile-only cleanup. Standalone
+calls without an owner port keep their existing path. The adapter preserves the exact typed
+pre-handler cancellation through lock cleanup. The pump waits for the tracked child despite
+repeated parent cancellation, then propagates cancellation only after the child has released its
+profile lock. Cleanup errors remain visible; generic CancelledError remains ambiguous and does
+not release the lock.
+
+Evidence uses only the fake app-server through a fake owner process-stream port. The focused
+process-use pump plus Codex adapter/runner suites passed 238 tests, including real parent-task
+cancellation with child cleanup before outer propagation, adapter classification of typed
+pre-handler cancellation and source-lock release, repeated cancellation during paused cleanup,
+cleanup RuntimeError propagation, unresolved classification when child cancellation leaves the
+source lock held, real ProductProcessUseRequestPump channel launch/resolution, failed-resolution
+lock retention, and generic/entered cancellation cases.
+`uv run --locked ruff check .`,
+`uv run --locked ruff format --check .` (393 files) and `uv run --locked mypy src tests`
+(269 source files) passed. The full repository pytest suite was not run. Independent Sol review approved the Task-side
+slice after reproducing the canceled-child/held-lock probe and running 8 focused cancellation
+regressions. This does not wire ProductRuntimeGeneration or Codex startup selection, mediate quota,
+implement P3 installed-child recovery, or close S1/S2/live admission.
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 

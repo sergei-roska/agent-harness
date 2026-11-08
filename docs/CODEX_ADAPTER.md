@@ -28,6 +28,25 @@ progress/argument bounds. Nothing is read from the environment. The adapter iden
 `0.166.0` (the schema version), declared in `src/agent_harness/providers/codex/identity.py`
 (constants only, shared with other Codex modules).
 
+An offline owner-mediated Task path is implemented and accepted after independent review when an
+explicit owner request port, RecoveryCapsuleV2 and process-use journal are supplied together. It
+submits exact Task, Attempt and
+invocation-plan pins plus the prepared launch argv, environment, cwd and held profile-lock identity
+to the owner. The adapter attaches only to the returned restricted streams, joins the external
+AppServer session, then requires the matching `RESOLVED` owner reply before returning a normal
+provider result. Unresolved owner cleanup fails closed and does not use child process observations
+as containment evidence. Both owner-port calls stay in the tracked Product child task. An entered
+launch without placement or a matching RESOLVED reply retains the child profile lock; only exact
+typed pre-handler refusal/cancellation is treated as proof that no process-use launch occurred.
+The request pump delivers the typed pre-handler cancellation to the child for lock cleanup, then
+propagates outer cancellation after the child finishes. If the child itself ends with plain
+`CancelledError` while the source profile lock remains held, the pump marks the operation unresolved.
+Generic cancellation never becomes a no-launch proof. Calls without an owner port retain the
+existing standalone behavior.
+Product Runtime generation composition, quota mediation, normal Codex startup selection, P3
+installed-child recovery acceptance, S1/S2 and live admission remain open; this path has only
+fake-process-stream offline evidence.
+
 ## execute() sequence
 
 One private app-server process per call, never shared. Pre-checks run before any lock or process:

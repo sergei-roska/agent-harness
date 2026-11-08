@@ -185,6 +185,8 @@ class ProductProcessUseRequestPump:
         self._placement: ProcessUseLaunchPlacement | None = None
         self._terminal_reply: ProcessUseTerminalReply | None = None
         self._unresolved: bool = False
+        self._cancel_after_child: bool = False
+        self._cancelled_launch_lock_source: ProfileLock | None = None
         self._active_message: _Message | None = None
         self._active_service_started: bool = False
 
@@ -297,6 +299,35 @@ class ProductProcessUseRequestPump:
                         )
                     return cast(_T, self._child_result())
         except BaseException as error:
+            if self._cancel_after_child and isinstance(error, asyncio.CancelledError):
+                current = asyncio.current_task()
+                if current is not None:
+                    current.uncancel()
+                if helper is not None and not helper.done():
+                    helper.cancel()
+                    while not helper.done():
+                        try:
+                            await helper
+                        except asyncio.CancelledError:
+                            current = asyncio.current_task()
+                            if current is not None:
+                                current.uncancel()
+                    if helper.cancelled():
+                        helper = None
+                tracked_child = self._child_task
+                assert tracked_child is not None
+                while not tracked_child.done():
+                    try:
+                        await asyncio.shield(tracked_child)
+                    except asyncio.CancelledError:
+                        if tracked_child.cancelled():
+                            break
+                        current = asyncio.current_task()
+                        if current is not None:
+                            current.uncancel()
+                    except Exception:
+                        break
+                return cast(_T, self._child_result())
             cancellation_seen = False
             if helper is not None:
                 if not helper.done():
@@ -511,6 +542,34 @@ class ProductProcessUseRequestPump:
 
     def _child_result(self) -> Any:
         assert self._child_task is not None
+        if self._cancel_after_child:
+            lock_source = self._cancelled_launch_lock_source
+            assert lock_source is not None
+            try:
+                self._child_task.result()
+            except ProductProcessUseRequestCancelled as error:
+                if type(error) is not ProductProcessUseRequestCancelled:
+                    raise
+                if lock_source.held:
+                    self._unresolved = True
+                    raise ProductProcessUsePumpUnresolved(
+                        "child did not release its profile lock after pre-launch refusal"
+                    ) from error
+            except asyncio.CancelledError:
+                if lock_source.held:
+                    self._unresolved = True
+                    raise ProductProcessUsePumpUnresolved(
+                        "cancelled child did not release its profile lock after pre-launch refusal"
+                    ) from None
+                raise
+            else:
+                if lock_source.held:
+                    self._unresolved = True
+                    raise ProductProcessUsePumpUnresolved(
+                        "child completed without releasing its profile lock "
+                        "after pre-launch refusal"
+                    )
+            raise asyncio.CancelledError
         try:
             result = self._child_task.result()
         except BaseException as error:
@@ -542,11 +601,17 @@ class ProductProcessUseRequestPump:
                 self._active_message = None
                 self._active_service_started = False
                 return
-            except ProductProcessUseRequestCancelled:
-                message.reply.cancel()
+            except ProductProcessUseRequestCancelled as error:
+                # This exact callback result proves cancellation happened before external
+                # launch handling. Preserve that fact for the child instead of reducing it to
+                # an indistinguishable canceled Future.
+                self._cancel_after_child = True
+                self._cancelled_launch_lock_source = message.lock_source
+                if not message.reply.done():
+                    message.reply.set_exception(error)
                 self._active_message = None
                 self._active_service_started = False
-                raise
+                return
             except Exception as error:
                 self._unresolved = True
                 pump_error = ProductProcessUsePumpUnresolved("launch request routing failed")

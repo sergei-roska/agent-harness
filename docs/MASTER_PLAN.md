@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status (2026-11-07, planning baseline `d5f7785`): M1 is accepted as an offline fake-provider milestone. M2 is in progress: Product owner infrastructure, the fixed-fake recovery path, Codex library composition, mediated Developer controls and standalone process-use recovery have accepted evidence. Real-provider Product child integration, full restart/live acceptance, product Roles/workflow, account UI and the minimal release candidate remain open. M3-M7 are planned; M3 starts after explicit M2 exit, and M7 migration is conditional on measured need.
+Status (2026-11-08; planning baseline `d5f7785`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3a/P3b recovery slices, S1a auth-file metadata preflight, and the Task-side P2b-2q owner-mediated Codex adapter. ProductRuntime Codex composition, full P2/P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
 Current execution maps: [remaining M2](M2_DELIVERY_PLAN.md) and [M3-M7](POST_M2_DELIVERY_PLAN.md). These maps refine the backlog below without changing product requirements or accepting unimplemented behavior. Dated entries from section 11 onward preserve historical handoffs and evidence; their old next-step and quota status is not current operational authority.
 
@@ -3238,3 +3238,107 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   drain, unknown-effect parking and UNVERIFIED host handling are not established. Startup remains
   FIXED_FAKE_V1. Codex process-bound START, systemd, live providers/accounts/models, paid actions
   and M3 remain out of scope. See [P3b delivery card](M2_DELIVERY_PLAN.md#m2-p3b-retry-after-a-partial-recovery-proof), [README](../README.md), and the separate [M2-S1a auth preflight evidence](#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08).
+
+## 189. M2-P2b-2q Task-side owner-mediated Codex adapter candidate (2026-11-08)
+
+- Implementation commit `412e753c4a962c08bad1531293145a5b05ae74f3`, based on `develop` baseline
+  `6b95efd`. `compose_codex_runner()` now passes the configured
+  Product owner request port into each Codex adapter. The adapter requires a V2 capsule, retained
+  provider-settings digest and process-use journal when that port exists; it checks the capsule's
+  profile, project, executable, client and scope pins plus held profile-lock identity before
+  requesting launch.
+- The Task launch request binds the provider invocation, Attempt and exact
+  `ProviderInvocationPlan` digest along with runtime/generation/capsule/settings pins and the
+  prepared argv/environment/cwd. Owner mode uses only the returned restricted streams. Cleanup
+  joins the external AppServer session before asking the owner to resolve; only an exact RESOLVED
+  reply counts as parent-proven cleanup. Cancellation, timeout, ambiguity and unresolved outcomes
+  request ABORT. Errors never fall back to owned process spawning or profile-only cleanup. The
+  standalone adapter path remains unchanged when no owner port is supplied.
+- Verification: `uv run --locked pytest -q tests/unit/test_codex_adapter.py
+  tests/unit/test_codex_runner.py` passed 211 tests after the review correction in section 187.
+  `uv run --locked ruff check .`,
+  `uv run --locked ruff format --check .` (393 files), and `uv run --locked mypy src tests`
+  (269 source files) passed. The full repository pytest suite was not run. The owner path test uses
+  only the fake app-server and a fake process-stream owner; no systemd, provider account, network,
+  model turn or paid action was used.
+- This is a Task-side offline candidate only. ProductRuntimeGeneration wiring, normal Codex
+  selection, quota mediation, wider P2 composition, P3 installed-child recovery, S1/S2 and live
+  admission remain open. Startup remains `FIXED_FAKE_V1`; M2 remains open. See the [2q delivery
+  card](M2_DELIVERY_PLAN.md#m2-p2b-2q-route-the-codex-task-adapter-through-owner-process-use-requests),
+  [Codex adapter details](CODEX_ADAPTER.md) and [README status](../README.md).
+
+## 190. M2-P2b-2q tracked-child and unresolved-lock correction (2026-11-08)
+
+- Follow-up commit `7a84defa3452a6aca845f9b8150c4893b7484c04` corrects the Task adapter candidate
+  from section 189. Both owner request calls now execute in the real ProductProcessUseRequestPump
+  tracked child task; the launch path no longer uses the adapter's task-creating race helper, and
+  resolution cleanup no longer runs in a shield helper task.
+- The stop watcher cancels the tracked child only while an owner launch request is active. The
+  adapter tracks whether launch entry occurred, treats only the pump's exact typed pre-handler
+  refusal/cancellation as proven no-launch, and retains its profile-lock descriptor after an
+  ambiguous entered launch or a missing/mismatched RESOLVED reply. In those states containment
+  remains unproven. Cancellation during inline resolution also retains the lock.
+- Verification: the focused Codex adapter/runner suite passed 211 tests, including the actual
+  ProductProcessUseRequestPump channel for launch and resolution, pre-handler refusal, launch
+  cancellation, failed reply lock retention and resolution cancellation. Locked Ruff check,
+  format check (393 files), and mypy (269 source files) passed. Full repository pytest was not run.
+- This correction adds no ProductRuntimeGeneration wiring, Codex startup selection, quota mediation,
+  P3 installed-child recovery, S1/S2, credentials or live authority. Startup remains
+  `FIXED_FAKE_V1`; wider P2 and M2 remain open.
+
+## 191. M2-P2b-2q typed pre-handler cancellation delivery (2026-11-08)
+
+- Follow-up commit `7662f03e3c950c37077aa233ee42f7aa45e45552` corrects the pump's cancellation
+  handoff. When the owner launch callback raises the exact `ProductProcessUseRequestCancelled`
+  sentinel before external handler entry, the pump now delivers that sentinel as the launch
+  Future's exception. It does not convert the proof into an indistinguishable cancelled Future.
+- The adapter recognizes only that exact typed proof as no-launch, reports a contained boundary
+  refusal and releases its source lock after cleanup. Generic task cancellation remains ambiguous
+  and retains the lock. The pump waits for child cleanup after the typed refusal, then propagates
+  outer CancelledError so the original owner cancellation is preserved.
+- Verification: the focused process-use pump, Codex adapter and runner suites passed 236 tests.
+  The real parent-task cancellation regression confirms the child sees the typed proof and
+  finishes cleanup before the pump propagates cancellation; the end-to-end adapter regression
+  confirms contained classification and source-lock release. Generic and entered-launch
+  cancellation retain the lock. Locked Ruff check, format check (393 files), and mypy (269 source
+  files) passed. Full repository pytest was not run.
+- No process authority or Product Runtime generation wiring was added. Normal Codex selection,
+  quota mediation, wider P2, P3 installed-child recovery, S1/S2 and live gates remain open. Startup
+  remains `FIXED_FAKE_V1`; M2 remains open.
+
+## 192. M2-P2b-2q repeated-cancellation cleanup correction (2026-11-08)
+
+- Follow-up correction on this branch preserves the exact `ProductProcessUseRequestCancelled`
+  sentinel through adapter cleanup. The pump retains the typed launch's source lock, defers
+  repeated parent cancellation while joining the tracked child, and propagates outer cancellation
+  only after the child releases that lock. A child cleanup `RuntimeError` remains visible; a
+  missing lock release is unresolved. No `BaseException` suppression or adapter-specific pump
+  result marker is used.
+- Verification: focused process-use pump, Codex adapter and runner suites passed 237 tests.
+  Regressions cover a second parent cancellation while cleanup pauses before lock release, cleanup
+  `RuntimeError` propagation, and the real pump channel carrying typed refusal through adapter
+  cleanup. `uv run --locked ruff check .`, `uv run --locked ruff format --check .` (393 files),
+  and `uv run --locked mypy src tests` (269 source files) passed. Full repository pytest was not
+  run. Checks used fake process streams and app-server behavior only.
+- This remains a Task-side offline candidate. ProductRuntime wiring, normal Codex selection,
+  quota mediation, wider P2, P3 installed-child recovery, S1/S2, credentials and live authority
+  remain open. Startup remains `FIXED_FAKE_V1`; M2 remains open. See the
+  [2q delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2q-route-the-codex-task-adapter-through-owner-process-use-requests).
+
+## 193. M2-P2b-2q cancelled-child lock classification accepted offline (2026-11-08)
+
+- Follow-up commit on the Task-side slice fixes the pre-launch cancellation drain when the
+  child itself ends with plain `CancelledError`. If its retained source profile lock is still
+  held, the pump now marks the path unresolved and raises `ProductProcessUsePumpUnresolved`;
+  cancellation propagates only after lock release.
+- Verification: focused process-use pump, Codex adapter and runner suites passed 238 tests. The
+  real pump-channel regression delivers the typed pre-handler refusal, cancels the child during
+  cleanup, and confirms the held source lock is classified unresolved. Ruff, format (393 files),
+  mypy (269 source files), `git diff --check` and ASCII checks passed. Full repository pytest was
+  not run. Fake-only checks; no process authority or provider action.
+- Independent Sol review approved this Task-side slice after reproducing the canceled-child/held-lock
+  probe and running 8 focused cancellation regressions.
+- ProductRuntime wiring, normal Codex selection, quota mediation, wider P2, P3 installed-child
+  recovery, S1/S2 and live authority remain open. Startup remains `FIXED_FAKE_V1`; M2 remains
+  open. See the
+  [2q delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2q-route-the-codex-task-adapter-through-owner-process-use-requests).
