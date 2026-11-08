@@ -8,7 +8,12 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import cast
 
-from agent_harness.providers.codex.client import AppServerStreams, LaunchSpec
+from agent_harness.providers.codex.client import (
+    AppServerStreams,
+    ExternalAppServerJoinReceipt,
+    LaunchSpec,
+    external_session_join_receipt_matches,
+)
 from agent_harness.providers.codex.launch import (
     LaunchBoundaryUnavailableError,
     ProfileLockDuplicate,
@@ -68,10 +73,14 @@ class ProcessScopeSupervisor:
         self._streams: AppServerStreams | None = None
         self._watcher: asyncio.Task[int] | None = None
         self._start_task: asyncio.Task[AppServerStreams] | None = None
-        self._completion: asyncio.Task[LifecycleResult] | None = None
+        owner = asyncio.current_task()
+        self._owner_task = cast(asyncio.Task[object] | None, owner)
         self._resolution_request: ScopeResolutionRequest | None = None
+        self._resolution_join: ExternalAppServerJoinReceipt | None = None
+        self._resolution_result: LifecycleResult | None = None
         self._start_called = False
         self._stdin_closed = False
+        self._cancellation_seen = False
 
     async def start(self) -> AppServerStreams:
         """Run the journaled scope launch and return only protocol stream capabilities."""
@@ -79,6 +88,11 @@ class ProcessScopeSupervisor:
             if self._start_called:
                 raise RuntimeError("process supervisor is one-shot")
             self._start_called = True
+            if self._owner_task is None:
+                owner = asyncio.current_task()
+                if owner is None:
+                    raise RuntimeError("process supervisor requires an owning asyncio task")
+                self._owner_task = cast(asyncio.Task[object], owner)
             self._start_task = asyncio.create_task(self._start_once(), name="codex-scope-launch")
         return await self._await_start()
 
@@ -126,13 +140,23 @@ class ProcessScopeSupervisor:
             self._watch_process(process), name="codex-scope-process-watcher"
         )
 
-    async def finish(self, request: ScopeResolutionRequest) -> LifecycleResult:
-        """Handle the owner's request; the owner port must enforce prior adapter session join."""
-        return await self._complete(request)
+    async def finish(
+        self,
+        request: ScopeResolutionRequest,
+        *,
+        session_join: ExternalAppServerJoinReceipt | None = None,
+    ) -> LifecycleResult:
+        """Resolve only after the exact external protocol session has joined."""
+        return await self._complete(request, session_join=session_join)
 
-    async def abort(self, request: ScopeResolutionRequest) -> LifecycleResult:
-        """Handle the owner's request; the owner port must enforce prior adapter session join."""
-        return await self._complete(request)
+    async def abort(
+        self,
+        request: ScopeResolutionRequest,
+        *,
+        session_join: ExternalAppServerJoinReceipt | None = None,
+    ) -> LifecycleResult:
+        """Resolve only after the exact external protocol session has joined."""
+        return await self._complete(request, session_join=session_join)
 
     def _validated_scope(self) -> ScopeLaunch:
         scope = self._launch_spec.scope
@@ -169,33 +193,53 @@ class ProcessScopeSupervisor:
             ) from error
         return scope
 
-    async def _complete(self, request: ScopeResolutionRequest) -> LifecycleResult:
+    async def _complete(
+        self,
+        request: ScopeResolutionRequest,
+        *,
+        session_join: ExternalAppServerJoinReceipt | None,
+    ) -> LifecycleResult:
         if type(request) is not ScopeResolutionRequest:
             raise TypeError("scope cleanup requires an exact provider-layer resolution request")
         if request.request_id != self._request_id or request.result_id != self._result_id:
             raise ValueError("scope resolution request does not match this launch result")
-        if self._completion is None:
-            if self._start_task is None:
-                raise RuntimeError("process supervisor has not started")
-            self._resolution_request = request
-            self._completion = asyncio.create_task(
-                self._resolve_after_start(request), name="codex-scope-parent-cleanup"
-            )
-        elif request != self._resolution_request:
+        if asyncio.current_task() is not self._owner_task:
+            raise RuntimeError("only the process supervisor owner task may resolve its scope")
+        if self._resolution_result is not None:
+            if request != self._resolution_request or session_join is not self._resolution_join:
+                raise ValueError(
+                    "scope resolution was already settled with another identity or kind"
+                )
+            return self._resolution_result
+        streams = self._streams
+        if streams is None:
+            if session_join is not None:
+                raise ValueError("session join receipt was supplied without launched streams")
+        elif type(session_join) is not ExternalAppServerJoinReceipt or not (
+            external_session_join_receipt_matches(streams, session_join)
+        ):
+            raise ValueError("exact session join receipt is required for the launched streams")
+        if self._start_task is None:
+            raise RuntimeError("process supervisor has not started")
+        if self._resolution_request is not None and (
+            request != self._resolution_request or session_join is not self._resolution_join
+        ):
             raise ValueError("scope resolution was already requested with another identity or kind")
-        task = self._completion
-        result = await self._await_completion(task)
-        return result
-
-    async def _await_completion(self, task: asyncio.Task[LifecycleResult]) -> LifecycleResult:
-        cancelled = False
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                cancelled = True
-        result = task.result()
-        if cancelled:
+        self._resolution_request = request
+        self._resolution_join = session_join
+        try:
+            result = await self._resolve_after_start(request)
+        except asyncio.CancelledError:
+            self._resolution_request = None
+            self._resolution_join = None
+            raise
+        if result.reason == "external session join is unproven":
+            self._resolution_request = None
+            self._resolution_join = None
+            return result
+        self._resolution_result = result
+        if self._cancellation_seen:
+            self._cancellation_seen = False
             raise asyncio.CancelledError
         return result
 
@@ -203,10 +247,12 @@ class ProcessScopeSupervisor:
         start_task = self._start_task
         if start_task is None:
             return LifecycleResult(Resolution.UNRESOLVED, reason="scoped launch was not started")
+        cancelled = False
         while not start_task.done():
             try:
                 await asyncio.shield(start_task)
             except asyncio.CancelledError:
+                cancelled = True
                 if start_task.done():
                     break
             except BaseException:
@@ -220,6 +266,17 @@ class ProcessScopeSupervisor:
             await self._cancel_join_watcher()
             return LifecycleResult(
                 Resolution.UNRESOLVED, reason="scoped launch did not settle successfully"
+            )
+        streams = self._streams
+        session_join = self._resolution_join
+        if streams is not None and (
+            session_join is None or not external_session_join_receipt_matches(streams, session_join)
+        ):
+            await self._cancel_join_watcher()
+            if cancelled:
+                raise asyncio.CancelledError
+            return LifecycleResult(
+                Resolution.UNRESOLVED, reason="external session join is unproven"
             )
         if self._scope is None or self._lock is None:
             await self._cancel_join_watcher()
@@ -239,9 +296,17 @@ class ProcessScopeSupervisor:
             self._stdin_closed = True
             assert self._scope is not None
             async with asyncio.timeout(self._scope.settings.command_timeout):
-                await process.stdin.wait_closed()
+                while True:
+                    try:
+                        await process.stdin.wait_closed()
+                        break
+                    except asyncio.CancelledError:
+                        self._cancellation_seen = True
+                        current = asyncio.current_task()
+                        if current is not None:
+                            current.uncancel()
             return True
-        except (OSError, RuntimeError, TimeoutError, asyncio.CancelledError):
+        except (OSError, RuntimeError, TimeoutError):
             return False
 
     @staticmethod
