@@ -768,8 +768,13 @@ async def observe_codex_quota_owner(
         launch_entered = True
         try:
             placement = await owner_process_use_port.request_launch(request, lock_source=lock)
-        except (ProductProcessUseRequestRejected, ProductProcessUseRequestCancelled):
-            launch_refused = True
+        except ProductProcessUseRequestRejected as error:
+            if type(error) is ProductProcessUseRequestRejected:
+                launch_refused = True
+            raise
+        except ProductProcessUseRequestCancelled as error:
+            if type(error) is ProductProcessUseRequestCancelled:
+                launch_refused = True
             raise
         if type(placement) is not ProcessUseLaunchPlacement or (
             placement.request_id != request.request_id

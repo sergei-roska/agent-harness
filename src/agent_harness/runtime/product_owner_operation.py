@@ -49,6 +49,7 @@ from agent_harness.runtime.local import read_current_process_identity
 from agent_harness.runtime.product_process_use_gate import ProductProcessUseLease
 from agent_harness.runtime.product_process_use_pump import (
     LaunchRequest,
+    ProductProcessUsePumpUnresolved,
     ProductProcessUseRequestCancelled,
     ProductProcessUseRequestPump,
     ProductProcessUseRequestRejected,
@@ -820,8 +821,26 @@ class ProductOwnerOperationCoordinator:
                     binding.launch_evidence = evidence
                     if self._generation_source is not None:
                         self._generation_source.validate(binding, for_launch=True)
-            except ProductProcessUseRequestRejected:
-                raise
+            except ProductProcessUseRequestRejected as error:
+                if not handler_entered and type(error) is ProductProcessUseRequestRejected:
+                    raise
+                if handler_entered:
+                    binding.unresolved = True
+                    raise ProductProcessUsePumpUnresolved(
+                        "owner launch handler failed after entry; outcome is unresolved"
+                    ) from error
+                raise ProductProcessUseRequestRejected(
+                    "launch admission or preflight was refused"
+                ) from error
+            except ProductProcessUseRequestCancelled as error:
+                if not handler_entered and type(error) is ProductProcessUseRequestCancelled:
+                    raise
+                if handler_entered:
+                    binding.unresolved = True
+                    raise ProductProcessUsePumpUnresolved(
+                        "owner launch handler cancelled after entry; outcome is unresolved"
+                    ) from error
+                raise ProductProcessUseRequestCancelled from error
             except asyncio.CancelledError as error:
                 if not handler_entered:
                     raise ProductProcessUseRequestCancelled from error

@@ -61,7 +61,10 @@ from agent_harness.providers.codex.quota import (
     scoped_quota_settings,
 )
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2, capsule_sha256
-from agent_harness.runtime.product_process_use_pump import ProductProcessUseRequestRejected
+from agent_harness.runtime.product_process_use_pump import (
+    ProductProcessUseRequestCancelled,
+    ProductProcessUseRequestRejected,
+)
 from agent_harness.runtime.product_process_use_requests import (
     OwnerProcessUsePort,
     ProcessUseLaunchPlacement,
@@ -1335,3 +1338,34 @@ async def test_owner_quota_typed_prelaunch_refusal_releases_lock(
     released = acquire_profile_lock_only(settings.profiles_root, "alpha")
     assert not isinstance(released, ProfileBusy)
     released.release()
+
+
+class _EnteredRequestRejected(ProductProcessUseRequestRejected):
+    pass
+
+
+class _EnteredRequestCancelled(ProductProcessUseRequestCancelled):
+    pass
+
+
+@pytest.mark.parametrize("sentinel_type", [_EnteredRequestRejected, _EnteredRequestCancelled])
+async def test_owner_quota_subclass_sentinels_after_launch_entry_retain_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sentinel_type: type[BaseException],
+) -> None:
+    settings, _capsule = _owner_quota_settings(tmp_path)
+    port = _QuotaPort(_owner_streams())
+    port.launch_error = sentinel_type("ambiguous port outcome")
+    _install_owner_preflight_fakes(monkeypatch, settings, port)
+
+    with pytest.raises(sentinel_type, match="ambiguous port outcome"):
+        await observe_codex_quota_owner(
+            settings,
+            "alpha",
+            "quota.observation.ambiguous_sentinel",
+            cast(OwnerProcessUsePort, port),
+        )
+    assert port.lock is not None and port.lock.held
+    assert port.resolutions == []
+    port.lock.release()

@@ -23,6 +23,7 @@ from test_codex_process_use import (
 from test_codex_process_use_recovery import _manager_snapshot
 from test_codex_recovery_capsule import _make_v2_capsule
 
+import agent_harness.runtime.product_owner_operation as owner_operation_module
 from agent_harness.contracts import ProviderExecutionRequest, RunScope
 from agent_harness.contracts.execution import AttemptRecord
 from agent_harness.contracts.runtime import RuntimeOwnerIdentity
@@ -68,6 +69,8 @@ from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
 from agent_harness.runtime.product_process_use_pump import (
     LaunchRequest,
     ProductProcessUsePumpError,
+    ProductProcessUsePumpUnresolved,
+    ProductProcessUseRequestCancelled,
     ProductProcessUseRequestRejected,
 )
 from agent_harness.runtime.product_process_use_requests import (
@@ -345,6 +348,108 @@ def _task_operation(key: Any, *, profile_id: str = "profile.alpha") -> TaskOwner
 class _TaskLock:
     def revalidate(self, _key: TaskKey) -> None:
         return None
+
+
+@pytest.mark.parametrize(
+    "sentinel_type", [ProductProcessUseRequestRejected, ProductProcessUseRequestCancelled]
+)
+async def test_handler_entered_sentinels_become_unresolved_owner_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sentinel_type: type[BaseException],
+) -> None:
+    capsule = _capsule(tmp_path)
+    pins = _pins(capsule)
+    generation = str(capsule.candidate_generation)
+    gate = ProductProcessUseGate(generation)
+    handler_calls: list[LaunchRequest] = []
+    resolution_calls: list[ProcessUseResolutionRequest] = []
+
+    async def launch_handler(
+        request: LaunchRequest, _lock: ProfileLock
+    ) -> OwnerOperationLaunchEvidence:
+        handler_calls.append(request)
+        raise sentinel_type("handler-entered sentinel")
+
+    async def resolution_handler(
+        request: ProcessUseResolutionRequest, _receipt: Any
+    ) -> ProcessUseTerminalReply:
+        resolution_calls.append(request)
+        return ProcessUseTerminalReply(request.request_id, request.result_id, "RESOLVED")
+
+    coordinator = ProductOwnerOperationCoordinator(
+        generation, pins, launch_handler, resolution_handler
+    )
+    key = TaskKey(project_id=PROJECT, task_id="task.sentinel")
+    operation = QuotaOwnerOperation(
+        task_key=key,
+        observation_id="quota.observation.sentinel",
+        profile_id="profile.alpha",
+    )
+    request = _quota_request(operation.observation_id, capsule)
+    held_locks: list[ProfileLock] = []
+
+    class DirectLaunchPump:
+        def __init__(self, **kwargs: Any) -> None:
+            self._launch_handler = kwargs["launch_handler"]
+
+        async def run_with_port(self, child: Any) -> Any:
+            class Channel:
+                async def request_launch(
+                    _self, value: LaunchRequest, *, lock_source: ProfileLock
+                ) -> ProcessUseLaunchPlacement:
+                    return cast(
+                        ProcessUseLaunchPlacement,
+                        await self_outer._launch_handler(value, lock_source),
+                    )
+
+                async def request_resolution(
+                    _self,
+                    value: ProcessUseResolutionRequest,
+                    *,
+                    session_join: Any,
+                ) -> ProcessUseTerminalReply:
+                    raise AssertionError("unresolved launch cannot resolve")
+
+            self_outer = self
+            return await child(Channel())
+
+    monkeypatch.setattr(owner_operation_module, "ProductProcessUseRequestPump", DirectLaunchPump)
+
+    async def child(port: Any) -> None:
+        lock = _held_profile_lock(capsule)
+        held_locks.append(lock)
+        try:
+            await port.request_launch(request, lock_source=lock)
+        except ProductProcessUseRequestRejected as error:
+            if type(error) is ProductProcessUseRequestRejected:
+                lock.release()
+            raise
+        except ProductProcessUseRequestCancelled as error:
+            if type(error) is ProductProcessUseRequestCancelled:
+                lock.release()
+            raise
+
+    lease = await gate.acquire(generation)
+    try:
+        with pytest.raises(ProductProcessUsePumpUnresolved, match="after entry"):
+            await coordinator.run_quota(
+                operation,
+                task_lock=_TaskLock(),
+                lease=lease,
+                child=child,
+            )
+        binding = coordinator._active_binding
+        assert binding is not None and binding.unresolved
+        assert binding.launch_request is request
+        assert binding.profile_lock is held_locks[0]
+        assert held_locks[0].held
+        assert len(handler_calls) == 1
+        assert resolution_calls == []
+    finally:
+        if held_locks and held_locks[0].held:
+            held_locks[0].release()
+        gate.release(lease)
 
 
 async def test_pin_set_selects_exact_project_profile_per_binding(tmp_path: Path) -> None:
