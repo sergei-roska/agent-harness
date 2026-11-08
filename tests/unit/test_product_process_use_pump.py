@@ -671,6 +671,71 @@ async def test_owner_cancellation_joins_child_after_unresolved_abort_without_rep
     _assert_no_pump_tasks()
 
 
+async def test_retained_owner_services_abort_and_keeps_same_task_until_resolution() -> None:
+    streams = _streams()
+    placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
+    terminal = ProcessUseTerminalReply("request.task", "result.one", "RESOLVED")
+    receipt = await _receipt(streams)
+    request = ProcessUseResolutionRequest("request.task", "result.one", "ABORT")
+    child_started = asyncio.Event()
+    cleanup_release = asyncio.Event()
+    routed: list[ProcessUseResolutionRequest] = []
+
+    async def resolution_handler(
+        value: ProcessUseResolutionRequest, _receipt: Any
+    ) -> ProcessUseTerminalReply:
+        routed.append(value)
+        while not cleanup_release.is_set():
+            try:
+                await cleanup_release.wait()
+            except asyncio.CancelledError:
+                current = asyncio.current_task()
+                if current is not None:
+                    current.uncancel()
+        return terminal
+
+    async def launch_handler(_request: Any, _lock: Any) -> ProcessUseLaunchPlacement:
+        return placement
+
+    pump_holder: list[ProductProcessUseRequestPump] = []
+
+    async def child() -> None:
+        pump = pump_holder[0]
+        await pump.request_launch(_task_request(), lock_source=cast(ProfileLock, object()))
+        try:
+            child_started.set()
+            await asyncio.Event().wait()
+        finally:
+            await pump.request_resolution(request, session_join=receipt)
+
+    async def owner_run() -> None:
+        pump = ProductProcessUseRequestPump(
+            request_kind="TASK",
+            launch_handler=launch_handler,
+            resolution_handler=resolution_handler,
+            retain_unresolved=True,
+        )
+        pump_holder.append(pump)
+        await pump.run(child())
+
+    owner = asyncio.create_task(owner_run(), name="retained-process-use-owner")
+    await child_started.wait()
+    owner.cancel()
+    await asyncio.sleep(0)
+    owner.cancel()
+    await asyncio.sleep(0)
+    assert not owner.done()
+    assert not routed
+    cleanup_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    pump = pump_holder[0]
+    assert routed == [request]
+    assert pump.unresolved is False
+    assert cast(Any, pump)._terminal_reply is terminal
+    _assert_no_pump_tasks()
+
+
 async def test_canceled_child_resolution_future_still_routes_abort_and_records_reply() -> None:
     streams = _streams()
     placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)

@@ -54,6 +54,19 @@ admission, then fresh proof/journal validation and dependent writes are arbitrat
 inside admission. Cancellation during those writes is deferred in the owning task until the
 admitted phase settles; write failures remain visible. This does not provide active cleanup
 authority. Codex Task/quota composition, process cleanup, systemd and live recovery remain open.
+M2-P2b-2n adds a ProductRunner owner-operation coordinator seam for configured offline owners:
+Task invocation and quota observation identities are bound to the enclosing Task visit, typed
+launch/OBSERVED evidence is checked under bounded admission, and unresolved cleanup keeps the
+owner task, Task lock and generation lease pending. A regression verifies an incompatible quota
+observer is refused without being invoked. The child gets a request-only channel in a fresh
+context; owner pins and Task/lease capabilities are not copied into the child context. Request and
+held profile-lock pins are checked before any launch callback; closed admission and pre-handler
+cancellation do not launch or strand the lease. M2-P2b-2n is accepted offline after independent
+Sol review on 2026-11-08; see [MASTER_PLAN section 183](docs/MASTER_PLAN.md#183-m2-p2b-2n-productrunner-owner-operation-coordinator-accepted-offline-2026-11-08).
+`ProductRuntimeGeneration` remains `FIXED_FAKE_V1` and does not expose Codex process-use
+operations; the generation startup test asserts its runners hold no coordinator. Tests use an
+explicitly configured offline coordinator for the isolated ProductRunner seam. No active stop,
+empty-scope proof, live provider, systemd, account, model or paid behavior is enabled.
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

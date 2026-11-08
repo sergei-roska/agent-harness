@@ -3055,3 +3055,40 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   failure tests and independent review.
   Startup remains `FIXED_FAKE_V1`; systemd, Codex/Product dispatch, provider, model, account, paid
   and live gates remain closed.
+
+## 183. M2-P2b-2n ProductRunner owner-operation coordinator accepted offline (2026-11-08)
+
+- Based on `develop` baseline `1c46fc1`. ProductRunner Task invocation and due quota observer
+  paths now run through an owner-operation coordinator when one is explicitly configured. The
+  exact owner Task holds its Task-lock capability and generation lease while the coordinator
+  binds the TaskKey, Task invocation/Attempt/plan or quota observation ID, launch evidence and
+  cleanup lifecycle. Task and quota identities remain distinct; quota observation IDs are bound
+  to their enclosing TaskKey before the observer starts.
+- The child receives a request-only facade. The owner validates typed launch placement, supervisor
+  association, process-use intent, exact `OBSERVED` journal evidence, capsule pins, and retained
+  manager-anchor identity within `lease.admission()`. Admission ends after verified `OBSERVED`;
+  the owner-held binding, lease and Task lock remain through operation and cleanup resolution.
+  The retained pump keeps unresolved cleanup pending in the same owner task and services its exact
+  cancellation ABORT; it does not synthesize a terminal reply or empty-scope proof.
+- The pump child runs under a fresh context and receives a queue-only channel; owner binding, lease
+  and Task-lock state are not copied into the child. Runtime/generation/capsule/provider/profile/
+  settings and actual held profile-lock identity are validated inside admission before the launch
+  callback. Closed admission and pre-handler cancellation refuse without dispatch; pre-handler
+  cancellation propagates as `CancelledError` after child/helper drain.
+- A coordinator-configured quota observer missing either owner-port argument fails closed before
+  invocation. ProductRuntimeGeneration validates the current owner/resources and supplies no
+  Codex coordinator for `FIXED_FAKE_V1`. Offline tests explicitly inject a fake coordinator to
+  exercise actual ProductRunner Task and quota callsites; the generation startup test asserts
+  fixed-fake runners hold no coordinator.
+- Verification: 246 focused tests passed across owner-operation, request-pump, ProductRunner and
+  Product runtime resource-factory tests. The failure matrix includes wrong owner, wrong or expired
+  Task lock, wrong-generation lease, Task/quota substitution, incompatible quota observer, seven
+  mismatched launch-pin refusal cases, closed admission, and pre-handler owner cancellation,
+  unresolved launch before placement with retained Runner lock/lease observed in a disposable
+  process, and lease-before-Task-lock release. Pump tests cover child early exit/failure after
+  placement, unresolved reply, and cancellation draining. Scoped Ruff check, Ruff format check and
+  mypy passed for the eight changed Python files. Diff, ASCII and relative-link checks passed.
+  Independent Sol review approved with no blocking findings on 2026-11-08.
+- No active cleanup guard, exact stop, empty-scope proof, live systemd, Codex startup selection,
+  provider/model/account/paid use, or M2-S1/S2/live admission is implemented or enabled. Startup
+  remains `FIXED_FAKE_V1`.

@@ -72,7 +72,8 @@ Status: design, P2a, P2b/P2b-1, the P2b-2 mediation contract, its P2b-2a externa
 session slice, P2b-2f exact session-join receipt boundary, P2b-2g parent-owned supervisor
 scaffold, and P2b-2h standalone owner-task request-pump primitive are accepted offline after
 independent review. The active-owner cleanup authority design is accepted offline, but its
-implementation remains open. Overall composition remains incomplete;
+implementation remains open. P2b-2n owner-operation coordinator integration is accepted offline
+after independent Sol review on 2026-11-08. Overall composition remains incomplete;
 Product/Codex wiring and exact live scope cleanup remain open.
 Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See
 [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation)
@@ -579,19 +580,52 @@ fixtures only. Startup remains `FIXED_FAKE_V1`; no live provider, systemd, accou
 action, or active cleanup claim is made. See the [accepted owner-held binding
 clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#m2-p2b-2m-owner-held-active-operation-binding-clarification).
 
-The approved sequence identifies the next separately scoped implementation tasks; none of these
-code slices is implemented by this design record:
+##### M2-P2b-2n. Integrate an owner-held Product operation coordinator
 
-1. ProductRunner owner-held operation coordinator binding plus lifetime lease and Task-lock
-   retention on unresolved work. Depends on the accepted 2j lock capability and 2k lease
-   co-holding, with 2l recovery gating. Verify Task/quota-to-Task binding, operation phases and
-   no-unwind retention before adding stop authority.
-2. Active guard issuer and active-only exact stop entrypoint. Depends on slice 1. Verify owner,
+Status: accepted offline after independent Sol review on 2026-11-08. Baseline: `1c46fc1`.
+ProductRunner Task invocation and due quota observer callsites can use an owner-task coordinator
+while the same asyncio task retains its exact Task-lock capability and generation process-use
+lease. Owner-held bindings
+distinguish full Task invocation/Attempt/plan identity from quota observation identity registered
+to the enclosing TaskKey. The child receives only a request facade; launch callbacks return typed
+placement, supervisor, intent, exact `OBSERVED` journal evidence and manager-anchor identity, all
+validated inside bounded `lease.admission()`. Admission ends after verification; the owner
+binding and lifetime scopes remain held through operation resolution.
+
+Retained pump mode keeps unresolved operations pending in the owner task. Cancellation drains the
+child and services its exact ABORT request; no terminal reply is synthesized. The pump creates the
+child under a fresh context and passes a queue-only request channel, so owner binding/lease/Task-lock
+state is absent from the child context. Runtime, generation, capsule, provider, profile, settings
+and actual held profile-lock pins are checked inside admission before the launch callback. Closed
+admission and pre-handler cancellation refuse without intent/spawn; pre-handler cancellation still
+propagates as `CancelledError`. A process-bound quota observer that lacks either owner-port
+argument is refused before invocation.
+ProductRuntimeGeneration validates its owner/resources and supplies no coordinator for the current
+`FIXED_FAKE_V1` generation. Tests explicitly inject an offline fake coordinator to exercise the
+ProductRunner Task and quota callsites; the fixed-fake startup test asserts generation runners
+hold no coordinator. These tests do not prove systemd behavior or scope emptiness.
+Active cleanup, exact stop, empty-boundary proof, supervisor-backed terminal reply, Codex startup
+selection, provider/model/account/paid use and live gates remain out of scope.
+
+Evidence: `test_product_owner_operation.py` covers resolved cancellation retention, quota
+registration/refusal, child context and port isolation, seven pin-mismatch zero-handler cases,
+closed-admission refusal, pre-handler cancellation unwind, foreign-owner/mismatched and expired
+Task locks, wrong-generation lease, Task/quota substitution, lease-before-lock release, and an
+isolated ambiguous-launch probe that observes the Task lock and lease retained before terminating
+only its disposable owner process. Pump tests cover early child exit/failure after placement,
+unresolved child reply, and cancellation draining. The combined focused owner-operation,
+request-pump, ProductRunner and resource-factory suite passed 246 tests; scoped Ruff, format and
+mypy passed. Diff, ASCII and docs checks pass. The implementation is accepted offline. See
+[MASTER_PLAN section 183](MASTER_PLAN.md#183-m2-p2b-2n-productrunner-owner-operation-coordinator-accepted-offline-2026-11-08).
+
+The approved sequence identifies the remaining separately scoped implementation tasks:
+
+1. Active guard issuer and active-only exact stop entrypoint. Depends on reviewed 2n. Verify owner,
    basis, resource/provider/settings/capsule pins, phase transitions, journal/OBSERVED identity,
    live manager-anchor matching and revalidation immediately around exact stop. Keep
    `RecoveryStopGuard` recovery-only.
-3. Exact-unit and cgroup empty-boundary proof, supervisor reply and descriptor ordering, and
-   Task/quota/STOP/recovery composition. Depends on reviewed slices 1 and 2 plus the accepted
+2. Exact-unit and cgroup empty-boundary proof, supervisor reply and descriptor ordering, and
+   Task/quota/STOP/recovery composition. Depends on reviewed 2n and active guard plus the accepted
    supervisor and request-pump primitives. Verify helper/session joins, no reply on uncertainty,
    proof ordering and STOP arbitration before any Task/Run write.
 

@@ -13,6 +13,7 @@ from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import ProcessBoundary
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.runtime.local import LocalOwnerLock, read_current_process_identity
+from agent_harness.runtime.product_owner_operation import ProductOwnerOperationCoordinator
 from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
 from agent_harness.runtime.product_resources import (
     ProductManifestError,
@@ -100,6 +101,7 @@ class ProductRuntimeGeneration:
                     dispatch_generation=self.generation,
                     process_use_gate=self.process_use_gate,
                     process_use_generation=self.generation,
+                    owner_operation_coordinator=self._owner_operation_coordinator_for_runner(),
                 ),
             )
             for index, base in enumerate(resources.bindings)
@@ -335,6 +337,21 @@ class ProductRuntimeGeneration:
             self.resources.paths.state_root,
             (self.resources.root_device, self.resources.root_inode),
         )
+
+    def _owner_operation_coordinator_for_runner(
+        self,
+    ) -> ProductOwnerOperationCoordinator | None:
+        """Refuse to expose process-use requests from the fixed fake generation."""
+        self._validate_owner_lock()
+        self.resources.validate_storage()
+        head = self.resources.control.get_head()
+        self._require_running_head(head)
+        owner = getattr(head, "owner", None)
+        if getattr(owner, "execution_basis", None) != "FIXED_FAKE_V1":
+            raise ProductRuntimeGenerationError(
+                "Product owner process-use coordination is unavailable for this basis"
+            )
+        return None
 
     def _require_running_head(self, head: object) -> None:
         if not self._is_running_head(head):
