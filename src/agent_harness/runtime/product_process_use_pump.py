@@ -475,6 +475,8 @@ class ProductProcessUseRequestPump:
                                 current.uncancel()
                             cancellation_seen = True
                     finally:
+                        if self._terminal_reply is None and not child.done():
+                            child.cancel()
                         self._active_message = None
                         self._active_service_started = False
                 else:

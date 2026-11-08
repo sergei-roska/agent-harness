@@ -269,11 +269,13 @@ joins the adapter child and every parent-owned helper task. Adapter-child comple
 only after the external session has joined its private task group and received a terminal cleanup
 reply. Terminal cleanup replies are RESOLVED-only: the exact scope must be proven empty and the
 profile-lock descriptor ordering below must be satisfied. If cleanup is uncertain, the owner keeps
-unresolved state internally and sends no terminal reply; the child remains waiting, and the owning
-coordinator retains its lease and Task lock until cancellation or recovery completes. This is
-structured ownership through the session's close/join contract; the supervisor does not receive or
-manipulate the session's internal task handles. A close that blocks or fails to join keeps the
-operation unresolved and prevents lease or Task-lock release.
+unresolved state internally and sends no terminal reply; the child remains waiting during normal
+operation. During cancellation drain, the pump cancels and joins the child without a terminal
+acknowledgment. The owning coordinator must retain its lease and Task lock until recovery permits
+release; the standalone pump owns no lease. This is structured ownership through the session's
+close/join contract; the supervisor does not receive or manipulate the session's internal task
+handles. A close that blocks or fails to join keeps the operation unresolved and prevents lease or
+Task-lock release.
 
 ### Accepted exact external session-join receipt
 

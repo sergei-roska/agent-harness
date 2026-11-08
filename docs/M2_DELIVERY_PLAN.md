@@ -401,10 +401,12 @@ The one-shot pump runs one tracked Task or quota child and services a bounded ty
 inline in the captured owner task. It validates exact launch placement, request/result identity,
 terminal reply identity, and a joined-session receipt for the exact placement streams. A
 child-facing terminal reply can only be RESOLVED after cleanup proof; unresolved cleanup produces
-an internal no-reply outcome, leaves the child waiting, and retains the owner until cancellation or
-recovery. Cancellation drains and joins the child and queue waiter, including repeated cancellation
-and an already-captured resolution message. Completed teardown task exceptions are observed without
-changing their stored result.
+an internal no-reply outcome and leaves the child waiting during normal operation. During
+cancellation drain, the pump cancels and joins that child without a terminal acknowledgment. A
+future Product coordinator must retain its Task lock and generation lease until recovery permits
+release; the pump itself owns no lease. Cancellation also drains the queue waiter, including
+repeated cancellation and an already-captured resolution message. Completed teardown task
+exceptions are observed without changing their stored result.
 
 This is a standalone runtime primitive, not ProductRunner, ProductRuntimeGeneration, Codex adapter,
 quota observer, supervisor, or STOP/recovery integration. It creates no provider process, has no

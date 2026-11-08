@@ -624,6 +624,53 @@ async def test_owner_cancellation_drains_exact_child_resolution_and_joins_helper
     _assert_no_pump_tasks()
 
 
+async def test_owner_cancellation_joins_child_after_unresolved_abort_without_reply() -> None:
+    streams = _streams()
+    placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
+    receipt = await _receipt(streams)
+    request = ProcessUseResolutionRequest("request.task", "result.one", "ABORT")
+    child_started = asyncio.Event()
+    child_cancelling = asyncio.Event()
+    unresolved_routed = asyncio.Event()
+
+    async def resolution_handler(
+        value: ProcessUseResolutionRequest, _receipt: Any
+    ) -> ProcessUseTerminalReply | None:
+        assert value is request
+        unresolved_routed.set()
+        return None
+
+    pump = _pump(placement=placement, resolution_handler=resolution_handler)
+
+    async def child() -> None:
+        await pump.request_launch(_task_request(), lock_source=cast(ProfileLock, object()))
+        try:
+            child_started.set()
+            await asyncio.Event().wait()
+        finally:
+            child_cancelling.set()
+            await pump.request_resolution(request, session_join=receipt)
+
+    owner = asyncio.current_task()
+    assert owner is not None
+
+    async def cancel_owner() -> None:
+        await child_started.wait()
+        owner.cancel()
+
+    canceller = asyncio.create_task(cancel_owner())
+    with pytest.raises(asyncio.CancelledError):
+        await pump.run(child())
+    await canceller
+    child_task = cast(Any, pump)._child_task
+    assert child_cancelling.is_set()
+    assert unresolved_routed.is_set()
+    assert child_task is not None and child_task.cancelled()
+    assert pump.unresolved
+    assert cast(Any, pump)._terminal_reply is None
+    _assert_no_pump_tasks()
+
+
 async def test_canceled_child_resolution_future_still_routes_abort_and_records_reply() -> None:
     streams = _streams()
     placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)

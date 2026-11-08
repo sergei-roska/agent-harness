@@ -2838,12 +2838,14 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 
 - `ProcessUseTerminalReply` now accepts only `RESOLVED`. The resolution handler uses `None` as an
   internal no-reply outcome when cleanup remains uncertain. The pump marks itself unresolved and
-  leaves the child's reply pending; the owning task remains in the pump until cancellation or
-  recovery, retaining its lock and lease. Proven-empty cleanup replies `RESOLVED` independently of
-  the provider Task's success, failure or cancellation result.
+  leaves the child's reply pending during normal operation. If cancellation drain encounters that
+  no-reply result, the pump cancels and joins the child without sending a terminal acknowledgment.
+  A future Product coordinator must retain its Task lock and generation lease until recovery permits
+  release; this standalone pump owns no lease. Proven-empty cleanup replies `RESOLVED` independently
+  of the provider Task's success, failure or cancellation result.
 - Focused request and pump tests reject `UNRESOLVED` terminal construction, verify a pending child
   and owner after uncertain cleanup, exercise cancellation draining/joining, and preserve exact
-  receipt and captured-resolution race coverage. The focused request/pump command passed 45 tests;
+  receipt and captured-resolution race coverage. The focused request/pump command passed 46 tests;
   Ruff lint/format, scoped mypy, `git diff --check`, and ASCII checks passed. No ProductRunner
   integration, live startup, provider operation, systemd action or scope proof is added by this
   contract correction.
