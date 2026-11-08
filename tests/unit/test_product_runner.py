@@ -161,6 +161,56 @@ async def test_the_runner_lock_refuses_a_second_concurrent_call(tmp_path: Path) 
     assert outcome.status == "WAITING_FOR_APPROVAL"
 
 
+async def test_task_lock_capability_revalidates_only_its_bound_task(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    key = env.key()
+
+    with env.runner._lock(key) as capability:
+        assert capability.task_key == key
+        assert not hasattr(capability, "fd")
+        capability.revalidate(key)
+        with pytest.raises(RunnerRefused, match="different Task"):
+            capability.revalidate(env.key(task_id="task.other"))
+
+
+async def test_task_lock_capability_rejects_foreign_task_use(tmp_path: Path) -> None:
+    import asyncio
+
+    env = make_env(tmp_path)
+    with env.runner._lock(env.key()) as capability:
+
+        async def foreign_use() -> None:
+            with pytest.raises(RunnerRefused, match="another asyncio task"):
+                capability.revalidate()
+            with pytest.raises(RunnerRefused, match="another asyncio task"):
+                _ = capability.task_key
+
+        await asyncio.create_task(foreign_use())
+
+
+async def test_task_lock_capability_expires_when_its_context_releases(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    with env.runner._lock(env.key()) as capability:
+        capability.revalidate()
+
+    with pytest.raises(RunnerRefused, match="no longer held"):
+        capability.revalidate()
+    with pytest.raises(RunnerRefused, match="no longer held"):
+        _ = capability.task_key
+
+
+async def test_task_lock_capability_rejects_replaced_lock_path(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    key = env.key()
+    lock_path = env.state_root / "runner-locks" / key.project_id / f"{key.task_id}.lock"
+
+    with env.runner._lock(key) as capability:
+        lock_path.unlink()
+        lock_path.write_bytes(b"replacement")
+        with pytest.raises(RunnerRefused, match="path identity changed"):
+            capability.revalidate()
+
+
 # ---- quota gate, switching, waiting -----------------------------------------------------
 
 

@@ -449,6 +449,24 @@ acceptance only; implementation needs a separate card. Startup remains `FIXED_FA
 provider, systemd, account, model, paid, or external action is part of this design review. See
 [MASTER_PLAN section 176](MASTER_PLAN.md#176-m2-p2b-2i-active-owner-process-cleanup-authority-design-accepted-offline-2026-11-08).
 
+##### M2-P2b-2j. Expose a scoped Product Task-lock identity capability
+
+Status: implemented offline, pending independent review. Boundary: `core/product_runner.py` and
+`tests/unit/test_product_runner.py`; no Runtime owner, Codex, systemd, provider, or process-use
+dispatch wiring. While `_lock()` owns its existing Project/Task flock, it yields an opaque
+task-affine capability exposing only a copied `TaskKey` and revalidation. Revalidation checks the
+captured descriptor and path device/inode identity; context exit expires the capability. It exposes
+no fd and grants no stop, cleanup, recovery, or provider authority.
+
+Accept: exact identity and in-context revalidation succeed; wrong Task, foreign asyncio task,
+post-release, and replaced-path use fail closed; existing nonblocking lock acquisition and release
+behavior remains unchanged. Focused ProductRunner tests and scoped locked-tool checks are required.
+Evidence: `uv run --locked pytest -q tests/unit/test_product_runner.py` passed 68 tests; scoped Ruff
+lint/format and mypy passed, as did `git diff --check` and ASCII checks. The full repository suite
+was not run. This prerequisite alone does not issue the active-owner cleanup guard or change
+fake-only startup.
+See [MASTER_PLAN section 177](MASTER_PLAN.md#177-m2-p2b-2j-scoped-product-task-lock-capability-implemented-pending-review-2026-11-08).
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.

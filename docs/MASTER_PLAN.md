@@ -2873,3 +2873,17 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   systemd operation, scope proof, or live gate is added. Startup remains `FIXED_FAKE_V1`; M2-P2
   composition and M2 exit remain open. See the [accepted contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2i-active-owner-process-cleanup-authority-contract)
   and [M2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
+
+## 177. M2-P2b-2j scoped Product Task-lock capability implemented pending review (2026-11-08)
+
+- `ProductRunner._lock()` now yields an opaque capability only while its existing Project/Task
+  flock is held. It exposes a copied `TaskKey` and a revalidation method, captures the descriptor's
+  device/inode identity, checks the opened descriptor against the current non-followed lock path,
+  and expires on context exit. The fd is not exposed.
+- Focused ProductRunner tests cover successful scoped use, wrong Task, foreign-task use, use after
+  release, and lock-path replacement. `uv run --locked pytest -q tests/unit/test_product_runner.py`
+  passed 68 tests. Scoped Ruff lint/format and mypy, `git diff --check`, and ASCII checks passed;
+  the full repository suite was not run.
+- This capability grants no process stop, cleanup, recovery, or provider authority. No Codex,
+  systemd, process-use dispatch, active-cleanup guard, or startup selection is wired; Product startup
+  remains `FIXED_FAKE_V1`. Independent review is pending.

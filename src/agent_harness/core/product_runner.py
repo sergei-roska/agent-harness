@@ -1955,33 +1955,111 @@ class ProductRunner:
             raise RunnerRefused("Task key is invalid") from error
 
     @contextlib.contextmanager
-    def _lock(self, key: TaskKey) -> Iterator[None]:
+    def _lock(self, key: TaskKey) -> Iterator[_ProductTaskLockCapability]:
         """Non-blocking kernel lock: the single writer of one Project/Task runner state."""
         key = self._validated_key(key)
+        try:
+            owner_task = asyncio.current_task()
+        except RuntimeError:
+            owner_task = None
+        if owner_task is None:
+            raise RunnerRefused("Task runner lock requires an active asyncio task")
         project_dir = self._lock_dir / key.project_id
         if self._existing_only_directories:
             _require_existing_private_directory(project_dir)
         else:
             project_dir.mkdir(mode=0o700, exist_ok=True)
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        lock_path = project_dir / f"{key.task_id}.lock"
         try:
-            descriptor = os.open(project_dir / f"{key.task_id}.lock", flags, 0o600)
+            descriptor = os.open(lock_path, flags, 0o600)
         except OSError as error:
             raise RunnerRefused("could not open the Task runner lock") from error
         try:
             os.set_inheritable(descriptor, False)
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            descriptor_identity = os.fstat(descriptor)
+            if not stat.S_ISREG(descriptor_identity.st_mode):
                 raise RunnerRefused("the Task runner lock is not a regular file")
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise RunnerBusy("another runner call owns this Task") from error
-            yield
+
+            def revalidate_lock() -> None:
+                try:
+                    current_descriptor = os.fstat(descriptor)
+                    current_path = os.lstat(lock_path)
+                except OSError as error:
+                    raise RunnerRefused("the Task runner lock identity is unavailable") from error
+                identity = (descriptor_identity.st_dev, descriptor_identity.st_ino)
+                if (
+                    not stat.S_ISREG(current_descriptor.st_mode)
+                    or (current_descriptor.st_dev, current_descriptor.st_ino) != identity
+                ):
+                    raise RunnerRefused("the Task runner lock descriptor identity changed")
+                if (
+                    not stat.S_ISREG(current_path.st_mode)
+                    or (current_path.st_dev, current_path.st_ino) != identity
+                ):
+                    raise RunnerRefused("the Task runner lock path identity changed")
+
+            capability = _ProductTaskLockCapability(key, owner_task, revalidate_lock)
+            capability.revalidate()
+            try:
+                yield capability
+            finally:
+                capability._expire()
         finally:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
             finally:
                 os.close(descriptor)
+
+
+class _ProductTaskLockCapability:
+    """Opaque identity and revalidation view of one held Product Task flock."""
+
+    __slots__ = ("_key", "_owner_task", "_revalidate_lock", "_active")
+
+    def __init__(
+        self,
+        key: TaskKey,
+        owner_task: asyncio.Task[Any],
+        revalidate_lock: Callable[[], None],
+    ) -> None:
+        self._key = key.model_copy(deep=True)
+        self._owner_task = owner_task
+        self._revalidate_lock = revalidate_lock
+        self._active = True
+
+    @property
+    def task_key(self) -> TaskKey:
+        """Return the bound Project/Task identity while this context remains active."""
+        self._require_active_owner()
+        return self._key.model_copy(deep=True)
+
+    def revalidate(self, key: TaskKey | None = None) -> None:
+        """Revalidate task affinity and the exact opened descriptor's current path binding."""
+        self._require_active_owner()
+        if key is not None:
+            if type(key) is not TaskKey:
+                raise RunnerRefused("Task lock validation requires an exact TaskKey")
+            if key != self._key:
+                raise RunnerRefused("Task lock capability is bound to a different Task")
+        self._revalidate_lock()
+
+    def _require_active_owner(self) -> None:
+        if not self._active:
+            raise RunnerRefused("Task lock capability is no longer held")
+        try:
+            current_task = asyncio.current_task()
+        except RuntimeError:
+            current_task = None
+        if current_task is not self._owner_task:
+            raise RunnerRefused("Task lock capability belongs to another asyncio task")
+
+    def _expire(self) -> None:
+        self._active = False
 
 
 def _require_existing_private_directory(path: Path) -> None:
