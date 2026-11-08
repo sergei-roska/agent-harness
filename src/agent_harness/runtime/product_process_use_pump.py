@@ -172,26 +172,18 @@ class ProductProcessUseRequestPump:
                         raise asyncio.CancelledError
                     return cast(_T, self._child_result())
         except BaseException as error:
-            if helper is not None and helper.done() and not helper.cancelled():
-                queued = helper.result()
-                helper = None
-                if isinstance(queued, _ResolutionMessage):
-                    try:
-                        await self._service(queued)
-                    except BaseException:
-                        self._unresolved = True
-                        self._fail_message(
-                            queued,
-                            ProductProcessUsePumpUnresolved("queued resolution was interrupted"),
-                        )
-                else:
-                    self._unresolved = True
-                    self._fail_message(
-                        queued,
-                        ProductProcessUsePumpUnresolved(
-                            "queued launch was refused during owner cancellation"
-                        ),
+            cancellation_seen = False
+            if helper is not None:
+                if not helper.done():
+                    cancellation_seen = await self._cancel_and_join((helper,))
+                if helper.done() and not helper.cancelled():
+                    queued = helper.result()
+                    helper = None
+                    cancellation_seen = (
+                        await self._handle_interrupted_message(queued) or cancellation_seen
                     )
+                else:
+                    helper = None
             active_message = self._active_message
             if active_message is not None:
                 self._unresolved = True
@@ -200,7 +192,7 @@ class ProductProcessUseRequestPump:
                     ProductProcessUsePumpUnresolved("owner request handling was interrupted"),
                 )
                 self._active_message = None
-            cancellation_seen = await self._cancel_child_and_drain()
+            cancellation_seen = await self._cancel_child_and_drain() or cancellation_seen
             if cancellation_seen and not isinstance(error, asyncio.CancelledError):
                 raise asyncio.CancelledError from error
             raise error
@@ -365,6 +357,29 @@ class ProductProcessUseRequestPump:
                 message.reply.cancel()
             else:
                 message.reply.set_exception(error)
+
+    async def _handle_interrupted_message(self, message: _Message) -> bool:
+        if isinstance(message, _ResolutionMessage):
+            try:
+                await self._service(message)
+            except BaseException as error:
+                self._unresolved = True
+                self._fail_message(
+                    message,
+                    ProductProcessUsePumpUnresolved("queued resolution was interrupted"),
+                )
+                if isinstance(error, asyncio.CancelledError):
+                    current = asyncio.current_task()
+                    if current is not None:
+                        current.uncancel()
+                    return True
+            return False
+        self._unresolved = True
+        self._fail_message(
+            message,
+            ProductProcessUsePumpUnresolved("queued launch was refused during owner cancellation"),
+        )
+        return False
 
     async def _cancel_child_and_drain(self) -> bool:
         child = self._child_task

@@ -524,6 +524,7 @@ async def test_owner_cancellation_drains_exact_child_resolution_and_joins_helper
             await asyncio.Event().wait()
         finally:
             child_cancelling.set()
+            await asyncio.sleep(0)
             await pump.request_resolution(
                 ProcessUseResolutionRequest("request.task", "result.one", "ABORT"),
                 session_join=receipt,
