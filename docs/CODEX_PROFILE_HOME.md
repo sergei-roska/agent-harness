@@ -34,6 +34,16 @@ component is refused (`CodexProfileHomePathError`), a component owned by another
 user is refused, and a looser mode is repaired to 0700. Re-running is idempotent
 and leaves other files (for example `auth.json`) untouched.
 
+### Credential lifecycle status
+
+The current profile-home implementation chooses a Harness-owned file credential
+store, but it does not provision credentials or inspect `auth.json` contents or
+metadata. No existing file makes a profile eligible for provider use by itself.
+The proposed [Codex credential provisioning protocol](CODEX_SECRET_PROVISIONING_PROTOCOL.md)
+has passed independent draft review, but product acceptance and implementation
+remain open; it does not authorize live use. The [M2-S1 evidence inventory](M2_LIVE_ADMISSION.md)
+records the current authentication gap.
+
 ## Generated config.toml
 
 `write_config` regenerates `<codex>/config.toml` on every launch: it writes a
