@@ -449,16 +449,28 @@ async def test_external_join_receipt_is_bound_to_one_exact_stream_session() -> N
 
     exact_streams = streams()
     unrelated_streams = streams()
+    replaced_streams = dataclasses.replace(
+        exact_streams, stdout=AppServerReader(asyncio.StreamReader())
+    )
+    with pytest.raises(AppServerStateError, match="require ExternalAppServerClient"):
+        AppServerClient(None, check_outgoing=Policy(), streams=exact_streams)
     client = ExternalAppServerClient(exact_streams, check_outgoing=Policy())
     with pytest.raises(AppServerStateError, match="already belong to a session"):
         ExternalAppServerClient(exact_streams, check_outgoing=Policy())
+    with pytest.raises(AppServerStateError, match="already belong to a session"):
+        ExternalAppServerClient(replaced_streams, check_outgoing=Policy())
     receipt = await client.close()
     assert type(receipt) is ExternalAppServerJoinReceipt
     assert external_session_join_receipt_matches(exact_streams, receipt)
     assert not external_session_join_receipt_matches(unrelated_streams, receipt)
+    assert not external_session_join_receipt_matches(replaced_streams, receipt)
     assert await client.close() is receipt
     with pytest.raises(TypeError, match="issued by ExternalAppServerClient"):
-        ExternalAppServerJoinReceipt(exact_streams._join_authority, _seal=object())
+        ExternalAppServerJoinReceipt(
+            exact_streams._join_authority,
+            exact_streams._stream_identity,
+            _seal=object(),
+        )
 
 
 async def test_external_protocol_failure_closes_session_without_containment_claim(

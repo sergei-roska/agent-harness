@@ -282,15 +282,25 @@ class _SessionJoinAuthority:
 class ExternalAppServerJoinReceipt:
     """Capability returned only after one external session's private tasks have joined."""
 
-    __slots__ = ("__authority",)
+    __slots__ = ("__authority", "__stream_identity")
 
-    def __init__(self, authority: _SessionJoinAuthority, *, _seal: object) -> None:
+    def __init__(
+        self,
+        authority: _SessionJoinAuthority,
+        stream_identity: object,
+        *,
+        _seal: object,
+    ) -> None:
         if _seal is not _EXTERNAL_JOIN_RECEIPT_SEAL:
             raise TypeError("session join receipts are issued by ExternalAppServerClient")
         self.__authority = authority
+        self.__stream_identity = stream_identity
 
-    def _matches(self, authority: _SessionJoinAuthority) -> bool:
-        return self.__authority is authority
+    def _matches(self, streams: AppServerStreams) -> bool:
+        return bool(
+            self.__authority is streams._join_authority
+            and self.__stream_identity is streams._stream_identity
+        )
 
 
 _EXTERNAL_JOIN_RECEIPT_SEAL = object()
@@ -306,6 +316,7 @@ class AppServerStreams:
     _join_authority: _SessionJoinAuthority = field(
         default_factory=_SessionJoinAuthority, repr=False, compare=False
     )
+    _stream_identity: object = field(default_factory=object, init=False, repr=False, compare=False)
 
     @classmethod
     def from_asyncio_streams(
@@ -325,7 +336,7 @@ def external_session_join_receipt_matches(
     return bool(
         type(streams) is AppServerStreams
         and type(receipt) is ExternalAppServerJoinReceipt
-        and receipt._matches(streams._join_authority)
+        and receipt._matches(streams)
     )
 
 
@@ -458,11 +469,21 @@ class AppServerClient[CloseResultT]:
     ) -> None:
         if (spec is None) == (streams is None):
             raise ValueError("provide exactly one of spec or externally managed streams")
+        if streams is not None:
+            if type(streams) is not AppServerStreams:
+                raise AppServerStateError(
+                    "external client requires exact restricted AppServerStreams"
+                )
+            if type(self) is not ExternalAppServerClient:
+                raise AppServerStateError(
+                    "externally managed streams require ExternalAppServerClient"
+                )
         if type(experimental_api) is not bool:
             raise ValueError("experimental_api must be a bool")
         self._spec = spec
         self._streams = streams
         self._externally_managed = streams is not None
+        self._stream_identity = None if streams is None else streams._stream_identity
         self._check_outgoing = check_outgoing
         self._handler = server_request_handler
         self._limits = limits if limits is not None else ClientLimits()
@@ -490,6 +511,7 @@ class AppServerClient[CloseResultT]:
         self._external_cleanup_initiator: asyncio.Task[Any] | None = None
         self._termination: TerminationReport | None = None
         self._initialize_result: Mapping[str, Any] | None = None
+        self._session_authority = None if streams is None else streams._join_authority.claim()
 
     # ---- public state -------------------------------------------------------------------
 
@@ -1185,9 +1207,6 @@ class ExternalAppServerClient(AppServerClient[ExternalAppServerJoinReceipt | Non
         client_version: str | None = None,
         experimental_api: bool = False,
     ) -> None:
-        if type(streams) is not AppServerStreams:
-            raise AppServerStateError("external client requires exact restricted AppServerStreams")
-        self._session_authority = streams._join_authority.claim()
         self._join_receipt: ExternalAppServerJoinReceipt | None = None
         super().__init__(
             None,
@@ -1206,8 +1225,11 @@ class ExternalAppServerClient(AppServerClient[ExternalAppServerJoinReceipt | Non
 
     def _issue_join_receipt(self) -> ExternalAppServerJoinReceipt:
         if self._join_receipt is None:
+            assert self._session_authority is not None and self._stream_identity is not None
             self._join_receipt = ExternalAppServerJoinReceipt(
-                self._session_authority, _seal=_EXTERNAL_JOIN_RECEIPT_SEAL
+                self._session_authority,
+                self._stream_identity,
+                _seal=_EXTERNAL_JOIN_RECEIPT_SEAL,
             )
         return self._join_receipt
 
