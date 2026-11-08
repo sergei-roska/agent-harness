@@ -6,7 +6,7 @@ import asyncio
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import cast
+from typing import TypeVar, cast
 
 from agent_harness.providers.codex.client import (
     AppServerStreams,
@@ -25,6 +25,7 @@ from agent_harness.providers.codex.process_use_launch import ProcessUseLaunchCon
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
 
 _IDENTITY = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$")
+_TaskResult = TypeVar("_TaskResult")
 
 
 def _require_identity(value: object) -> str:
@@ -79,7 +80,9 @@ class ProcessScopeSupervisor:
         self._resolution_join: ExternalAppServerJoinReceipt | None = None
         self._resolution_result: LifecycleResult | None = None
         self._start_called = False
+        self._stdin_close_requested = False
         self._stdin_closed = False
+        self._stdin_close_failed = False
         self._cancellation_seen = False
 
     async def start(self) -> AppServerStreams:
@@ -236,12 +239,24 @@ class ProcessScopeSupervisor:
         if result.reason == "external session join is unproven":
             self._resolution_request = None
             self._resolution_join = None
+            if self._take_deferred_cancellation():
+                raise asyncio.CancelledError
             return result
         self._resolution_result = result
-        if self._cancellation_seen:
-            self._cancellation_seen = False
+        if self._take_deferred_cancellation():
             raise asyncio.CancelledError
         return result
+
+    def _defer_current_cancellation(self) -> None:
+        self._cancellation_seen = True
+        current = asyncio.current_task()
+        if current is not None:
+            current.uncancel()
+
+    def _take_deferred_cancellation(self) -> bool:
+        cancelled = self._cancellation_seen
+        self._cancellation_seen = False
+        return cancelled
 
     async def _resolve_after_start(self, request: ScopeResolutionRequest) -> LifecycleResult:
         start_task = self._start_task
@@ -252,9 +267,14 @@ class ProcessScopeSupervisor:
             try:
                 await asyncio.shield(start_task)
             except asyncio.CancelledError:
-                cancelled = True
                 if start_task.done():
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        self._defer_current_cancellation()
+                        cancelled = True
                     break
+                self._defer_current_cancellation()
+                cancelled = True
             except BaseException:
                 if start_task.done():
                     break
@@ -264,6 +284,11 @@ class ProcessScopeSupervisor:
         except BaseException:
             await self._close_stdin()
             await self._cancel_join_watcher()
+            if cancelled:
+                return LifecycleResult(
+                    Resolution.UNRESOLVED,
+                    reason="scoped launch did not settle successfully after cancellation",
+                )
             return LifecycleResult(
                 Resolution.UNRESOLVED, reason="scoped launch did not settle successfully"
             )
@@ -273,8 +298,6 @@ class ProcessScopeSupervisor:
             session_join is None or not external_session_join_receipt_matches(streams, session_join)
         ):
             await self._cancel_join_watcher()
-            if cancelled:
-                raise asyncio.CancelledError
             return LifecycleResult(
                 Resolution.UNRESOLVED, reason="external session join is unproven"
             )
@@ -291,23 +314,42 @@ class ProcessScopeSupervisor:
             return process is None
         if self._stdin_closed:
             return True
-        try:
-            process.stdin.close()
-            self._stdin_closed = True
-            assert self._scope is not None
-            async with asyncio.timeout(self._scope.settings.command_timeout):
-                while True:
-                    try:
-                        await process.stdin.wait_closed()
-                        break
-                    except asyncio.CancelledError:
-                        self._cancellation_seen = True
-                        current = asyncio.current_task()
-                        if current is not None:
-                            current.uncancel()
-            return True
-        except (OSError, RuntimeError, TimeoutError):
+        if self._stdin_close_failed:
             return False
+        try:
+            if not self._stdin_close_requested:
+                process.stdin.close()
+                self._stdin_close_requested = True
+            assert self._scope is not None
+            waiter = asyncio.create_task(
+                process.stdin.wait_closed(), name="codex-scope-stdin-close-wait"
+            )
+        except (OSError, RuntimeError):
+            self._stdin_close_failed = True
+            return False
+        deadline = asyncio.get_running_loop().time() + self._scope.settings.command_timeout
+        while not waiter.done():
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                await self._cancel_and_join(waiter)
+                self._stdin_close_failed = True
+                return False
+            try:
+                done, _ = await asyncio.wait((waiter,), timeout=remaining)
+            except asyncio.CancelledError:
+                self._defer_current_cancellation()
+                continue
+            if not done:
+                await self._cancel_and_join(waiter)
+                self._stdin_close_failed = True
+                return False
+        try:
+            waiter.result()
+        except (OSError, RuntimeError, TimeoutError, asyncio.CancelledError):
+            self._stdin_close_failed = True
+            return False
+        self._stdin_closed = True
+        return True
 
     @staticmethod
     async def _watch_process(process: asyncio.subprocess.Process) -> int:
@@ -323,14 +365,33 @@ class ProcessScopeSupervisor:
         stdin_released = await self._close_stdin()
 
         if kind == "FINISH" and self._watcher is not None:
+            watcher = self._watcher
+            deadline = asyncio.get_running_loop().time() + self._scope.settings.command_timeout
+            while not watcher.done():
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    await self._cancel_join_watcher()
+                    return LifecycleResult(
+                        Resolution.UNRESOLVED,
+                        reason="process exit was not observed before the bound",
+                    )
+                try:
+                    done, _ = await asyncio.wait((watcher,), timeout=remaining)
+                except asyncio.CancelledError:
+                    self._defer_current_cancellation()
+                    await self._cancel_join_watcher()
+                    return LifecycleResult(
+                        Resolution.UNRESOLVED,
+                        reason="process exit observation was cancelled",
+                    )
+                if not done:
+                    await self._cancel_join_watcher()
+                    return LifecycleResult(
+                        Resolution.UNRESOLVED,
+                        reason="process exit was not observed before the bound",
+                    )
             try:
-                async with asyncio.timeout(self._scope.settings.command_timeout):
-                    await asyncio.shield(self._watcher)
-            except TimeoutError:
-                await self._cancel_join_watcher()
-                return LifecycleResult(
-                    Resolution.UNRESOLVED, reason="process exit was not observed before the bound"
-                )
+                watcher.result()
             except BaseException:
                 await self._cancel_join_watcher()
                 return LifecycleResult(Resolution.UNRESOLVED, reason="process watcher did not join")
@@ -344,12 +405,21 @@ class ProcessScopeSupervisor:
 
     async def _cancel_join_watcher(self) -> None:
         watcher = self._watcher
-        if watcher is None or watcher.done():
+        if watcher is None:
             return
-        watcher.cancel()
+        await self._cancel_and_join(watcher)
+
+    async def _cancel_and_join(self, task: asyncio.Task[_TaskResult]) -> None:
+        if not task.done():
+            task.cancel()
+        while not task.done():
+            try:
+                await asyncio.wait((task,), return_when=asyncio.FIRST_COMPLETED)
+            except asyncio.CancelledError:
+                self._defer_current_cancellation()
         try:
-            await watcher
-        except asyncio.CancelledError:
+            task.result()
+        except BaseException:
             pass
 
 

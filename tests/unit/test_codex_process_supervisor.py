@@ -65,6 +65,7 @@ class _Writer:
         self.closed = False
         self.waited = False
         self.close_gate: asyncio.Event | None = None
+        self.waited_event = asyncio.Event()
 
     def write(self, _data: bytes) -> None:
         return None
@@ -79,6 +80,7 @@ class _Writer:
         if self.close_gate is not None:
             await self.close_gate.wait()
         self.waited = True
+        self.waited_event.set()
 
 
 class _Reader:
@@ -433,6 +435,97 @@ async def test_caller_cancellation_waits_for_parent_cleanup(
     assert owned[2].held
     owned[1].release()
     owned[2].release()
+
+
+async def test_stdin_close_timeout_is_bounded_and_keeps_profile_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = _Process()
+    process.stdin.close_gate = asyncio.Event()
+    supervisor, source, duplicate, _scope = _build(tmp_path)
+    monkeypatch.setattr(
+        supervisor_module, "spawn_scoped", lambda *_args, **_kwargs: _resolved(process)
+    )
+    await supervisor.start()
+    receipt = await _session_join(supervisor)
+    release = asyncio.get_running_loop().call_later(0.5, process.stdin.close_gate.set)
+
+    result = await supervisor.abort(_request(), session_join=receipt)
+
+    release.cancel()
+    assert not process.stdin.close_gate.is_set()
+    assert not process.stdin.waited
+    assert not supervisor._stdin_closed
+    assert not await supervisor._close_stdin()
+    assert result.resolution is Resolution.UNRESOLVED
+    assert duplicate.held
+    process.stdin.close_gate.set()
+    source.release()
+    duplicate.release()
+
+
+async def test_cancelled_finish_observation_propagates_after_watcher_join(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = _Process()
+    supervisor, source, duplicate, _scope = _build(tmp_path)
+    monkeypatch.setattr(
+        supervisor_module, "spawn_scoped", lambda *_args, **_kwargs: _resolved(process)
+    )
+    await supervisor.start()
+    receipt = await _session_join(supervisor)
+    watcher = supervisor._watcher
+    assert watcher is not None
+    owner = asyncio.current_task()
+    assert owner is not None
+
+    async def cancel_after_stdin_close() -> None:
+        await process.stdin.waited_event.wait()
+        await asyncio.sleep(0)
+        owner.cancel()
+
+    cancel = asyncio.create_task(cancel_after_stdin_close())
+    with pytest.raises(asyncio.CancelledError):
+        await supervisor.finish(_request("FINISH"), session_join=receipt)
+    await cancel
+    assert watcher.done()
+    assert duplicate.held
+    source.release()
+    duplicate.release()
+
+
+async def test_cancelled_pending_start_failure_propagates_after_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch_gate = asyncio.Event()
+    launch_entered = asyncio.Event()
+
+    async def spawn(*_args: Any, **_kwargs: Any) -> _Process:
+        launch_entered.set()
+        await launch_gate.wait()
+        raise RuntimeError("launch failed")
+
+    supervisor, source, duplicate, _scope = _build(tmp_path)
+    monkeypatch.setattr(supervisor_module, "spawn_scoped", spawn)
+    launching = asyncio.create_task(supervisor.start())
+    await launch_entered.wait()
+    owner = asyncio.current_task()
+    assert owner is not None
+
+    async def cancel_and_fail_launch() -> None:
+        owner.cancel()
+        await asyncio.sleep(0)
+        launch_gate.set()
+
+    cancellation = asyncio.create_task(cancel_and_fail_launch())
+    with pytest.raises(asyncio.CancelledError):
+        await supervisor.abort(_request())
+    await cancellation
+    with pytest.raises(RuntimeError, match="launch failed"):
+        await launching
+    assert duplicate.held
+    source.release()
+    duplicate.release()
 
 
 async def test_blocked_watcher_prevents_terminal_result_and_release(
