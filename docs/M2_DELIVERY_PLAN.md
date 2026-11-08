@@ -674,11 +674,16 @@ V2 capsule and journal settings, the Task adapter binds the launch request to th
 Attempt, exact ProductRunner plan digest, candidate generation, retained capsule/settings digests,
 prepared launch argv/environment/cwd and held profile lock. It uses only the restricted streams
 from the owner, joins the external AppServer session, then requires an exact matching RESOLVED
-reply before returning a normal result. Errors do not fall back to child process spawning or
-profile-only cleanup. Standalone calls without an owner port keep their existing path.
+reply before returning a normal result. Both port requests execute inline in the tracked child
+task. An entered launch without placement and any missing/mismatched resolution retain the child
+profile lock; only the pump's typed pre-handler refusal/cancellation releases it as proven no
+launch. Errors do not fall back to child process spawning or profile-only cleanup. Standalone
+calls without an owner port keep their existing path.
 
 Evidence uses only the fake app-server through a fake owner process-stream port. The focused
-adapter/runner suite passed 207 tests. `uv run --locked ruff check .`,
+adapter/runner suite passed 211 tests, including real ProductProcessUseRequestPump channel launch
+and resolution, failed-resolution lock retention, and launch/resolution cancellation cases.
+`uv run --locked ruff check .`,
 `uv run --locked ruff format --check .` (393 files) and `uv run --locked mypy src tests`
 (269 source files) passed. The full repository pytest suite was not run. This does not wire
 ProductRuntimeGeneration or Codex startup selection, mediate quota, implement P3 installed-child

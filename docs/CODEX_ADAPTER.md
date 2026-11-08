@@ -34,7 +34,10 @@ invocation-plan pins plus the prepared launch argv, environment, cwd and held pr
 to the owner. The adapter attaches only to the returned restricted streams, joins the external
 AppServer session, then requires the matching `RESOLVED` owner reply before returning a normal
 provider result. Unresolved owner cleanup fails closed and does not use child process observations
-as containment evidence. Calls without an owner port retain the existing standalone behavior.
+as containment evidence. Both owner-port calls stay in the tracked Product child task. An entered
+launch without placement or a matching RESOLVED reply retains the child profile lock; only exact
+typed pre-handler refusal/cancellation is treated as proof that no process-use launch occurred.
+Calls without an owner port retain the existing standalone behavior.
 Product Runtime generation composition, quota mediation, normal Codex startup selection, P3
 installed-child recovery acceptance, S1/S2 and live admission remain open; this path has only
 fake-process-stream offline evidence.

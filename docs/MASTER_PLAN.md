@@ -3164,7 +3164,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   request ABORT. Errors never fall back to owned process spawning or profile-only cleanup. The
   standalone adapter path remains unchanged when no owner port is supplied.
 - Verification: `uv run --locked pytest -q tests/unit/test_codex_adapter.py
-  tests/unit/test_codex_runner.py` passed 207 tests. `uv run --locked ruff check .`,
+  tests/unit/test_codex_runner.py` passed 211 tests after the review correction in section 187.
+  `uv run --locked ruff check .`,
   `uv run --locked ruff format --check .` (393 files), and `uv run --locked mypy src tests`
   (269 source files) passed. The full repository pytest suite was not run. The owner path test uses
   only the fake app-server and a fake process-stream owner; no systemd, provider account, network,
@@ -3174,3 +3175,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   admission remain open. Startup remains `FIXED_FAKE_V1`; M2 remains open. See the [2q delivery
   card](M2_DELIVERY_PLAN.md#m2-p2b-2q-route-the-codex-task-adapter-through-owner-process-use-requests),
   [Codex adapter details](CODEX_ADAPTER.md) and [README status](../README.md).
+
+## 187. M2-P2b-2q tracked-child and unresolved-lock correction (2026-11-08)
+
+- Follow-up commit `7a84defa3452a6aca845f9b8150c4893b7484c04` corrects the Task adapter candidate
+  from section 186. Both owner request calls now execute in the real ProductProcessUseRequestPump
+  tracked child task; the launch path no longer uses the adapter's task-creating race helper, and
+  resolution cleanup no longer runs in a shield helper task.
+- The stop watcher cancels the tracked child only while an owner launch request is active. The
+  adapter tracks whether launch entry occurred, treats only the pump's exact typed pre-handler
+  refusal/cancellation as proven no-launch, and retains its profile-lock descriptor after an
+  ambiguous entered launch or a missing/mismatched RESOLVED reply. In those states containment
+  remains unproven. Cancellation during inline resolution also retains the lock.
+- Verification: the focused Codex adapter/runner suite passed 211 tests, including the actual
+  ProductProcessUseRequestPump channel for launch and resolution, pre-handler refusal, launch
+  cancellation, failed reply lock retention and resolution cancellation. Locked Ruff check,
+  format check (393 files), and mypy (269 source files) passed. Full repository pytest was not run.
+- This correction adds no ProductRuntimeGeneration wiring, Codex startup selection, quota mediation,
+  P3 installed-child recovery, S1/S2, credentials or live authority. Startup remains
+  `FIXED_FAKE_V1`; wider P2 and M2 remain open.
