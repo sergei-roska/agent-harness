@@ -2982,9 +2982,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Verification: documentation link/structure, ASCII and `git diff --check` checks only. No tests,
   provider/model/account actions, or live probes were run.
 
-## 181. M2-P2b-2l Product recovery gated by generation lease implemented pending review (2026-11-08)
+## 181. M2-P2b-2l Product recovery gated by generation lease implemented and accepted offline (2026-11-08)
 
-- Based on `develop` baseline `e03fc35`, ProductRunner `recover()` and `reconcile_attempt()` now
+- Implemented on `develop` baseline `e03fc35` by source commits `1e0770d` and `d9eed8d`.
+  Independent Sol review approved on 2026-11-08 with no blockers. ProductRunner `recover()` and
+  `reconcile_attempt()` now
   acquire the same generation lease while holding the exact task-affine Task-lock capability.
   The lock is revalidated after waiting. The lease is propagated to process-bound recovery reached
   from `run`, due quota visits, explicit recovery, and reconciliation.
@@ -3007,7 +3009,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 
 - Scoped Ruff lint, format and mypy passed for `src/agent_harness/core/product_runner.py`,
   `tests/unit/test_product_runner.py`, and `tests/unit/test_product_runner_recovery.py`.
-  `git diff --check` and ASCII checks passed. Independent review is pending.
+  `git diff --check` and ASCII checks passed for the implementation. Documentation structure/link,
+  ASCII and `git diff --check` checks passed for this acceptance record.
 - This does not implement the active-owner cleanup guard, exact stop, scope emptiness, Codex
   Product wiring, or startup selection. Startup remains `FIXED_FAKE_V1`; M2-S1/S2 and live gates
   remain closed.

@@ -49,9 +49,9 @@ P2b-2k is independently accepted offline: fake-only Task and due quota visits co
 generation-scoped process-use lease with the exact Task lock. STOP and recovery fences close new
 lease admission while the owner loop drains already admitted work. This adds no active cleanup
 authority. The task-lock/lease recovery gate for `ProductRunner.recover()` and
-`reconcile_attempt()` is implemented pending independent review: typed boundary resolution occurs
-outside admission, then fresh proof/journal validation and dependent writes are arbitrated against
-STOP inside admission. Cancellation during those writes is deferred in the owning task until the
+`reconcile_attempt()` is independently accepted offline: typed boundary resolution occurs outside
+admission, then fresh proof/journal validation and dependent writes are arbitrated against STOP
+inside admission. Cancellation during those writes is deferred in the owning task until the
 admitted phase settles; write failures remain visible. This does not provide active cleanup
 authority. Codex Task/quota composition, process cleanup, systemd and live recovery remain open.
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
@@ -60,7 +60,7 @@ offline controls from the dated 2026-11-04 live record and lists current-path ga
 establish live admission safety or close S1. Full-repository mypy now passes on 267 source files
 after the `AppServerClient` close-result typing fix; see [MASTER_PLAN section 179](docs/MASTER_PLAN.md#179-m2-full-repository-mypy-restored-after-appserverclient-annotation-fix-2026-11-08).
 The related fake-server client, adapter and quota suites passed 364 tests; the full repository test
-suite has not been run. See [MASTER_PLAN section 178](docs/MASTER_PLAN.md#178-m2-p2b-2k-generation-lease-and-task-lock-coheld-implemented-and-accepted-offline-2026-11-08) and [M2
+suite has not been run. See [MASTER_PLAN section 181](docs/MASTER_PLAN.md#181-m2-p2b-2l-product-recovery-gated-by-generation-lease-implemented-and-accepted-offline-2026-11-08), [section 178](docs/MASTER_PLAN.md#178-m2-p2b-2k-generation-lease-and-task-lock-co-held-implemented-and-accepted-offline-2026-11-08) and [M2
 delivery plan](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child), [MASTER_PLAN section 162](docs/MASTER_PLAN.md#162-m2-product-start-execution-basis-bound-across-parent-and-child-2026-11-07), [section 163](docs/MASTER_PLAN.md#163-m2-p2b-active-generation-process-use-gate-contract-accepted-offline-2026-11-07), [section 164](docs/MASTER_PLAN.md#164-m2-p2b-1-standalone-process-use-gate-implemented-and-accepted-offline-2026-11-07), [section 165](docs/MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07), [section 166](docs/MASTER_PLAN.md#166-m2-p2b-2a-external-appserver-session-boundary-implemented-and-accepted-offline-2026-11-07), [section 167](docs/MASTER_PLAN.md#167-m2-p2b-2-protocol-task-ownership-clarification-accepted-offline-2026-11-07), [section 168](docs/MASTER_PLAN.md#168-m2-p2b-2b-exact-observed-append-and-readback-implemented-and-accepted-offline-2026-11-07), [section 169](docs/MASTER_PLAN.md#169-m2-p2b-2c-acquisition-backed-profilelock-duplication-implemented-and-accepted-offline-2026-11-07), the [accepted P2 design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design), the [accepted P2b gate contract](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate), the [accepted P2b-2 mediation contract](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation), and the [Codex app-server client](docs/CODEX_APP_SERVER_CLIENT.md).
 
 The standalone P2b-2d owner request boundary, P2b-2f joined-session receipt boundary, and P2b-2h
