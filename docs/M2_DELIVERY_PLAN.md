@@ -899,7 +899,8 @@ quota-wait records, preserve Project/Task scope and monotonic failure back-off, 
 repeated owner passes before the retry time create no Attempt or dispatch. On a fresh observation,
 restore the normal quota wait when the account is still exhausted; clear the retry schedule when
 the Task leaves `WAITING_FOR_QUOTA`. Bind the retry storage into the existing-only Product Runtime
-resource set and generation identity; a direct-runner-only fixture is insufficient.
+resource set and generation identity; update `ProductRuntimePaths`, its directory identity checks,
+and fixed child binding. A direct-runner-only fixture is insufficient.
 
 ### M2-T1. Expose the Product task and result path
 
