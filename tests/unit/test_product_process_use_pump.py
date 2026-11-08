@@ -516,6 +516,8 @@ async def test_owner_cancellation_drains_exact_child_resolution_and_joins_helper
     )
     receipt = await _receipt(streams)
     child_started = asyncio.Event()
+    child_cancelling = asyncio.Event()
+    continue_cleanup = asyncio.Event()
 
     async def child() -> None:
         await pump.request_launch(_task_request(), lock_source=cast(ProfileLock, object()))
@@ -524,7 +526,7 @@ async def test_owner_cancellation_drains_exact_child_resolution_and_joins_helper
             await asyncio.Event().wait()
         finally:
             child_cancelling.set()
-            await asyncio.sleep(0)
+            await continue_cleanup.wait()
             await pump.request_resolution(
                 ProcessUseResolutionRequest("request.task", "result.one", "ABORT"),
                 session_join=receipt,
@@ -533,6 +535,9 @@ async def test_owner_cancellation_drains_exact_child_resolution_and_joins_helper
     async def cancel_owner(owner: asyncio.Task[Any]) -> None:
         await child_started.wait()
         owner.cancel()
+        await child_cancelling.wait()
+        owner.cancel()
+        continue_cleanup.set()
 
     owner = asyncio.current_task()
     assert owner is not None

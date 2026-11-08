@@ -392,12 +392,20 @@ class ProductProcessUseRequestPump:
         cancellation_seen = False
         try:
             while not child.done() or not self._queue.empty():
-                helper = asyncio.create_task(
-                    self._queue.get(), name="product-process-use-cancel-drain"
-                )
-                done, _pending = await asyncio.wait(
-                    {child, helper}, return_when=asyncio.FIRST_COMPLETED
-                )
+                if helper is None:
+                    helper = asyncio.create_task(
+                        self._queue.get(), name="product-process-use-cancel-drain"
+                    )
+                try:
+                    done, _pending = await asyncio.wait(
+                        {child, helper}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                except asyncio.CancelledError:
+                    cancellation_seen = True
+                    current = asyncio.current_task()
+                    if current is not None:
+                        current.uncancel()
+                    continue
                 if helper not in done:
                     cancellation_seen = await self._cancel_and_join((helper,)) or cancellation_seen
                     helper = None
