@@ -718,3 +718,25 @@ async def test_owner_cancellation_during_launch_handler_marks_uncertainty_and_jo
     assert child_finally.is_set()
     assert pump.unresolved
     _assert_no_pump_tasks()
+
+
+async def test_teardown_observes_exception_from_already_finished_task() -> None:
+    loop = asyncio.get_running_loop()
+    unhandled: list[dict[str, Any]] = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: unhandled.append(context))
+
+    async def fail() -> None:
+        raise RuntimeError("teardown failed")
+
+    try:
+        task = asyncio.create_task(fail(), name="finished-teardown-failure")
+        await asyncio.sleep(0)
+        assert task.done()
+        await _pump()._cancel_and_join((task,))
+        assert cast(Any, task)._log_traceback is False
+        del task
+        await asyncio.sleep(0)
+        assert unhandled == []
+    finally:
+        loop.set_exception_handler(previous_handler)

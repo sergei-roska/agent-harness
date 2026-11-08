@@ -491,6 +491,9 @@ class ProductProcessUseRequestPump:
 
     async def _cancel_and_join(self, tasks: tuple[asyncio.Task[Any], ...]) -> bool:
         pending = tuple(task for task in tasks if not task.done())
+        for task in tasks:
+            if task.done() and not task.cancelled():
+                task.exception()
         for task in pending:
             task.cancel()
         if not pending:
