@@ -7,9 +7,12 @@ import hashlib
 import json
 import sys
 import time
+import tomllib
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -18,8 +21,24 @@ from test_codex_recovery_capsule import _make_v2_capsule
 
 import agent_harness.providers.codex.launch as launch_module
 import agent_harness.providers.codex.quota as quota_module
-from agent_harness.providers.codex.client import AppServerClient, ClientLimits, TerminationReport
-from agent_harness.providers.codex.launch import ScopeSettings, list_profile_units, try_lock_profile
+from agent_harness.contracts.providers import QuotaObservation
+from agent_harness.providers.codex.client import (
+    AppServerClient,
+    AppServerReader,
+    AppServerStdin,
+    AppServerStreams,
+    ClientLimits,
+    ExternalAppServerClient,
+    TerminationReport,
+    external_session_join_receipt_matches,
+)
+from agent_harness.providers.codex.launch import (
+    ProfileBusy,
+    ScopeSettings,
+    acquire_profile_lock_only,
+    list_profile_units,
+    try_lock_profile,
+)
 from agent_harness.providers.codex.profile_home import (
     CodexConfigLayerError,
     CodexLaunchSpec,
@@ -37,10 +56,22 @@ from agent_harness.providers.codex.quota import (
     CodexQuotaSettings,
     CodexQuotaUnscopedError,
     observe_codex_quota,
+    observe_codex_quota_owner,
     observe_codex_quota_scoped,
     scoped_quota_settings,
 )
-from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
+from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2, capsule_sha256
+from agent_harness.runtime.product_process_use_pump import (
+    ProductProcessUseRequestCancelled,
+    ProductProcessUseRequestRejected,
+)
+from agent_harness.runtime.product_process_use_requests import (
+    OwnerProcessUsePort,
+    ProcessUseLaunchPlacement,
+    ProcessUseResolutionRequest,
+    ProcessUseTerminalReply,
+    QuotaProcessUseLaunchRequest,
+)
 from agent_harness.state.invocations import ProcessUseJournalStore
 
 FAKE = Path(__file__).resolve().parents[1] / "codex_quota_fake_server.py"
@@ -892,3 +923,449 @@ async def test_scoped_entry_point_observes_in_a_scope(tmp_path: Path, profile: s
     assert lock is not None
     lock.release()
     assert await list_profile_units(ScopeSettings(), profile) == ()
+
+
+class _QuotaJournal:
+    def create_process_use_intent(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+    def append_process_use_event(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+    def get_process_use(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+
+class _QuotaWriter:
+    def write(self, _data: bytes) -> None:
+        return None
+
+    async def drain(self) -> None:
+        return None
+
+
+class _QuotaPort:
+    def __init__(self, streams: AppServerStreams) -> None:
+        self.streams = streams
+        self.launches: list[QuotaProcessUseLaunchRequest] = []
+        self.resolutions: list[ProcessUseResolutionRequest] = []
+        self.lock: Any = None
+        self.lock_was_held_at_launch = False
+        self.auth_checked: list[bool] = []
+        self.resolution_error: BaseException | None = None
+        self.launch_error: BaseException | None = None
+        self.refuse_launch = False
+
+    async def request_launch(
+        self, request: QuotaProcessUseLaunchRequest, *, lock_source: Any
+    ) -> ProcessUseLaunchPlacement:
+        if self.refuse_launch:
+            raise ProductProcessUseRequestRejected("preflight refused")
+        assert self.auth_checked == [True]
+        self.lock = lock_source
+        self.lock_was_held_at_launch = bool(lock_source.held)
+        if self.launch_error is not None:
+            raise self.launch_error
+        self.launches.append(request)
+        return ProcessUseLaunchPlacement(request.request_id, "result.expected", self.streams)
+
+    async def request_resolution(
+        self,
+        request: ProcessUseResolutionRequest,
+        *,
+        session_join: Any,
+    ) -> ProcessUseTerminalReply:
+        assert external_session_join_receipt_matches(self.streams, session_join)
+        assert self.lock is not None and self.lock.held
+        self.resolutions.append(request)
+        if self.resolution_error is not None:
+            raise self.resolution_error
+        return ProcessUseTerminalReply(request.request_id, request.result_id, "RESOLVED")
+
+
+def _owner_quota_settings(tmp_path: Path) -> tuple[CodexQuotaSettings, RecoveryCapsuleV2]:
+    capsule = _make_v2_capsule(tmp_path).model_copy(update={"provider_runtime_digest": "a" * 64})
+    codex = next(item for item in capsule.executables if item.name == "codex")
+    settings = CodexQuotaSettings(
+        Path(codex.identity.physical.path),
+        Path(capsule.profiles_root.path),
+        "/usr/bin:/bin",
+        ClientLimits(**capsule.client.model_dump()),
+        scope=ScopeSettings(
+            systemd_run=Path(capsule.scope.systemd_run),
+            systemctl=Path(capsule.scope.systemctl),
+            env_binary=Path(capsule.scope.env_binary),
+            launcher_path=capsule.scope.launcher_path,
+            runtime_dir=Path(capsule.runtime_dir.path),
+            cgroup_root=Path(capsule.cgroup_root.path),
+            command_timeout=capsule.scope.command_timeout,
+            stop_timeout=capsule.scope.stop_timeout,
+            kill_wait=capsule.scope.kill_wait,
+            join_timeout=capsule.scope.join_timeout,
+            poll_interval=capsule.scope.poll_interval,
+        ),
+        process_use_capsule=capsule,
+        process_use_journal=cast(ProcessUseJournalStore, _QuotaJournal()),
+    )
+    return settings, capsule
+
+
+def _owner_streams() -> AppServerStreams:
+    return AppServerStreams(
+        AppServerStdin(cast(Any, _QuotaWriter())),
+        AppServerReader(asyncio.StreamReader()),
+        AppServerReader(asyncio.StreamReader()),
+    )
+
+
+def _install_owner_preflight_fakes(
+    monkeypatch: pytest.MonkeyPatch, settings: CodexQuotaSettings, port: _QuotaPort
+) -> None:
+    capsule = settings.process_use_capsule
+    assert capsule is not None
+    profile = next(item for item in capsule.profiles if item.profile_id == "alpha")
+    codex = next(item for item in capsule.executables if item.name == "codex")
+    launch = SimpleNamespace(
+        argv=(codex.identity.physical.path, "app-server"),
+        env={"PATH": "/usr/bin:/bin"},
+        layout=SimpleNamespace(
+            home=Path(profile.home.path),
+            config_path=Path(profile.codex_home.path) / "config.toml",
+        ),
+        auth_file_identity=object(),
+    )
+    monkeypatch.setattr(quota_module, "prepare_launch", lambda *_args, **_kwargs: launch)
+
+    def verify_auth(*_args: Any) -> None:
+        port.auth_checked.append(True)
+
+    monkeypatch.setattr(quota_module, "verify_auth_file_identity", verify_auth)
+
+
+def _owner_result() -> CodexQuotaResult:
+    return CodexQuotaResult(
+        observation=QuotaObservation(availability="AVAILABLE", observed_at=NOW),
+        snapshot=None,
+        unknown_reason=None,
+        cli_version="0.166.0",
+        observed_at=NOW,
+    )
+
+
+async def test_owner_quota_uses_exact_observation_and_external_streams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, capsule = _owner_quota_settings(tmp_path)
+    streams = _owner_streams()
+    port = _QuotaPort(streams)
+    close_calls: list[bool] = []
+    protocol_calls: list[tuple[str, Any]] = []
+    _install_owner_preflight_fakes(monkeypatch, settings, port)
+
+    from agent_harness.providers.codex.profile_home import _config_for_mode
+
+    config = tomllib.loads(_config_for_mode(False))
+
+    async def start(client: ExternalAppServerClient) -> Any:
+        assert client._streams is streams
+        return {"userAgent": "codex_cli_rs/0.166.0 (fixture)"}
+
+    async def call(
+        _client: ExternalAppServerClient, method: str, params: Any = None, **_kwargs: Any
+    ) -> Any:
+        protocol_calls.append((method, params))
+        if method == "config/read":
+            return {
+                "config": config,
+                "layers": [
+                    {
+                        "name": {
+                            "type": "user",
+                            "file": str(Path(capsule.profiles[0].codex_home.path) / "config.toml"),
+                            "profile": None,
+                        },
+                        "config": config,
+                    }
+                ],
+            }
+        if method == "account/read":
+            return {"account": CHATGPT, "requiresOpenaiAuth": False}
+        return body()
+
+    async def close(client: ExternalAppServerClient) -> Any:
+        close_calls.append(True)
+        return client._issue_join_receipt()
+
+    async def forbidden_legacy(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("owner quota must not use standalone profile-boundary cleanup")
+
+    def forbidden_unit_cleanup(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("owner quota must not run legacy unit cleanup")
+
+    monkeypatch.setattr(ExternalAppServerClient, "start", start)
+    monkeypatch.setattr(ExternalAppServerClient, "call", call)
+    monkeypatch.setattr(ExternalAppServerClient, "close", close)
+    monkeypatch.setattr(quota_module, "acquire_profile", forbidden_legacy)
+    monkeypatch.setattr(launch_module, "list_profile_units", forbidden_unit_cleanup)
+    monkeypatch.setattr(launch_module, "stop_unit_and_prove_empty", forbidden_unit_cleanup)
+    result = await observe_codex_quota_owner(
+        settings,
+        "alpha",
+        "quota.observation.exact",
+        cast(OwnerProcessUsePort, port),
+        clock=lambda: NOW,
+    )
+    assert result.cli_version == "0.166.0"
+    assert result.observation.availability == "AVAILABLE"
+    assert [method for method, _params in protocol_calls] == [
+        "config/read",
+        "account/read",
+        "account/rateLimits/read",
+    ]
+    assert protocol_calls == [
+        ("config/read", {"includeLayers": True}),
+        ("account/read", {"refreshToken": False}),
+        (
+            "account/rateLimits/read",
+            {"supportsLunaReserve": False, "excludeResetCreditDetails": True},
+        ),
+    ]
+    assert len(port.launches) == 1
+    request = port.launches[0]
+    assert request.observation_id == "quota.observation.exact"
+    assert request.profile_id == "alpha"
+    assert request.runtime_id == capsule.runtime_id
+    assert request.generation_id == str(capsule.candidate_generation)
+    assert request.capsule_digest == capsule_sha256(capsule)
+    assert request.settings_digest == capsule.provider_runtime_digest
+    assert port.lock_was_held_at_launch
+    assert port.lock is not None and not port.lock.held
+    assert port.resolutions == [
+        ProcessUseResolutionRequest(request.request_id, "result.expected", "FINISH")
+    ]
+    assert close_calls == [True]
+    released = acquire_profile_lock_only(settings.profiles_root, "alpha")
+    assert not isinstance(released, ProfileBusy)
+    released.release()
+
+
+@pytest.mark.parametrize("failure", ["protocol", "cancelled"])
+async def test_owner_quota_failures_close_and_abort_without_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    settings, _capsule = _owner_quota_settings(tmp_path)
+    streams = _owner_streams()
+    port = _QuotaPort(streams)
+    _install_owner_preflight_fakes(monkeypatch, settings, port)
+
+    async def close(client: ExternalAppServerClient) -> Any:
+        return client._issue_join_receipt()
+
+    async def observe(
+        _client: ExternalAppServerClient, _layout: Any, _clock: Any
+    ) -> CodexQuotaResult:
+        if failure == "cancelled":
+            raise asyncio.CancelledError
+        raise CodexQuotaProtocolError("bad fake response")
+
+    monkeypatch.setattr(ExternalAppServerClient, "close", close)
+    monkeypatch.setattr(quota_module, "_observe", observe)
+    if failure == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await observe_codex_quota_owner(
+                settings, "alpha", "quota.observation.abort", cast(OwnerProcessUsePort, port)
+            )
+    else:
+        with pytest.raises(CodexQuotaProtocolError, match="bad fake response"):
+            await observe_codex_quota_owner(
+                settings, "alpha", "quota.observation.abort", cast(OwnerProcessUsePort, port)
+            )
+    assert [item.resolution for item in port.resolutions] == ["ABORT"]
+    released = acquire_profile_lock_only(settings.profiles_root, "alpha")
+    assert not isinstance(released, ProfileBusy)
+    released.release()
+
+
+async def test_owner_quota_cancellation_during_close_resolves_abort_before_propagating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, _capsule = _owner_quota_settings(tmp_path)
+    port = _QuotaPort(_owner_streams())
+    _install_owner_preflight_fakes(monkeypatch, settings, port)
+    close_started = asyncio.Event()
+    finish_close = asyncio.Event()
+
+    async def observe(
+        _client: ExternalAppServerClient, _layout: Any, _clock: Any
+    ) -> CodexQuotaResult:
+        return _owner_result()
+
+    async def close(client: ExternalAppServerClient) -> Any:
+        close_started.set()
+        await finish_close.wait()
+        return client._issue_join_receipt()
+
+    monkeypatch.setattr(quota_module, "_observe", observe)
+    monkeypatch.setattr(ExternalAppServerClient, "close", close)
+    task = asyncio.create_task(
+        observe_codex_quota_owner(
+            settings,
+            "alpha",
+            "quota.observation.close_cancel",
+            cast(OwnerProcessUsePort, port),
+        )
+    )
+    await close_started.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    finish_close.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [item.resolution for item in port.resolutions] == ["ABORT"]
+    released = acquire_profile_lock_only(settings.profiles_root, "alpha")
+    assert not isinstance(released, ProfileBusy)
+    released.release()
+
+
+async def test_owner_quota_retains_lock_when_resolution_is_unresolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, _capsule = _owner_quota_settings(tmp_path)
+    port = _QuotaPort(_owner_streams())
+    port.resolution_error = RuntimeError("unresolved owner cleanup")
+    _install_owner_preflight_fakes(monkeypatch, settings, port)
+
+    async def close(client: ExternalAppServerClient) -> Any:
+        return client._issue_join_receipt()
+
+    async def observe(
+        _client: ExternalAppServerClient, _layout: Any, _clock: Any
+    ) -> CodexQuotaResult:
+        return _owner_result()
+
+    monkeypatch.setattr(ExternalAppServerClient, "close", close)
+    monkeypatch.setattr(quota_module, "_observe", observe)
+    with pytest.raises(RuntimeError, match="unresolved owner cleanup"):
+        await observe_codex_quota_owner(
+            settings, "alpha", "quota.observation.retained", cast(OwnerProcessUsePort, port)
+        )
+    held = acquire_profile_lock_only(settings.profiles_root, "alpha")
+    assert isinstance(held, ProfileBusy)
+    assert port.lock is not None and port.lock.held
+    port.lock.release()
+
+
+@pytest.mark.parametrize("failure_stage", ["launch", "close"])
+async def test_owner_quota_retains_lock_after_ambiguous_launch_or_failed_join(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_stage: str
+) -> None:
+    settings, _capsule = _owner_quota_settings(tmp_path)
+    port = _QuotaPort(_owner_streams())
+    if failure_stage == "launch":
+        port.launch_error = RuntimeError("ambiguous launch")
+    _install_owner_preflight_fakes(monkeypatch, settings, port)
+
+    async def observe(
+        _client: ExternalAppServerClient, _layout: Any, _clock: Any
+    ) -> CodexQuotaResult:
+        return _owner_result()
+
+    async def close(_client: ExternalAppServerClient) -> Any:
+        if failure_stage == "close":
+            raise RuntimeError("external session join failed")
+        return _client._issue_join_receipt()
+
+    monkeypatch.setattr(quota_module, "_observe", observe)
+    monkeypatch.setattr(ExternalAppServerClient, "close", close)
+    expected = "ambiguous launch" if failure_stage == "launch" else "external session join failed"
+    with pytest.raises(RuntimeError, match=expected):
+        await observe_codex_quota_owner(
+            settings,
+            "alpha",
+            "quota.observation.uncertain",
+            cast(OwnerProcessUsePort, port),
+        )
+    assert port.lock is not None and port.lock.held
+    assert port.resolutions == []
+    port.lock.release()
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "observation_id", "bad_binary"),
+    (
+        ("missing", "quota.observation.valid", False),
+        ("alpha", "invalid id", False),
+        ("alpha", "quota.observation.valid", True),
+    ),
+)
+async def test_owner_quota_mismatches_refuse_before_lock_or_launch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile_id: str,
+    observation_id: str,
+    bad_binary: bool,
+) -> None:
+    settings, _capsule = _owner_quota_settings(tmp_path)
+    if bad_binary:
+        settings = replace(settings, codex_binary=Path("/foreign/codex"))
+    port = _QuotaPort(_owner_streams())
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("mismatch must refuse before lock acquisition or launch preparation")
+
+    monkeypatch.setattr(quota_module, "acquire_profile_lock_only", forbidden)
+    monkeypatch.setattr(quota_module, "prepare_launch", forbidden)
+    with pytest.raises(CodexQuotaBoundaryError):
+        await observe_codex_quota_owner(
+            settings, profile_id, observation_id, cast(OwnerProcessUsePort, port)
+        )
+    assert port.launches == []
+    assert port.resolutions == []
+
+
+async def test_owner_quota_typed_prelaunch_refusal_releases_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, _capsule = _owner_quota_settings(tmp_path)
+    port = _QuotaPort(_owner_streams())
+    _install_owner_preflight_fakes(monkeypatch, settings, port)
+    port.refuse_launch = True
+    monkeypatch.setattr(quota_module, "verify_auth_file_identity", lambda *_args: None)
+    with pytest.raises(ProductProcessUseRequestRejected):
+        await observe_codex_quota_owner(
+            settings, "alpha", "quota.observation.refused", cast(OwnerProcessUsePort, port)
+        )
+    released = acquire_profile_lock_only(settings.profiles_root, "alpha")
+    assert not isinstance(released, ProfileBusy)
+    released.release()
+
+
+class _EnteredRequestRejected(ProductProcessUseRequestRejected):
+    pass
+
+
+class _EnteredRequestCancelled(ProductProcessUseRequestCancelled):
+    pass
+
+
+@pytest.mark.parametrize("sentinel_type", [_EnteredRequestRejected, _EnteredRequestCancelled])
+async def test_owner_quota_subclass_sentinels_after_launch_entry_retain_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sentinel_type: type[BaseException],
+) -> None:
+    settings, _capsule = _owner_quota_settings(tmp_path)
+    port = _QuotaPort(_owner_streams())
+    port.launch_error = sentinel_type("ambiguous port outcome")
+    _install_owner_preflight_fakes(monkeypatch, settings, port)
+
+    with pytest.raises(sentinel_type, match="ambiguous port outcome"):
+        await observe_codex_quota_owner(
+            settings,
+            "alpha",
+            "quota.observation.ambiguous_sentinel",
+            cast(OwnerProcessUsePort, port),
+        )
+    assert port.lock is not None and port.lock.held
+    assert port.resolutions == []
+    port.lock.release()

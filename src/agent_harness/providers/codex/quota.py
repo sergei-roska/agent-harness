@@ -10,26 +10,33 @@ docs/CODEX_QUOTA.md.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
+import os
 import re
 import secrets
+import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
 from agent_harness.providers.codex.client import (
     AppServerClient,
     AppServerError,
     ClientLimits,
+    ExternalAppServerClient,
+    ExternalAppServerJoinReceipt,
     LaunchSpec,
     PolicyDeniedError,
     ProtocolViolationError,
     TerminationReport,
+    external_session_join_receipt_matches,
 )
+from agent_harness.providers.codex.identity import PROVIDER_ID
 from agent_harness.providers.codex.jsonrpc import JsonRpcError
 from agent_harness.providers.codex.launch import (
     LaunchBoundaryUnavailableError,
@@ -50,7 +57,23 @@ from agent_harness.providers.codex.profile_home import (
     validate_config_read_layers,
     verify_auth_file_identity,
 )
-from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
+from agent_harness.providers.codex.recovery_capsule import (
+    RecoveryCapsuleV2,
+    capsule_sha256,
+    verify_capsule_physical_identities,
+)
+from agent_harness.runtime.product_process_use_pump import (
+    ProductProcessUseRequestCancelled,
+    ProductProcessUseRequestRejected,
+)
+from agent_harness.runtime.product_process_use_requests import (
+    HeldProfileLockIdentity,
+    OwnerProcessUsePort,
+    ProcessUseLaunchPlacement,
+    ProcessUseResolutionRequest,
+    ProcessUseTerminalReply,
+    QuotaProcessUseLaunchRequest,
+)
 from agent_harness.state.invocations import ProcessUseJournalStore
 
 logger = logging.getLogger(__name__)
@@ -67,6 +90,7 @@ UnknownReason = Literal[
 
 _KNOWN_ACCOUNTS: frozenset[str] = frozenset({"chatgpt", "apiKey", "amazonBedrock", "gcp"})
 _TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}$")
+_OPAQUE_ID = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$")
 _VERSION = re.compile(r"/([0-9][A-Za-z0-9_.+-]{0,63})")
 _CREDITS_DEPLETED = frozenset(
     {"workspace_owner_credits_depleted", "workspace_member_credits_depleted"}
@@ -617,6 +641,216 @@ async def observe_codex_quota_scoped(
     return await observe_codex_quota(settings, profile_id, clock=clock)
 
 
+async def observe_codex_quota_owner(
+    settings: CodexQuotaSettings,
+    profile_id: str,
+    observation_id: str,
+    owner_process_use_port: OwnerProcessUsePort,
+    *,
+    clock: Callable[[], datetime] | None = None,
+) -> CodexQuotaResult:
+    """Observe quota through an owner-held process-use boundary and exact observation ID."""
+    capsule = settings.process_use_capsule
+    journal = settings.process_use_journal
+    if settings.scope is None or capsule is None or journal is None:
+        raise CodexQuotaUnscopedError("owner quota observation requires scope and process-use pins")
+    if (
+        type(capsule) is not RecoveryCapsuleV2
+        or type(profile_id) is not str
+        or not any(item.profile_id == profile_id for item in capsule.profiles)
+        or not any(
+            selected_profile == profile_id for _, selected_profile in capsule.project_profiles
+        )
+    ):
+        raise CodexQuotaBoundaryError("quota profile is absent from the process-use capsule")
+    if (
+        type(observation_id) is not str
+        or len(observation_id) > 64
+        or not _OPAQUE_ID.fullmatch(observation_id)
+        or not callable(getattr(owner_process_use_port, "request_launch", None))
+        or not callable(getattr(owner_process_use_port, "request_resolution", None))
+        or not callable(getattr(journal, "create_process_use_intent", None))
+        or not callable(getattr(journal, "append_process_use_event", None))
+        or not callable(getattr(journal, "get_process_use", None))
+    ):
+        raise CodexQuotaBoundaryError("owner quota request identity or port is invalid")
+    codex = next((item for item in capsule.executables if item.name == "codex"), None)
+    if (
+        codex is None
+        or capsule.provider_runtime_digest is None
+        or str(settings.codex_binary) != codex.identity.physical.path
+        or str(settings.profiles_root) != capsule.profiles_root.path
+        or settings.scope.systemd_run != Path(capsule.scope.systemd_run)
+        or settings.scope.systemctl != Path(capsule.scope.systemctl)
+        or settings.scope.env_binary != Path(capsule.scope.env_binary)
+        or settings.scope.launcher_path != capsule.scope.launcher_path
+        or settings.scope.runtime_dir != Path(capsule.scope.runtime_dir)
+        or settings.scope.cgroup_root != Path(capsule.cgroup_root.path)
+        or settings.scope.command_timeout != capsule.scope.command_timeout
+        or settings.scope.stop_timeout != capsule.scope.stop_timeout
+        or settings.scope.kill_wait != capsule.scope.kill_wait
+        or settings.scope.join_timeout != capsule.scope.join_timeout
+        or settings.scope.poll_interval != capsule.scope.poll_interval
+        or settings.limits != ClientLimits(**capsule.client.model_dump())
+    ):
+        raise CodexQuotaBoundaryError("quota settings differ from the process-use capsule")
+    try:
+        verify_capsule_physical_identities(capsule)
+    except (OSError, ValueError):
+        raise CodexQuotaBoundaryError("quota process-use pins are invalid") from None
+
+    try:
+        lock = acquire_profile_lock_only(settings.profiles_root, profile_id)
+    except (LaunchBoundaryUnavailableError, LeftoverUnitError):
+        raise CodexQuotaBoundaryError("profile lock is unavailable") from None
+    if isinstance(lock, ProfileBusy):
+        raise CodexQuotaProfileBusyError(lock.profile_id, lock.holder)
+
+    launch_entered = False
+    launch_refused = False
+    resolved = False
+    client: ExternalAppServerClient | None = None
+    try:
+        launch = prepare_launch(
+            settings.profiles_root, profile_id, settings.codex_binary, path=settings.path
+        )
+        profile = next(item for item in capsule.profiles if item.profile_id == profile_id)
+        lock_stat = os.fstat(lock.fd)
+        lock_identity = HeldProfileLockIdentity(
+            profile_id=profile_id,
+            device=lock_stat.st_dev,
+            inode=lock_stat.st_ino,
+            uid=lock_stat.st_uid,
+            file_type=stat.S_IFMT(lock_stat.st_mode),
+            mode=stat.S_IMODE(lock_stat.st_mode),
+            link_count=lock_stat.st_nlink,
+        )
+        if (
+            not lock.held
+            or lock.profile_id != profile_id
+            or lock.path != Path(profile.lock.path)
+            or lock_identity.device != profile.lock.device
+            or lock_identity.inode != profile.lock.inode
+            or lock_identity.uid != profile.lock.owner_uid
+            or lock_identity.file_type != stat.S_IFREG
+            or lock_identity.mode != profile.lock.mode
+            or lock_identity.link_count != 1
+        ):
+            raise CodexQuotaBoundaryError("held quota profile lock differs from the capsule")
+        request = QuotaProcessUseLaunchRequest(
+            request_id=f"owner.quota.request.{secrets.token_hex(16)}",
+            runtime_id=capsule.runtime_id,
+            generation_id=str(capsule.candidate_generation),
+            capsule_digest=capsule_sha256(capsule),
+            provider_id=PROVIDER_ID,
+            profile_id=profile_id,
+            settings_digest=capsule.provider_runtime_digest,
+            argv=launch.argv,
+            environment=launch.env,
+            cwd=str(launch.layout.home),
+            profile_lock=lock_identity,
+            observation_id=observation_id,
+        )
+        if (
+            request.runtime_id != capsule.runtime_id
+            or request.generation_id != str(capsule.candidate_generation)
+            or request.capsule_digest != capsule_sha256(capsule)
+            or request.provider_id != PROVIDER_ID
+            or request.profile_id != profile_id
+            or request.settings_digest != capsule.provider_runtime_digest
+            or request.observation_id != observation_id
+            or request.argv[0] != codex.identity.physical.path
+            or request.cwd != profile.home.path
+            or request.profile_lock != lock_identity
+        ):
+            raise CodexQuotaBoundaryError("quota launch request differs from the process-use pins")
+        verify_auth_file_identity(launch.layout, launch.auth_file_identity)
+        launch_entered = True
+        try:
+            placement = await owner_process_use_port.request_launch(request, lock_source=lock)
+        except ProductProcessUseRequestRejected as error:
+            if type(error) is ProductProcessUseRequestRejected:
+                launch_refused = True
+            raise
+        except ProductProcessUseRequestCancelled as error:
+            if type(error) is ProductProcessUseRequestCancelled:
+                launch_refused = True
+            raise
+        if type(placement) is not ProcessUseLaunchPlacement or (
+            placement.request_id != request.request_id
+        ):
+            raise CodexQuotaBoundaryError("owner quota placement differs from its request")
+        client = ExternalAppServerClient(
+            placement.streams,
+            check_outgoing=check_outgoing,
+            limits=settings.limits,
+        )
+
+        observation: CodexQuotaResult | None = None
+        failure: BaseException | None = None
+        try:
+            observation = await _observe(cast(AppServerClient[Any], client), launch.layout, clock)
+        except BaseException as error:
+            failure = error
+        resolution: Literal["FINISH", "ABORT"] = "ABORT" if failure is not None else "FINISH"
+        try:
+            receipt, cleanup_cancelled = await _quota_cleanup(client)
+            if cleanup_cancelled:
+                resolution = "ABORT"
+            if not external_session_join_receipt_matches(placement.streams, receipt):
+                raise CodexQuotaBoundaryError("quota session join differs from its streams")
+            resolution_request = ProcessUseResolutionRequest(
+                request_id=placement.request_id,
+                result_id=placement.result_id,
+                resolution=resolution,
+            )
+            reply = await owner_process_use_port.request_resolution(
+                resolution_request, session_join=receipt
+            )
+            if (
+                type(reply) is not ProcessUseTerminalReply
+                or reply.request_id != resolution_request.request_id
+                or reply.result_id != resolution_request.result_id
+                or reply.resolution != "RESOLVED"
+            ):
+                raise CodexQuotaBoundaryError("owner quota resolution was not confirmed")
+            resolved = True
+        except BaseException:
+            raise
+        if cleanup_cancelled:
+            raise asyncio.CancelledError
+        if failure is not None:
+            raise failure
+        assert observation is not None
+        return observation
+    finally:
+        if not launch_entered or launch_refused or resolved:
+            lock.release()
+
+
+async def _quota_cleanup(
+    client: ExternalAppServerClient,
+) -> tuple[ExternalAppServerJoinReceipt, bool]:
+    """Join external protocol tasks despite cancellation, preserving the join capability."""
+    cleanup = asyncio.create_task(client.close())
+    cancelled = False
+    while not cleanup.done():
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception:
+            break
+    try:
+        receipt = cleanup.result()
+    except asyncio.CancelledError:
+        cancelled = True
+        receipt = client.join_receipt
+    if type(receipt) is not ExternalAppServerJoinReceipt:
+        raise CodexQuotaBoundaryError("quota session did not return a joined receipt")
+    return receipt, cancelled
+
+
 async def _observe_locked(
     settings: CodexQuotaSettings,
     profile_id: str,
@@ -671,7 +905,7 @@ async def _observe_locked(
 
 
 async def _observe(
-    client: AppServerClient[TerminationReport],
+    client: AppServerClient[Any],
     layout: CodexProfileLayout,
     clock: Callable[[], datetime] | None,
 ) -> CodexQuotaResult:

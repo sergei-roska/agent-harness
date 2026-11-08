@@ -3362,3 +3362,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   No blockers were found. This accepts pin selection only; Runtime composition, quota mediation,
   START and live process-use authority remain open. See the
   [2r delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2r-select-immutable-owner-pins-by-exact-projectprofile).
+
+## 195. M2-P2b-2s owner-mediated Codex quota observation candidate (2026-11-08)
+
+- Codex runner composition accepts both owner quota arguments together and forwards the exact
+  observation ID and owner port. The owner quota path validates capsule/settings/profile/ID before
+  lock acquisition, prepares launch and verifies auth identity before owner launch, uses only the
+  owner's restricted streams for the read-only quota protocol, then joins and resolves through the
+  owner port. Standalone scoped quota observation remains the path when both owner arguments are
+  absent.
+- The capsule-pinned profile lock remains held from owner launch entry through external session
+  close/join and exact FINISH/ABORT resolution. Only prelaunch paths with no launch entry, typed
+  prelaunch refusal/cancellation, or exact RESOLVED release it. Ambiguous launch and failed close,
+  join, resolution, or terminal reply retain the lock. Tests use fake owner ports and external
+  client methods; no provider process, account, model, paid action, or live operation ran.
+- Verification: focused quota, Codex runner and owner-operation suites passed 169 tests. Locked
+  Ruff check, format check, full `uv run --locked mypy src tests` (270 source files),
+  `git diff --check`, ASCII and docs structure checks passed. Full repository pytest was not run.
+  This is an implementation candidate pending independent review; no ProductRuntime, startup,
+  START, controller, or live process-use authority was added. See the
+  [2s delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2s-route-codex-quota-observation-through-the-owner-process-use-port).
