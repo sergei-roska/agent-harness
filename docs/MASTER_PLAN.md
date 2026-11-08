@@ -3147,3 +3147,30 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This is accepted offline only. ProductRuntimeGeneration remains `FIXED_FAKE_V1`; no process-bound
   START selection, P3 installed-child recovery acceptance, live systemd/provider, account, model or
   paid operation is enabled. M2 remains open. See the [2p delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2p-prove-exact-scope-emptiness-and-compose-terminal-resolution) and [README status](../README.md).
+
+## 186. M2-P2b-2q Task-side owner-mediated Codex adapter candidate (2026-11-08)
+
+- Implementation commit `412e753c4a962c08bad1531293145a5b05ae74f3`, based on `develop` baseline
+  `6b95efd`. `compose_codex_runner()` now passes the configured
+  Product owner request port into each Codex adapter. The adapter requires a V2 capsule, retained
+  provider-settings digest and process-use journal when that port exists; it checks the capsule's
+  profile, project, executable, client and scope pins plus held profile-lock identity before
+  requesting launch.
+- The Task launch request binds the provider invocation, Attempt and exact
+  `ProviderInvocationPlan` digest along with runtime/generation/capsule/settings pins and the
+  prepared argv/environment/cwd. Owner mode uses only the returned restricted streams. Cleanup
+  joins the external AppServer session before asking the owner to resolve; only an exact RESOLVED
+  reply counts as parent-proven cleanup. Cancellation, timeout, ambiguity and unresolved outcomes
+  request ABORT. Errors never fall back to owned process spawning or profile-only cleanup. The
+  standalone adapter path remains unchanged when no owner port is supplied.
+- Verification: `uv run --locked pytest -q tests/unit/test_codex_adapter.py
+  tests/unit/test_codex_runner.py` passed 207 tests. `uv run --locked ruff check .`,
+  `uv run --locked ruff format --check .` (393 files), and `uv run --locked mypy src tests`
+  (269 source files) passed. The full repository pytest suite was not run. The owner path test uses
+  only the fake app-server and a fake process-stream owner; no systemd, provider account, network,
+  model turn or paid action was used.
+- This is a Task-side offline candidate only. ProductRuntimeGeneration wiring, normal Codex
+  selection, quota mediation, wider P2 composition, P3 installed-child recovery, S1/S2 and live
+  admission remain open. Startup remains `FIXED_FAKE_V1`; M2 remains open. See the [2q delivery
+  card](M2_DELIVERY_PLAN.md#m2-p2b-2q-route-the-codex-task-adapter-through-owner-process-use-requests),
+  [Codex adapter details](CODEX_ADAPTER.md) and [README status](../README.md).

@@ -53,7 +53,11 @@ authority. The task-lock/lease recovery gate for `ProductRunner.recover()` and
 admission, then fresh proof/journal validation and dependent writes are arbitrated against STOP
 inside admission. Cancellation during those writes is deferred in the owning task until the
 admitted phase settles; write failures remain visible. This does not provide active cleanup
-authority. Codex Task/quota composition, process cleanup, systemd and live recovery remain open.
+authority. Task-side owner-mediated Codex adapter support is implemented offline as a candidate:
+the adapter can request parent-owned launch and resolve only after the external session joins. It
+does not wire Product Runtime generation composition or quota mediation. Normal Codex selection,
+P3 installed-child recovery acceptance, S1/S2 and live systemd/provider/account/model/paid gates
+remain open.
 M2-P2b-2n adds a ProductRunner owner-operation coordinator seam for configured offline owners:
 Task invocation and quota observation identities are bound to the enclosing Task visit, typed
 launch/OBSERVED evidence is checked under bounded admission, and unresolved cleanup keeps the
