@@ -11,7 +11,9 @@ the retained capsule and Codex process-use coordinator; current startup still do
 basis or enable Codex dispatch. After every profile coordinator succeeds, Product recovery builds
 an owner/capsule-bound typed Task/Attempt resolver from complete, terminal current-pass journal
 records and passes it to `_scan_projects`. The focused resolver test mocks the scan, while a
-separate routing test verifies the typed port reaches ProductRunner. Fixed-child launch wiring and
+separate routing test verifies the typed port reaches ProductRunner. The Task-side adapter, exact
+Project/profile owner-pin selection, and owner-mediated quota observer are accepted offline in
+P2b-2q/r/s, but they are not wired into ProductRuntimeGeneration. Fixed-child launch wiring and
 end-to-end Codex Task restart acceptance remain open.
 Legacy Product owners without a basis remain fenced.
 
