@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `869ecb3`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `426c7a5`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -74,9 +74,11 @@ independent review. The latest 2n owner-operation coordinator, 2o active cleanup
 and 2p exact-scope proof/terminal resolution are independently accepted by Sol. Project/profile
 pin selection, owner-mediated quota observation, and the private generation test-composition seam
 are also accepted; 2u adds one offline ProductRunner Task-to-coordinator route probe using an
-instrumented adapter. Overall composition remains incomplete: production ProductRuntime Codex
-composition, process-bound START selection, and installed recovery integration remain open. Startup
-remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
+instrumented adapter, and 2v exercises the generation-derived Codex adapter against the repository
+fake AppServer through the owner coordinator, ending unresolved. Overall composition remains
+incomplete: production ProductRuntime Codex composition, process-bound START selection, and
+installed recovery integration remain open. Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live
+gates remain closed. See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
 [section 185](MASTER_PLAN.md#185-m2-p2b-2p-exact-scope-empty-proof-and-terminal-resolution-accepted-offline-2026-11-08),
 the [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
 and [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).
