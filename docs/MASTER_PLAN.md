@@ -3674,3 +3674,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   complete in its restricted environment. No production source changed, and no live provider,
   account, model or paid operation ran.
 - See the [P3i delivery card](M2_DELIVERY_PLAN.md#m2-p3i-retry-after-hard-exit-before-claimstart).
+
+## 210. M2-P3j parent crash after START intent before child spawn implemented offline (2026-11-08)
+
+- Extended the installed-wheel fixed-fake fixture with a fourth isolated state root. A nested
+  installed-wheel parent controller observes the exact START as PENDING at generation 0, with no
+  owner, child process, or held Runtime lock. Its `_launch` test seam emits `PRE_SPAWN` and then
+  exits abruptly with `os._exit(87)`, proving the crash occurs at the launch boundary before
+  `Popen` creates the fixed child.
+- The outer process verifies the same START remains PENDING, with no owner generation or process
+  observation and an AVAILABLE owner lock. Retrying that same command ID through the public
+  controller reaches generation 1 RUNNING and STOPPED, while Task, Run, and workspace facts remain
+  unchanged; the Run has zero Attempts and no provider invocation.
+- This is fixed-fake evidence for the after-intent/before-spawn point only. It does not prove
+  process-scope creation, process-tree containment, cancellation, or the full P3 matrix.
+- Verification: the focused installed-wheel test passed 1 test with 17 deselected; the complete
+  `test_product_process_controller_recovery.py` module passed 18 tests. Ruff lint/format and
+  `git diff --check` passed. Independent review is pending. No production source changed, and no
+  live provider, account, model, or paid operation ran.
+- See the [P3j delivery card](M2_DELIVERY_PLAN.md#m2-p3j-recover-parent-death-after-start-intent-and-before-child-spawn).

@@ -1705,6 +1705,11 @@ def test_installed_wheel_claim_failures_recover_with_durable_facts(
     before_claim_root, before_claim_first = _startup_root(
         before_claim_root_dir, command_id="command.p3i.before-claim-first"
     )
+    before_spawn_root_dir = tmp_path / "before-spawn"
+    before_spawn_root_dir.mkdir()
+    before_spawn_root, before_spawn_first = _startup_root(
+        before_spawn_root_dir, command_id="command.p3j.before-spawn-first"
+    )
     wheel_dir = tmp_path / "wheel"
     wheel_dir.mkdir()
     venv_dir = tmp_path / "external-venv"
@@ -1873,11 +1878,36 @@ from pathlib import Path
 from agent_harness.runtime.product_launch_binding import ProductRuntimeLaunchBinding
 import agent_harness.runtime.product_startup as product_startup
 from agent_harness.runtime.product_startup import ProductRuntimeStartupError, start_product_runtime
+from agent_harness.runtime.product_control import ProductRuntimeCommandService
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
 
 root = Path(sys.argv[1])
 command_id = sys.argv[2]
 crash_mode = sys.argv[4]
 binding = ProductRuntimeLaunchBinding(**json.loads(sys.argv[3]))
+if crash_mode == "parent-before-spawn":
+    service = ProductRuntimeCommandService(root, "runtime.local")
+    controller = ProductRuntimeProcessController(root, "runtime.local")
+    record = service.get_command(command_id)
+    assert record is not None and record.outcome == "PENDING"
+
+    def exit_before_spawn(command, launch_binding, command_end):
+        assert command.command_id == command_id
+        assert launch_binding == binding
+        inspection = controller.inspect(command_id)
+        assert inspection.status == "KNOWN"
+        assert inspection.command is not None and inspection.command.outcome == "PENDING"
+        assert inspection.head is not None and inspection.head.last_generation == 0
+        assert inspection.head.owner is None
+        assert inspection.head.start_command is None
+        assert inspection.process is None
+        assert inspection.lock_status == "AVAILABLE"
+        os.write(1, b"PRE_SPAWN\n")
+        os._exit(87)
+
+    controller._launch = exit_before_spawn
+    controller.start(record.command)
+    raise SystemExit("injected parent failure did not exit before spawn")
 apply_claim = product_startup._apply_claim
 def fail_claim(*args, **kwargs):
     if crash_mode == "before-claim":
@@ -1930,9 +1960,14 @@ bootstrap = subprocess.run(
     text=True,
     timeout=30,
 )
-if crash_mode in ("hard-exit", "before-claim"):
-    assert bootstrap.returncode == 86, (bootstrap.returncode, bootstrap.stdout, bootstrap.stderr)
-    assert bootstrap.stdout == ""
+if crash_mode in ("hard-exit", "before-claim", "parent-before-spawn"):
+    expected_exit = 87 if crash_mode == "parent-before-spawn" else 86
+    assert bootstrap.returncode == expected_exit, (
+        bootstrap.returncode,
+        bootstrap.stdout,
+        bootstrap.stderr,
+    )
+    assert bootstrap.stdout == ("PRE_SPAWN\n" if crash_mode == "parent-before-spawn" else "")
     bootstrap_report = {"error_type": None, "error": None}
     failed_owner_state = "STARTING" if crash_mode == "hard-exit" else None
     first_start_outcome = "PENDING"
@@ -1946,7 +1981,7 @@ else:
 
 head_after_failure = resources.control.get_head()
 first_record_after_failure = resources.control.get_command(first_command_id)
-if crash_mode == "before-claim":
+if crash_mode in ("before-claim", "parent-before-spawn"):
     assert head_after_failure.last_generation == 0
     assert head_after_failure.owner is None
     assert head_after_failure.start_command is None
@@ -1963,7 +1998,7 @@ assert first_record_after_failure.outcome == first_start_outcome
 LocalOwnerLock(root, existing_only=True).acquire().close()
 controller = ProductRuntimeProcessController(root, runtime_id)
 failed_inspection = controller.inspect(first_command_id)
-if crash_mode == "before-claim":
+if crash_mode in ("before-claim", "parent-before-spawn"):
     assert failed_inspection.head.owner is None
     assert failed_inspection.process is None
 else:
@@ -2003,7 +2038,7 @@ second = RuntimeCommand(
     requested_at=datetime.now(UTC),
     deadline=datetime.now(UTC) + timedelta(seconds=60),
 )
-retry_command = first if crash_mode == "before-claim" else second
+retry_command = first if crash_mode in ("before-claim", "parent-before-spawn") else second
 if retry_command.command_id != first.command_id:
     service.register(second)
 recovery_deadline = time.monotonic() + 30
@@ -2024,7 +2059,7 @@ assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED
 assert recovered.command.command.command_id == retry_command.command_id
 assert recovered.command.command.execution_basis == "FIXED_FAKE_V1"
 assert recovered.inspection.head is not None and recovered.inspection.head.owner is not None
-expected_generation = 1 if crash_mode == "before-claim" else 2
+expected_generation = 1 if crash_mode in ("before-claim", "parent-before-spawn") else 2
 assert recovered.inspection.head.owner.identity.generation == expected_generation
 assert recovered.inspection.head.owner.state == "RUNNING"
 task_after_recovery = resources.tasks.get_task(task_key)
@@ -2208,3 +2243,44 @@ print(json.dumps({
     assert before_claim_report["final_stop_outcome"] == "SUCCEEDED"
     assert before_claim_report["final_owner_state"] == "STOPPED"
     assert before_claim_report["final_owner_lock"] == "AVAILABLE"
+
+    before_spawn_smoke = subprocess.run(
+        [
+            str(external_python),
+            "-I",
+            "-c",
+            script,
+            str(before_spawn_root),
+            str(checkout),
+            before_spawn_first.command_id,
+            "parent-before-spawn",
+        ],
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert before_spawn_smoke.returncode == 0, (
+        "installed pre-spawn recovery failed:\n"
+        f"{before_spawn_smoke.stdout}\n{before_spawn_smoke.stderr}"
+    )
+    before_spawn_report = json.loads(before_spawn_smoke.stdout)
+    assert before_spawn_report["bootstrap_exit_code"] == 87
+    assert before_spawn_report["failed_generation"] == 0
+    assert before_spawn_report["failed_owner_state"] is None
+    assert before_spawn_report["first_start_id_retained"] is None
+    assert before_spawn_report["first_start_outcome"] == "PENDING"
+    assert before_spawn_report["owner_lock_released_after_failure"] is True
+    assert before_spawn_report["recovered_generation"] == 1
+    assert before_spawn_report["recovered_command_id"] == before_spawn_first.command_id
+    assert before_spawn_report["recovered_owner_state"] == "RUNNING"
+    assert before_spawn_report["task_unchanged"] is True
+    assert before_spawn_report["run_unchanged"] is True
+    assert before_spawn_report["attempts"] == 0
+    assert before_spawn_report["invocation_absent"] is True
+    assert before_spawn_report["workspace_unchanged"] is True
+    assert before_spawn_report["final_stop_outcome"] == "SUCCEEDED"
+    assert before_spawn_report["final_owner_state"] == "STOPPED"
+    assert before_spawn_report["final_owner_lock"] == "AVAILABLE"

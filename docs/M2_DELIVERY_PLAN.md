@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `08d10ce`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `18712c4`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1006,6 +1006,26 @@ existing handled and post-ClaimStart hard-exit cases. Independent review approve
 durable assertions; its own rerun could not complete in its restricted environment. See
 [MASTER_PLAN section 209](MASTER_PLAN.md#209-m2-p3i-hard-exit-before-claimstart-and-same-command-retry-implemented-offline-2026-11-08).
 
+### M2-P3j. Recover parent death after START intent and before child spawn
+
+Status: implemented offline; independent review pending. Extend the installed-wheel fixed-fake
+fixture with a fourth isolated state root. In a subprocess using the installed wheel, call the
+public process controller for the pending START and inject a hard exit at its launch boundary,
+after a fresh inspection verifies the exact command is PENDING, generation remains 0, there is no
+owner or process, and the owner lock is AVAILABLE. Emit a marker at that boundary before `os._exit`
+to show the child spawn function was not called.
+
+The parent then verifies that the same START remains PENDING with no generation claim and retries
+that same command through the public controller. It must reach generation 1 RUNNING and STOPPED
+without changing Task, Run or workspace facts or creating Attempts/provider invocations. This is
+fixed-fake installed-wheel evidence for the after-intent/before-spawn point only. It does not prove
+process-scope creation, process-tree containment, cancellation or full P3 acceptance.
+
+Verification: `uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py
+-k claim_failures` passed 1 test with 17 deselected; the full touched module passed 18 tests. The
+test builds and installs the locked wheel in an external Python 3.13.12 environment. Independent
+review is pending. See [MASTER_PLAN section 210](MASTER_PLAN.md#210-m2-p3j-parent-crash-after-start-intent-before-child-spawn-implemented-offline-2026-11-08).
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.
@@ -1013,15 +1033,16 @@ Result: wheel-installed fixed child completes the full recovery/claim sequence u
 app-server, with real disposable OS process containment where the supported host permits it.
 The bounded fixed-fake Task-closure STOP/drain probe in P3c, child-death-during-pending-STOP probe
 in P3d, delayed owner-lock gate in P3e, injected process-observation gate in P3f, injected
-owner-lock-observation gate in P3g, installed ClaimStart-before-READY recovery in P3h and
-pre-ClaimStart same-command retry in P3i are
+owner-lock-observation gate in P3g, installed ClaimStart-before-READY recovery in P3h,
+pre-ClaimStart same-command retry in P3i, and after-intent/before-spawn recovery in P3j are
 partial evidence; they do not satisfy the cancellation or process-containment requirements below.
-Accept crash points before intent commit, after intent/before spawn, after scope creation/before
-acknowledgement, after observation, at turn-start, during exact stop, during proof append, during
-Task-page scan, and before/after fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation
-drain and restart after a partial proof. Unknown units remain untouched; unknown effects park the
-Task; globally uncertain process evidence blocks the generation. Check exact durable facts, not
-just exit codes. Unsupported host facilities produce UNVERIFIED, not a containment claim.
+Accept crash points before intent commit; after intent and before spawn across the supported launch
+path (P3j is fixed-fake partial evidence); after scope creation before acknowledgement; after
+observation; at turn-start; during exact stop; during proof append; during Task-page scan; and
+before/after fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation drain and restart
+after a partial proof. Unknown units remain untouched; unknown effects park the Task; globally
+uncertain process evidence blocks the generation. Check exact durable facts, not just exit codes.
+Unsupported host facilities produce UNVERIFIED, not a containment claim.
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps
