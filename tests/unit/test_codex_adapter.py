@@ -73,6 +73,7 @@ from agent_harness.providers.codex.client import (
     AppServerClient,
     AppServerStreams,
     ClientLimits,
+    ExternalAppServerJoinReceipt,
     LaunchSpec,
     TerminationReport,
     external_session_join_receipt_matches,
@@ -80,6 +81,7 @@ from agent_harness.providers.codex.client import (
 from agent_harness.providers.codex.identity import IDENTITY
 from agent_harness.providers.codex.launch import (
     ProfileHolder,
+    ProfileLock,
     ScopeSettings,
     list_profile_units,
     scope_cgroup_empty,
@@ -87,11 +89,18 @@ from agent_harness.providers.codex.launch import (
     try_lock_profile,
 )
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2, capsule_sha256
+from agent_harness.runtime.product_process_use_pump import (
+    ProductProcessUseRequestCancelled,
+    ProductProcessUseRequestPump,
+    ProductProcessUseRequestRejected,
+)
 from agent_harness.runtime.product_process_use_requests import (
+    HeldProfileLockIdentity,
     OwnerProcessUsePort,
     ProcessUseLaunchPlacement,
     ProcessUseResolutionRequest,
     ProcessUseTerminalReply,
+    QuotaProcessUseLaunchRequest,
     TaskProcessUseLaunchRequest,
 )
 from agent_harness.state import (
@@ -244,8 +253,10 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(tmp_path: 
         argv: tuple[str, ...] = ()
         resolved: bool = False
 
-        async def request_launch(
-            self, request: TaskProcessUseLaunchRequest, *, lock_source: object
+        async def launch_handler(
+            self,
+            request: TaskProcessUseLaunchRequest | QuotaProcessUseLaunchRequest,
+            lock_source: ProfileLock,
         ) -> ProcessUseLaunchPlacement:
             assert type(request) is TaskProcessUseLaunchRequest
             assert getattr(lock_source, "held", False)
@@ -272,18 +283,14 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(tmp_path: 
             )
             return self.placement
 
-        async def request_resolution(
+        async def resolution_handler(
             self,
             request: ProcessUseResolutionRequest,
-            *,
-            session_join: object,
+            session_join: ExternalAppServerJoinReceipt,
         ) -> ProcessUseTerminalReply:
             assert self.placement is not None and self.process is not None
             assert request.resolution == "FINISH"
-            assert external_session_join_receipt_matches(
-                self.placement.streams,
-                session_join,  # type: ignore[arg-type]
-            )
+            assert external_session_join_receipt_matches(self.placement.streams, session_join)
             self.process.terminate()
             await self.process.wait()
             self.resolved = True
@@ -303,19 +310,6 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(tmp_path: 
         join_timeout=capsule.scope.join_timeout,
         poll_interval=capsule.scope.poll_interval,
     )
-    adapter = CodexAppServerAdapter(
-        CodexAdapterSettings(
-            codex_binary=executable_paths["codex"],
-            profiles_root=Path(capsule.profiles_root.path),
-            path="/usr/bin:/bin",
-            workspace_resolver=lambda _ref: tmp_path,
-            scope=scope,
-            client_limits=ClientLimits(**capsule.client.model_dump()),
-            process_use_capsule=capsule,
-            process_use_journal=cast(ProcessUseJournalStore, object()),
-            owner_process_use_port=cast(OwnerProcessUsePort, owner_port),
-        )
-    )
     snapshot_values = make_snapshot().model_dump(mode="python")
     snapshot_values["agents"][0]["profile_id"] = "alpha"
     snapshot_values["profiles"][0]["profile_id"] = "alpha"
@@ -323,7 +317,30 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(tmp_path: 
     request = make_request(profile_id="alpha")
     attempt = make_attempt().model_copy(update={"profile_id": "alpha"})
 
-    result = await adapter.execute(request, snapshot, attempt)
+    def make_adapter(owner_port: object) -> CodexAppServerAdapter:
+        return CodexAppServerAdapter(
+            CodexAdapterSettings(
+                codex_binary=executable_paths["codex"],
+                profiles_root=Path(capsule.profiles_root.path),
+                path="/usr/bin:/bin",
+                workspace_resolver=lambda _ref: tmp_path,
+                scope=scope,
+                client_limits=ClientLimits(**capsule.client.model_dump()),
+                process_use_capsule=capsule,
+                process_use_journal=cast(ProcessUseJournalStore, object()),
+                owner_process_use_port=cast(OwnerProcessUsePort, owner_port),
+            )
+        )
+
+    async def execute_child(owner_port: object) -> ProviderAdapterResult:
+        return await make_adapter(owner_port).execute(request, snapshot, attempt)
+
+    pump = ProductProcessUseRequestPump(
+        request_kind="TASK",
+        launch_handler=owner_port.launch_handler,
+        resolution_handler=owner_port.resolution_handler,
+    )
+    result = await pump.run_with_port(execute_child)
 
     assert owner_port.request is not None and owner_port.placement is not None
     launch_request = owner_port.request
@@ -445,19 +462,210 @@ async def test_owner_cleanup_rejects_unmatched_terminal_reply() -> None:
 
     session = _Session(make_request())
     session.owner_port = OwnerPort()  # type: ignore[assignment]
+    session.owner_launch_entered = True
     session.owner_placement = placement
     session.client = AppServerClient.from_streams(
         streams,
         check_outgoing=method_policy.check_outgoing,
         limits=FAST,
     )
+
+    class Lock:
+        held = True
+
+        def release(self) -> None:
+            self.held = False
+
+    lock = Lock()
+    session.lock = lock  # type: ignore[assignment]
     with pytest.raises(CodexLaunchBoundaryError) as caught:
         await CodexAppServerAdapter._cleanup(
             session, asyncio.get_running_loop().create_future(), "ABORT"
         )
     assert caught.value.contained is False
     assert not session.owner_resolved
+    assert lock.held
     process.stdin.close()
+
+
+@pytest.mark.asyncio
+async def test_entered_owner_launch_cancel_retains_lock_and_is_not_contained() -> None:
+    session = _Session(make_request())
+    session.owner_launch_entered = True
+    entered = asyncio.Event()
+    never_reply = asyncio.Event()
+
+    class Port:
+        async def request_launch(self) -> None:
+            assert asyncio.current_task() is session.owner_task
+            entered.set()
+            await never_reply.wait()
+
+    port = Port()
+    session.owner_port = cast(OwnerProcessUsePort, port)
+
+    class Lock:
+        held = True
+
+        def release(self) -> None:
+            self.held = False
+
+    lock = Lock()
+    session.lock = lock  # type: ignore[assignment]
+    cancellation = asyncio.Event()
+
+    async def tracked_child() -> None:
+        session.owner_task = asyncio.current_task()
+        session.owner_launch_call_active = True
+        try:
+            await port.request_launch()
+        finally:
+            session.owner_launch_call_active = False
+
+    child = asyncio.create_task(tracked_child())
+    watcher = asyncio.create_task(
+        CodexAppServerAdapter._watch(session, cancellation, asyncio.get_running_loop().time() + 10)
+    )
+    await entered.wait()
+    cancellation.set()
+    with pytest.raises(asyncio.CancelledError):
+        await child
+    await watcher
+
+    assert session.stop_reason == "CANCELLATION"
+    assert not CodexAppServerAdapter._scope_empty(session, adapter_module._NOTHING_STARTED)
+    await CodexAppServerAdapter._cleanup(
+        session, asyncio.get_running_loop().create_future(), "ABORT"
+    )
+    assert lock.held
+
+
+@pytest.mark.asyncio
+async def test_cancelled_inline_owner_resolution_retains_lock_and_containment_unknown() -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+    streams = AppServerStreams.from_asyncio_streams(process.stdin, process.stdout, process.stderr)
+    placement = ProcessUseLaunchPlacement("owner.request.one", "owner.result.one", streams)
+    resolution_entered = asyncio.Event()
+    blocked_reply = asyncio.Event()
+
+    class OwnerPort:
+        async def request_resolution(
+            self,
+            _request: ProcessUseResolutionRequest,
+            *,
+            session_join: object,
+        ) -> ProcessUseTerminalReply:
+            assert external_session_join_receipt_matches(
+                streams,
+                session_join,  # type: ignore[arg-type]
+            )
+            resolution_entered.set()
+            await blocked_reply.wait()
+            raise AssertionError("blocked resolution unexpectedly returned")
+
+    class Lock:
+        held = True
+
+        def release(self) -> None:
+            self.held = False
+
+    session = _Session(make_request())
+    session.owner_port = OwnerPort()  # type: ignore[assignment]
+    session.owner_launch_entered = True
+    session.owner_placement = placement
+    session.client = AppServerClient.from_streams(
+        streams,
+        check_outgoing=method_policy.check_outgoing,
+        limits=FAST,
+    )
+    lock = Lock()
+    session.lock = lock  # type: ignore[assignment]
+    cleanup_task = asyncio.create_task(
+        CodexAppServerAdapter._cleanup(session, asyncio.get_running_loop().create_future(), "ABORT")
+    )
+    await resolution_entered.wait()
+    cleanup_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cleanup_task
+
+    assert lock.held
+    assert not session.owner_resolved
+    assert not CodexAppServerAdapter._scope_empty(session, adapter_module._NOTHING_STARTED)
+    process.terminate()
+    await process.wait()
+    process.stdin.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal_type", [ProductProcessUseRequestRejected, ProductProcessUseRequestCancelled]
+)
+async def test_typed_pre_handler_refusal_releases_lock_without_placement(
+    refusal_type: type[BaseException],
+) -> None:
+    request = TaskProcessUseLaunchRequest(
+        request_id="owner.request.one",
+        runtime_id="runtime.one",
+        generation_id="1",
+        capsule_digest="a" * 64,
+        provider_id=IDENTITY.provider_id,
+        profile_id="profile.fixture",
+        settings_digest="b" * 64,
+        argv=("/fake/codex", "app-server"),
+        environment={},
+        cwd="/tmp",
+        profile_lock=HeldProfileLockIdentity(
+            profile_id="profile.fixture",
+            device=1,
+            inode=2,
+            uid=3,
+            file_type=stat.S_IFREG,
+            mode=0o600,
+            link_count=1,
+        ),
+        invocation_key=ProviderInvocationKey(
+            scope=SCOPE, attempt_id="attempt.fixture", request_id="request.fixture"
+        ),
+        attempt_id="attempt.fixture",
+        plan_digest="c" * 64,
+    )
+
+    class OwnerPort:
+        async def request_launch(
+            self, _request: TaskProcessUseLaunchRequest, *, lock_source: ProfileLock
+        ) -> ProcessUseLaunchPlacement:
+            raise refusal_type("owner pre-handler refusal")
+
+    class Lock:
+        held = True
+
+        def release(self) -> None:
+            self.held = False
+
+    session = _Session(make_request())
+    session.owner_port = OwnerPort()  # type: ignore[assignment]
+    lock = Lock()
+    session.lock = lock  # type: ignore[assignment]
+    with pytest.raises(refusal_type):
+        await CodexAppServerAdapter._request_owner_launch(
+            session, request, cast(ProfileLock, object())
+        )
+
+    assert session.owner_launch_entered
+    assert session.owner_launch_refused
+    assert CodexAppServerAdapter._scope_empty(session, adapter_module._NOTHING_STARTED)
+    await CodexAppServerAdapter._cleanup(
+        session, asyncio.get_running_loop().create_future(), "ABORT"
+    )
+    assert not lock.held
 
 
 @pytest.mark.parametrize(

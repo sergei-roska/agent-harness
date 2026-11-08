@@ -124,6 +124,10 @@ from agent_harness.providers.codex.recovery_capsule import (
     verify_capsule_physical_identities,
 )
 from agent_harness.roles.developer import DEVELOPER_REVISION
+from agent_harness.runtime.product_process_use_pump import (
+    ProductProcessUseRequestCancelled,
+    ProductProcessUseRequestRejected,
+)
 from agent_harness.runtime.product_process_use_requests import (
     HeldProfileLockIdentity,
     OwnerProcessUsePort,
@@ -398,6 +402,11 @@ class _Session:
         self.dispatch_handoff: DispatchSubmit | None = None
         self.last_time = datetime.now(UTC)
         self.owner_port: OwnerProcessUsePort | None = None
+        self.owner_task: asyncio.Task[Any] | None = None
+        self.owner_launch_entered = False
+        self.owner_launch_refused = False
+        self.owner_launch_call_active = False
+        self.owner_stop_cancel_issued = False
         self.owner_placement: ProcessUseLaunchPlacement | None = None
         self.owner_resolved = False
 
@@ -588,6 +597,7 @@ class CodexAppServerAdapter:
             session_binding_journal=session_binding_journal,
         )
         session.owner_port = self._settings.owner_process_use_port
+        session.owner_task = asyncio.current_task() if session.owner_port is not None else None
         session.journal = action_journal
         session.dispatch_handoff = dispatch_handoff
         if developer_policy is not None:
@@ -603,7 +613,11 @@ class CodexAppServerAdapter:
                 outcome = await self._drive(session, workspace, authorizer)
                 resolution = self._owner_resolution(session, outcome)
             finally:
-                await self._shielded(self._cleanup(session, watcher, resolution))
+                cleanup = self._cleanup(session, watcher, resolution)
+                if session.owner_port is None:
+                    await self._shielded(cleanup)
+                else:
+                    await cleanup
         except CodexSubscriptionGuardError as error:
             termination = (
                 session.client.termination if session.client is not None else _NOTHING_STARTED
@@ -623,6 +637,51 @@ class CodexAppServerAdapter:
         ):
             return "ABORT"
         return "FINISH"
+
+    @staticmethod
+    async def _request_owner_launch(
+        session: _Session,
+        request: TaskProcessUseLaunchRequest,
+        lock: ProfileLock,
+    ) -> ProcessUseLaunchPlacement:
+        port = session.owner_port
+        if port is None:
+            raise CodexLaunchBoundaryError(session.request.profile_id, contained=False)
+        if session.stop.is_set():
+            raise _Stopped
+        session.owner_launch_entered = True
+        session.owner_launch_call_active = True
+        try:
+            placement = await port.request_launch(request, lock_source=lock)
+        except ProductProcessUseRequestRejected:
+            session.owner_launch_refused = True
+            raise
+        except ProductProcessUseRequestCancelled:
+            session.owner_launch_refused = True
+            raise
+        except asyncio.CancelledError:
+            if not session.owner_stop_cancel_issued:
+                raise
+            session.owner_stop_cancel_issued = False
+            current = asyncio.current_task()
+            remaining_cancellations = current.uncancel() if current is not None else 0
+            if remaining_cancellations:
+                raise
+            raise _Stopped from None
+        finally:
+            session.owner_launch_call_active = False
+        if type(placement) is not ProcessUseLaunchPlacement:
+            raise CodexLaunchBoundaryError(session.request.profile_id, contained=False)
+        session.owner_placement = placement
+        if session.stop.is_set():
+            if session.owner_stop_cancel_issued:
+                session.owner_stop_cancel_issued = False
+                current = asyncio.current_task()
+                remaining_cancellations = current.uncancel() if current is not None else 0
+                if remaining_cancellations:
+                    raise asyncio.CancelledError
+            raise _Stopped
+        return placement
 
     @staticmethod
     async def _cleanup(
@@ -667,10 +726,14 @@ class CodexAppServerAdapter:
                     if session.developer_bindings is not None:
                         session.developer_bindings.close()
                 finally:
-                    # Only after teardown: the scope was stopped and its cgroup observed. A scope
-                    # A scope not proven empty still holds the inherited descriptor; keep the
-                    # profile busy until its last process exits and the next acquisition clears it.
-                    if session.lock is not None:
+                    # An entered owner launch without a matching RESOLVED reply is ambiguous.
+                    # Keep the profile lock held until parent cleanup resolves that placement.
+                    if session.lock is not None and (
+                        session.owner_port is None
+                        or session.owner_launch_refused
+                        or not session.owner_launch_entered
+                        or session.owner_resolved
+                    ):
                         session.lock.release()
 
     def _prepare_developer_tools(
@@ -727,8 +790,9 @@ class CodexAppServerAdapter:
             raise asyncio.CancelledError
         task.result()
 
+    @staticmethod
     async def _watch(
-        self, session: _Session, cancellation: asyncio.Event | None, deadline: float
+        session: _Session, cancellation: asyncio.Event | None, deadline: float
     ) -> None:
         loop = asyncio.get_running_loop()
         remaining = max(0.0, deadline - loop.time())
@@ -746,6 +810,9 @@ class CodexAppServerAdapter:
             if not session.stop.is_set():
                 session.stop_reason = "CANCELLATION" if cancellation.is_set() else "TIMEOUT"
         session.stop.set()
+        if session.owner_launch_call_active and session.owner_task is not None:
+            session.owner_stop_cancel_issued = True
+            session.owner_task.cancel()
 
     async def _drive(
         self,
@@ -948,19 +1015,17 @@ class CodexAppServerAdapter:
                     attempt_id=session.request.attempt_id,
                     plan_digest=hashlib.sha256(plan.model_dump_json().encode("ascii")).hexdigest(),
                 )
-                placement = await self._race(
-                    session,
-                    session.owner_port.request_launch(launch_request, lock_source=lock),
-                )
-                if type(placement) is not ProcessUseLaunchPlacement:
-                    raise CodexLaunchBoundaryError(request.profile_id, contained=False)
-                session.owner_placement = placement
+                placement = await self._request_owner_launch(session, launch_request, lock)
             except CodexLaunchBoundaryError:
+                raise
+            except _Stopped:
                 raise
             except asyncio.CancelledError:
                 raise
             except Exception:
-                raise CodexLaunchBoundaryError(request.profile_id, contained=False) from None
+                raise CodexLaunchBoundaryError(
+                    request.profile_id, contained=session.owner_launch_refused
+                ) from None
             client: AppServerClient[Any] = AppServerClient.from_streams(
                 placement.streams,
                 check_outgoing=(
@@ -2147,8 +2212,12 @@ class CodexAppServerAdapter:
         Child reports count only for this execution's own scope. Owner-mediated sessions count
         only after their exact joined session receives the owner's RESOLVED reply.
         """
-        if session.owner_placement is not None:
-            return session.owner_resolved
+        if session.owner_port is not None:
+            if session.owner_launch_refused:
+                return True
+            if not session.owner_launch_entered:
+                return termination is _NOTHING_STARTED
+            return session.owner_placement is not None and session.owner_resolved
         if termination is None:
             return False
         if termination is _NOTHING_STARTED:
