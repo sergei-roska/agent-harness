@@ -17,6 +17,7 @@ from agent_harness.providers.codex.client import (
     AppServerClient,
     LaunchSpec,
     OutgoingVerdict,
+    TerminationReport,
 )
 from agent_harness.providers.codex.launch import (
     ProfileBusy,
@@ -36,7 +37,9 @@ async def main() -> int:
     spec = LaunchSpec(
         argv=(sys.executable, "-I", fake, "app-server"), env={}, cwd=root, scope=scope
     )
-    client = AppServerClient(spec, check_outgoing=lambda m, p: OutgoingVerdict(True))
+    client: AppServerClient[TerminationReport] = AppServerClient(
+        spec, check_outgoing=lambda m, p: OutgoingVerdict(True)
+    )
     await client.start()
     await client.call("test/ignoreStdinClose")
     payload = {"unit": scope.unit_full, "pid": client.pid}

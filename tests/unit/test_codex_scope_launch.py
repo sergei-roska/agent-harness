@@ -424,7 +424,7 @@ async def test_client_reports_a_missing_boundary_distinctly(root: Path, tmp_path
         spec = LaunchSpec(
             argv=(sys.executable, "-I", str(FAKE_SERVER)), env={}, cwd=str(tmp_path), scope=scope
         )
-        client = AppServerClient(
+        client: AppServerClient[TerminationReport] = AppServerClient(
             spec, check_outgoing=lambda m, p: OutgoingVerdict(True), limits=FAST
         )
         with pytest.raises(LaunchBoundaryError) as info:
@@ -608,7 +608,7 @@ async def test_scoped_child_holds_the_lock_descriptor(
 
 async def scoped_client(
     root: Path, profile: str, launch_id: str, lock: ProfileLock, tmp_path: Path, **over: Any
-) -> AppServerClient:
+) -> AppServerClient[TerminationReport]:
     spec = LaunchSpec(
         argv=(sys.executable, "-I", str(FAKE_SERVER), "app-server"),
         env=over.pop("env", {}),
@@ -669,7 +669,9 @@ async def test_without_a_scope_an_escapee_survives_the_group_ladder(
     spec = LaunchSpec(
         argv=(sys.executable, "-I", str(FAKE_SERVER), "app-server"), env={}, cwd=str(tmp_path)
     )
-    client = AppServerClient(spec, check_outgoing=lambda m, p: OutgoingVerdict(True), limits=FAST)
+    client: AppServerClient[TerminationReport] = AppServerClient(
+        spec, check_outgoing=lambda m, p: OutgoingVerdict(True), limits=FAST
+    )
     await client.start()
     reply = await client.call(
         "test/spawnGrandchild",

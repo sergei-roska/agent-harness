@@ -600,7 +600,9 @@ async def test_unverified_containment_is_reported_even_after_a_failure(
 ) -> None:
     original = AppServerClient.close
 
-    async def close_unverified(self: AppServerClient) -> TerminationReport:
+    async def close_unverified(
+        self: AppServerClient[TerminationReport],
+    ) -> TerminationReport:
         report = await original(self)
         return TerminationReport(report.exit_code, False, False, False)
 
@@ -713,7 +715,9 @@ async def test_scoped_unverified_containment_keeps_the_boundary_code(
 ) -> None:
     original = AppServerClient.close
 
-    async def close_unverified(self: AppServerClient) -> TerminationReport:
+    async def close_unverified(
+        self: AppServerClient[TerminationReport],
+    ) -> TerminationReport:
         report = await original(self)
         return TerminationReport(report.exit_code, False, False, False, report.scope_unit)
 

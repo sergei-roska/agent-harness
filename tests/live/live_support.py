@@ -36,7 +36,7 @@ from agent_harness.contracts.execution import (
     TaskRecord,
 )
 from agent_harness.contracts.providers import ProviderExecutionRequest
-from agent_harness.providers.codex.client import AppServerClient
+from agent_harness.providers.codex.client import AppServerClient, TerminationReport
 from agent_harness.providers.codex.identity import IDENTITY
 from agent_harness.providers.codex.jsonrpc import (
     JsonRpcMessage,
@@ -216,7 +216,7 @@ async def quota_gate(env: LiveEnv, label: str) -> dict[str, Any]:
 # ---- recording client ----------------------------------------------------------------------
 
 
-class RecordingClient(AppServerClient):
+class RecordingClient(AppServerClient[TerminationReport]):
     """AppServerClient that keeps a frame log and enforces the thread budget.
 
     The class attributes are set by the probe before the client is built (the adapter creates

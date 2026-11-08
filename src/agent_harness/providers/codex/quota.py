@@ -28,6 +28,7 @@ from agent_harness.providers.codex.client import (
     LaunchSpec,
     PolicyDeniedError,
     ProtocolViolationError,
+    TerminationReport,
 )
 from agent_harness.providers.codex.jsonrpc import JsonRpcError
 from agent_harness.providers.codex.launch import (
@@ -642,7 +643,9 @@ async def _observe_locked(
         else:
             scope = ScopeLaunch(settings.scope, lock, f"quota{secrets.token_hex(8)}")
     spec = LaunchSpec(argv=launch.argv, env=launch.env, cwd=str(launch.layout.home), scope=scope)
-    client = AppServerClient(spec, check_outgoing=check_outgoing, limits=settings.limits)
+    client: AppServerClient[TerminationReport] = AppServerClient(
+        spec, check_outgoing=check_outgoing, limits=settings.limits
+    )
     result: CodexQuotaResult | None = None
     failure: BaseException | None = None
     try:
@@ -666,7 +669,7 @@ async def _observe_locked(
 
 
 async def _observe(
-    client: AppServerClient,
+    client: AppServerClient[TerminationReport],
     layout: CodexProfileLayout,
     clock: Callable[[], datetime] | None,
 ) -> CodexQuotaResult:

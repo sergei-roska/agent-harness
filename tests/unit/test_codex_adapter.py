@@ -988,7 +988,11 @@ async def test_guard_confirmation_is_unavailable_when_interrupt_uses_deadline(
     original_call = AppServerClient.call
 
     async def delayed_interrupt(
-        client: AppServerClient, method: str, params: Any = None, *, timeout: float | None = None
+        client: AppServerClient[TerminationReport],
+        method: str,
+        params: Any = None,
+        *,
+        timeout: float | None = None,
     ) -> Any:
         if method == "turn/interrupt":
             await asyncio.sleep(0.2)
@@ -2678,7 +2682,7 @@ async def test_execution_runs_in_the_attempt_named_scope_under_the_lock(
 ) -> None:
     specs: list[LaunchSpec] = []
 
-    class Recording(AppServerClient):
+    class Recording(AppServerClient[TerminationReport]):
         def __init__(self, spec: LaunchSpec, **kwargs: Any) -> None:
             specs.append(spec)
             super().__init__(spec, **kwargs)
@@ -2882,7 +2886,7 @@ async def test_boundary_error_subclass_of_app_server_error_is_not_a_provider_fai
     from agent_harness.providers.codex.client import LaunchBoundaryError
     from agent_harness.providers.codex.launch import LaunchBoundaryUnavailableError
 
-    async def refuse(self: AppServerClient) -> Any:
+    async def refuse(self: AppServerClient[TerminationReport]) -> Any:
         raise LaunchBoundaryError(LaunchBoundaryUnavailableError("x", contained=False))
 
     monkeypatch.setattr(AppServerClient, "start", refuse)
@@ -2897,7 +2901,7 @@ async def test_other_app_server_errors_are_still_provider_failures(
 ) -> None:
     from agent_harness.providers.codex.client import TransportError
 
-    async def refuse(self: AppServerClient) -> Any:
+    async def refuse(self: AppServerClient[TerminationReport]) -> Any:
         raise TransportError("x")
 
     monkeypatch.setattr(AppServerClient, "start", refuse)

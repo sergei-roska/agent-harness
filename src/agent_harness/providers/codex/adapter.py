@@ -340,7 +340,7 @@ class _Session:
         self.mediated_request_lock = asyncio.Lock()
         self.stop = asyncio.Event()
         self.stop_reason: Literal["TIMEOUT", "CANCELLATION"] | None = None
-        self.client: AppServerClient | None = None
+        self.client: AppServerClient[TerminationReport] | None = None
         self.lock: ProfileLock | None = None
         self.unit_full: str | None = None
         self.thread_id: str | None = None
@@ -831,7 +831,7 @@ class CodexAppServerAdapter:
                 )
             ) from None
         session.unit_full = scope.unit_full
-        client = AppServerClient(
+        client: AppServerClient[TerminationReport] = AppServerClient(
             self._launch_spec(launch, scope),
             check_outgoing=(
                 method_policy.check_outgoing_developer_mediated
@@ -917,7 +917,11 @@ class CodexAppServerAdapter:
         )
 
     async def _call(
-        self, session: _Session, client: AppServerClient, method: str, params: Any
+        self,
+        session: _Session,
+        client: AppServerClient[TerminationReport],
+        method: str,
+        params: Any,
     ) -> Any:
         return await self._race(session, client.call(method, params))
 
@@ -953,7 +957,9 @@ class CodexAppServerAdapter:
             )
         )
 
-    async def _check_account(self, session: _Session, client: AppServerClient) -> Mapping[str, Any]:
+    async def _check_account(
+        self, session: _Session, client: AppServerClient[TerminationReport]
+    ) -> Mapping[str, Any]:
         result = await self._call(session, client, "account/read", {"refreshToken": False})
         body = _as_dict(result)
         if body is None:
@@ -994,7 +1000,7 @@ class CodexAppServerAdapter:
     async def _check_config(
         self,
         session: _Session,
-        client: AppServerClient,
+        client: AppServerClient[TerminationReport],
         launch: CodexLaunchSpec,
         workspace: Path,
     ) -> None:
@@ -1022,7 +1028,7 @@ class CodexAppServerAdapter:
             ) from None
 
     async def _start_thread(
-        self, session: _Session, client: AppServerClient, workspace: Path
+        self, session: _Session, client: AppServerClient[TerminationReport], workspace: Path
     ) -> None:
         request = session.request
         params: dict[str, Any] = {
@@ -1117,7 +1123,9 @@ class CodexAppServerAdapter:
         except (OSError, ValueError):
             return False
 
-    async def _start_turn(self, session: _Session, client: AppServerClient) -> None:
+    async def _start_turn(
+        self, session: _Session, client: AppServerClient[TerminationReport]
+    ) -> None:
         assert session.thread_id is not None
         params = {
             "threadId": session.thread_id,
@@ -1199,7 +1207,9 @@ class CodexAppServerAdapter:
 
     # ---- the turn -----------------------------------------------------------------------
 
-    async def _turn_loop(self, session: _Session, client: AppServerClient) -> None:
+    async def _turn_loop(
+        self, session: _Session, client: AppServerClient[TerminationReport]
+    ) -> None:
         while session.turn is None:
             if session.stop.is_set():
                 await self._interrupt(session, client)
@@ -1219,7 +1229,9 @@ class CodexAppServerAdapter:
                 ) from None
             self._on_notification(session, note)
 
-    async def _interrupt(self, session: _Session, client: AppServerClient) -> None:
+    async def _interrupt(
+        self, session: _Session, client: AppServerClient[TerminationReport]
+    ) -> None:
         """Send turn/interrupt once and wait a bounded grace for turn/completed."""
         grace = self._settings.interrupt_grace_seconds
         deadline = asyncio.get_running_loop().time() + grace

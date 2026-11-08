@@ -11,7 +11,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from agent_harness.providers.codex.client import AppServerClient, ClientLimits, LaunchSpec
+from agent_harness.providers.codex.client import (
+    AppServerClient,
+    ClientLimits,
+    LaunchSpec,
+    TerminationReport,
+)
 from agent_harness.providers.codex.developer_tools_protocol import developer_tool_definitions
 from agent_harness.providers.codex.identity import PROVIDER_VERSION
 from agent_harness.providers.codex.method_policy import check_outgoing_developer_mediated
@@ -161,7 +166,7 @@ class _FakeResponses:
         self.thread.join(timeout=2)
 
 
-async def _wait_until_idle(client: AppServerClient) -> None:
+async def _wait_until_idle(client: AppServerClient[TerminationReport]) -> None:
     async with asyncio.timeout(20):
         async for notification in client.notifications:
             params = notification.params if isinstance(notification.params, dict) else {}
@@ -242,7 +247,7 @@ async def _run(binary: Path, root: Path, host_netns: str) -> dict[str, Any]:
             "success": False,
         }
 
-    client = AppServerClient(
+    client: AppServerClient[TerminationReport] = AppServerClient(
         launch,
         check_outgoing=check_outgoing_developer_mediated,
         server_request_handler=handle,
