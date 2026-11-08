@@ -3569,3 +3569,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This is partial P3 evidence only. Process-tree containment, cancellation, unknown-effect
   parking, UNVERIFIED host handling and the full P3 crash matrix remain open. See the [P3f delivery
   card](M2_DELIVERY_PLAN.md#m2-p3f-refuse-recovery-under-unknown-process-observation).
+
+## 205. M2-P3g unknown owner-lock observation refusal accepted offline (2026-11-08)
+
+- Extended the installed-wheel fixed-fake child-death fixture with an UNKNOWN lock observation
+  injected into the parent controller while the real process observation still reports ABSENT.
+  Retrying the same generation-2 START returns TIMED_OUT with the command PENDING and no spawned
+  child. The overall inspection is UNKNOWN, the owner remains generation 1 STOPPING, the process
+  remains ABSENT, and the old STOP remains PENDING.
+- The fixture restores the original bound lock observer in `finally`, then continues the P3e
+  parent-held lock gate and successfully recovers generation 2. The injection is only a controller
+  test seam; it does not establish an actual host lock failure.
+- Verification: `uv run --locked pytest -q
+  tests/unit/test_product_process_controller_recovery.py -k
+  installed_wheel_child_crash_during_stop_preserves_unknown_stop` passed 1 test with 16 deselected.
+  Ruff lint and format checks for the touched test, plus `git diff --check`, passed. Independent
+  read-only review approved the bounded evidence. No production source changed, and no live
+  provider, account, model or paid operation ran.
+- This is partial P3 evidence only. Process-tree containment, cancellation, unknown-effect
+  parking, UNVERIFIED host handling and the full P3 crash matrix remain open. See the [P3g delivery
+  card](M2_DELIVERY_PLAN.md#m2-p3g-refuse-recovery-under-unknown-owner-lock-observation).
