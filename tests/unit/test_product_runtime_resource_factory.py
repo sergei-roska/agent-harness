@@ -58,6 +58,7 @@ from agent_harness.core.product_runner_types import (
 from agent_harness.core.workspaces import WorkspaceManager
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.base import DispatchHandoffResult
+from agent_harness.providers.codex.adapter import CodexNonProviderError
 from agent_harness.providers.codex.cgroup_v2 import (
     CgroupSubtreePopulatedNonempty,
     CgroupV2SubtreeSnapshot,
@@ -1453,6 +1454,10 @@ async def test_private_test_composition_is_shared_and_cannot_prove_cleanup(
         assert all(runner._dispatch_handoff is generation.handoff for runner in runners)
         assert runners[0]._adapter_factory is runners[1]._adapter_factory
         assert runners[0]._observer is runners[1]._observer
+        assert all(
+            runner._settings.non_provider_errors == (CodexNonProviderError,) for runner in runners
+        )
+        assert all(runner._settings.max_unverified_failure_retries == 1 for runner in runners)
         assert all(runner._boundary is None for runner in runners)
         with pytest.raises(ProductOwnerOperationError, match="omits"):
             ProductOwnerOperationPinSet(pins.entries[:-1])
@@ -1646,6 +1651,53 @@ def test_generation_rejects_non_test_composition_before_runner_binding(
                 identity,
                 _test_composition=cast(Any, object()),
             )
+    finally:
+        owner_lock.close()
+
+
+def test_private_test_composition_refuses_changed_capsule_physical_identity(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    resources, owner_lock, identity, pins, context = _process_bound_generation_inputs(root)
+    changed_lock = Path(pins.entries[0][2].capsule.profiles[0].lock.path)
+    changed_lock.chmod(0o640)
+    handler_calls: list[str] = []
+
+    async def launch_handler(_request: Any, _lock: ProfileLock) -> OwnerOperationLaunchEvidence:
+        handler_calls.append("launch")
+        raise AssertionError("changed capsule identity reached launch handler")
+
+    async def resolution_handler(
+        request: ProcessUseResolutionRequest, _receipt: Any
+    ) -> ProcessUseTerminalReply:
+        handler_calls.append("resolution")
+        return ProcessUseTerminalReply(request.request_id, request.result_id, "RESOLVED")
+
+    async def boundary(request: ProcessBoundaryRequest) -> ProcessBoundaryProofV2:
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="process.use.changed-identity",
+            unit_name="codex-profile-changed-identity.scope",
+            empty=False,
+        )
+
+    composition = _ProductRuntimeTestComposition(
+        pins=pins,
+        launch_handler=launch_handler,
+        resolution_handler=resolution_handler,
+        process_boundary_v2=boundary,
+        process_boundary_context=context,
+    )
+    try:
+        with pytest.raises(ProductRuntimeGenerationError):
+            ProductRuntimeGeneration(
+                resources,
+                owner_lock,
+                identity,
+                _test_composition=composition,
+            )
+        assert handler_calls == []
     finally:
         owner_lock.close()
 

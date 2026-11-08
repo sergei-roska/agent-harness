@@ -20,7 +20,11 @@ from agent_harness.core.product_runner_types import (
     ProcessBoundaryV2,
 )
 from agent_harness.providers import FakeProviderAdapter
-from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2, load_recovery_capsule
+from agent_harness.providers.codex.recovery_capsule import (
+    RecoveryCapsuleV2,
+    load_recovery_capsule,
+    verify_capsule_physical_identities,
+)
 from agent_harness.providers.codex.runner import (
     CodexRunnerComposition,
     CodexRunnerSettings,
@@ -337,6 +341,9 @@ class ProductRuntimeGeneration:
                         if codex_composition is not None
                         else _fake_quota_observer
                     ),
+                    settings=(
+                        codex_composition.runner_settings if codex_composition is not None else None
+                    ),
                     process_boundary=process_boundary,
                     process_boundary_v2=(
                         self._test_boundary_for_project(base.project_id, _test_composition)
@@ -400,6 +407,7 @@ class ProductRuntimeGeneration:
                 != self.resources.provider_runtime_observation.digest
             ):
                 raise ProductRuntimeGenerationError("test composition capsule does not match")
+            verify_capsule_physical_identities(capsule)
             if set((project_id, profile_id) for project_id, profile_id, _ in pins.entries) != set(
                 capsule.project_profiles
             ):

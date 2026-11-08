@@ -3395,11 +3395,13 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - All Project runners share the same immutable pin set, owner coordinator, generation lease gate,
   dispatch handoff and Codex adapter/quota composition. The coordinator retains the concrete
   generation operation source. The Codex composition's legacy process_boundary is not installed.
-  Typed test boundary requests are checked against context and Project/profile, and the wrapper
-  forces every result to refuse emptiness. A fake RESOLVED reply cannot release the profile lock or
-  generation lease without the source-backed scope proof.
+  Codex runner settings, including its non-provider errors, are passed to each test-composed runner.
+  The retained capsule's physical profile identities are rechecked before binding. Typed test
+  boundary requests are checked against context and Project/profile, and the wrapper forces every
+  result to refuse emptiness. A fake RESOLVED reply cannot release the profile lock or generation
+  lease without the source-backed scope proof.
 - Verification: `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py`
-  passed 152 tests; `uv run --locked pytest -q tests/unit/test_product_owner_operation.py` passed
+  passed 153 tests; `uv run --locked pytest -q tests/unit/test_product_owner_operation.py` passed
   25 tests; `uv run --locked pytest -q tests/unit/test_codex_runner.py tests/unit/test_codex_quota.py`
   passed 148 tests. `uv run --locked ruff check .`, `uv run --locked ruff format --check .`
   (394 files), and `uv run --locked mypy src tests` (270 source files) passed. `git diff --check`,
