@@ -116,8 +116,10 @@ class PinnedManagerAnchor:
     _revalidator: Callable[[], Awaitable[ManagerAnchorSnapshot]]
     _held_fds: tuple[int, ...]
     _stop_capability: _ExactUnitStopCapability | None = None
+    _release_callback: Callable[[], None] | None = None
     after: ManagerAnchorSnapshot | None = None
     _closed: bool = False
+    _close_ready: bool = False
 
     @property
     def capsule_digest(self) -> str:
@@ -132,7 +134,26 @@ class PinnedManagerAnchor:
             exclude={"observed_at"}
         ):
             raise ManagerContextUnavailableError("manager or process identity changed")
+        self.after = snapshot
+        self._close_ready = True
         return snapshot
+
+    def close_after_revalidation(self) -> None:
+        """Close retained manager descriptors only after a successful final revalidation."""
+        if self._closed or not self._close_ready:
+            raise ManagerContextUnavailableError(
+                "manager descriptors require a successful final revalidation before close"
+            )
+        self._close()
+
+    def _close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        release = self._release_callback
+        self._release_callback = None
+        if release is not None:
+            release()
 
     def _require_stop_unit(self, expected_unit_name: str) -> _ExactUnitStopCapability:
         capability = self._stop_capability
@@ -1146,6 +1167,7 @@ async def pinned_manager_anchor(
             _capsule_digest=capsule_sha256(capsule),
             _revalidator=revalidate,
             _held_fds=held_fds,
+            _release_callback=stack.close,
             _stop_capability=_ExactUnitStopCapability(
                 unit_name=checked_intent.unit_name,
                 systemctl_fd=systemctl_fd,
@@ -1161,9 +1183,10 @@ async def pinned_manager_anchor(
         except BaseException:
             raise
         else:
-            anchor.after = await anchor.revalidate()
+            if not anchor._closed:
+                anchor.after = await anchor.revalidate()
         finally:
-            anchor._closed = True
+            anchor._close()
 
 
 @asynccontextmanager

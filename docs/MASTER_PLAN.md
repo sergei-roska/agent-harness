@@ -3124,3 +3124,26 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   set passed 4 tests in 1.83s. Scoped Ruff check, Ruff format and mypy passed for five Python files;
   `git diff --check` and ASCII checks passed. Sol approved the race corrections with no remaining
   blocker on 2026-11-08. The full repository suite was not run. See the [2o delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2o-issue-the-active-cleanup-guard-and-exact-unit-stop) and [README status](../README.md).
+
+## 185. M2-P2b-2p exact scope empty proof and terminal resolution accepted offline (2026-11-08)
+
+- Based on `develop` baseline `67deee5`. The owner coordinator uses the exact retained placement,
+  OBSERVED journal identity and joined AppServer session. It resolves the supervisor, requests an
+  exact-unit stop when needed, joins the retained process wait, and proves the exact scope empty
+  with two exact-unit observations bracketing one complete cgroup subtree snapshot under a
+  revalidated manager anchor.
+- A private owner proof and one-use release ticket gate output settlement and profile-lock
+  duplicate release. The supervisor drains each parent-owned stdout/stderr reader to EOF, closes
+  its transport, and joins both output finalizers plus the retained Process.wait task under the
+  configured bound. Before releasing either the supervisor duplicate or manager anchor, the owner
+  revalidates the Task lock, generation lease, phase, journal evidence, profile lock and manager
+  anchor after output finalization. Failure, timeout, cancellation or phase change withholds the
+  terminal reply and retains unresolved ownership and descriptors.
+- Verification: the focused supervisor, owner-operation and Product resource-factory suite passed
+  184 tests. The exact independent review order passed 87 tests. Scoped Ruff check, Ruff format
+  check and mypy passed for the eight changed Python files. `git diff --check` and ASCII checks
+  passed. Independent Sol review approved with no blocking findings on 2026-11-08. The full
+  repository suite was not run.
+- This is accepted offline only. ProductRuntimeGeneration remains `FIXED_FAKE_V1`; no process-bound
+  START selection, P3 installed-child recovery acceptance, live systemd/provider, account, model or
+  paid operation is enabled. M2 remains open. See the [2p delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2p-prove-exact-scope-emptiness-and-compose-terminal-resolution) and [README status](../README.md).

@@ -17,6 +17,7 @@ from agent_harness.providers.codex.process_use import (
     UnitPresentActiveObservation,
     UnitPresentStoppedObservation,
     UnitPresentStoppedPrunedObservation,
+    expected_unit_description,
     validate_observed_process_use_v2,
     validate_process_use_intent,
 )
@@ -182,12 +183,33 @@ async def _request_stop_active_exact_unit(
 
     await guard.revalidate(anchor)
     first = await observe_exact_unit(checked, parent, capsule, anchor)
-    if isinstance(
-        first,
-        (UnitAbsentObservation, UnitPresentStoppedObservation, UnitPresentStoppedPrunedObservation),
-    ):
+    if isinstance(first, UnitAbsentObservation):
         await guard.revalidate(anchor)
         return UnitStopResult(status="NO_STOP", unit_name=checked.unit_name)
+    if isinstance(first, (UnitPresentStoppedObservation, UnitPresentStoppedPrunedObservation)):
+        if (
+            first.unit_id != checked.unit_name
+            or first.unit_name != checked.unit_name
+            or first.description
+            != expected_unit_description(
+                checked.process_use_id, checked.launch_token, checked.capsule_digest
+            )
+            or first.slice != checked.unit_slice
+            or first.invocation_id != observed.invocation_id
+            or (
+                isinstance(first, UnitPresentStoppedObservation)
+                and first.control_group != observed.control_group
+            )
+        ):
+            raise ExactUnitObservationError(
+                "terminal unit differs from the retained OBSERVED identity"
+            )
+        await guard.revalidate(anchor)
+        return UnitStopResult(
+            status="NO_STOP",
+            unit_name=checked.unit_name,
+            invocation_id=first.invocation_id,
+        )
     initial_active = _active_identity(first, checked)
     if (
         initial_active.invocation_id != observed.invocation_id
