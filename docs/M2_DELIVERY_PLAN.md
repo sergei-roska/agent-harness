@@ -698,6 +698,31 @@ STOP/cancellation drain, partial-proof restart, unknown-effect parking and UNVER
 handling remain open. No process-bound START selection, Codex, systemd, provider, account, model,
 paid action or M3 behavior is enabled.
 
+### M2-P3b. Retry after a partial recovery proof
+
+Status: candidate offline slice; full P3 remains open. Extend the exact fixed-fake controller gate
+to relaunch a fresh recovery child when the pending START still matches the head generation and a
+`recovery_only=true` owner remains `RECOVERY_REQUIRED`. Process evidence must still be exactly
+ABSENT or DIFFERENT_IDENTITY, the owner lock must be AVAILABLE, and any retained prior START/STOP
+references must match the old owner. The parent only decides whether to launch; the child owns
+recovery and sealing.
+
+Candidate evidence: controller tests allow a recovery-only owner with a valid prior STOP and prior
+START reference and refuse MATCH, UNKNOWN, CONTENDED/UNKNOWN lock, and mismatched references. The
+external-wheel fixed-fake fixture creates a DISPATCHED Attempt, corrupts a Task receipt on page 2,
+and proves page-1 recovery changes the Attempt to UNKNOWN before page-2 failure. The same pending
+START remains PENDING and the owner remains RECOVERY_REQUIRED across a second failed scan; Task,
+Run and workspace facts stay unchanged across that retry. After repairing the disposable receipt,
+a fresh child resumes the proof idempotently, seals the old owner FAILED only after full scan success,
+and claims generation 2. The exact focused command and results are recorded in [MASTER_PLAN
+section 188](MASTER_PLAN.md#188-m2-p3b-partial-proof-restart-candidate).
+
+This evidence does not close the remaining P3 crash/containment matrix, STOP/cancellation drain,
+unknown-effect parking or UNVERIFIED host handling. No Codex process-bound START selection, live
+systemd/provider, account, model, paid action or M3 behavior is enabled. The current [M2-S1a
+evidence](MASTER_PLAN.md#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08)
+remains separate from this fixed-fake P3 candidate.
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.

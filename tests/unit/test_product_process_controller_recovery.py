@@ -19,21 +19,30 @@ from test_product_runtime_resource_factory import (
 import agent_harness.runtime.product_process_controller as process_controller_module
 import agent_harness.runtime.product_recovery as product_recovery
 import agent_harness.runtime.product_startup as product_startup
-from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.contracts.runtime import RuntimeCommand, RuntimeCommandRecord
 from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_control import ProductRuntimeCommandService
 from agent_harness.runtime.product_process_controller import (
     ProductRuntimeProcessController,
     ProductRuntimeProcessInspection,
 )
-from agent_harness.state.runtime_control import BeginStop, RuntimeControlWriteRequest
+from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+from agent_harness.state.runtime_control import (
+    BeginStop,
+    RuntimeControlWriteRequest,
+)
 
 
 def _inspection_fixture(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     process_status: Literal["ABSENT", "DIFFERENT_IDENTITY"] = "ABSENT",
-) -> tuple[ProductRuntimeProcessController, RuntimeCommand, ProductRuntimeProcessInspection]:
+) -> tuple[
+    Path,
+    ProductRuntimeProcessController,
+    RuntimeCommand,
+    ProductRuntimeProcessInspection,
+]:
     root, first = _startup_root(tmp_path, command_id="command.p3a.first")
     generation = _start_product_runtime(root, RUNTIME, first.command_id)
     owner = generation.resources.control.get_head().owner
@@ -80,14 +89,14 @@ def _inspection_fixture(
     assert inspection.head.start_command is None
     assert inspection.head.stop_command is not None
     assert inspection.command is not None and inspection.command.outcome == "PENDING"
-    return controller, start, inspection
+    return root, controller, start, inspection
 
 
 def test_controller_allows_exact_abandoned_owner_with_old_stop_reference(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    controller, start, inspection = _inspection_fixture(
+    _root, controller, start, inspection = _inspection_fixture(
         tmp_path, monkeypatch, process_status="DIFFERENT_IDENTITY"
     )
     assert inspection.command is not None
@@ -130,6 +139,157 @@ def test_controller_allows_recovery_required_owner_with_old_start_reference(
     assert inspection.command is not None
     assert inspection.head is not None and inspection.head.recovery_only is False
     assert controller._can_launch(inspection.command.command, inspection.command, inspection)
+
+
+def _recovery_only_partial_inspection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[
+    Path,
+    ProductRuntimeProcessController,
+    RuntimeCommand,
+    ProductRuntimeProcessInspection,
+]:
+    root, controller, start, _inspection = _inspection_fixture(tmp_path, monkeypatch)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    head = resources.control.get_head()
+    assert head.owner is not None and head.owner.state == "STOPPING"
+    assert head.owner.resource_digest is not None
+    monkeypatch.setattr(
+        product_recovery,
+        "observe_process",
+        lambda _identity: type("Observation", (), {"status": "ABSENT"})(),
+    )
+    monkeypatch.setattr(
+        product_recovery,
+        "read_current_process_identity",
+        lambda: head.owner.process.model_copy(update={"pid": head.owner.process.pid + 1}),
+    )
+
+    async def fail_scan(*_args: object) -> product_recovery.ProductRecoveryAssessment:
+        return product_recovery.ProductRecoveryAssessment(
+            "GLOBAL_UNSAFE", detail="injected partial recovery fence"
+        )
+
+    monkeypatch.setattr(product_recovery, "_scan_projects", fail_scan)
+    owner_lock = LocalOwnerLock(root, existing_only=True).acquire()
+    try:
+        recovery = product_recovery.recover_abandoned_product_generation(
+            resources,
+            owner_lock,
+            expected_resource_digest=head.owner.resource_digest,
+        )
+    finally:
+        owner_lock.close()
+    assert recovery.status == "GLOBAL_UNSAFE"
+    inspection = controller.inspect(start.command_id)
+    assert inspection.head is not None and inspection.head.recovery_only is True
+    assert inspection.head.owner is not None and inspection.head.owner.state == "RECOVERY_REQUIRED"
+    assert inspection.head.stop_command is not None
+    assert inspection.command is not None and inspection.command.outcome == "PENDING"
+    return root, controller, start, inspection
+
+
+def test_controller_allows_recovery_only_partial_proof_retry_with_old_stop_reference(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, controller, _start, inspection = _recovery_only_partial_inspection(tmp_path, monkeypatch)
+    assert inspection.command is not None
+    assert controller._can_launch(inspection.command.command, inspection.command, inspection)
+    prior_start = ProductRuntimeCommandService(root, RUNTIME).get_command("command.p3a.first")
+    assert prior_start is not None and prior_start.outcome == "SUCCEEDED"
+    assert inspection.head is not None
+    with_prior_start = inspection.model_copy(
+        update={"head": inspection.head.model_copy(update={"start_command": prior_start})}
+    )
+    assert with_prior_start.command is not None
+    assert controller._can_launch(
+        with_prior_start.command.command, with_prior_start.command, with_prior_start
+    )
+
+
+@pytest.mark.parametrize(
+    ("process_status", "lock_status"),
+    (
+        ("MATCH", "AVAILABLE"),
+        ("UNKNOWN", "AVAILABLE"),
+        ("ABSENT", "CONTENDED"),
+        ("ABSENT", "UNKNOWN"),
+    ),
+)
+def test_controller_refuses_recovery_only_partial_retry_without_exact_observations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    process_status: Literal["MATCH", "UNKNOWN", "ABSENT"],
+    lock_status: Literal["AVAILABLE", "CONTENDED", "UNKNOWN"],
+) -> None:
+    _root, controller, start, inspection = _recovery_only_partial_inspection(tmp_path, monkeypatch)
+    assert inspection.head is not None and inspection.head.owner is not None
+    owner_process = inspection.head.owner.process
+    if process_status == "MATCH":
+        process = ProcessObservation(
+            requested_identity=owner_process,
+            observed_at=datetime.now(UTC),
+            status="MATCH",
+            observed_identity=owner_process,
+            process_state="S",
+        )
+    elif process_status == "UNKNOWN":
+        process = ProcessObservation(
+            requested_identity=owner_process,
+            observed_at=datetime.now(UTC),
+            status="UNKNOWN",
+            diagnostic="test observation unavailable",
+        )
+    else:
+        process = ProcessObservation(
+            requested_identity=owner_process,
+            observed_at=datetime.now(UTC),
+            status="ABSENT",
+        )
+    monkeypatch.setattr(controller, "_observe_owner", lambda _head: process)
+    monkeypatch.setattr(controller, "_observe_lock", lambda: lock_status)
+    inspection = controller.inspect(start.command_id)
+    assert inspection.command is not None
+    assert not controller._can_launch(inspection.command.command, inspection.command, inspection)
+
+
+@pytest.mark.parametrize("reference_kind", ("START", "STOP"))
+def test_controller_refuses_recovery_only_partial_retry_with_mismatched_history_reference(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reference_kind: Literal["START", "STOP"],
+) -> None:
+    _root, controller, start, inspection = _recovery_only_partial_inspection(tmp_path, monkeypatch)
+    assert inspection.head is not None and inspection.head.owner is not None
+    now = datetime.now(UTC)
+    operation = reference_kind
+    target_generation = 2
+    bad_command = RuntimeCommand(
+        command_id=f"command.p3b.bad-{reference_kind.lower()}",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation=operation,
+        target_generation=target_generation,
+        requested_at=now - timedelta(seconds=2),
+        deadline=now + timedelta(seconds=20),
+        execution_basis="FIXED_FAKE_V1" if operation == "START" else None,
+    )
+    bad_record = RuntimeCommandRecord(
+        command=bad_command,
+        outcome="REJECTED",
+        acknowledged_at=now,
+        reason="injected mismatched history reference",
+    )
+    bad_head = inspection.head.model_copy(
+        update={"start_command" if operation == "START" else "stop_command": bad_record}
+    )
+    bad_inspection = inspection.model_copy(update={"head": bad_head})
+    assert bad_inspection.command is not None
+    assert not controller._can_launch(
+        bad_inspection.command.command, bad_inspection.command, bad_inspection
+    )
 
 
 def test_controller_allows_completed_recovery_only_failed_retry(
@@ -209,7 +369,7 @@ def test_controller_refuses_uncertain_owner_or_lock_observation(
     process_status: Literal["MATCH", "UNKNOWN", "ABSENT"],
     lock_status: Literal["AVAILABLE", "CONTENDED", "UNKNOWN"],
 ) -> None:
-    controller, start, inspection = _inspection_fixture(tmp_path, monkeypatch)
+    _root, controller, start, inspection = _inspection_fixture(tmp_path, monkeypatch)
     assert inspection.head is not None and inspection.head.owner is not None
     identity = inspection.head.owner.process
     if process_status == "MATCH":
@@ -271,7 +431,7 @@ def test_controller_does_not_launch_when_pending_start_is_expired(tmp_path: Path
     assert controller._candidates == []
 
 
-def test_installed_wheel_controller_recovers_killed_fixed_fake_child(
+def test_installed_wheel_controller_retries_partial_recovery_proof(
     tmp_path: Path,
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
@@ -341,6 +501,7 @@ def test_installed_wheel_controller_recovers_killed_fixed_fake_child(
 import asyncio
 import atexit
 import json
+import sqlite3
 import sys
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import distribution
@@ -349,8 +510,11 @@ from pathlib import Path
 import agent_harness
 from agent_harness.contracts import GlobalInstructionBundle, RunScope
 from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
 from agent_harness.core.product_snapshot import build_product_snapshot
+from agent_harness.core.product_runner_types import QuotaReading
 from agent_harness.runtime.local import LocalOwnerLock
+from agent_harness.providers import FakeProviderAdapter
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
 from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
 
@@ -380,9 +544,28 @@ build_product_snapshot(
     created_at=datetime.now(UTC),
 )
 runner = resources.bindings[0].runner
+async def available_fake_quota(_profile_id):
+    observed_at = datetime.now(UTC)
+    evidence = ProviderObservationEvidence(
+        source="TEST_FIXTURE",
+        reference="fixed fake partial recovery smoke",
+        observed_at=observed_at,
+        test_only=True,
+    )
+    return QuotaReading(
+        observation=QuotaObservation(
+            availability="AVAILABLE",
+            billing="SUBSCRIPTION_INCLUDED",
+            observed_at=observed_at,
+            quota_evidence=evidence,
+            billing_evidence=evidence,
+        ),
+        max_used_percent=10,
+    )
+runner._observer = available_fake_quota
 key = asyncio.run(
     runner.submit(
-        task_id="task.p3a",
+        task_id="task.p3b.partial",
         goal="Keep this disposable task record across owner recovery.",
         acceptance_criteria=("The durable task and run remain readable.",),
         snapshot_id="snapshot.p3a",
@@ -396,6 +579,32 @@ assert before_task is not None and before_run is not None
 assert before_task.task.task_id == key.task_id
 assert before_run.bundle.run.scope == scope
 assert before_run.bundle.attempts == ()
+task_keys = [key]
+for index in range(128):
+    task_keys.append(asyncio.run(
+        runner.submit(
+            task_id=f"task.p3b.pending-{index:03d}",
+            goal="Preserve this disposable pending Task across recovery.",
+            acceptance_criteria=("The Task remains readable.",),
+            snapshot_id="snapshot.p3a",
+        )
+    ))
+with sqlite3.connect(resources.tasks._path) as connection:
+    damaged_key = task_keys[-1]
+    damaged_receipt = connection.execute(
+        "SELECT write_id, receipt_json FROM write_receipts WHERE project_id=? AND task_id=? "
+        "ORDER BY storage_revision DESC LIMIT 1",
+        (damaged_key.project_id, damaged_key.task_id),
+    ).fetchone()
+assert damaged_receipt is not None
+first_page = resources.tasks.list_project_tasks(key.project_id, after=None, page_size=128)
+assert key.task_id in {record.task.task_id for record in first_page.items}
+assert damaged_key.task_id not in {record.task.task_id for record in first_page.items}
+with sqlite3.connect(resources.tasks._path) as connection:
+    connection.execute(
+        "UPDATE write_receipts SET receipt_json=? WHERE project_id=? AND task_id=? AND write_id=?",
+        ("{", damaged_key.project_id, damaged_key.task_id, damaged_receipt[0]),
+    )
 
 controller = ProductRuntimeProcessController(root, runtime_id)
 def cleanup():
@@ -458,6 +667,30 @@ async def start_and_kill_first_child():
 
 started, old_owner = asyncio.run(start_and_kill_first_child())
 
+class ProcessDied(BaseException):
+    pass
+
+class CrashFake(FakeProviderAdapter):
+    async def execute(self, *_args, **_kwargs):
+        raise ProcessDied()
+
+runner._dispatch_handoff = None
+runner._adapter_factory = lambda _context: CrashFake(fixture_test_only=True)
+try:
+    asyncio.run(runner.run(key))
+except ProcessDied:
+    pass
+else:
+    raise AssertionError("fixed-fake Task did not stop at the injected crash")
+crashed_run = resources.execution.get_run_bundle(scope)
+assert crashed_run is not None and len(crashed_run.bundle.attempts) == 1
+crashed_task = resources.tasks.get_task(key)
+assert crashed_task is not None
+crashed_invocation = resources.invocations.get_invocation_for_attempt(
+    scope, crashed_run.bundle.attempts[0].attempt_id
+)
+assert crashed_invocation is not None and crashed_invocation.phase == "DISPATCHED"
+
 after_kill = controller.inspect(first.command_id)
 assert after_kill.process is not None and after_kill.process.status == "ABSENT"
 assert after_kill.lock_status == "AVAILABLE"
@@ -471,12 +704,75 @@ second = RuntimeCommand(
     deadline=datetime.now(UTC) + timedelta(hours=1),
 )
 recovered = asyncio.run(asyncio.to_thread(controller.start, second))
+assert recovered.command is not None and recovered.command.outcome == "PENDING", (
+    recovered.wait_status,
+    recovered.command,
+    recovered.inspection.head,
+)
+assert recovered.inspection.head is not None and recovered.inspection.head.owner is not None
+assert recovered.inspection.head.owner.state == "RECOVERY_REQUIRED"
+assert recovered.inspection.head.recovery_only is True
+assert recovered.inspection.head.last_generation == 1
+pending_after_first_failure = resources.control.get_command(second.command_id)
+assert pending_after_first_failure is not None
+assert pending_after_first_failure.command.command_id == second.command_id
+assert pending_after_first_failure.command.operation == "START"
+assert pending_after_first_failure.command.target_generation == 1
+assert pending_after_first_failure.outcome == "PENDING"
+first_partial = resources.tasks.get_task(key)
+first_partial_run = resources.execution.get_run_bundle(scope)
+first_partial_workspace = resources.workspace_managers[0].validate_binding(key.task_id)
+assert first_partial is not None
+assert first_partial_run is not None and len(first_partial_run.bundle.attempts) == 1
+assert first_partial_run.bundle.attempts[0].outcome != crashed_run.bundle.attempts[0].outcome, (
+    first_partial.task.state,
+    crashed_task.task.state,
+    first_partial_run.bundle.attempts[0].outcome,
+    crashed_run.bundle.attempts[0].outcome,
+)
+history_before_final = []
+for revision in range(1, 24):
+    record = resources.control.get_owner_revision(1, revision)
+    if record is None:
+        break
+    history_before_final.append(record.state)
+assert "RECOVERY_REQUIRED" in history_before_final and "FAILED" not in history_before_final
+after_first_failure = controller.inspect(second.command_id)
+assert after_first_failure.process is not None and after_first_failure.process.status == "ABSENT"
+assert after_first_failure.lock_status == "AVAILABLE"
+retried = asyncio.run(asyncio.to_thread(controller.start, second))
+assert retried.command is not None and retried.command.outcome == "PENDING"
+assert retried.inspection.head is not None and retried.inspection.head.owner is not None
+assert retried.inspection.head.owner.state == "RECOVERY_REQUIRED"
+assert retried.inspection.head.recovery_only is True
+assert retried.inspection.head.last_generation == 1
+pending_after_retry = resources.control.get_command(second.command_id)
+assert pending_after_retry == pending_after_first_failure
+assert pending_after_retry is not None and pending_after_retry.outcome == "PENDING"
+retry_task = resources.tasks.get_task(key)
+retry_run = resources.execution.get_run_bundle(scope)
+retry_workspace = resources.workspace_managers[0].validate_binding(key.task_id)
+assert retry_task == first_partial
+assert retry_run == first_partial_run
+assert retry_workspace == first_partial_workspace
+with sqlite3.connect(resources.tasks._path) as connection:
+    connection.execute(
+        "UPDATE write_receipts SET receipt_json=? WHERE project_id=? AND task_id=? AND write_id=?",
+        (damaged_receipt[1], damaged_key.project_id, damaged_key.task_id, damaged_receipt[0]),
+    )
+recovered = asyncio.run(asyncio.to_thread(controller.start, second))
 assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
 assert recovered.command.command.command_id == second.command_id
 assert recovered.command.command.execution_basis == "FIXED_FAKE_V1"
 assert recovered.command.runtime_state == "RUNNING"
 assert recovered.inspection.head is not None and recovered.inspection.head.owner is not None
 assert recovered.inspection.head.owner.identity.generation == 2
+final_partial_task = resources.tasks.get_task(key)
+final_partial_run = resources.execution.get_run_bundle(scope)
+final_partial_workspace = resources.workspace_managers[0].validate_binding(key.task_id)
+assert final_partial_task == first_partial
+assert final_partial_run == first_partial_run
+assert final_partial_workspace == first_partial_workspace
 first_record = resources.control.get_command(first.command_id)
 second_record = resources.control.get_command(second.command_id)
 assert first_record is not None and first_record.outcome == "SUCCEEDED"
@@ -518,6 +814,14 @@ print(json.dumps({
     "first_generation": old_owner.identity.generation,
     "recovered_generation": recovered.inspection.head.owner.identity.generation,
     "owner_history": history,
+    "owner_history_before_final": history_before_final,
+    "pending_start_unchanged_after_retry": pending_after_retry == pending_after_first_failure,
+    "partial_proof_retry_unchanged": retry_task == first_partial and retry_run == first_partial_run,
+    "partial_proof_final_idempotent": (
+        final_partial_task == first_partial and final_partial_run == first_partial_run
+    ),
+    "crashed_attempt_outcome": crashed_run.bundle.attempts[0].outcome,
+    "partial_attempt_outcome": first_partial_run.bundle.attempts[0].outcome,
     "generation_1_start_outcome": first_record.outcome,
     "generation_1_start_owner": first_record.acknowledged_by.generation,
     "task_state_before": before_task.task.state,
@@ -557,13 +861,18 @@ assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
     report = json.loads(smoke.stdout)
     assert report["first_generation"] == 1
     assert report["recovered_generation"] == 2
+    assert report["pending_start_unchanged_after_retry"] is True
+    assert report["partial_proof_retry_unchanged"] is True
+    assert report["partial_proof_final_idempotent"] is True
+    assert report["crashed_attempt_outcome"] != report["partial_attempt_outcome"]
+    assert "FAILED" not in report["owner_history_before_final"]
     assert "RECOVERY_REQUIRED" in report["owner_history"]
     assert "FAILED" in report["owner_history"]
     assert report["task_id_stable"] is True
     assert report["run_id_stable"] is True
     assert report["workspace_exists"] is True
-    assert report["steps_after"] == 0
-    assert report["attempts_after"] == 0
-    assert report["invocations_after"] == 0
+    assert report["steps_after"] == 1
+    assert report["attempts_after"] == 1
+    assert report["invocations_after"] == 1
     assert report["attempts_after"] == report["invocations_after"]
     print(json.dumps(report, sort_keys=True))

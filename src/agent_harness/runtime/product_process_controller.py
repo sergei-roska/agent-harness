@@ -427,7 +427,7 @@ class ProductRuntimeProcessController:
         ):
             return False
 
-        if head.recovery_only and owner.state != "FAILED":
+        if head.recovery_only and owner.state not in ("FAILED", "RECOVERY_REQUIRED"):
             return False
 
         if owner.state in ("STOPPED", "FAILED"):

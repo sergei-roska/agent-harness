@@ -3184,3 +3184,32 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   drain, partial-proof restart, unknown-effect parking and UNVERIFIED host handling remain open.
   Startup remains FIXED_FAKE_V1. Codex, systemd, provider, account, model, paid and M3 behavior are
   excluded. See the [P3a delivery card](M2_DELIVERY_PLAN.md#m2-p3a-relaunch-after-fresh-abandoned-owner-inspection) and [README status](../README.md).
+
+## 188. M2-P3b partial-proof restart candidate
+
+- Candidate implementation based on the P3a fixed-fake controller boundary. Parent eligibility now
+  permits a retry only for a pending START with matching Runtime head/generation, an exact retained
+  owner whose state is RECOVERY_REQUIRED under recovery_only, process ABSENT or DIFFERENT_IDENTITY,
+  AVAILABLE owner lock, and valid prior START/STOP references. MATCH, UNKNOWN, CONTENDED, UNKNOWN
+  lock and mismatched references remain refused. The parent does not mutate old owner or Task facts.
+- Controller evidence: `uv run --locked pytest -q
+  tests/unit/test_product_process_controller_recovery.py -k recovery_only_partial` passed 7 tests
+  on the final run. Coverage includes positive prior START and STOP references plus process, lock
+  and history-refusal cases.
+- Installed-wheel acceptance fixture: a disposable external Python 3.13.12 environment runs only
+  the installed wheel with fixed fake provider evidence. It creates one DISPATCHED Attempt and 128
+  later pending Tasks, with a malformed receipt on page 2. The first failed recovery reconciles the
+  Attempt in page 1 before page 2 fails. A second launch preserves the exact pending START and
+  RECOVERY_REQUIRED owner and leaves Task, Run and workspace unchanged. After receipt repair, a
+  fresh child reruns the full scan, resumes the proof idempotently, seals generation 1 FAILED only
+  after success, and claims generation 2.
+- Verification: `uv run --locked pytest -q --tb=short
+  tests/unit/test_product_process_controller_recovery.py` passed 16 tests, including the installed
+  external-wheel partial-proof retry. `uv run --locked ruff check .`,
+  `uv run --locked ruff format --check .`, `uv run --locked mypy src tests`, and `git diff --check`
+  passed. No live provider, model, account or external service was used. Independent review has not
+  yet been recorded for this candidate.
+- Full P3 remains open: the complete crash matrix, process-tree containment, STOP/cancellation
+  drain, unknown-effect parking and UNVERIFIED host handling are not established. Startup remains
+  FIXED_FAKE_V1. Codex process-bound START, systemd, live providers/accounts/models, paid actions
+  and M3 remain out of scope. See [P3b delivery card](M2_DELIVERY_PLAN.md#m2-p3b-retry-after-a-partial-recovery-proof), [README](../README.md), and the separate [M2-S1a auth preflight evidence](#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08).
