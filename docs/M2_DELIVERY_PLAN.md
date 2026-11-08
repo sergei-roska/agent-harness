@@ -69,12 +69,12 @@ end-to-end restart acceptance remain open.
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
 Status: P2 composition design, P2a, P2b gate contract/standalone primitive, and P2b-2 contracts
-and implementation slices through 2p are accepted offline after independent review. The latest
-2n owner-operation coordinator, 2o active cleanup guard/exact stop, and 2p exact-scope
-proof/terminal resolution are independently accepted by Sol. Overall composition remains
-incomplete: normal Product/Codex launch wiring, process-bound START selection, and installed
-recovery integration remain open. Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates
-remain closed. See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
+and implementation slices through 2p plus the Task-side 2q adapter are accepted offline after
+independent review. The latest 2n owner-operation coordinator, 2o active cleanup guard/exact stop,
+and 2p exact-scope proof/terminal resolution are independently accepted by Sol. Overall
+composition remains incomplete: ProductRuntime generation wiring, quota mediation, process-bound
+START selection, and installed recovery integration remain open. Startup remains `FIXED_FAKE_V1`,
+and M2-S1/S2 and live gates remain closed. See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
 [section 185](MASTER_PLAN.md#185-m2-p2b-2p-exact-scope-empty-proof-and-terminal-resolution-accepted-offline-2026-11-08),
 the [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
 and [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).

@@ -84,7 +84,9 @@ Status: accepted offline after independent Sol review on 2026-11-07 with no bloc
 The standalone P2b-1 gate primitive, P2b-2a external AppServer session boundary, P2b-2b exact
 `OBSERVED` append/readback in the standalone journaled launcher, and P2b-2c acquisition-backed
 profile-lock duplication are accepted offline. The P2b-2 owner-task mediation contract is accepted
-offline as a protocol amendment, but Product/Codex runner wiring has not started. These slices
+offline as a protocol amendment. The Task-side Codex adapter now routes through the owner request
+port and is accepted offline as P2b-2q; ProductRuntime generation wiring and quota-observer
+composition remain open. These slices
 define a future process-bound composition only; current startup remains `FIXED_FAKE_V1`, and they
 grant no Codex startup selection, provider, account, model, paid, or live-action authority.
 
