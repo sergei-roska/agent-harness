@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `b73c71f`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `8b98a1d`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -500,9 +500,10 @@ uv run --locked pytest -q tests/unit/test_product_process_use_gate.py tests/unit
 ```
 
 Scoped Ruff lint, format and mypy, `git diff --check`, and ASCII checks passed. The full repository
-suite was not run. A full repository mypy run reports 24 existing `AppServerClient`
-generic-annotation errors in 8 files; the same errors reproduce on baseline `5b592f5` and a separate
-correction is in progress. Sol independently approved the visit coordination with no blockers,
+suite was not run. A full repository mypy run at this slice's baseline reported 24 `AppServerClient`
+generic-annotation errors in 8 files; the same errors reproduced on baseline `5b592f5` and were
+corrected by the follow-up type-only change in [MASTER_PLAN section 179](MASTER_PLAN.md#179-m2-full-repository-mypy-restored-after-appserverclient-annotation-fix-2026-11-08).
+Sol independently approved the visit coordination with no blockers,
 confirming exact Task-lock/lease co-ownership, STOP closure and recovery fencing, and the documented
 recovery/reconciliation exclusion. Evidence and review are recorded in
 [MASTER_PLAN section 178](MASTER_PLAN.md#178-m2-p2b-2k-generation-lease-and-task-lock-coheld-implemented-and-accepted-offline-2026-11-08).

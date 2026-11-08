@@ -2934,10 +2934,30 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   uv run --locked mypy src/agent_harness/core/product_runner.py src/agent_harness/core/product_runner_types.py src/agent_harness/runtime/product_process_use_gate.py src/agent_harness/runtime/product_generation.py tests/unit/test_product_runner.py tests/unit/test_product_process_use_gate.py tests/unit/test_product_runtime_resource_factory.py
   ```
 
-- `git diff --check` and ASCII checks passed; the full repository suite was not run. A full repository
-  mypy run reports 24 `AppServerClient` generic-annotation errors in 8 files; the same errors were
-  reproduced on baseline `5b592f5`, and a separate correction is in progress.
+- `git diff --check` and ASCII checks passed; the full repository suite was not run. At this
+  slice's baseline, full repository mypy reported 24 `AppServerClient` generic-annotation errors in
+  8 files, reproduced on baseline `5b592f5`; [section 179](#179-m2-full-repository-mypy-restored-after-appserverclient-annotation-fix-2026-11-08)
+  records their type-only correction.
 - This is offline fake-only visit coordination. It adds no Codex, systemd, provider, model, account,
   paid, active cleanup, process-stop, or empty-scope authority. Sol independently approved the slice
   with no blockers, confirming lease/Task-lock co-ownership, STOP closure, recovery admission fences,
   and the explicitly excluded `recover()`/`reconcile_attempt()` paths.
+
+## 179. M2 full repository mypy restored after AppServerClient annotation fix (2026-11-08)
+
+- Develop baseline `8b98a1d` had 24 full-repository mypy errors in 8 files, all caused by missing
+  generic close-result arguments or local annotations for the direct `AppServerClient` type. The
+  same errors were reproduced on the preexisting `5b592f5` baseline. The follow-up annotates direct
+  clients with their exact `TerminationReport` close result in the adapter, quota reader and related
+  test/live helpers. External-session client results remain distinct. No runtime behavior changed.
+- Source commit: `b042d56`. `uv run --locked mypy src tests` passed with 267 source files.
+- `uv run --locked ruff check .` and `uv run --locked ruff format --check .` passed; 389 files were
+  already formatted. The focused fake-server suites passed 364 tests:
+
+  ```sh
+  uv run --locked pytest -q tests/unit/test_codex_app_server_client.py tests/unit/test_codex_adapter.py tests/unit/test_codex_quota.py
+  ```
+
+- `git diff --check` passed. The full repository pytest suite was not run. No live provider, account,
+  model, systemd or paid action occurred. This restores the repository mypy check and does not close
+  M2 or change the fake-only Product startup selection.
