@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `f7ada62`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `345f455`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -69,9 +69,9 @@ end-to-end restart acceptance remain open.
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
 Status: design, P2a, P2b/P2b-1, the P2b-2 mediation contract, its P2b-2a external AppServer
-session slice, and the P2b-2f exact session-join receipt boundary are accepted offline after
-independent review. Overall
-composition remains incomplete; Product/Codex wiring remains open.
+session slice, P2b-2f exact session-join receipt boundary, and P2b-2g parent-owned supervisor
+scaffold are accepted offline after independent review. Overall composition remains incomplete;
+Product/Codex wiring and exact live scope cleanup remain open.
 Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See
 [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation)
 and [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).
@@ -362,6 +362,32 @@ supervision, ProductRunner/Codex wiring, Task/quota execution, STOP/recovery, or
 selection. Startup stays `FIXED_FAKE_V1`; M2-S1/S2 and live gates remain closed. See the [accepted
 receipt protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-exact-external-session-join-receipt),
 [Codex client contract](CODEX_APP_SERVER_CLIENT.md), and [MASTER_PLAN section 172](MASTER_PLAN.md#172-m2-p2b-2f-exact-external-session-join-receipt-implemented-and-accepted-offline-2026-11-08).
+
+##### M2-P2b-2g. Implement the parent-owned supervisor scaffold
+
+Status: implemented and independently accepted offline on 2026-11-08. Source commits: `a6daf9b`,
+`f6c8bb7`, `a744597`, `caecba0`, `7aa2949`, `a8fe53d`, `7e14c03`, and `42d92ca`.
+Boundary: `providers/codex/process_supervisor.py`, its focused unit tests, and the retained
+`ProcessUseLaunchContext`; no ProductRunner, provider adapter, quota, or Runtime owner wiring.
+The supervisor retains the spawned `Process`, parent-owned profile-lock duplicate, and process
+watcher. Only the captured owner task may resolve a matching request, and successful-start
+resolution requires the opaque join receipt for the exact retained stream container. Cancellation
+is deferred while bounded stdin-close and process-watcher work joins; timeout or missing authority
+keeps the result `UNRESOLVED` and retains the profile-lock duplicate.
+
+Accept: foreign-task resolution, mismatched request or receipt, pending launch, cancellation,
+bounded stdin-close timeout, watcher join, and idempotent result identity are covered. The
+supervisor does not request an exact-unit stop, establish fresh cgroup emptiness, release its
+duplicate, or send a Product terminal reply. Exact active-owner cleanup authority, exact-unit
+observation and stop, fresh cgroup proof, descriptor ordering, ProductRunner request pumping, and
+Task/quota/STOP/recovery wiring remain open. Startup remains `FIXED_FAKE_V1`; no live systemd,
+provider, model, account, paid, or external action occurs in these checks.
+
+Checks: `uv run --locked pytest -q tests/unit/test_codex_process_supervisor.py
+tests/unit/test_codex_process_use_launch.py` (47 passed); focused Ruff lint/format, scoped mypy,
+`git diff --check`, and ASCII checks passed. The full suite was not run. See
+[MASTER_PLAN section 173](MASTER_PLAN.md#173-m2-p2b-2g-parent-owned-supervisor-scaffold-implemented-and-accepted-offline-2026-11-08)
+and the [accepted coordinator contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

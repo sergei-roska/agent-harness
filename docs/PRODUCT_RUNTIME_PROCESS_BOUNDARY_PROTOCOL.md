@@ -348,8 +348,13 @@ use the same port, lease, validation and admission sequence; their exact journal
 distinct, and a quota observation can never satisfy Task proof.
 
 Future implementation must split protocol/session behavior from subprocess and scope lifecycle, or
-provide equivalent owner-authorized callbacks. `ExternalAppServerClient.start()` does not spawn,
-but the parent Process supervisor is not implemented. The external session owns its private
+provide equivalent owner-authorized callbacks. `ExternalAppServerClient.start()` does not spawn.
+The parent supervisor scaffold is implemented and independently accepted offline: it retains the
+Process, profile-lock duplicate and watcher; checks owner-task identity and the exact session-join
+receipt; and defers cancellation while bounded waiters join. It still returns `UNRESOLVED`, retains
+the duplicate, and performs no exact-unit stop or fresh cgroup emptiness proof. It is not wired to
+ProductRunner, the owner request pump, Task/quota dispatch, or STOP/recovery. This scaffold does not
+change any authority or lifecycle requirement below. The external session owns its private
 reader, stderr and server-request tasks and `close()` cancels/joins them before dropping restricted
 wrappers. Its adapter caller must await session close from outside the session task group before it
 sends a typed finish/abort request. This also joins a handler that initiated close. The session does

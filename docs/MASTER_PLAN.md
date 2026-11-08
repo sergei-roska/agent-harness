@@ -2784,3 +2784,24 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   `edb170e`. See the [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
   [receipt protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-exact-external-session-join-receipt),
   [Codex client contract](CODEX_APP_SERVER_CLIENT.md), and [README status](../README.md).
+
+## 173. M2-P2b-2g parent-owned supervisor scaffold implemented and accepted offline (2026-11-08)
+
+- Added `ProcessScopeSupervisor` to retain the journaled child `Process`, the parent-owned
+  profile-lock duplicate, and the process watcher. Scope resolution runs in the captured owner task
+  and requires the exact request and an opaque session-join receipt matching the retained stream
+  container.
+- Resolution defers caller cancellation while bounded stdin-close and process-watcher waits settle.
+  Timeouts cancel and join owned waiters; uncertainty remains `UNRESOLVED` and does not release the
+  profile-lock duplicate. A second request cannot change a settled resolution's identity.
+- Focused command `uv run --locked pytest -q tests/unit/test_codex_process_supervisor.py
+  tests/unit/test_codex_process_use_launch.py` passed 47 tests. Scoped Ruff lint/format, mypy for the
+  two changed Python files, `git diff --check`, and ASCII scans passed. Independent review approved
+  after two cancellation regressions were fixed. The full repository suite was not run.
+- This is a fail-closed supervisor scaffold only. It returns `UNRESOLVED` because there is no active
+  Product cleanup authority, exact-unit stop, fresh cgroup emptiness proof, or descriptor release
+  path. No terminal Product reply, proof consumption, Task/Run write, or lease release is wired.
+  ProductRunner request pumping, Task/quota dispatch, STOP/recovery integration, and Codex startup
+  selection remain open. Startup stays `FIXED_FAKE_V1`; no live systemd, provider, account, model,
+  paid, or external action occurred. Source commits: `a6daf9b`, `f6c8bb7`, `a744597`, `caecba0`,
+  `7aa2949`, `a8fe53d`, `7e14c03`, and `42d92ca`. See the [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child), [accepted coordinator contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract), and [README status](../README.md).

@@ -28,14 +28,18 @@ readback, and its protocol-task ownership clarification is accepted. The standal
 launcher now verifies the exact `OBSERVED` append acknowledgement and durable readback, including
 identity, sequence, kind, payload, digest and timestamp. `ProfileLock` also has an acquisition-backed
 duplicate capability that revalidates the active flock, open-file description and pinned path;
-unsupported OFD queries fail closed and retain the lock. These standalone primitives do not provide
-Product admission or scope supervision. The narrow P2b-2a external AppServer session slice and
+unsupported OFD queries fail closed and retain the lock. These launch and lock primitives do not
+provide Product admission. The narrow P2b-2a external AppServer session slice and
 P2b-2f exact session-join receipt boundary are implemented and accepted offline: one restricted
 stream container belongs to one session, and its opaque receipt is issued only after the session's
 private protocol tasks join. The owner resolution port requires this receipt; the future coordinator
 must match it to the exact retained streams. This does not prove process termination or scope
-emptiness. The parent supervisor, ProductRunner admission pumping, and Product/Codex Task/quota, STOP
-and recovery wiring remain open. The lease is
+emptiness. The parent-owned supervisor scaffold is implemented and accepted offline: it binds
+resolution to its owner task, exact launch request, and joined-session receipt; retains the Process
+and profile-lock duplicate; and joins bounded cancellation/cleanup waiters. It still returns
+`UNRESOLVED` because active Product cleanup authority, exact-unit stop, fresh cgroup emptiness
+evidence, and ProductRunner request pumping are not wired. Product/Codex Task/quota, STOP and
+recovery wiring remain open. The lease is
 task-affine; full integration must account for adapter children, process lifecycle and descriptor
 release ordering. Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2 and
 live gates remain closed. See [M2
@@ -46,14 +50,15 @@ independently accepted offline. The request boundary defines immutable, disjoint
 launch request values, binds current Product generation identity and launch pins, and exposes
 placement through exact restricted stream wrappers. Child finish/abort requests and parent terminal
 replies are separate values; resolution also requires a receipt tied to the exact joined session and
-stream container. This does not implement the owning-task request
-pump, parent process supervisor, ProductRunner/Codex wiring, Task/quota dispatch, STOP/recovery, or
-Codex startup selection. Startup remains `FIXED_FAKE_V1`; see [MASTER_PLAN section 170](docs/MASTER_PLAN.md#170-m2-p2b-2d-typed-owner-process-use-request-boundary-implemented-and-accepted-offline-2026-11-07) and [section 172](docs/MASTER_PLAN.md#172-m2-p2b-2f-exact-external-session-join-receipt-implemented-and-accepted-offline-2026-11-08).
+stream container. The parent-owned supervisor scaffold is accepted as described in section 173,
+but remains fail-closed pending exact live cleanup authority and emptiness evidence. ProductRunner/Codex
+wiring, Task/quota dispatch, STOP/recovery, and Codex startup selection remain open. Startup remains `FIXED_FAKE_V1`;
+see [MASTER_PLAN section 170](docs/MASTER_PLAN.md#170-m2-p2b-2d-typed-owner-process-use-request-boundary-implemented-and-accepted-offline-2026-11-07), [section 172](docs/MASTER_PLAN.md#172-m2-p2b-2f-exact-external-session-join-receipt-implemented-and-accepted-offline-2026-11-08), and [section 173](docs/MASTER_PLAN.md#173-m2-p2b-2g-parent-owned-supervisor-scaffold-implemented-and-accepted-offline-2026-11-08).
 
 The P2b-2e lock bridge passes the child's witnessed `ProfileLock` separately from the immutable
 launch request. The owner validates it against supplied verified capsule pins and creates a
 parent-owned duplicate; the bridge does not source the retained capsule or keep the child's original
-through cancellation or terminal reply. The parent request pump, process/scope supervisor, and
+through cancellation or terminal reply. The parent request pump, exact live scope cleanup, and
 ProductRunner/Codex lifecycle integration remain open. See [MASTER_PLAN section 171](docs/MASTER_PLAN.md#171-m2-p2b-2e-owner-profile-lock-capability-bridge-implemented-and-accepted-offline-2026-11-07)
 and the [accepted coordinator contract](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract).
 
