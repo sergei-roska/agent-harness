@@ -134,6 +134,13 @@ fixture has zero Attempts and provider invocations. A synthetic pending START is
 private launch gate during STOPPING; public START registration is not exercised. Independent
 read-only review approved this test-only evidence on 2026-11-08. Full P3, including cancellation,
 containment and the remaining crash matrix, remains open. See [P3c evidence](docs/MASTER_PLAN.md#200-m2-p3c-installed-fixed-fake-stop-drains-terminal-run-task-closure-2026-11-08).
+Another bounded P3d crash slice kills the installed generation-1 child while STOP is durably
+PENDING and the owner is STOPPING during a blocked Task closure. Before recovery, the old STOP is
+still PENDING, process observation is ABSENT, the owner lock is AVAILABLE, and the Task remains
+RUNNING without closure. A fresh START recovers generation 2 and changes the old STOP to UNKNOWN;
+the FAILED Run remains without Attempts or invocations. Generation 2 then reaches STOPPED and
+releases the owner lock. The test makes no claim about Task state after restart. Independent review
+approved this bounded evidence on 2026-11-08. Full P3 remains open. See [P3d evidence](docs/MASTER_PLAN.md#202-m2-p3d-installed-child-death-during-pending-stop-accepted-offline-2026-11-08).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

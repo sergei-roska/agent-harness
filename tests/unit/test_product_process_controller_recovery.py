@@ -1132,3 +1132,415 @@ print(json.dumps({
     assert report["stop_drain_attempts"] == 0
     assert report["stop_drain_invocation_absent"] is True
     print(json.dumps(report, sort_keys=True))
+
+
+def test_installed_wheel_child_crash_during_stop_preserves_unknown_stop(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    root = _valid_root(tmp_path)
+    wheel_dir = tmp_path / "wheel"
+    wheel_dir.mkdir()
+    venv_dir = tmp_path / "external-venv"
+    requirements = tmp_path / "requirements.txt"
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    environment.pop("PYTHONHOME", None)
+
+    subprocess.run(
+        ["uv", "build", "--wheel", "--out-dir", str(wheel_dir)],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        [
+            "uv",
+            "export",
+            "--locked",
+            "--no-dev",
+            "--no-emit-project",
+            "--format",
+            "requirements.txt",
+            "--output-file",
+            str(requirements),
+        ],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["uv", "venv", "--python", "3.13.12", str(venv_dir)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    external_python = venv_dir / "bin" / "python"
+    subprocess.run(
+        ["uv", "pip", "sync", "--python", str(external_python), str(requirements)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheel = next(wheel_dir.glob("agent_harness-*.whl"))
+    subprocess.run(
+        ["uv", "pip", "install", "--python", str(external_python), "--no-deps", str(wheel)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    script = r"""
+import asyncio
+import atexit
+import fcntl
+import json
+import os
+import sqlite3
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from importlib.metadata import distribution
+from pathlib import Path
+
+import agent_harness
+from agent_harness.contracts import GlobalInstructionBundle, RunScope
+from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
+from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.core.product_projection import RunDecision, end_product_run
+from agent_harness.core.product_snapshot import build_product_snapshot
+from agent_harness.core.product_runner_types import QuotaReading
+from agent_harness.runtime.local import LocalOwnerLock
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+
+root = Path(sys.argv[1])
+runtime_id = "runtime.local"
+package_path = Path(agent_harness.__file__).resolve()
+distribution_path = Path(distribution("agent-harness").locate_file("agent_harness")).resolve()
+external_root = Path(sys.prefix).resolve()
+checkout = Path(sys.argv[2]).resolve()
+assert sys.version_info[:3] == (3, 13, 12)
+assert external_root in package_path.parents
+assert external_root in distribution_path.parents
+assert checkout not in package_path.parents
+
+LocalOwnerLock(root).acquire().close()
+resources = ProductRuntimeResourceFactory(root, runtime_id).open_existing()
+build_product_snapshot(
+    resources.catalog,
+    resources.configuration,
+    project_id="project.alpha",
+    agent_ids=("agent.fake",),
+    global_instructions=GlobalInstructionBundle(
+        bundle_id="instructions.p3-crash", revision=1, text="Offline STOP crash fixture."
+    ),
+    snapshot_id="snapshot.p3-crash",
+    created_at=datetime.now(UTC),
+)
+runner = resources.bindings[0].runner
+async def available_fake_quota(_profile_id):
+    observed_at = datetime.now(UTC)
+    evidence = ProviderObservationEvidence(
+        source="TEST_FIXTURE",
+        reference="fixed fake STOP crash fixture",
+        observed_at=observed_at,
+        test_only=True,
+    )
+    return QuotaReading(
+        observation=QuotaObservation(
+            availability="AVAILABLE",
+            billing="SUBSCRIPTION_INCLUDED",
+            observed_at=observed_at,
+            quota_evidence=evidence,
+            billing_evidence=evidence,
+        ),
+        max_used_percent=10,
+    )
+runner._observer = available_fake_quota
+key = asyncio.run(
+    runner.submit(
+        task_id="task.p3-crash.stop",
+        goal="Exercise Task closure during installed child STOP.",
+        acceptance_criteria=("The terminal Run is closed after drain.",),
+        snapshot_id="snapshot.p3-crash",
+    )
+)
+scope = RunScope(project_id=key.project_id, task_id=key.task_id, run_id="run.1")
+end_product_run(
+    scope,
+    RunDecision(state="FAILED", decided_at=datetime.now(UTC)),
+    execution_store=resources.execution,
+    task_store=resources.tasks,
+)
+async def park_task():
+    with runner._lock(key):
+        head = await runner._head(key)
+        return await runner._set_task_state(
+            head, "WAITING_FOR_APPROVAL", "Park until the child is ready for STOP."
+        )
+parked = asyncio.run(park_task())
+assert parked.task.state == "WAITING_FOR_APPROVAL"
+assert resources.execution.get_run_bundle(scope).bundle.attempts == ()
+
+controller = ProductRuntimeProcessController(root, runtime_id)
+task_write_hold = None
+task_lock_fd = -1
+stop_executor = None
+def cleanup():
+    global task_write_hold, task_lock_fd
+    if task_write_hold is not None:
+        try:
+            task_write_hold.rollback()
+            task_write_hold.close()
+        except Exception:
+            pass
+        task_write_hold = None
+    if task_lock_fd >= 0:
+        try:
+            fcntl.flock(task_lock_fd, fcntl.LOCK_UN)
+            os.close(task_lock_fd)
+        except Exception:
+            pass
+        task_lock_fd = -1
+    try:
+        inspection = controller.inspect()
+        owner = None if inspection.head is None else inspection.head.owner
+        if owner is not None and owner.state == "RUNNING":
+            command = RuntimeCommand(
+                command_id="command.p3-crash.cleanup",
+                runtime_id=runtime_id,
+                actor_ref="user.owner",
+                operation="STOP",
+                target_generation=owner.identity.generation,
+                requested_at=datetime.now(UTC),
+                deadline=datetime.now(UTC) + timedelta(seconds=5),
+            )
+            controller.stop(command)
+    except Exception:
+        pass
+    for candidate in controller._candidates:
+        if candidate.process.poll() is None:
+            candidate.process.kill()
+            candidate.process.wait(timeout=5)
+atexit.register(cleanup)
+
+first = RuntimeCommand(
+    command_id="command.p3-crash.first",
+    runtime_id=runtime_id,
+    actor_ref="user.owner",
+    operation="START",
+    target_generation=0,
+    requested_at=datetime.now(UTC),
+    deadline=datetime.now(UTC) + timedelta(seconds=30),
+)
+started = controller.start(first)
+assert started.command is not None and started.command.outcome == "SUCCEEDED"
+assert started.command.command.execution_basis == "FIXED_FAKE_V1"
+assert started.inspection.head is not None and started.inspection.head.owner is not None
+old_owner = started.inspection.head.owner
+assert old_owner.identity.generation == 1 and old_owner.state == "RUNNING"
+
+async def expose_terminal_run_to_scheduler():
+    with runner._lock(key):
+        head = await runner._head(key)
+        assert head.task.state == "WAITING_FOR_APPROVAL"
+        await runner._set_task_state(
+            head, "RUNNING", "Start the blocked terminal-Run closure visit."
+        )
+        connection = sqlite3.connect(resources.tasks._path, timeout=0.1)
+        connection.execute("BEGIN IMMEDIATE")
+        return connection
+task_write_hold = asyncio.run(expose_terminal_run_to_scheduler())
+
+task_lock_path = runner._lock_dir / key.project_id / f"{key.task_id}.lock"
+task_lock_fd = os.open(task_lock_path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+task_lock_deadline = time.monotonic() + 10
+task_lock_contended = False
+while time.monotonic() < task_lock_deadline:
+    try:
+        fcntl.flock(task_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        task_lock_contended = True
+        break
+    else:
+        fcntl.flock(task_lock_fd, fcntl.LOCK_UN)
+        time.sleep(0.01)
+assert task_lock_contended, "installed child did not enter the Task closure visit"
+
+stop = RuntimeCommand(
+    command_id="command.p3-crash.stop",
+    runtime_id=runtime_id,
+    actor_ref="user.owner",
+    operation="STOP",
+    target_generation=1,
+    requested_at=datetime.now(UTC),
+    deadline=datetime.now(UTC) + timedelta(seconds=20),
+)
+stop_executor = ThreadPoolExecutor(max_workers=1)
+stop_future = stop_executor.submit(controller.stop, stop)
+stopping_deadline = time.monotonic() + 5
+stopping = controller.inspect(stop.command_id)
+while time.monotonic() < stopping_deadline:
+    owner = None if stopping.head is None else stopping.head.owner
+    if owner is not None and owner.state == "STOPPING":
+        break
+    time.sleep(0.01)
+    stopping = controller.inspect(stop.command_id)
+assert stopping.status == "KNOWN"
+assert stopping.command is not None and stopping.command.outcome == "PENDING"
+assert stopping.head is not None and stopping.head.owner is not None
+assert stopping.head.owner.identity == old_owner.identity
+assert stopping.head.owner.state == "STOPPING"
+assert stopping.process is not None and stopping.process.status == "MATCH"
+assert stopping.lock_status == "CONTENDED"
+held_task = resources.tasks.get_task(key)
+held_run = resources.execution.get_run_bundle(scope)
+assert held_task is not None and held_task.task.state == "RUNNING"
+assert held_task.closure is None
+assert held_run is not None and held_run.bundle.run.state == "FAILED"
+assert held_run.bundle.attempts == ()
+
+child = next(
+    candidate.process
+    for candidate in controller._candidates
+    if candidate.process.pid == old_owner.process.pid
+)
+child.kill()
+child.wait(timeout=5)
+stop_result = stop_future.result(timeout=10)
+assert stop_result.wait_status == "TIMED_OUT"
+assert stop_result.command is not None and stop_result.command.outcome == "PENDING"
+stop_executor.shutdown(wait=True)
+stop_executor = None
+after_death = controller.inspect(stop.command_id)
+assert after_death.command is not None and after_death.command.outcome == "PENDING"
+assert after_death.head is not None and after_death.head.owner is not None
+assert after_death.head.owner.identity == old_owner.identity
+assert after_death.head.owner.state == "STOPPING"
+assert after_death.process is not None and after_death.process.status == "ABSENT"
+assert after_death.lock_status == "AVAILABLE"
+assert not controller._stop_succeeded(stop, after_death)
+dead_task = resources.tasks.get_task(key)
+dead_run = resources.execution.get_run_bundle(scope)
+assert dead_task is not None and dead_task.task.state == "RUNNING"
+assert dead_task.closure is None
+assert dead_run is not None and dead_run.bundle.run.state == "FAILED"
+assert dead_run.bundle.attempts == ()
+assert resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1") is None
+
+task_write_hold.rollback()
+task_write_hold.close()
+task_write_hold = None
+fcntl.flock(task_lock_fd, fcntl.LOCK_UN)
+os.close(task_lock_fd)
+task_lock_fd = -1
+
+second = RuntimeCommand(
+    command_id="command.p3-crash.recovery",
+    runtime_id=runtime_id,
+    actor_ref="user.owner",
+    operation="START",
+    target_generation=1,
+    requested_at=datetime.now(UTC),
+    deadline=datetime.now(UTC) + timedelta(seconds=30),
+)
+recovery_deadline = time.monotonic() + 30
+recovered = controller.start(second)
+launch_count = len(controller._candidates)
+while (
+    recovered.command is not None
+    and recovered.command.outcome == "PENDING"
+    and time.monotonic() < recovery_deadline
+):
+    recovered = controller.start(second)
+    assert len(controller._candidates) == launch_count
+assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED", (
+    recovered.wait_status,
+    recovered.command,
+    recovered.inspection.head,
+)
+assert recovered.command.command.command_id == second.command_id
+assert recovered.command.command.execution_basis == "FIXED_FAKE_V1"
+assert recovered.inspection.head is not None and recovered.inspection.head.owner is not None
+assert recovered.inspection.head.owner.identity.generation == 2
+assert recovered.inspection.head.owner.state == "RUNNING"
+old_stop_record = resources.control.get_command(stop.command_id)
+assert old_stop_record is not None and old_stop_record.outcome == "UNKNOWN"
+run_after_restart = resources.execution.get_run_bundle(scope)
+assert run_after_restart is not None and run_after_restart.bundle.run.state == "FAILED"
+assert run_after_restart.bundle.attempts == ()
+assert resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1") is None
+
+final_stop = RuntimeCommand(
+    command_id="command.p3-crash.final-stop",
+    runtime_id=runtime_id,
+    actor_ref="user.owner",
+    operation="STOP",
+    target_generation=2,
+    requested_at=datetime.now(UTC),
+    deadline=datetime.now(UTC) + timedelta(seconds=20),
+)
+stopped = controller.stop(final_stop)
+assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+assert stopped.inspection.head is not None and stopped.inspection.head.owner is not None
+assert stopped.inspection.head.owner.state == "STOPPED"
+assert stopped.inspection.process is not None
+assert stopped.inspection.lock_status == "AVAILABLE"
+print(json.dumps({
+    "package_path": str(package_path),
+    "old_generation": old_owner.identity.generation,
+    "old_stop_outcome_after_child_death": after_death.command.outcome,
+    "old_owner_state_after_child_death": after_death.head.owner.state,
+    "old_process_after_child_death": after_death.process.status,
+    "old_owner_lock_after_child_death": after_death.lock_status,
+    "task_lock_contended_before_stop": task_lock_contended,
+    "task_state_while_closure_blocked": held_task.task.state,
+    "task_state_after_death": dead_task.task.state,
+    "run_state": run_after_restart.bundle.run.state,
+    "attempts": len(run_after_restart.bundle.attempts),
+    "invocation_absent": (
+        resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1") is None
+    ),
+    "retained_stop_after_recovery": old_stop_record.outcome,
+    "recovered_generation": recovered.inspection.head.owner.identity.generation,
+    "final_owner_state": stopped.inspection.head.owner.state,
+    "final_process_status": stopped.inspection.process.status,
+}))
+"""
+    smoke = subprocess.run(
+        [str(external_python), "-I", "-c", script, str(root), str(checkout)],
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert smoke.returncode == 0, f"installed crash smoke failed:\n{smoke.stdout}\n{smoke.stderr}"
+    report = json.loads(smoke.stdout)
+    assert report["old_generation"] == 1
+    assert report["old_stop_outcome_after_child_death"] == "PENDING"
+    assert report["old_owner_state_after_child_death"] == "STOPPING"
+    assert report["old_process_after_child_death"] == "ABSENT"
+    assert report["old_owner_lock_after_child_death"] == "AVAILABLE"
+    assert report["task_lock_contended_before_stop"] is True
+    assert report["task_state_while_closure_blocked"] == "RUNNING"
+    assert report["task_state_after_death"] == "RUNNING"
+    assert report["run_state"] == "FAILED"
+    assert report["attempts"] == 0
+    assert report["invocation_absent"] is True
+    assert report["retained_stop_after_recovery"] == "UNKNOWN"
+    assert report["recovered_generation"] == 2
+    assert report["final_owner_state"] == "STOPPED"
