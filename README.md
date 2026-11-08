@@ -81,8 +81,13 @@ reply and retains unresolved ownership. This is accepted offline after independe
 The full touched suite passed 184 tests; the exact review order passed 87 tests. Scoped Ruff,
 format, mypy, diff and ASCII checks passed. The [2p acceptance](docs/MASTER_PLAN.md#185-m2-p2b-2p-exact-scope-empty-proof-and-terminal-resolution-accepted-offline-2026-11-08)
 records evidence. `ProductRuntimeGeneration` remains `FIXED_FAKE_V1` and does not expose Codex
-process-use operations; process-bound START selection, P3 installed-child recovery acceptance,
-live systemd/provider, account, model or paid behavior remain open. M2 remains in progress.
+process-use operations. P3a now permits a fresh fixed-fake recovery child only after exact
+inspection reports the retained process ABSENT or DIFFERENT_IDENTITY and the owner lock AVAILABLE.
+Its source-external wheel smoke uses the supported controller path to recover a killed generation
+1 child and claim generation 2 while checking durable Task, Run and workspace facts. Independent
+offline review approved this bounded gate on 2026-11-08. This does not close full P3 or enable
+process-bound START selection, Codex dispatch, live systemd/provider, account, model or paid
+behavior. M2 remains in progress. See [P3a evidence](docs/MASTER_PLAN.md#186-m2-p3a-abandoned-owner-relaunch-and-installed-wheel-smoke-accepted-offline-2026-11-08).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

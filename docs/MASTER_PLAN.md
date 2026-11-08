@@ -3147,3 +3147,40 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This is accepted offline only. ProductRuntimeGeneration remains `FIXED_FAKE_V1`; no process-bound
   START selection, P3 installed-child recovery acceptance, live systemd/provider, account, model or
   paid operation is enabled. M2 remains open. See the [2p delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2p-prove-exact-scope-emptiness-and-compose-terminal-resolution) and [README status](../README.md).
+
+## 186. M2-P3a abandoned-owner relaunch and installed-wheel smoke accepted offline (2026-11-08)
+
+- Based on `aa5e791`. The fixed-fake parent controller now uses a fresh `ProductRuntimeProcessInspection`
+  before child launch. Eligibility binds the exact pending START, Runtime head and retained owner;
+  requires process ABSENT or DIFFERENT_IDENTITY and owner lock AVAILABLE; and rejects MATCH,
+  UNKNOWN, CONTENDED or UNKNOWN lock observations. Prior START/STOP references remain durable for
+  child recovery. After launch, the child remains authoritative: it acquires the owner lock,
+  revalidates pins and journal facts, runs the existing abandoned-generation recovery, and then
+  claims the fresh generation. No process-bound START selection was added.
+- Tests cover abandoned-owner eligibility with old STOP and interrupted START references,
+  completed recovery-only FAILED retry, same-PID/different-start-time identity, refusal for
+  MATCH/UNKNOWN/uncertain lock, and expired START. The full command
+  `uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py` passed 9
+  tests, including the external-wheel smoke. The existing controller/startup selection
+  `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py -k 'process_controller or startup_recovers_abandoned_owner or startup_keeps_start_pending or completed_recovery_marker'` passed 32 tests.
+- The serial installed-wheel command
+  `uv run --locked pytest -s -q tests/unit/test_product_process_controller_recovery.py::test_installed_wheel_controller_recovers_killed_fixed_fake_child`
+  passed. It built the wheel and installed it in a clean external Python 3.13.12 environment;
+  import origin was external `site-packages`, outside the checkout. The smoke used the public
+  controller path to start generation 1, killed its exact tracked child handle, then recovered and
+  claimed generation 2. Durable owner history included STARTING, RUNNING, RECOVERY_REQUIRED and
+  FAILED for generation 1. The already completed generation-1 START remains SUCCEEDED and
+  acknowledged by that owner; the new START is SUCCEEDED and acknowledged by generation 2. A Task
+  and Run were seeded through Product APIs
+  before launch; their IDs and RUNNING states remained stable, the workspace path and Git-directory
+  identity remained stable, and this fake-only fixture produced zero Steps, Attempts or provider
+  invocations.
+- Independent review approved the bounded relaunch/claim gate after verifying the recovery tests,
+  including the external-wheel smoke, plus Ruff, mypy and diff checks. `recovery_only=true` with a
+  `RECOVERY_REQUIRED` owner remains refused, so partial-proof restart is a required full-P3
+  follow-up.
+- This is accepted offline for P3a only. It does not establish process-tree
+  containment, live behavior or full P3 acceptance. The full P3 crash matrix, STOP/cancellation
+  drain, partial-proof restart, unknown-effect parking and UNVERIFIED host handling remain open.
+  Startup remains FIXED_FAKE_V1. Codex, systemd, provider, account, model, paid and M3 behavior are
+  excluded. See the [P3a delivery card](M2_DELIVERY_PLAN.md#m2-p3a-relaunch-after-fresh-abandoned-owner-inspection) and [README status](../README.md).

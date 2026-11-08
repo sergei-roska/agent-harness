@@ -665,6 +665,39 @@ seam: Product startup stays `FIXED_FAKE_V1`; process-bound START selection, P3 i
 recovery acceptance, live systemd/provider, account, model and paid operations remain closed. M2
 remains open. Do not create or start M3 as part of this slice.
 
+### M2-P3a. Relaunch after fresh abandoned-owner inspection
+
+Status: independently reviewed and accepted offline on 2026-11-08. Baseline: `aa5e791`.
+Boundary: extend only the fixed-fake parent controller's launch eligibility. The controller uses a
+fresh exact inspection of the pending START, Runtime head, retained owner process and owner lock.
+It may launch a recovery child for a supported abandoned owner only when the process is ABSENT or
+DIFFERENT_IDENTITY and the lock is AVAILABLE. MATCH, UNKNOWN, CONTENDED and UNKNOWN lock evidence
+refuse launch. Exact prior START/STOP command references remain in the journal; the parent never
+clears or recovers them. The child reacquires the lock, rereads resource/state pins, runs existing
+abandoned-generation recovery, then claims the new generation. Startup remains FIXED_FAKE_V1.
+
+Evidence: the P3a controller tests cover exact prior STOP and interrupted START references,
+completed recovery-only FAILED retry, same-PID/different-start-time identity, MATCH/UNKNOWN/lock
+refusal and expired START. The full new module, including the wheel smoke, passed 9 tests. The
+existing controller/startup selection passed 32 tests. The serial external wheel smoke built
+and installed the wheel into a clean Python 3.13.12 environment outside the checkout and drove
+generation 1 kill plus generation 2 recovery through `ProductRuntimeProcessController`. It verified
+the package import path, owner history STARTING/RUNNING/RECOVERY_REQUIRED/FAILED, the old START's
+UNKNOWN outcome and the new START's successful generation-2 acknowledgment, stable Task/Run identity
+and state, stable workspace binding, and zero Steps/Attempts/provider invocations in this fixture.
+These facts do not prove process-tree containment or a real provider turn. Scoped checks
+and final test counts are recorded in [MASTER_PLAN section 186](MASTER_PLAN.md#186-m2-p3a-abandoned-owner-relaunch-and-installed-wheel-smoke-accepted-offline-2026-11-08).
+
+Independent review approved the bounded relaunch/claim gate and verified the recovery tests,
+including the external-wheel smoke, plus Ruff, mypy and diff checks. The review confirmed that
+`recovery_only=true` with a `RECOVERY_REQUIRED` owner is still refused; partial-proof restart
+remains a required follow-up within full P3.
+
+This is only the abandoned-owner relaunch/claim slice. The complete P3 crash/containment matrix,
+STOP/cancellation drain, partial-proof restart, unknown-effect parking and UNVERIFIED host
+handling remain open. No process-bound START selection, Codex, systemd, provider, account, model,
+paid action or M3 behavior is enabled.
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.
