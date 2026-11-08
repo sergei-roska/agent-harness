@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -87,6 +87,7 @@ from agent_harness.providers.codex.launch import (
 from agent_harness.providers.codex.manager_context import (
     ManagerAnchorSnapshot,
     PinnedManagerAnchor,
+    PrelaunchManagerRoot,
     _ExactUnitStopCapability,
 )
 from agent_harness.providers.codex.process_supervisor import (
@@ -103,6 +104,11 @@ from agent_harness.providers.codex.process_use import (
     build_process_use_intent_v2,
     encode_observed_process_use_v2,
     expected_unit_description,
+)
+from agent_harness.providers.codex.profile_home import (
+    CodexProfileLayout,
+    build_app_server_argv,
+    build_child_environment,
 )
 from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsuleV2,
@@ -1223,6 +1229,7 @@ def _configure_codex_capsule(
     selected: bool = True,
     role_id: str = ROLE,
     codex_binary: str | None = None,
+    support_binary: str = "/usr/bin/bash",
     client_limits: dict[str, object] | None = None,
 ) -> tuple[str, Path]:
     profiles_root = root.parent / "codex-profiles"
@@ -1240,7 +1247,7 @@ def _configure_codex_capsule(
     value = _provider_runtime_config()
     settings = cast(dict[str, object], value["settings"])
     settings["profiles_root"] = str(profiles_root)
-    executable = "/usr/bin/bash"
+    executable = support_binary
     settings["codex_binary"] = codex_binary or executable
     if client_limits is not None:
         cast(dict[str, object], settings["client_limits"]).update(client_limits)
@@ -1306,6 +1313,7 @@ def _process_bound_generation_inputs(
     *,
     role_id: str = ROLE,
     codex_binary: str | None = None,
+    support_binary: str = "/usr/bin/bash",
     client_limits: dict[str, object] | None = None,
 ) -> tuple[
     ProductRuntimeResources,
@@ -1318,6 +1326,7 @@ def _process_bound_generation_inputs(
         root,
         role_id=role_id,
         codex_binary=codex_binary,
+        support_binary=support_binary,
         client_limits=client_limits,
     )
     resources = ProductRuntimeResourceFactory(
@@ -1577,6 +1586,344 @@ async def test_private_test_composition_is_shared_and_cannot_prove_cleanup(
                 profile_lock.release()
             if generation.process_use_gate._active_lease is lease:
                 generation.process_use_gate.release(lease)
+    finally:
+        owner_lock.close()
+
+
+@pytest.mark.asyncio
+async def test_code_owned_process_bound_composition_uses_closed_prelaunch_anchor(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    support_binary = tmp_path / "fake-owner-executable"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    resources, owner_lock, identity, fixture_pins, context = _process_bound_generation_inputs(
+        root, support_binary=str(support_binary)
+    )
+    expected_pins = fixture_pins.entries[0][2]
+    snapshot = expected_pins.manager_anchor_identity
+    revalidations = 0
+
+    async def revalidate() -> ManagerAnchorSnapshot:
+        nonlocal revalidations
+        revalidations += 1
+        return snapshot
+
+    anchor = PinnedManagerAnchor(
+        before=snapshot,
+        _capsule_digest=expected_pins.capsule_digest,
+        _revalidator=revalidate,
+        _held_fds=(),
+    )
+
+    @contextlib.asynccontextmanager
+    async def manager_capture(capsule: RecoveryCapsuleV2) -> Any:
+        assert capsule == expected_pins.capsule
+        try:
+            yield PrelaunchManagerRoot(
+                snapshot.manager_control_group,
+                snapshot.manager_control_group_root_identity,
+                anchor,
+            )
+        except BaseException:
+            raise
+        else:
+            await anchor.revalidate()
+        finally:
+            anchor._close()
+
+    supervisor_calls: list[Any] = []
+
+    class OfflineSupervisor:
+        def __init__(self, spec: Any, *, request_id: str, result_id: str) -> None:
+            self.spec = spec
+            self.request_id = request_id
+            self.result_id = result_id
+            self.streams: Any = None
+            supervisor_calls.append(self)
+
+        async def start(self) -> Any:
+            scope = self.spec.scope
+            launch_context = scope.process_use_context
+            selected = composition.pins.resolve(project_id, profile_id)
+            assert (
+                launch_context.expected_manager_anchor_identity == selected.manager_anchor_identity
+            )
+            manager_root = selected.manager_anchor_identity.manager_control_group
+            typed, parent = build_process_use_intent_v2(
+                selected.capsule,
+                profile_id,
+                manager_root,
+                selected.manager_anchor_identity.manager_control_group_root_identity,
+                invocation_key=launch_context.invocation_key,
+                intent_at=datetime.now(UTC),
+                identity=launch_context.identity,
+            )
+            assert isinstance(typed, TaskAttemptProcessUseIntentV2)
+            resources.invocations.create_process_use_intent(parent)
+            observed = _observation_v2(typed, selected.capsule)
+            resources.invocations.append_process_use_event(
+                ProviderProcessUseEventInput(
+                    process_use_id=parent.process_use_id,
+                    sequence=1,
+                    event_kind="OBSERVED",
+                    event_payload=encode_observed_process_use_v2(
+                        observed, parent, typed, selected.capsule
+                    ),
+                    recorded_at=datetime.now(UTC),
+                )
+            )
+            self.streams = _owner_operation_streams()
+            return self.streams
+
+        async def finish(self, *_args: Any, **_kwargs: Any) -> LifecycleResult:
+            return LifecycleResult(Resolution.UNRESOLVED)
+
+        async def abort(self, *_args: Any, **_kwargs: Any) -> LifecycleResult:
+            return LifecycleResult(Resolution.UNRESOLVED)
+
+    generation = await ProductRuntimeGeneration._prepare_process_bound_owner(
+        resources,
+        owner_lock,
+        identity,
+        _manager_capture=manager_capture,
+        _supervisor_factory=OfflineSupervisor,
+    )
+    try:
+        assert revalidations == 2
+        assert anchor._closed
+        assert generation._owner_composition is not None
+        composition = generation._owner_composition
+        assert composition.pins.entries == tuple(
+            (project_id, profile_id, replace(pins, manager_anchor_identity=snapshot))
+            for project_id, profile_id, pins in fixture_pins.entries
+        )
+        assert composition.process_boundary_context == context
+        assert len(composition.pins.entries) == len(expected_pins.capsule.project_profiles)
+        assert generation._owner_operation_coordinator is not None
+        assert generation._owner_operation_coordinator._pins is composition.pins
+        assert (
+            generation._owner_operation_coordinator._generation_source
+            is generation._operation_source
+        )
+        runners = [cast(ProductRunner, binding.runner) for binding in generation.bindings]
+        assert len(runners) == len(resources.bindings) == 2
+        assert all(
+            runner._owner_operation_coordinator is generation._owner_operation_coordinator
+            for runner in runners
+        )
+        assert all(runner._adapter_factory is runners[0]._adapter_factory for runner in runners)
+        assert all(runner._observer is runners[0]._observer for runner in runners)
+        assert all(runner._settings.max_unverified_failure_retries == 1 for runner in runners)
+        assert all(
+            runner._settings.non_provider_errors == (CodexNonProviderError,) for runner in runners
+        )
+        assert all(runner._boundary is None for runner in runners)
+        resolver = runners[0]._boundary_v2
+        assert resolver is not None
+        project_id, profile_id = composition.pins.entries[0][:2]
+        request = ProcessBoundaryRequest(
+            context=context,
+            provider_id="provider.codex",
+            profile_id=profile_id,
+            invocation_key=ProviderInvocationKey(
+                scope=RunScope(
+                    project_id=project_id,
+                    task_id="task.owner-boundary-refusal",
+                    run_id="run.owner-boundary-refusal",
+                ),
+                attempt_id="attempt.owner-boundary-refusal",
+                request_id="request.owner-boundary-refusal",
+            ),
+        )
+        with pytest.raises(
+            ProductRuntimeGenerationError, match="requires accepted recovery evidence"
+        ):
+            await resolver(request)
+        pin = composition.pins.resolve(project_id, profile_id)
+        profile = next(item for item in pin.capsule.profiles if item.profile_id == profile_id)
+        bad_launch = TaskProcessUseLaunchRequest(
+            request_id="owner.request.bad-launch",
+            runtime_id=identity.runtime_id,
+            generation_id=str(identity.generation),
+            capsule_digest=pin.capsule_digest,
+            provider_id=pin.provider_id,
+            profile_id=profile_id,
+            settings_digest=pin.settings_digest,
+            argv=(
+                next(
+                    item for item in pin.capsule.executables if item.name == "codex"
+                ).identity.physical.path,
+            ),
+            environment={},
+            cwd=profile.home.path,
+            profile_lock=HeldProfileLockIdentity(
+                profile_id=profile_id,
+                device=profile.lock.device,
+                inode=profile.lock.inode,
+                uid=profile.lock.owner_uid,
+                file_type=stat.S_IFREG,
+                mode=profile.lock.mode,
+                link_count=1,
+            ),
+            invocation_key=ProviderInvocationKey(
+                scope=RunScope(
+                    project_id=project_id,
+                    task_id="task.owner-launch-refusal",
+                    run_id="run.owner-launch-refusal",
+                ),
+                attempt_id="attempt.owner-launch-refusal",
+                request_id="request.owner-launch-refusal",
+            ),
+            attempt_id="attempt.owner-launch-refusal",
+            plan_digest="a" * 64,
+        )
+        with pytest.raises(ProductRuntimeGenerationError, match="launch inputs differ"):
+            await composition.launch_handler(bad_launch, cast(ProfileLock, object()))
+        assert supervisor_calls == []
+
+        profile_lock = acquire_profile_lock_only(Path(pin.capsule.profiles_root.path), profile_id)
+        assert isinstance(profile_lock, ProfileLock)
+        lock_stat = os.fstat(profile_lock.fd)
+        provider_settings = resources.provider_runtime_observation.settings
+        assert provider_settings is not None
+        profile_dir = provider_settings.profiles_root / profile_id
+        layout = CodexProfileLayout(
+            profile_id=profile_id,
+            profile_dir=profile_dir,
+            codex_home=profile_dir / "codex",
+            home=profile_dir / "home",
+            tmp=profile_dir / "tmp",
+            xdg_config_home=profile_dir / "home" / ".config",
+            xdg_data_home=profile_dir / "home" / ".local" / "share",
+            xdg_cache_home=profile_dir / "home" / ".cache",
+            xdg_state_home=profile_dir / "home" / ".local" / "state",
+        )
+        valid_key = ProviderInvocationKey(
+            scope=RunScope(
+                project_id=project_id,
+                task_id="task.owner-launch-valid",
+                run_id="run.owner-launch-valid",
+            ),
+            attempt_id="attempt.owner-launch-valid",
+            request_id="request.owner-launch-valid",
+        )
+        valid_request = TaskProcessUseLaunchRequest(
+            request_id="owner.request.valid-launch",
+            runtime_id=identity.runtime_id,
+            generation_id=str(identity.generation),
+            capsule_digest=pin.capsule_digest,
+            provider_id=pin.provider_id,
+            profile_id=profile_id,
+            settings_digest=pin.settings_digest,
+            argv=build_app_server_argv(provider_settings.codex_binary),
+            environment=build_child_environment(layout, path=provider_settings.path),
+            cwd=str(layout.home),
+            profile_lock=HeldProfileLockIdentity(
+                profile_id=profile_id,
+                device=lock_stat.st_dev,
+                inode=lock_stat.st_ino,
+                uid=lock_stat.st_uid,
+                file_type=stat.S_IFMT(lock_stat.st_mode),
+                mode=stat.S_IMODE(lock_stat.st_mode),
+                link_count=lock_stat.st_nlink,
+            ),
+            invocation_key=valid_key,
+            attempt_id=valid_key.attempt_id,
+            plan_digest="b" * 64,
+        )
+        try:
+            evidence = await composition.launch_handler(valid_request, profile_lock)
+            assert len(supervisor_calls) == 1
+            supervisor = supervisor_calls[0]
+            assert supervisor.spec.argv == valid_request.argv
+            if isinstance(valid_request.environment, Mapping):
+                expected_environment = dict(valid_request.environment)
+            else:
+                assert isinstance(valid_request.environment, Sequence)
+                expected_environment = {key: value for key, value in valid_request.environment}
+            assert supervisor.spec.env == expected_environment
+            assert supervisor.spec.cwd == valid_request.cwd
+            assert supervisor.spec.scope.lock.held
+            assert evidence.supervisor is supervisor
+            assert evidence.placement.request_id == valid_request.request_id
+            assert evidence.manager_anchor_identity == pin.manager_anchor_identity
+            journal_record = resources.invocations.get_process_use(
+                evidence.typed_intent.process_use_id
+            )
+            assert journal_record == evidence.process_use_record
+            assert journal_record is not None
+            assert journal_record.intent.intent_payload
+            assert len(journal_record.events) == 1
+            assert journal_record.events[0] == evidence.observed_event
+            assert journal_record.events[0].event_kind == "OBSERVED"
+            assert journal_record.events[0].sequence == 1
+            operation = TaskOwnerOperation(
+                task_key=TaskKey(project_id=project_id, task_id=valid_key.scope.task_id),
+                invocation_key=valid_key,
+                attempt_id=valid_key.attempt_id,
+                plan_digest=valid_request.plan_digest,
+                profile_id=profile_id,
+            )
+            evidence.validate_for(pin, operation)
+        finally:
+            if profile_lock.held:
+                profile_lock.release()
+            if supervisor_calls:
+                supervisor_calls[0].spec.scope.lock.release()
+    finally:
+        owner_lock.close()
+
+
+@pytest.mark.asyncio
+async def test_code_owned_process_bound_composition_rejects_wrong_manager_capsule(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    support_binary = tmp_path / "fake-owner-executable"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    resources, owner_lock, identity, fixture_pins, _context = _process_bound_generation_inputs(
+        root, support_binary=str(support_binary)
+    )
+    pins = fixture_pins.entries[0][2]
+    snapshot = pins.manager_anchor_identity
+
+    async def revalidate() -> ManagerAnchorSnapshot:
+        return snapshot
+
+    anchor = PinnedManagerAnchor(
+        before=snapshot,
+        _capsule_digest="0" * 64,
+        _revalidator=revalidate,
+        _held_fds=(),
+    )
+
+    @contextlib.asynccontextmanager
+    async def manager_capture(capsule: RecoveryCapsuleV2) -> Any:
+        try:
+            yield PrelaunchManagerRoot(
+                snapshot.manager_control_group,
+                snapshot.manager_control_group_root_identity,
+                anchor,
+            )
+        except BaseException:
+            raise
+        else:
+            await anchor.revalidate()
+        finally:
+            anchor._close()
+
+    try:
+        with pytest.raises(ProductRuntimeGenerationError, match="anchor is mismatched"):
+            await ProductRuntimeGeneration._prepare_process_bound_owner(
+                resources,
+                owner_lock,
+                identity,
+                _manager_capture=manager_capture,
+            )
+        assert anchor._closed
     finally:
         owner_lock.close()
 

@@ -76,10 +76,12 @@ pin selection, owner-mediated quota observation, and the private generation test
 are also accepted; 2u adds one offline ProductRunner Task-to-coordinator route probe using an
 instrumented adapter, and 2v exercises the generation-derived Codex adapter against the repository
 fake AppServer through the owner coordinator, ending unresolved. Overall composition remains
-incomplete: production ProductRuntime Codex composition, process-bound START selection, and
-installed recovery integration remain open. Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live
-gates remain closed. See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
+incomplete: the private code-owned ProductRuntime composition preparer is now accepted offline;
+process-bound START selection, recovery-backed typed Task boundary, and installed recovery
+integration remain open. Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed.
+See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
 [section 185](MASTER_PLAN.md#185-m2-p2b-2p-exact-scope-empty-proof-and-terminal-resolution-accepted-offline-2026-11-08),
+[section 213](MASTER_PLAN.md#213-m2-p2b-2w-private-process-bound-owner-composition-accepted-offline-2026-11-09),
 the [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
 and [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).
 Depends on: P1 accepted and the accepted [fixed-child composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design).
@@ -801,6 +803,42 @@ tests/unit/test_codex_product_runner.py tests/unit/test_product_runner.py` passe
 `uv run --locked mypy src tests` passed for 271 source files; full Ruff lint and format checks,
 `git diff --check`, and the ASCII check passed. Independent read-only review approved this bounded
 claim. No product source changed. See [2u prior evidence](MASTER_PLAN.md#207-m2-p2b-2u-generation-task-coordinator-route-accepted-offline-2026-11-08).
+
+#### M2-P2b-2w. Prepare code-owned process-bound ProductRuntime composition
+
+Status: implemented and independently approved offline on 2026-11-09. Commits: `88b15ac` and
+`0f94798` on `feat/m2-p2-process-bound-start`.
+Boundary: `runtime/product_generation.py`, `providers/codex/process_use_launch.py`, and their focused
+tests. A private async factory derives Codex settings, the complete Project/profile pin set, owner
+coordinator and typed boundary context from the current process-bound owner, exact provider digest
+and retained RecoveryCapsuleV2. It captures `prelaunch_manager_root`, retains its ManagerAnchorSnapshot
+in owner pins, then revalidates and closes the anchor before binding ProjectRunners. Task/quota
+launch contexts carry this snapshot; `journaled_spawn_scoped` compares the fresh snapshot with the
+pin before persisting intent or spawning. Without an expected snapshot, existing non-Product
+journaled-launch behavior is unchanged.
+
+The launch handler validates launch inputs and the held capsule-pinned profile lock, builds the
+existing ScopeLaunch and ProcessScopeSupervisor, then validates exact intent and sequence-1 OBSERVED
+readback. Resolution delegates cleanup to the accepted ProductOwnerOperationCoordinator. The typed
+Task boundary refuses because no accepted current-pass recovery evidence source is wired into this
+factory. This factory is not selected by the parent controller, normal Product API, CLI or
+environment; startup remains FIXED_FAKE_V1.
+
+Evidence: the composition probe uses an injected offline supervisor that captures exact launch
+inputs, writes typed intent and OBSERVED to a disposable SQLite journal, and returns fake streams; no
+process is started. The changed-manager regression test refuses before journal intent and spawn.
+`test_codex_process_use_launch.py` passed 27 tests, and the focused resource-factory composition and
+START selector passed 3 tests (157 deselected). Scoped Ruff lint/format, full mypy (271 source files),
+`git diff --check`, and ASCII checks passed using the existing Python 3.13.12 project environment.
+`uv run --locked` could not resolve dependencies because DNS was unavailable. A full
+resource-factory module run stalled after 43 tests at
+`test_runner_refuses_missing_snapshot_pin_before_workspace_creation`; that same test also stalled
+when run alone on unchanged `develop`, so the full module is not acceptance evidence. Independent
+re-review approved the manager-anchor fix. No systemd/provider process, live model turn, account
+action, paid operation or external write ran.
+
+This is partial P2 evidence only. Process-bound START selection, recovery-backed typed Task boundary,
+installed-child recovery, and full P2/P3 acceptance remain open. See [MASTER_PLAN section 213](MASTER_PLAN.md#213-m2-p2b-2w-private-process-bound-owner-composition-accepted-offline-2026-11-09).
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
