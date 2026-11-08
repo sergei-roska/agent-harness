@@ -132,8 +132,8 @@ class ProductRuntimeProcessController:
 
         spawned = False
         candidate: subprocess.Popen[bytes] | None = None
-        head = self._read_head()
-        if time.monotonic() < command_end and self._can_launch(valid, current, head):
+        inspection = self.inspect(valid.command_id)
+        if time.monotonic() < command_end and self._can_launch(valid, current, inspection):
             candidate = self._live_candidate(valid.command_id)
             if candidate is None and len(self._candidates) < _MAX_CHILD_CANDIDATES:
                 try:
@@ -392,19 +392,62 @@ class ProductRuntimeProcessController:
         self,
         command: RuntimeCommand,
         current: RuntimeCommandRecord,
-        head: RuntimeControlHead | None,
+        inspection: ProductRuntimeProcessInspection,
     ) -> bool:
-        return bool(
-            current.outcome == "PENDING"
-            and current.command == command
-            and head is not None
-            and head.runtime_id == self._runtime_id
-            and not head.recovery_only
-            and head.last_generation == command.target_generation
-            and head.start_command is None
-            and head.stop_command is None
-            and (head.owner is None or head.owner.state in ("STOPPED", "FAILED"))
-        )
+        head = inspection.head
+        process = inspection.process
+        if (
+            inspection.status != "KNOWN"
+            or current.outcome != "PENDING"
+            or current.command != command
+            or inspection.command != current
+            or command.execution_basis != "FIXED_FAKE_V1"
+            or head is None
+            or head.runtime_id != self._runtime_id
+            or head.last_generation != command.target_generation
+            or inspection.lock_status != "AVAILABLE"
+        ):
+            return False
+
+        if head.owner is None:
+            return bool(
+                process is None
+                and not head.recovery_only
+                and head.start_command is None
+                and head.stop_command is None
+            )
+
+        owner = head.owner
+        if (
+            owner.identity.runtime_id != self._runtime_id
+            or owner.identity.generation != head.last_generation
+            or process is None
+            or process.requested_identity != owner.process
+            or process.status not in ("ABSENT", "DIFFERENT_IDENTITY")
+        ):
+            return False
+
+        if head.recovery_only and owner.state != "FAILED":
+            return False
+
+        if owner.state in ("STOPPED", "FAILED"):
+            if owner.state == "STOPPED" or not head.recovery_only:
+                return head.start_command is None and head.stop_command is None
+            if head.start_command is not None and not _is_prior_start(
+                head.start_command, owner.identity
+            ):
+                return False
+            if head.stop_command is not None and not _is_prior_stop(
+                head.stop_command, owner.identity
+            ):
+                return False
+            return True
+
+        if owner.state not in ("STARTING", "RUNNING", "STOPPING", "RECOVERY_REQUIRED"):
+            return False
+        return (
+            head.start_command is None or _is_prior_start(head.start_command, owner.identity)
+        ) and (head.stop_command is None or _is_prior_stop(head.stop_command, owner.identity))
 
     def _live_candidate(self, command_id: str) -> subprocess.Popen[bytes] | None:
         for candidate in self._candidates:
@@ -580,6 +623,26 @@ class ProductRuntimeProcessController:
 
 def _identity_key(identity: RuntimeOwnerIdentity) -> tuple[str, int, str]:
     return (identity.runtime_id, identity.generation, identity.owner_token)
+
+
+def _is_prior_start(record: RuntimeCommandRecord, owner: RuntimeOwnerIdentity) -> bool:
+    command = record.command
+    return bool(
+        command.operation == "START"
+        and command.runtime_id == owner.runtime_id
+        and command.target_generation == owner.generation - 1
+        and (record.acknowledged_by is None or record.acknowledged_by == owner)
+    )
+
+
+def _is_prior_stop(record: RuntimeCommandRecord, owner: RuntimeOwnerIdentity) -> bool:
+    command = record.command
+    return bool(
+        command.operation == "STOP"
+        and command.runtime_id == owner.runtime_id
+        and command.target_generation == owner.generation
+        and (record.acknowledged_by is None or record.acknowledged_by == owner)
+    )
 
 
 def _deadline_monotonic(command: RuntimeCommand, entered: float) -> float:
