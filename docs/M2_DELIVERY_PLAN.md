@@ -765,6 +765,41 @@ Evidence: `uv run --locked pytest -q tests/unit/test_product_runtime_resource_fa
 touched test plus `git diff --check` passed. Full repository pytest and mypy were not run. See
 [MASTER_PLAN section 207](MASTER_PLAN.md#207-m2-p2b-2u-generation-task-coordinator-route-accepted-offline-2026-11-08).
 
+##### M2-P2b-2v. Exercise the generation-derived Codex Task adapter offline
+
+Status: independently reviewed and accepted offline on 2026-11-08. Baseline: `70c5e45`.
+Depends on accepted P2b-2q, 2t and 2u. Boundary: the new
+`tests/unit/test_product_generation_codex_owner_integration.py` and, only if needed, a minimal
+test-fixture extension in `tests/unit/test_product_runtime_resource_factory.py`; no product source,
+startup selection, or live admission changes.
+
+Result: one Task from a ProductRuntimeGeneration-built ProductRunner uses its generation-derived
+`CodexAppServerAdapter` through the owner coordinator against only the repository fake AppServer.
+The test verifies the typed launch and correlated joined-session resolution, then exercises the
+conservative unresolved path. Ordinary Product startup stays `FIXED_FAKE_V1`.
+
+Evidence: the generation-derived `CodexAppServerAdapter.execute` uses only the owner port for
+process placement and resolution against the repository fake AppServer. Assertions bind Task,
+Attempt, invocation, Project/profile and generation/capsule pins, plan digest and joined-session
+receipt. The fixture resolves the correlated FINISH request, then the generation refuses final
+settlement because the injected supervisor is not an accepted cleanup supervisor. The Task visit,
+Task/profile locks and generation lease remain held, and the boundary callback is not called. The
+parent bounds and cleans up both test processes.
+
+This does not establish successful boundary proof, process emptiness, host containment, process-bound
+START selection, or live operation. No real provider or systemd process, live model turn, account
+action, paid operation or external write ran; the fixture simulates the provider turn locally. The
+ordinary Product startup basis remains
+`FIXED_FAKE_V1`.
+
+Verification: `uv run --locked pytest -q
+tests/unit/test_product_generation_codex_owner_integration.py tests/unit/test_codex_adapter.py
+tests/unit/test_codex_product_runner.py tests/unit/test_product_runner.py` passed 277 tests;
+`uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py` passed 158 tests;
+`uv run --locked mypy src tests` passed for 271 source files; full Ruff lint and format checks,
+`git diff --check`, and the ASCII check passed. Independent read-only review approved this bounded
+claim. No product source changed. See [2u prior evidence](MASTER_PLAN.md#207-m2-p2b-2u-generation-task-coordinator-route-accepted-offline-2026-11-08).
+
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
 Status: independently reviewed and accepted offline on 2026-11-08. Baseline: `aa5e791`.

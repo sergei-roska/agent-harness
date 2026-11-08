@@ -68,7 +68,7 @@ from agent_harness.core.product_snapshot import build_product_snapshot
 from agent_harness.core.workspaces import WorkspaceManager
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.base import DispatchHandoffResult
-from agent_harness.providers.codex.adapter import CodexNonProviderError
+from agent_harness.providers.codex.adapter import CodexAppServerAdapter, CodexNonProviderError
 from agent_harness.providers.codex.cgroup_v2 import (
     CgroupSubtreePopulatedNonempty,
     CgroupV2SubtreeSnapshot,
@@ -127,6 +127,7 @@ from agent_harness.runtime.product_launch_binding import (
 )
 from agent_harness.runtime.product_owner_operation import (
     OwnerOperationLaunchEvidence,
+    OwnerScopeSupervisor,
     ProductOwnerOperationCoordinator,
     ProductOwnerOperationError,
     ProductOwnerOperationPins,
@@ -145,6 +146,7 @@ from agent_harness.runtime.product_process_use_requests import (
     ProcessUseLaunchPlacement,
     ProcessUseResolutionRequest,
     ProcessUseTerminalReply,
+    QuotaProcessUseLaunchRequest,
     TaskProcessUseLaunchRequest,
 )
 from agent_harness.runtime.product_resources import (
@@ -1216,7 +1218,12 @@ def _startup_root(
 
 
 def _configure_codex_capsule(
-    root: Path, *, selected: bool = True, role_id: str = ROLE
+    root: Path,
+    *,
+    selected: bool = True,
+    role_id: str = ROLE,
+    codex_binary: str | None = None,
+    client_limits: dict[str, object] | None = None,
 ) -> tuple[str, Path]:
     profiles_root = root.parent / "codex-profiles"
     profiles_root.mkdir(mode=0o700)
@@ -1234,7 +1241,9 @@ def _configure_codex_capsule(
     settings = cast(dict[str, object], value["settings"])
     settings["profiles_root"] = str(profiles_root)
     executable = "/usr/bin/bash"
-    settings["codex_binary"] = executable
+    settings["codex_binary"] = codex_binary or executable
+    if client_limits is not None:
+        cast(dict[str, object], settings["client_limits"]).update(client_limits)
     settings["busctl_binary"] = executable
     scope = cast(dict[str, object], settings["scope"])
     scope.update(
@@ -1296,6 +1305,8 @@ def _process_bound_generation_inputs(
     root: Path,
     *,
     role_id: str = ROLE,
+    codex_binary: str | None = None,
+    client_limits: dict[str, object] | None = None,
 ) -> tuple[
     ProductRuntimeResources,
     LocalOwnerLock,
@@ -1303,7 +1314,12 @@ def _process_bound_generation_inputs(
     ProductOwnerOperationPinSet,
     ProcessBoundaryContext,
 ]:
-    provider_digest, _profiles_root = _configure_codex_capsule(root, role_id=role_id)
+    provider_digest, _profiles_root = _configure_codex_capsule(
+        root,
+        role_id=role_id,
+        codex_binary=codex_binary,
+        client_limits=client_limits,
+    )
     resources = ProductRuntimeResourceFactory(
         root, RUNTIME, expected_provider_runtime_digest=provider_digest
     ).open_existing()
@@ -1640,8 +1656,10 @@ async def _exercise_private_generation_task_owner_child(
     boundary_requests: list[ProcessBoundaryRequest] = []
 
     async def launch_handler(
-        request: TaskProcessUseLaunchRequest, lock: ProfileLock
+        request: TaskProcessUseLaunchRequest | QuotaProcessUseLaunchRequest,
+        lock: ProfileLock,
     ) -> OwnerOperationLaunchEvidence:
+        assert isinstance(request, TaskProcessUseLaunchRequest)
         launch_requests.append(request)
         launch_locks.append(lock)
         selected = pins.resolve(request.invocation_key.scope.project_id, request.profile_id)
@@ -1658,6 +1676,7 @@ async def _exercise_private_generation_task_owner_child(
             invocation_key=request.invocation_key,
             intent_at=recorded_at,
         )
+        assert type(typed_intent) is TaskAttemptProcessUseIntentV2
         resources.invocations.create_process_use_intent(parent_intent)
         observed = _observation_v2(typed_intent, selected.capsule)
         process_use_id = parent_intent.process_use_id
@@ -1685,7 +1704,7 @@ async def _exercise_private_generation_task_owner_child(
 
         return OwnerOperationLaunchEvidence(
             placement=placement,
-            supervisor=UnsettledSupervisor(),
+            supervisor=cast(OwnerScopeSupervisor, UnsettledSupervisor()),
             supervisor_request_id=placement.request_id,
             supervisor_result_id=placement.result_id,
             typed_intent=typed_intent,
@@ -1744,7 +1763,7 @@ async def _exercise_private_generation_task_owner_child(
         assert owner_process_use_observation_id.startswith("quota.observation.")
         return reading("AVAILABLE")
 
-    runner._observer = available_quota
+    runner._observer = cast(Any, available_quota)
     codex_factory = runner._adapter_factory
     adapters: list[Any] = []
     adapter_ready = asyncio.Event()
@@ -1792,7 +1811,7 @@ async def _exercise_private_generation_task_owner_child(
             self.profile_lock = lock
             lock_stat = os.fstat(lock.fd)
             plan = ProviderInvocationPlan(request=request, live_actions="PROVIDER_REQUESTED")
-            codex_settings = self._codex_adapter._settings
+            codex_settings = cast(CodexAppServerAdapter, self._codex_adapter)._settings
             self.launch_request = TaskProcessUseLaunchRequest(
                 request_id="owner.request.private-composition-task",
                 runtime_id=selected.owner_identity.runtime_id,
@@ -1822,7 +1841,10 @@ async def _exercise_private_generation_task_owner_child(
                 plan_digest=hashlib.sha256(plan.model_dump_json().encode("ascii")).hexdigest(),
             )
             try:
-                placement = await port.request_launch(self.launch_request, lock_source=lock)
+                placement = cast(
+                    ProcessUseLaunchPlacement,
+                    await port.request_launch(self.launch_request, lock_source=lock),
+                )
                 self.join_receipt = await _owner_operation_joined(placement.streams)
                 self.resolution_request = ProcessUseResolutionRequest(
                     placement.request_id,

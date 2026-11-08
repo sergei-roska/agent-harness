@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status (2026-11-08; planning baseline `d5f7785`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, and a narrow P2b-2u ProductRunner-to-owner-coordinator route probe using an instrumented adapter. ProductRuntime Codex composition, full P2/P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
+Status (2026-11-08; planning baseline `70c5e45`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, and a P2b-2v route from the generation-derived Codex adapter through ProductRunner and the owner coordinator against the repository fake AppServer. Ordinary Product startup remains `FIXED_FAKE_V1`; full P2/P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
 Current execution maps: [remaining M2](M2_DELIVERY_PLAN.md) and [M3-M7](POST_M2_DELIVERY_PLAN.md). These maps refine the backlog below without changing product requirements or accepting unimplemented behavior. Dated entries from section 11 onward preserve historical handoffs and evidence; their old next-step and quota status is not current operational authority.
 
@@ -3627,3 +3627,25 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   `git diff --check`, passed. Full repository pytest and mypy were not run. Independent read-only
   review approved the narrowed claim. No production source changed.
 - See the [2u delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2u-exercise-one-generation-task-through-the-owner-coordinator-offline).
+
+## 208. M2-P2b-2v generation-derived Codex Task adapter accepted offline (2026-11-08)
+
+- Added one Task visit through a `ProductRuntimeGeneration`-built ProductRunner and its shared
+  owner coordinator, using the generation-derived `CodexAppServerAdapter.execute` against the
+  repository fake AppServer. The test verifies exact Task, Attempt, invocation, Project/profile,
+  generation and capsule pins, the launch plan digest, joined-session receipt, and the correlated
+  FINISH resolution. Synthetic durable `OBSERVED` evidence supports the owner launch record.
+- The resolution handler returns its correlated reply, but the injected fake supervisor is not an
+  accepted cleanup supervisor, so generation settlement remains unresolved. The Task visit and
+  Task/profile locks remain held, as does the generation lease; `RunnerBusy` prevents another
+  visit, the invocation remains DISPATCHED without a receipt, and the boundary callback is not
+  called. The parent bounds and cleans up the test worker and fake AppServer.
+- This proves no successful scope cleanup, emptiness, host containment or process-bound START
+  selection. Ordinary startup remains `FIXED_FAKE_V1`. No real provider or systemd process, live
+  model turn, account action, paid operation or external write ran; the fixture simulates a turn.
+- Verification: the generation integration, Codex adapter, Codex ProductRunner and ProductRunner
+  suites passed 277 tests; the full touched Runtime resource-factory module passed 158 tests;
+  `mypy src tests` passed for 271 source files; full Ruff lint and format checks, `git diff --check`
+  and the ASCII check passed. Independent read-only review approved the bounded claim. No product
+  source changed.
+- See the [2v delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2v-exercise-the-generation-derived-codex-task-adapter-offline).

@@ -13,7 +13,12 @@ an owner/capsule-bound typed Task/Attempt resolver from complete, terminal curre
 records and passes it to `_scan_projects`. The focused resolver test mocks the scan, while a
 separate routing test verifies the typed port reaches ProductRunner. The Task-side adapter, exact
 Project/profile owner-pin selection, and owner-mediated quota observer are accepted offline in
-P2b-2q/r/s, but they are not wired into ProductRuntimeGeneration. Fixed-child launch wiring and
+P2b-2q/r/s. The private direct-construction test seam in 2t composes them with
+ProductRuntimeGeneration for offline tests. The 2u probe exercises one Task route through that seam
+using an instrumented adapter; 2v exercises the generation-derived `CodexAppServerAdapter.execute`
+through the same seam against the repository fake AppServer, ending in unresolved cleanup. These
+tests do not wire ordinary Product startup or establish successful active cleanup, process
+emptiness, host containment or process-bound START selection. Fixed-child launch wiring and
 end-to-end Codex Task restart acceptance remain open.
 Legacy Product owners without a basis remain fenced.
 
