@@ -82,6 +82,7 @@ from agent_harness.providers.codex.launch import (
     stop_unit_and_prove_empty,
     try_lock_profile,
 )
+from agent_harness.providers.codex.profile_home import CodexLaunchSpec, prepare_launch
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
 from agent_harness.state import (
     ExecutionWriteRequest,
@@ -604,6 +605,36 @@ async def test_cancelled_before_start_launches_nothing(rig: Rig) -> None:
     assert result.outcome == "CANCELLED" and result.effects == "NONE"
     assert result.error is not None and result.error.kind == "CANCELLATION"
     assert result.started_at is None and not rig.log.exists()
+
+
+async def test_auth_file_replacement_after_preflight_prevents_adapter_spawn(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.scenario()
+    original_prepare = prepare_launch
+
+    def prepare_then_add_auth_file(
+        root: Path,
+        profile_id: str,
+        codex_binary: Path,
+        **kwargs: Any,
+    ) -> CodexLaunchSpec:
+        launch = original_prepare(root, profile_id, codex_binary, **kwargs)
+        auth_file = launch.layout.codex_home / "auth.json"
+        auth_file.write_text("non-secret test marker", encoding="ascii")
+        auth_file.chmod(0o600)
+        return launch
+
+    monkeypatch.setattr(
+        "agent_harness.providers.codex.adapter.prepare_launch", prepare_then_add_auth_file
+    )
+    outcome = await rig.run()
+    result = result_of(outcome)
+
+    assert result.error is not None and result.error.kind == "PROVIDER_FAILURE"
+    assert result.effects == "NONE"
+    assert not rig.pidfile.exists()
+    assert not rig.log.exists()
 
 
 async def test_unresolvable_workspace_is_refused_without_a_process(rig: Rig) -> None:

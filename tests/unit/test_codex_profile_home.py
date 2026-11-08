@@ -19,9 +19,11 @@ from agent_harness.providers.codex.profile_home import (
     CodexProfileLayout,
     build_app_server_argv,
     build_child_environment,
+    inspect_auth_file_identity,
     prepare_launch,
     prepare_profile_home,
     validate_config_read_layers,
+    verify_auth_file_identity,
     verify_home_integrity,
     write_config,
 )
@@ -383,12 +385,133 @@ def test_integrity_allows_codex_runtime_state(root: Path) -> None:
     layout = prepare_profile_home(root, "acct-main")
     for name in ("state_5.sqlite", "state_5.sqlite-wal", "logs_2.sqlite", "installation_id"):
         (layout.codex_home / name).write_text("x")
-    (layout.codex_home / "auth.json").write_text("{}")
+    auth_file = layout.codex_home / "auth.json"
+    auth_file.write_text("{}")
+    auth_file.chmod(0o600)
     for name in ("tmp", "sessions", "archived_sessions", "log"):
         (layout.codex_home / name).mkdir()
     (layout.codex_home / "skills" / ".system" / "skill-installer").mkdir(parents=True)
     (layout.home / ".cache" / "x").mkdir()
     verify_home_integrity(layout)
+
+
+def test_auth_file_metadata_is_private_and_contains_no_file_content(root: Path) -> None:
+    layout = prepare_profile_home(root, "acct-main")
+    auth_file = layout.codex_home / "auth.json"
+    auth_file.write_text("non-secret test marker", encoding="ascii")
+    auth_file.chmod(0o600)
+
+    identity = verify_home_integrity(layout)
+
+    assert identity is not None
+    assert identity.owner_uid == os.geteuid()
+    assert identity.mode == 0o600
+    assert identity.link_count == 1
+    assert "non-secret test marker" not in repr(identity)
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o700, 0o200, 0o4700])
+def test_auth_file_refuses_unsafe_metadata_without_exposing_contents(root: Path, mode: int) -> None:
+    layout = prepare_profile_home(root, "acct-main")
+    auth_file = layout.codex_home / "auth.json"
+    auth_file.write_text("non-secret test marker", encoding="ascii")
+    auth_file.chmod(mode)
+
+    with pytest.raises(CodexProfileHomeIntegrityError) as info:
+        verify_home_integrity(layout)
+
+    assert "non-secret test marker" not in str(info.value)
+
+
+def test_auth_file_refuses_symlinks_and_hardlinks(tmp_path: Path, root: Path) -> None:
+    layout = prepare_profile_home(root, "acct-main")
+    auth_file = layout.codex_home / "auth.json"
+    target = tmp_path / "outside-auth"
+    target.write_text("non-secret test marker", encoding="ascii")
+    target.chmod(0o600)
+
+    auth_file.symlink_to(target)
+    with pytest.raises(CodexProfileHomeIntegrityError):
+        verify_home_integrity(layout)
+
+    auth_file.unlink()
+    os.link(target, auth_file)
+    with pytest.raises(CodexProfileHomeIntegrityError):
+        verify_home_integrity(layout)
+
+    auth_file.unlink()
+    auth_file.mkdir()
+    with pytest.raises(CodexProfileHomeIntegrityError):
+        verify_home_integrity(layout)
+
+    auth_file.rmdir()
+    os.mkfifo(auth_file)
+    with pytest.raises(CodexProfileHomeIntegrityError):
+        verify_home_integrity(layout)
+
+
+def test_auth_file_refuses_foreign_owner_metadata(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = prepare_profile_home(root, "acct-main")
+    auth_file = layout.codex_home / "auth.json"
+    auth_file.write_text("non-secret test marker", encoding="ascii")
+    auth_file.chmod(0o600)
+    real_fstat = os.fstat
+
+    def foreign_owner(descriptor: int) -> os.stat_result:
+        info = real_fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            return info
+        return os.stat_result(
+            (
+                info.st_mode,
+                info.st_ino,
+                info.st_dev,
+                info.st_nlink,
+                info.st_uid + 1,
+                info.st_gid,
+                info.st_size,
+                info.st_atime,
+                info.st_mtime,
+                info.st_ctime,
+            )
+        )
+
+    monkeypatch.setattr(os, "fstat", foreign_owner)
+    with pytest.raises(CodexProfileHomeIntegrityError):
+        verify_home_integrity(layout)
+
+
+def test_auth_file_identity_revalidation_refuses_replacement(root: Path, binary: Path) -> None:
+    layout = prepare_profile_home(root, "acct-main")
+    auth_file = layout.codex_home / "auth.json"
+    auth_file.write_text("first non-secret test marker", encoding="ascii")
+    auth_file.chmod(0o600)
+    launch = prepare_launch(root, "acct-main", binary, path="/usr/bin")
+    assert launch.auth_file_identity == inspect_auth_file_identity(layout)
+
+    replacement = layout.codex_home / "replacement-auth"
+    replacement.write_text("second non-secret test marker", encoding="ascii")
+    replacement.chmod(0o600)
+    replacement.replace(auth_file)
+
+    with pytest.raises(CodexProfileHomeIntegrityError) as info:
+        verify_auth_file_identity(layout, launch.auth_file_identity)
+    assert "test marker" not in str(info.value)
+
+
+def test_auth_file_identity_revalidation_refuses_absent_to_present(
+    root: Path, binary: Path
+) -> None:
+    launch = prepare_launch(root, "acct-main", binary, path="/usr/bin")
+    assert launch.auth_file_identity is None
+    auth_file = launch.layout.codex_home / "auth.json"
+    auth_file.write_text("non-secret test marker", encoding="ascii")
+    auth_file.chmod(0o600)
+
+    with pytest.raises(CodexProfileHomeIntegrityError):
+        verify_auth_file_identity(launch.layout, launch.auth_file_identity)
 
 
 def test_prepare_launch_refuses_foreign_source_and_writes_nothing(root: Path, binary: Path) -> None:

@@ -86,7 +86,9 @@ live systemd/provider, account, model or paid behavior remain open. M2 remains i
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not
-establish live admission safety or close S1. Full-repository mypy now passes on 267 source files
+establish live admission safety or close S1. An S1 candidate now checks present `auth.json`
+metadata without reading bytes and rechecks its identity before adapter/quota process launch. It
+does not establish authentication or eligibility and is pending independent review. Full-repository mypy now passes on 269 source files
 after the `AppServerClient` close-result typing fix; see [MASTER_PLAN section 179](docs/MASTER_PLAN.md#179-m2-full-repository-mypy-restored-after-appserverclient-annotation-fix-2026-11-08).
 The related fake-server client, adapter and quota suites passed 364 tests; the full repository test
 suite has not been run. See [MASTER_PLAN section 181](docs/MASTER_PLAN.md#181-m2-p2b-2l-product-recovery-gated-by-generation-lease-implemented-and-accepted-offline-2026-11-08), [section 178](docs/MASTER_PLAN.md#178-m2-p2b-2k-generation-lease-and-task-lock-co-held-implemented-and-accepted-offline-2026-11-08) and [M2

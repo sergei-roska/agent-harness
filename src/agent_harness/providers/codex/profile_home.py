@@ -25,6 +25,7 @@ _ID = TypeAdapter(OpaqueId)
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
 _CONFIG_NAME = "config.toml"
+_AUTH_FILE_NAME = "auth.json"
 
 # Features that load external content, spawn agents, reach external services or
 # expose non-Harness control surfaces. Each is accepted by --strict-config on
@@ -134,12 +135,27 @@ class CodexProfileLayout:
 
 
 @dataclass(frozen=True)
+class CodexAuthFileIdentity:
+    """Metadata identity for a private auth file; contains no credential bytes."""
+
+    device: int
+    inode: int
+    owner_uid: int
+    mode: int
+    link_count: int
+    size: int
+    modified_ns: int
+    changed_ns: int
+
+
+@dataclass(frozen=True)
 class CodexLaunchSpec:
     """Exact argv and from-scratch child environment for one app-server launch."""
 
     argv: tuple[str, ...]
     env: Mapping[str, str]
     layout: CodexProfileLayout
+    auth_file_identity: CodexAuthFileIdentity | None = None
 
 
 def _layout_for(root: Path, profile_id: str) -> CodexProfileLayout:
@@ -346,7 +362,117 @@ def _scan_names(directory: Path) -> list[str]:
         raise CodexProfileHomePathError(f"{directory} cannot be listed") from exc
 
 
-def verify_home_integrity(layout: CodexProfileLayout) -> None:
+def _private_directory_fd(parent_fd: int, name: str) -> int:
+    try:
+        descriptor = os.open(
+            name,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+            dir_fd=parent_fd,
+        )
+    except OSError as exc:
+        raise CodexProfileHomeIntegrityError(
+            "Codex profile directory changed during auth-file inspection"
+        ) from exc
+    try:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != _DIR_MODE
+        ):
+            raise CodexProfileHomeIntegrityError("Codex profile directory metadata is unsafe")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _auth_file_identity(info: os.stat_result) -> CodexAuthFileIdentity:
+    return CodexAuthFileIdentity(
+        device=info.st_dev,
+        inode=info.st_ino,
+        owner_uid=info.st_uid,
+        mode=stat.S_IMODE(info.st_mode),
+        link_count=info.st_nlink,
+        size=info.st_size,
+        modified_ns=info.st_mtime_ns,
+        changed_ns=info.st_ctime_ns,
+    )
+
+
+def inspect_auth_file_identity(layout: CodexProfileLayout) -> CodexAuthFileIdentity | None:
+    """Inspect auth.json metadata without reading its contents; None means absent only."""
+    profile_id = _validated_profile_id(layout.profile_id)
+    if layout.profile_dir.name != profile_id or layout.codex_home != layout.profile_dir / "codex":
+        raise CodexProfileHomeInvalidInput("profile layout identity is inconsistent")
+    root_fd = _open_root(layout.profile_dir.parent)
+    profile_fd: int | None = None
+    codex_fd: int | None = None
+    auth_fd: int | None = None
+    try:
+        profile_fd = _private_directory_fd(root_fd, profile_id)
+        codex_fd = _private_directory_fd(profile_fd, "codex")
+        path_flag = getattr(os, "O_PATH", None)
+        if path_flag is None:
+            raise CodexProfileHomeIntegrityError(
+                "safe auth.json metadata inspection is unsupported on this platform"
+            )
+        try:
+            auth_fd = os.open(
+                _AUTH_FILE_NAME,
+                path_flag | os.O_NOFOLLOW | os.O_CLOEXEC,
+                dir_fd=codex_fd,
+            )
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise CodexProfileHomeIntegrityError("auth.json cannot be opened safely") from exc
+
+        info = os.fstat(auth_fd)
+        mode = stat.S_IMODE(info.st_mode)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or mode & 0o077 != 0
+            or mode & 0o7000 != 0
+            or mode & stat.S_IRUSR == 0
+            or mode & stat.S_IXUSR != 0
+            or info.st_nlink != 1
+        ):
+            raise CodexProfileHomeIntegrityError("auth.json metadata is unsafe")
+
+        try:
+            path_info = os.stat(_AUTH_FILE_NAME, dir_fd=codex_fd, follow_symlinks=False)
+        except OSError as exc:
+            raise CodexProfileHomeIntegrityError(
+                "auth.json changed during metadata inspection"
+            ) from exc
+        if not stat.S_ISREG(path_info.st_mode) or _auth_file_identity(
+            path_info
+        ) != _auth_file_identity(info):
+            raise CodexProfileHomeIntegrityError("auth.json changed during metadata inspection")
+        return _auth_file_identity(info)
+    finally:
+        if auth_fd is not None:
+            os.close(auth_fd)
+        if codex_fd is not None:
+            os.close(codex_fd)
+        if profile_fd is not None:
+            os.close(profile_fd)
+        os.close(root_fd)
+
+
+def verify_auth_file_identity(
+    layout: CodexProfileLayout,
+    expected: CodexAuthFileIdentity | None,
+) -> None:
+    """Refuse an auth-file change after preflight, without reading file contents."""
+    current = inspect_auth_file_identity(layout)
+    if current != expected:
+        raise CodexProfileHomeIntegrityError("auth.json changed after preflight")
+
+
+def verify_home_integrity(layout: CodexProfileLayout) -> CodexAuthFileIdentity | None:
     """Refuse a home that holds instruction or extension sources the Harness did not write.
 
     Only paths are reported, never file content.
@@ -377,6 +503,7 @@ def verify_home_integrity(layout: CodexProfileLayout) -> None:
             raise CodexProfileHomeIntegrityError(
                 f"unexpected instruction or extension source: {layout.home / name}"
             )
+    return inspect_auth_file_identity(layout)
 
 
 def validate_config_read_layers(
@@ -428,6 +555,11 @@ def prepare_launch(
     argv = build_app_server_argv(codex_binary)
     layout = prepare_profile_home(root, profile_id)
     env = build_child_environment(layout, path=path)
-    verify_home_integrity(layout)
+    auth_file_identity = verify_home_integrity(layout)
     write_config(layout, developer_mediated=developer_mediated)
-    return CodexLaunchSpec(argv=argv, env=env, layout=layout)
+    return CodexLaunchSpec(
+        argv=argv,
+        env=env,
+        layout=layout,
+        auth_file_identity=auth_file_identity,
+    )
