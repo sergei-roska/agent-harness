@@ -88,6 +88,13 @@ Its source-external wheel smoke uses the supported controller path to recover a 
 offline review approved this bounded gate on 2026-11-08. This does not close full P3 or enable
 process-bound START selection, Codex dispatch, live systemd/provider, account, model or paid
 behavior. M2 remains in progress. See [P3a evidence](docs/MASTER_PLAN.md#186-m2-p3a-abandoned-owner-relaunch-and-installed-wheel-smoke-accepted-offline-2026-11-08).
+The P3 partial-proof restart is now an accepted offline slice: an installed-wheel fake fixture
+injects an interrupted dispatch, persists partial Task recovery, fences a later-page receipt error,
+retries without changing the pending START or partial Task/Run/workspace facts, then resumes recovery
+and claims the next generation after repair. Independent review approved the slice on 2026-11-08.
+This does not close full P3; STOP/cancellation
+drain, the remaining crash matrix, unknown-effect parking, UNVERIFIED host handling, and broader
+containment remain open. See [P3b evidence](docs/MASTER_PLAN.md#188-m2-p3b-partial-proof-restart-accepted-offline-2026-11-08).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

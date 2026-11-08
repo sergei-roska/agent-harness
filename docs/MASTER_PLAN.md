@@ -3176,12 +3176,14 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   identity remained stable, and this fake-only fixture produced zero Steps, Attempts or provider
   invocations.
 - Independent review approved the bounded relaunch/claim gate after verifying the recovery tests,
-  including the external-wheel smoke, plus Ruff, mypy and diff checks. `recovery_only=true` with a
-  `RECOVERY_REQUIRED` owner remains refused, so partial-proof restart is a required full-P3
-  follow-up.
+  including the external-wheel smoke, plus Ruff, mypy and diff checks. At this P3a baseline,
+  `recovery_only=true` with a `RECOVERY_REQUIRED` owner was refused. The narrow fixed-fake partial-
+  proof retry is separately implemented and accepted in section 188; the rest of full P3 remains
+  open.
 - This is accepted offline for P3a only. It does not establish process-tree
   containment, live behavior or full P3 acceptance. The full P3 crash matrix, STOP/cancellation
-  drain, partial-proof restart, unknown-effect parking and UNVERIFIED host handling remain open.
+  drain, unknown-effect parking and UNVERIFIED host handling remain open; see the separately
+  accepted partial-proof retry in section 188.
   Startup remains FIXED_FAKE_V1. Codex, systemd, provider, account, model, paid and M3 behavior are
   excluded. See the [P3a delivery card](M2_DELIVERY_PLAN.md#m2-p3a-relaunch-after-fresh-abandoned-owner-inspection) and [README status](../README.md).
 ## 187. M2-S1a Codex auth-file metadata preflight accepted offline (2026-11-08)
@@ -3205,3 +3207,34 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   not implement credential provisioning, a durable eligibility lifecycle, or per-use Task/quota
   eligibility gates. M2-S1
   and live admission remain open. See the [S1a delivery card](M2_DELIVERY_PLAN.md#m2-s1a-check-codex-auth-file-metadata-at-launch-preflight) and [README status](../README.md).
+
+## 188. M2-P3b partial-proof restart accepted offline (2026-11-08)
+
+- Implementation based on the P3a fixed-fake controller boundary. Parent eligibility now
+  permits a retry only for a pending START with matching Runtime head/generation, an exact retained
+  owner whose state is RECOVERY_REQUIRED under recovery_only, process ABSENT or DIFFERENT_IDENTITY,
+  AVAILABLE owner lock, and valid prior START/STOP references. MATCH, UNKNOWN, CONTENDED, UNKNOWN
+  lock and mismatched references remain refused. The parent does not mutate old owner or Task facts.
+- Controller evidence: `uv run --locked pytest -q
+  tests/unit/test_product_process_controller_recovery.py -k recovery_only_partial` passed 7 tests
+  on the final run. Coverage includes positive prior START and STOP references plus process, lock
+  and history-refusal cases.
+- Installed-wheel acceptance fixture: a disposable external Python 3.13.12 environment runs only
+  the installed wheel with fixed fake provider evidence. It creates one DISPATCHED Attempt and 128
+  later pending Tasks, with a malformed receipt on page 2. The first failed recovery reconciles the
+  Attempt in page 1 before page 2 fails. A second launch preserves the exact pending START and
+  RECOVERY_REQUIRED owner and leaves Task, Run and workspace unchanged. After receipt repair, a
+  fresh child reruns the full scan, resumes the proof idempotently, seals generation 1 FAILED only
+  after success, and claims generation 2.
+- Verification: `uv run --locked pytest -q --tb=short
+  tests/unit/test_product_process_controller_recovery.py` passed 16 tests, including the installed
+  external-wheel partial-proof retry. `uv run --locked ruff check .`,
+  `uv run --locked ruff format --check .`, `uv run --locked mypy src tests`, and `git diff --check`
+  passed. No live provider, model, account or external service was used. Independent review
+  approved the slice with no blocking findings after reproducing the 16-test recovery module and
+  checking the full diff against the accepted P3a baseline. The reviewer noted that asserting the
+  partial Attempt outcome exactly as UNKNOWN would more precisely protect the documented claim.
+- Full P3 remains open: the complete crash matrix, process-tree containment, STOP/cancellation
+  drain, unknown-effect parking and UNVERIFIED host handling are not established. Startup remains
+  FIXED_FAKE_V1. Codex process-bound START, systemd, live providers/accounts/models, paid actions
+  and M3 remain out of scope. See [P3b delivery card](M2_DELIVERY_PLAN.md#m2-p3b-retry-after-a-partial-recovery-proof), [README](../README.md), and the separate [M2-S1a auth preflight evidence](#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08).
