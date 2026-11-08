@@ -667,7 +667,7 @@ remains open. Do not create or start M3 as part of this slice.
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
-Status: implementation and offline smoke complete, pending independent review. Baseline: `aa5e791`.
+Status: independently reviewed and accepted offline on 2026-11-08. Baseline: `aa5e791`.
 Boundary: extend only the fixed-fake parent controller's launch eligibility. The controller uses a
 fresh exact inspection of the pending START, Runtime head, retained owner process and owner lock.
 It may launch a recovery child for a supported abandoned owner only when the process is ABSENT or
@@ -686,7 +686,12 @@ the package import path, owner history STARTING/RUNNING/RECOVERY_REQUIRED/FAILED
 UNKNOWN outcome and the new START's successful generation-2 acknowledgment, stable Task/Run identity
 and state, stable workspace binding, and zero Steps/Attempts/provider invocations in this fixture.
 These facts do not prove process-tree containment or a real provider turn. Scoped checks
-and final test counts are recorded in [MASTER_PLAN section 186](MASTER_PLAN.md#186-m2-p3a-abandoned-owner-relaunch-and-installed-wheel-smoke-pending-review-2026-11-08).
+and final test counts are recorded in [MASTER_PLAN section 186](MASTER_PLAN.md#186-m2-p3a-abandoned-owner-relaunch-and-installed-wheel-smoke-accepted-offline-2026-11-08).
+
+Independent review approved the bounded relaunch/claim gate and verified the recovery tests,
+including the external-wheel smoke, plus Ruff, mypy and diff checks. The review confirmed that
+`recovery_only=true` with a `RECOVERY_REQUIRED` owner is still refused; partial-proof restart
+remains a required follow-up within full P3.
 
 This is only the abandoned-owner relaunch/claim slice. The complete P3 crash/containment matrix,
 STOP/cancellation drain, partial-proof restart, unknown-effect parking and UNVERIFIED host

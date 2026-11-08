@@ -3148,7 +3148,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   START selection, P3 installed-child recovery acceptance, live systemd/provider, account, model or
   paid operation is enabled. M2 remains open. See the [2p delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2p-prove-exact-scope-emptiness-and-compose-terminal-resolution) and [README status](../README.md).
 
-## 186. M2-P3a abandoned-owner relaunch and installed-wheel smoke pending review (2026-11-08)
+## 186. M2-P3a abandoned-owner relaunch and installed-wheel smoke accepted offline (2026-11-08)
 
 - Based on `aa5e791`. The fixed-fake parent controller now uses a fresh `ProductRuntimeProcessInspection`
   before child launch. Eligibility binds the exact pending START, Runtime head and retained owner;
@@ -3175,7 +3175,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   before launch; their IDs and RUNNING states remained stable, the workspace path and Git-directory
   identity remained stable, and this fake-only fixture produced zero Steps, Attempts or provider
   invocations.
-- This is an offline P3a candidate, pending independent review. It does not establish process-tree
+- Independent review approved the bounded relaunch/claim gate after verifying the recovery tests,
+  including the external-wheel smoke, plus Ruff, mypy and diff checks. `recovery_only=true` with a
+  `RECOVERY_REQUIRED` owner remains refused, so partial-proof restart is a required full-P3
+  follow-up.
+- This is accepted offline for P3a only. It does not establish process-tree
   containment, live behavior or full P3 acceptance. The full P3 crash matrix, STOP/cancellation
   drain, partial-proof restart, unknown-effect parking and UNVERIFIED host handling remain open.
   Startup remains FIXED_FAKE_V1. Codex, systemd, provider, account, model, paid and M3 behavior are
