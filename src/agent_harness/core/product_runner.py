@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import stat
+import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager
 from contextvars import ContextVar
@@ -101,6 +102,7 @@ from agent_harness.core.product_runner_types import (
     ProcessBoundaryProofV2,
     ProcessBoundaryRequest,
     ProcessBoundaryV2,
+    ProductOwnerRequestPort,
     ProductProcessUseGatePort,
     ProductRunnerSettings,
     QuotaObservationFailure,
@@ -136,6 +138,11 @@ from agent_harness.providers.base import (
     ProviderAdapter,
 )
 from agent_harness.providers.fake import FakeProviderAdapter
+from agent_harness.runtime.product_owner_operation import (
+    ProductOwnerOperationCoordinator,
+    QuotaOwnerOperation,
+    TaskOwnerOperation,
+)
 from agent_harness.runtime.product_process_use_gate import ProductProcessUseGateError
 from agent_harness.state import (
     ArtifactContentStore,
@@ -178,6 +185,18 @@ class _DeferredCancellation:
 
 _DEFERRED_CANCELLATION: ContextVar[_DeferredCancellation | None] = ContextVar(
     "product_runner_deferred_cancellation", default=None
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _OwnerVisit:
+    key: TaskKey
+    task_lock: _ProductTaskLockCapability
+    lease: _ProcessUseLease
+
+
+_OWNER_VISIT: ContextVar[_OwnerVisit | None] = ContextVar(
+    "product_runner_owner_visit", default=None
 )
 
 
@@ -234,6 +253,7 @@ class ProductRunner:
         dispatch_generation: str | None = None,
         process_use_gate: ProductProcessUseGatePort | None = None,
         process_use_generation: str | None = None,
+        owner_operation_coordinator: ProductOwnerOperationCoordinator | None = None,
         existing_only_directories: bool = False,
     ) -> None:
         if not isinstance(state_root, Path) or not state_root.is_absolute():
@@ -283,6 +303,17 @@ class ProductRunner:
         self._dispatch_generation = dispatch_generation
         self._process_use_gate = process_use_gate
         self._process_use_generation = process_use_generation
+        if owner_operation_coordinator is not None and not isinstance(
+            owner_operation_coordinator, ProductOwnerOperationCoordinator
+        ):
+            raise RunnerRefused("owner operation coordinator has an unsupported type")
+        if owner_operation_coordinator is not None and process_use_generation is None:
+            raise RunnerRefused("owner operation coordination requires a generation lease")
+        if owner_operation_coordinator is not None and (
+            owner_operation_coordinator.generation != process_use_generation
+        ):
+            raise RunnerRefused("owner operation coordinator belongs to another generation")
+        self._owner_operation_coordinator = owner_operation_coordinator
         self._existing_only_directories = existing_only_directories
         self._lock_dir = state_root / "runner-locks"
         if existing_only_directories:
@@ -673,10 +704,14 @@ class ProductRunner:
         lease = await gate.acquire_if_open(generation)
         if lease is None:
             return await closed()
+        visit_token = _OWNER_VISIT.set(
+            _OwnerVisit(key=key, task_lock=task_lock, lease=cast(_ProcessUseLease, lease))
+        )
         try:
             task_lock.revalidate(key)
             return await visit(cast(_ProcessUseLease, lease))
         finally:
+            _OWNER_VISIT.reset(visit_token)
             gate.release(lease)
 
     async def _closed_runner_outcome(self, key: TaskKey) -> RunnerOutcome:
@@ -1164,10 +1199,51 @@ class ProductRunner:
         seen_accounts: set[str] | None = None,
     ) -> Selection | NoEligibleAgent | QuotaObservationFailure:
         role_revision = self._role_revision(bundle.snapshot)
+
+        async def observe(profile_id: str) -> QuotaReading:
+            owner_visit = _OWNER_VISIT.get()
+            coordinator = self._owner_operation_coordinator
+            if coordinator is None:
+                return await self._observer(profile_id)
+            if owner_visit is None:
+                raise RunnerRefused("process-bound quota observation has no owning Task visit")
+            parameters = inspect.signature(self._observer).parameters.values()
+            accepts_owner_port = any(
+                parameter.name == "owner_process_use_port"
+                or parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters
+            )
+            accepts_observation_id = any(
+                parameter.name == "owner_process_use_observation_id"
+                or parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters
+            )
+            if not accepts_owner_port or not accepts_observation_id:
+                raise RunnerRefused("process-bound quota observer does not accept owner requests")
+            observation_id = f"quota.observation.{uuid.uuid4().hex}"
+
+            async def observe_child(port: Any) -> QuotaReading:
+                return await self._observer(
+                    profile_id,
+                    owner_process_use_port=port,
+                    owner_process_use_observation_id=observation_id,
+                )  # type: ignore[call-arg]
+
+            return await coordinator.run_quota(
+                QuotaOwnerOperation(
+                    task_key=owner_visit.key,
+                    observation_id=observation_id,
+                    profile_id=profile_id,
+                ),
+                task_lock=owner_visit.task_lock,
+                lease=cast(Any, owner_visit.lease),
+                child=observe_child,
+            )
+
         return await select_agent(
             self._catalog,
             bundle.snapshot,
-            self._observer,
+            observe,
             role_id=self._role_id,
             role_revision=role_revision,
             exclude_profile_ids=tuple(exclude_profile_ids),
@@ -1235,6 +1311,11 @@ class ProductRunner:
         """
         snapshot = bundle.snapshot
         profile = next(item for item in snapshot.profiles if item.profile_id == agent.profile_id)
+        owner_visit = _OWNER_VISIT.get()
+        owner_port = None
+        if self._owner_operation_coordinator is not None and owner_visit is not None:
+            owner_visit.task_lock.revalidate(owner_visit.key)
+            owner_port = self._owner_operation_coordinator.port
         adapter = self._adapter_factory(
             AdapterContext(
                 task_key=key,
@@ -1242,6 +1323,7 @@ class ProductRunner:
                 profile=profile,
                 workspace_resolver=self._resolver(key.task_id),
                 snapshot=snapshot,
+                owner_process_use_port=cast(ProductOwnerRequestPort | None, owner_port),
             )
         )
         if not isinstance(adapter, FakeProviderAdapter):
@@ -1324,9 +1406,31 @@ class ProductRunner:
             keywords["dispatch_handoff"] = dispatch_handoff
         try:
             # An adapter cannot claim NOT_STARTED: only the runner records that kind.
-            response = normalize_adapter_result(
-                await adapter.execute(request, snapshot, attempt, **keywords)
-            )
+            owner_visit = _OWNER_VISIT.get()
+            if self._owner_operation_coordinator is not None and owner_visit is not None:
+                if owner_visit.key != key or owner_visit.lease is not process_use_lease:
+                    raise RunnerRefused("owner operation context differs from the Task visit")
+
+                async def execute_child(_port: Any) -> Any:
+                    return await adapter.execute(request, snapshot, attempt, **keywords)
+
+                plan_digest = hashlib.sha256(plan.model_dump_json().encode("ascii")).hexdigest()
+                operation = TaskOwnerOperation(
+                    task_key=key,
+                    invocation_key=plan.key,
+                    attempt_id=attempt_id,
+                    plan_digest=plan_digest,
+                    profile_id=attempt.profile_id,
+                )
+                raw_response = await self._owner_operation_coordinator.run_task(
+                    operation,
+                    task_lock=owner_visit.task_lock,
+                    lease=cast(Any, process_use_lease),
+                    child=execute_child,
+                )
+            else:
+                raw_response = await adapter.execute(request, snapshot, attempt, **keywords)
+            response = normalize_adapter_result(raw_response)
             if self._dispatch_handoff is not None and not dispatch_marked:
                 invocation = await self._invocation(scope, attempt_id)
                 retired = await self._retire_undispatched(

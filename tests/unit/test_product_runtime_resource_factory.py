@@ -1218,6 +1218,7 @@ def test_startup_claims_exact_pending_command_and_returns_locked_generation(
         assert generation.handoff is not None
         bound_runners = [cast(ProductRunner, binding.runner) for binding in generation.bindings]
         assert all(runner._dispatch_handoff is generation.handoff for runner in bound_runners)
+        assert all(runner._owner_operation_coordinator is None for runner in bound_runners)
         assert not hasattr(generation, "owner_lock")
         assert not hasattr(generation, "close")
         contender = LocalOwnerLock(root, existing_only=True)

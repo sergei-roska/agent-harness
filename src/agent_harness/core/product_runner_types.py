@@ -82,6 +82,15 @@ class AdapterContext:
     profile: AccountProfile
     workspace_resolver: Callable[[str], Path]
     snapshot: ConfigurationSnapshot | None = None
+    owner_process_use_port: ProductOwnerRequestPort | None = None
+
+
+class ProductOwnerRequestPort(Protocol):
+    """Provider-neutral request/reply facade supplied to an owner-mediated adapter."""
+
+    async def request_launch(self, request: object, *, lock_source: object) -> object: ...
+
+    async def request_resolution(self, request: object, *, session_join: object) -> object: ...
 
 
 AdapterFactory = Callable[[AdapterContext], ProviderAdapter]
