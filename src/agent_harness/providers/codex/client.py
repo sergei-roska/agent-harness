@@ -266,6 +266,36 @@ class AppServerReader:
         return await self.__reader.readline()
 
 
+class _SessionJoinAuthority:
+    __slots__ = ("_claimed",)
+
+    def __init__(self) -> None:
+        self._claimed = False
+
+    def claim(self) -> _SessionJoinAuthority:
+        if self._claimed:
+            raise AppServerStateError("external stdio streams already belong to a session")
+        self._claimed = True
+        return self
+
+
+class ExternalAppServerJoinReceipt:
+    """Capability returned only after one external session's private tasks have joined."""
+
+    __slots__ = ("__authority",)
+
+    def __init__(self, authority: _SessionJoinAuthority, *, _seal: object) -> None:
+        if _seal is not _EXTERNAL_JOIN_RECEIPT_SEAL:
+            raise TypeError("session join receipts are issued by ExternalAppServerClient")
+        self.__authority = authority
+
+    def _matches(self, authority: _SessionJoinAuthority) -> bool:
+        return self.__authority is authority
+
+
+_EXTERNAL_JOIN_RECEIPT_SEAL = object()
+
+
 @dataclass(frozen=True)
 class AppServerStreams:
     """Restricted stdio endpoints supplied by an external process supervisor."""
@@ -273,6 +303,9 @@ class AppServerStreams:
     stdin: AppServerStdin
     stdout: AppServerReader
     stderr: AppServerReader
+    _join_authority: _SessionJoinAuthority = field(
+        default_factory=_SessionJoinAuthority, repr=False, compare=False
+    )
 
     @classmethod
     def from_asyncio_streams(
@@ -283,6 +316,17 @@ class AppServerStreams:
     ) -> AppServerStreams:
         """Wrap parent-owned asyncio streams as protocol-only capabilities."""
         return cls(AppServerStdin(stdin), AppServerReader(stdout), AppServerReader(stderr))
+
+
+def external_session_join_receipt_matches(
+    streams: AppServerStreams, receipt: ExternalAppServerJoinReceipt
+) -> bool:
+    """Check that receipt came from the one session claimed on these exact streams."""
+    return bool(
+        type(streams) is AppServerStreams
+        and type(receipt) is ExternalAppServerJoinReceipt
+        and receipt._matches(streams._join_authority)
+    )
 
 
 class _StdinEndpoint(Protocol):
@@ -1128,7 +1172,7 @@ class AppServerClient[CloseResultT]:
             await self._write(data)
 
 
-class ExternalAppServerClient(AppServerClient[None]):
+class ExternalAppServerClient(AppServerClient[ExternalAppServerJoinReceipt | None]):
     """JSON-RPC session whose process and containment are owned by its caller."""
 
     def __init__(
@@ -1141,6 +1185,10 @@ class ExternalAppServerClient(AppServerClient[None]):
         client_version: str | None = None,
         experimental_api: bool = False,
     ) -> None:
+        if type(streams) is not AppServerStreams:
+            raise AppServerStateError("external client requires exact restricted AppServerStreams")
+        self._session_authority = streams._join_authority.claim()
+        self._join_receipt: ExternalAppServerJoinReceipt | None = None
         super().__init__(
             None,
             check_outgoing=check_outgoing,
@@ -1151,8 +1199,25 @@ class ExternalAppServerClient(AppServerClient[None]):
             experimental_api=experimental_api,
         )
 
-    async def close(self) -> None:
-        """Drain protocol work without closing parent-owned endpoints or claiming containment."""
+    @property
+    def join_receipt(self) -> ExternalAppServerJoinReceipt | None:
+        """Receipt becomes available after close has joined all external session tasks."""
+        return self._join_receipt
+
+    def _issue_join_receipt(self) -> ExternalAppServerJoinReceipt:
+        if self._join_receipt is None:
+            self._join_receipt = ExternalAppServerJoinReceipt(
+                self._session_authority, _seal=_EXTERNAL_JOIN_RECEIPT_SEAL
+            )
+        return self._join_receipt
+
+    async def close(self) -> ExternalAppServerJoinReceipt | None:
+        """Drain session tasks without closing parent endpoints or claiming containment.
+
+        A close initiated by a session handler starts teardown and returns `None` to avoid
+        self-join. A later close from outside that session joins the handler and returns a
+        receipt bound to the exact supplied AppServerStreams.
+        """
         task = asyncio.current_task()
         initiator = (
             task
@@ -1164,7 +1229,7 @@ class ExternalAppServerClient(AppServerClient[None]):
         self._finish(ClientClosedError("client closed"))
         if initiator is not None:
             self._ensure_external_teardown(initiator=initiator)
-            return
+            return None
         cancelled = False
         try:
             await self._shutdown()
@@ -1174,5 +1239,7 @@ class ExternalAppServerClient(AppServerClient[None]):
             await self._await_external_cleanup_initiator()
         except asyncio.CancelledError:
             cancelled = True
+        receipt = self._issue_join_receipt()
         if cancelled:
             raise asyncio.CancelledError
+        return receipt

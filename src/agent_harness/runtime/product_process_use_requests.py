@@ -8,7 +8,12 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from agent_harness.contracts.runtime import MAX_RUNTIME_GENERATION
-from agent_harness.providers.codex.client import AppServerReader, AppServerStdin, AppServerStreams
+from agent_harness.providers.codex.client import (
+    AppServerReader,
+    AppServerStdin,
+    AppServerStreams,
+    ExternalAppServerJoinReceipt,
+)
 from agent_harness.providers.codex.launch import ProfileLock
 from agent_harness.state.invocations import ProviderInvocationKey
 
@@ -239,7 +244,10 @@ class OwnerProcessUsePort(Protocol):
     ) -> ProcessUseLaunchPlacement: ...
 
     async def request_resolution(
-        self, request: ProcessUseResolutionRequest
+        self,
+        request: ProcessUseResolutionRequest,
+        *,
+        session_join: ExternalAppServerJoinReceipt,
     ) -> ProcessUseTerminalReply: ...
 
 
