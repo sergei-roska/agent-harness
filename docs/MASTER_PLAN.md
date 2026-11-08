@@ -3693,6 +3693,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   `git diff --check` passed. Independent review approved the source and assertions. A 2026-11-09
   repeat timed out after 120 seconds in the broader installed smoke; the same timeout reproduced on
   unchanged `develop`. At timeout, the first START remained PENDING at generation 0 with no owner.
-  Current-environment reproducibility is unverified, and the repeat is not acceptance evidence. No
-  production source changed, and no live provider, account, model, or paid operation ran.
+  Diagnostic tracing located the timeout in `ProductRunner.submit` while awaiting the threaded
+  configuration snapshot read. The worker completed its SQLite read, but the awaiting coroutine did
+  not resume; a direct synchronous read succeeds. The cause is not established, and the repeat is
+  not acceptance evidence. No production source changed, and no live provider, account, model, or
+  paid operation ran.
 - See the [P3j delivery card](M2_DELIVERY_PLAN.md#m2-p3j-recover-parent-death-after-start-intent-and-before-child-spawn).

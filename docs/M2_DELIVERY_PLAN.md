@@ -1011,8 +1011,11 @@ durable assertions; its own rerun could not complete in its restricted environme
 Status: implemented and independently reviewed offline. A 2026-11-09 recheck timed out after 120
 seconds in the broader installed smoke; the same timeout reproduced on unchanged `develop`. At
 timeout, the first START remained PENDING at generation 0 with no owner. Current-environment
-reproducibility is unverified. The installed-wheel fixed-fake fixture has a fourth isolated state
-root. In a subprocess using the installed wheel, the test calls the
+reproducibility is unverified. Diagnostic tracing located the timeout in `ProductRunner.submit`
+while awaiting the threaded `SQLiteConfigurationStore.get_snapshot` call. The worker completed its
+read, but the awaiting coroutine did not resume; a direct synchronous read succeeds. The cause is
+not established, and this is not acceptance evidence. The installed-wheel fixed-fake fixture has a
+fourth isolated state root. In a subprocess using the installed wheel, the test calls the
 public process controller for the pending START and inject a hard exit at its launch boundary,
 after a fresh inspection verifies the exact command is PENDING, generation remains 0, there is no
 owner or process, and the owner lock is AVAILABLE. Emit a marker at that boundary before `os._exit`
