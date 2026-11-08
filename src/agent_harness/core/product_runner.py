@@ -29,10 +29,11 @@ import logging
 import os
 import stat
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, Protocol, TypeVar, cast
 from weakref import WeakKeyDictionary
 
 from pydantic import ValidationError
@@ -134,6 +135,7 @@ from agent_harness.providers.base import (
     ProviderAdapter,
 )
 from agent_harness.providers.fake import FakeProviderAdapter
+from agent_harness.runtime.product_process_use_gate import ProductProcessUseGateError
 from agent_harness.state import (
     ArtifactContentStore,
     ConfigurationStore,
@@ -166,6 +168,11 @@ from agent_harness.state.tasks import receipt_is_settled, unknown_outcome_action
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+
+class _ProcessUseLease(Protocol):
+    def admission(self, generation: str) -> AbstractAsyncContextManager[None]: ...
+
 
 _TERMINAL = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
 _KNOWN_OUTCOMES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
@@ -363,7 +370,10 @@ class ProductRunner:
         """
         with self._lock(key) as task_lock:
             return await self._with_process_use(
-                key, task_lock, lambda: self._run_locked(key, cancellation)
+                key,
+                task_lock,
+                lambda lease: self._run_locked(key, cancellation, lease),
+                lambda: self._closed_runner_outcome(key),
             )
 
     async def recover(self, key: TaskKey) -> RecoveryOutcome:
@@ -373,10 +383,20 @@ class ProductRunner:
         forward progress. Recovery that needs user input or a proven process boundary remains
         RECOVERING. This method never constructs or calls a provider adapter.
         """
-        with self._lock(key):
-            if self._workspaces.has_product_identity_bindings:
-                await self._call(self._workspaces.validate_binding, key.task_id)
-            return await self._recover_only_locked(key)
+        with self._lock(key) as task_lock:
+
+            async def recover(lease: _ProcessUseLease | None) -> RecoveryOutcome:
+                task_lock.revalidate(key)
+                if self._workspaces.has_product_identity_bindings:
+                    await self._call(self._workspaces.validate_binding, key.task_id)
+                return await self._recover_only_locked(key, lease)
+
+            return await self._with_process_use(
+                key,
+                task_lock,
+                recover,
+                lambda: self._closed_recovery_outcome(key),
+            )
 
     async def record_review(
         self,
@@ -434,44 +454,117 @@ class ProductRunner:
         before this public decision path checkpoints or mutates the Run. Without a port the
         caller is responsible for ensuring the provider process has already stopped.
         """
-        with self._lock(key):
-            if self._boundary_v2 is not None:
-                head = await self._head(key)
-                if head.current_run is None:
-                    raise RunnerRefused("the Task has no Run")
-                stored = await self._bundle(head.current_run)
-                attempt = next(
-                    (item for item in stored.bundle.attempts if item.attempt_id == attempt_id),
-                    None,
+        with self._lock(key) as task_lock:
+
+            async def reconcile(lease: _ProcessUseLease | None) -> ProductProjection:
+                task_lock.revalidate(key)
+                return await self._reconcile_attempt_locked(
+                    key,
+                    attempt_id,
+                    actor_kind=actor_kind,
+                    actor_id=actor_id,
+                    reason=reason,
+                    confining_rules=confining_rules,
+                    lease=lease,
                 )
-                if attempt is None:
-                    raise RunnerRefused("the Run has no such Attempt")
-                invocation = await self._invocation(head.current_run, attempt_id)
-                typed_proof = await self._prove_boundary_v2(head.current_run, attempt, invocation)
-                if typed_proof is None or typed_proof.empty is not True:
-                    raise RunnerBlocked("the Attempt process boundary is not proven empty")
-            elif self._boundary is not None:
-                head = await self._head(key)
-                if head.current_run is None:
-                    raise RunnerRefused("the Task has no Run")
-                stored = await self._bundle(head.current_run)
-                attempt = next(
-                    (item for item in stored.bundle.attempts if item.attempt_id == attempt_id),
-                    None,
-                )
-                if attempt is None:
-                    raise RunnerRefused("the Run has no such Attempt")
-                proof = await self._prove_boundary(attempt.profile_id)
-                if proof is None or not proof.empty:
-                    raise RunnerBlocked("the profile process boundary is not proven empty")
-            return await self._reconcile_locked(
-                key,
-                attempt_id,
-                actor_kind=actor_kind,
-                actor_id=actor_id,
-                reason=reason,
-                confining_rules=tuple(confining_rules),
+
+            async def closed() -> ProductProjection:
+                raise RunnerBlocked("generation process-use admission is closed")
+
+            return await self._with_process_use(key, task_lock, reconcile, closed)
+
+    async def _reconcile_attempt_locked(
+        self,
+        key: TaskKey,
+        attempt_id: str,
+        *,
+        actor_kind: Literal["RUNNER", "USER"],
+        actor_id: str,
+        reason: str,
+        confining_rules: Sequence[ConfiningRule],
+        lease: _ProcessUseLease | None,
+    ) -> ProductProjection:
+        """Reconcile while the exact Task lock and optional generation lease remain held."""
+        typed_proof: ProcessBoundaryProofV2 | None = None
+        if self._boundary_v2 is not None:
+            head = await self._head(key)
+            if head.current_run is None:
+                raise RunnerRefused("the Task has no Run")
+            stored = await self._bundle(head.current_run)
+            attempt = next(
+                (item for item in stored.bundle.attempts if item.attempt_id == attempt_id),
+                None,
             )
+            if attempt is None:
+                raise RunnerRefused("the Run has no such Attempt")
+            invocation = await self._invocation(head.current_run, attempt_id)
+            typed_proof = await self._prove_boundary_v2(head.current_run, attempt, invocation)
+            if typed_proof is None or typed_proof.empty is not True:
+                raise RunnerBlocked("the Attempt process boundary is not proven empty")
+
+        if self._boundary_v2 is not None and lease is not None:
+            assert self._process_use_generation is not None
+            try:
+                async with lease.admission(self._process_use_generation):
+                    return await self._reconcile_attempt_proven_locked(
+                        key,
+                        attempt_id,
+                        actor_kind=actor_kind,
+                        actor_id=actor_id,
+                        reason=reason,
+                        confining_rules=confining_rules,
+                        typed_proof=typed_proof,
+                    )
+            except ProductProcessUseGateError as error:
+                raise RunnerBlocked(
+                    "generation process-use admission closed before proof consumption"
+                ) from error
+        return await self._reconcile_attempt_proven_locked(
+            key,
+            attempt_id,
+            actor_kind=actor_kind,
+            actor_id=actor_id,
+            reason=reason,
+            confining_rules=confining_rules,
+            typed_proof=typed_proof,
+        )
+
+    async def _reconcile_attempt_proven_locked(
+        self,
+        key: TaskKey,
+        attempt_id: str,
+        *,
+        actor_kind: Literal["RUNNER", "USER"],
+        actor_id: str,
+        reason: str,
+        confining_rules: Sequence[ConfiningRule],
+        typed_proof: ProcessBoundaryProofV2 | None = None,
+    ) -> ProductProjection:
+        if self._boundary_v2 is not None:
+            if not await self._validate_fresh_typed_proof(key, attempt_id, typed_proof):
+                raise RunnerBlocked("the Attempt process boundary is not proven empty")
+        elif self._boundary is not None:
+            head = await self._head(key)
+            if head.current_run is None:
+                raise RunnerRefused("the Task has no Run")
+            stored = await self._bundle(head.current_run)
+            attempt = next(
+                (item for item in stored.bundle.attempts if item.attempt_id == attempt_id),
+                None,
+            )
+            if attempt is None:
+                raise RunnerRefused("the Run has no such Attempt")
+            proof = await self._prove_boundary(attempt.profile_id)
+            if proof is None or not proof.empty:
+                raise RunnerBlocked("the profile process boundary is not proven empty")
+        return await self._reconcile_locked(
+            key,
+            attempt_id,
+            actor_kind=actor_kind,
+            actor_id=actor_id,
+            reason=reason,
+            confining_rules=tuple(confining_rules),
+        )
 
     async def due_quota_waits(
         self,
@@ -529,7 +622,7 @@ class ProductRunner:
             raise RunnerRefused("Task belongs to another Project")
         with self._lock(key) as task_lock:
 
-            async def visit() -> RunnerOutcome | None:
+            async def visit(lease: _ProcessUseLease | None) -> RunnerOutcome | None:
                 head = await self._call(self._tasks.get_task, key)
                 if (
                     head is None
@@ -543,34 +636,52 @@ class ProductRunner:
                 wait = await self._call(self._waits.get, key.project_id, key.task_id)
                 if wait is not None and now < wait.next_check_at:
                     return None
-                return await self._run_locked(key, cancellation)
+                return await self._run_locked(key, cancellation, lease)
 
-            return await self._with_process_use(key, task_lock, visit)
+            return await self._with_process_use(
+                key,
+                task_lock,
+                visit,
+                lambda: self._closed_runner_outcome(key),
+            )
 
     async def _with_process_use(
         self,
         key: TaskKey,
         task_lock: _ProductTaskLockCapability,
-        visit: Callable[[], Awaitable[T]],
-    ) -> T | RunnerOutcome:
+        visit: Callable[[_ProcessUseLease | None], Awaitable[T]],
+        closed: Callable[[], Awaitable[T]],
+    ) -> T:
         gate = self._process_use_gate
         generation = self._process_use_generation
         if gate is None or generation is None:
-            return await visit()
+            return await visit(None)
         task_lock.revalidate(key)
         lease = await gate.acquire_if_open(generation)
         if lease is None:
-            head = await self._head(key)
-            return RunnerOutcome(
-                status="DISPATCH_FENCED",
-                task_state=head.task.state,
-                detail="generation process-use admission is closed",
-            )
+            return await closed()
         try:
             task_lock.revalidate(key)
-            return await visit()
+            return await visit(cast(_ProcessUseLease, lease))
         finally:
             gate.release(lease)
+
+    async def _closed_runner_outcome(self, key: TaskKey) -> RunnerOutcome:
+        head = await self._head(key)
+        return RunnerOutcome(
+            status="DISPATCH_FENCED",
+            task_state=head.task.state,
+            detail="generation process-use admission is closed",
+        )
+
+    async def _closed_recovery_outcome(self, key: TaskKey) -> RecoveryOutcome:
+        head = await self._head(key)
+        return RecoveryOutcome(
+            status="RECOVERING",
+            task_state=head.task.state,
+            detail="generation process-use admission is closed",
+            process_boundary="UNPROVEN",
+        )
 
     async def quota_wait(self, key: TaskKey) -> QuotaWait | None:
         """The recorded wait of a Task (earliest hint, next check, back-off), if any."""
@@ -626,7 +737,12 @@ class ProductRunner:
 
     # ---- main loop ----------------------------------------------------------------------
 
-    async def _run_locked(self, key: TaskKey, cancellation: asyncio.Event | None) -> RunnerOutcome:
+    async def _run_locked(
+        self,
+        key: TaskKey,
+        cancellation: asyncio.Event | None,
+        process_use_lease: _ProcessUseLease | None = None,
+    ) -> RunnerOutcome:
         fresh: str | None = None
         for _ in range(_MAX_TRANSITIONS_PER_CALL):
             if cancellation is not None and cancellation.is_set():
@@ -659,18 +775,22 @@ class ProductRunner:
                         head, "RUNNING", "Interrupted Attempts are resolved; continuing."
                     )
                     continue
-                step = await self._resolve_inflight(key, head, stored.bundle, open_attempts[0])
+                step = await self._resolve_inflight(
+                    key, head, stored.bundle, open_attempts[0], process_use_lease
+                )
                 if step.outcome is not None:
                     return step.outcome
                 fresh = step.fresh_failure
                 continue
-            step = await self._advance(key, head, stored, cancellation, fresh)
+            step = await self._advance(key, head, stored, cancellation, fresh, process_use_lease)
             if step.outcome is not None:
                 return step.outcome
             fresh = step.fresh_failure
         raise RunnerConflict("the runner did not settle within its transition bound")
 
-    async def _recover_only_locked(self, key: TaskKey) -> RecoveryOutcome:
+    async def _recover_only_locked(
+        self, key: TaskKey, process_use_lease: _ProcessUseLease | None = None
+    ) -> RecoveryOutcome:
         """Reconcile existing Attempt records until READY or a recovery boundary is needed."""
         for _ in range(_MAX_TRANSITIONS_PER_CALL):
             head = await self._head(key)
@@ -701,7 +821,9 @@ class ProductRunner:
                     task_state=state,
                     detail="the interrupted Attempt has no invocation and is not dispatched",
                 )
-            step = await self._resolve_inflight(key, head, stored.bundle, interrupted)
+            step = await self._resolve_inflight(
+                key, head, stored.bundle, interrupted, process_use_lease
+            )
             if step.outcome is not None and step.outcome.status == "RECOVERING":
                 return RecoveryOutcome(
                     status="RECOVERING",
@@ -718,6 +840,7 @@ class ProductRunner:
         stored: StoredExecutionBundle,
         cancellation: asyncio.Event | None,
         fresh: str | None,
+        process_use_lease: _ProcessUseLease | None = None,
     ) -> _Next:
         bundle = stored.bundle
         scope = bundle.run.scope
@@ -727,7 +850,7 @@ class ProductRunner:
             return _Next(outcome=await self._close(key, head))
         step = bundle.steps[-1] if bundle.steps else None
         if step is None:
-            return await self._start_first_step(key, head, bundle, cancellation)
+            return await self._start_first_step(key, head, bundle, cancellation, process_use_lease)
         if step.state == "COMPLETED":
             return _Next(outcome=await self._publish_result(key, head, bundle))
         if step.state in {"FAILED", "CANCELLED"}:
@@ -735,15 +858,26 @@ class ProductRunner:
         attempts = attempts_of(bundle, step.step_id)
         open_attempts = [a for a in attempts if a.outcome not in _KNOWN_OUTCOMES]
         if open_attempts:
-            return await self._resolve_inflight(key, head, bundle, open_attempts[-1])
+            return await self._resolve_inflight(
+                key, head, bundle, open_attempts[-1], process_use_lease
+            )
         if not attempts:
-            return await self._start_in_empty_step(key, head, bundle, step, cancellation)
+            return await self._start_in_empty_step(
+                key, head, bundle, step, cancellation, process_use_lease
+            )
         last = attempts[-1]
         if last.outcome in {"SUCCEEDED", "CANCELLED"}:
             await self._project(scope, last.attempt_id, StepDecision(kind="END"))
             return _Next()
         return await self._plan_after_failure(
-            key, head, bundle, step.step_id, last, fresh == last.attempt_id, cancellation
+            key,
+            head,
+            bundle,
+            step.step_id,
+            last,
+            fresh == last.attempt_id,
+            cancellation,
+            process_use_lease,
         )
 
     # ---- starting work ------------------------------------------------------------------
@@ -754,13 +888,16 @@ class ProductRunner:
         head: StoredTaskRecord,
         bundle: ExecutionBundle,
         cancellation: asyncio.Event | None,
+        process_use_lease: _ProcessUseLease | None = None,
     ) -> _Next:
         selection = await self._select(bundle)
         if isinstance(selection, QuotaObservationFailure):
             return _Next(outcome=self._observation_failed(head))
         if isinstance(selection, NoEligibleAgent):
             return _Next(outcome=await self._wait_for_quota(head, selection.reset_hint))
-        return await self._open_step_and_start(key, head, bundle, selection, cancellation)
+        return await self._open_step_and_start(
+            key, head, bundle, selection, cancellation, process_use_lease
+        )
 
     async def _open_step_and_start(
         self,
@@ -769,6 +906,7 @@ class ProductRunner:
         bundle: ExecutionBundle,
         selection: Selection,
         cancellation: asyncio.Event | None,
+        process_use_lease: _ProcessUseLease | None = None,
     ) -> _Next:
         adapter = self._build_adapter(key, bundle, selection.agent)
         step_id = f"step.{len(bundle.steps) + 1}"
@@ -781,7 +919,7 @@ class ProductRunner:
         )
         await self._write_bundle(bundle.run.scope, await self._revision(bundle.run.scope), target)
         return await self._start_attempt(
-            key, head, target, step_id, selection, 1, cancellation, adapter
+            key, head, target, step_id, selection, 1, cancellation, adapter, process_use_lease
         )
 
     async def _start_in_empty_step(
@@ -791,6 +929,7 @@ class ProductRunner:
         bundle: ExecutionBundle,
         step: StepRecord,
         cancellation: asyncio.Event | None,
+        process_use_lease: _ProcessUseLease | None = None,
     ) -> _Next:
         """First Attempt of a Step that has none (a SWITCH target or an interrupted first Step).
 
@@ -811,7 +950,15 @@ class ProductRunner:
         if isinstance(preferred, Selection):
             adapter = self._build_adapter(key, bundle, preferred.agent)
             return await self._start_attempt(
-                key, head, bundle, step.step_id, preferred, 1, cancellation, adapter
+                key,
+                head,
+                bundle,
+                step.step_id,
+                preferred,
+                1,
+                cancellation,
+                adapter,
+                process_use_lease,
             )
         current = next(a for a in bundle.snapshot.agents if a.agent_id == step.agent_id)
         hints = (
@@ -853,7 +1000,7 @@ class ProductRunner:
         )
         await self._write_bundle(scope, await self._revision(scope), target)
         return await self._start_attempt(
-            key, head, target, step_id, other, 1, cancellation, adapter
+            key, head, target, step_id, other, 1, cancellation, adapter, process_use_lease
         )
 
     async def _plan_after_failure(
@@ -865,6 +1012,7 @@ class ProductRunner:
         last: AttemptRecord,
         fresh: bool,
         cancellation: asyncio.Event | None,
+        process_use_lease: _ProcessUseLease | None = None,
     ) -> _Next:
         scope = bundle.run.scope
         step = next(item for item in bundle.steps if item.step_id == step_id)
@@ -922,6 +1070,7 @@ class ProductRunner:
                     len(attempts) + 1,
                     cancellation,
                     self._build_adapter(key, bundle, retry.agent),
+                    process_use_lease,
                 )
             # Not verifiably available below the margin: exclude this profile for the round.
             exclude = {last.profile_id}
@@ -959,6 +1108,7 @@ class ProductRunner:
                 len(attempts) + 1,
                 cancellation,
                 self._build_adapter(key, bundle, selection.agent),
+                process_use_lease,
             )
         if check.steps_exhausted:
             return await self._end_step(scope, last, limit=True)
@@ -974,7 +1124,15 @@ class ProductRunner:
         await self._project(scope, last.attempt_id, decision)
         refreshed = (await self._bundle(scope)).bundle
         return await self._start_attempt(
-            key, head, refreshed, next_step_id, selection, 1, cancellation, adapter
+            key,
+            head,
+            refreshed,
+            next_step_id,
+            selection,
+            1,
+            cancellation,
+            adapter,
+            process_use_lease,
         )
 
     async def _end_step(self, scope: RunScope, last: AttemptRecord, *, limit: bool) -> _Next:
@@ -1089,6 +1247,7 @@ class ProductRunner:
         number: int,
         cancellation: asyncio.Event | None,
         adapter: ProviderAdapter,
+        process_use_lease: _ProcessUseLease | None = None,
     ) -> _Next:
         scope = bundle.run.scope
         snapshot = bundle.snapshot
@@ -1157,7 +1316,9 @@ class ProductRunner:
             )
             if self._dispatch_handoff is not None and not dispatch_marked:
                 invocation = await self._invocation(scope, attempt_id)
-                retired = await self._retire_undispatched(key, head, target, attempt, invocation)
+                retired = await self._retire_undispatched(
+                    key, head, target, attempt, invocation, process_use_lease
+                )
                 if handoff_requested:
                     return _Next(
                         outcome=RunnerOutcome(
@@ -1170,13 +1331,17 @@ class ProductRunner:
         except DispatchNotStarted as error:
             invocation = await self._invocation(scope, attempt_id)
             if invocation is None or invocation.phase == "PLANNED":
-                finished = await self._retire_undispatched(key, head, target, attempt, invocation)
+                finished = await self._retire_undispatched(
+                    key, head, target, attempt, invocation, process_use_lease
+                )
             else:
                 response = not_started_response(
                     request, now=self._now(), contained=True, code="HANDOFF_NOT_STARTED"
                 )
                 await self._call(self._invocations.record_response, plan.key, response)
-                finished = await self._finish_attempt(key, head, scope, attempt_id)
+                finished = await self._finish_attempt(
+                    key, head, scope, attempt_id, process_use_lease
+                )
             if handoff_requested and not dispatch_marked:
                 return _Next(
                     outcome=RunnerOutcome(
@@ -1193,7 +1358,7 @@ class ProductRunner:
             if invocation is None or invocation.phase == "PLANNED":
                 raise RunnerConflict("ambiguous handoff has no durable dispatch marker") from error
             recovery = await self._recover_attempt(
-                key, head, scope, attempt_id, invocation, head.task.state
+                key, head, scope, attempt_id, invocation, head.task.state, process_use_lease
             )
             if recovery.outcome is not None:
                 return _Next(outcome=recovery.outcome)
@@ -1208,7 +1373,9 @@ class ProductRunner:
         except self._settings.non_provider_errors as error:
             if self._dispatch_handoff is not None and not dispatch_marked:
                 invocation = await self._invocation(scope, attempt_id)
-                return await self._retire_undispatched(key, head, target, attempt, invocation)
+                return await self._retire_undispatched(
+                    key, head, target, attempt, invocation, process_use_lease
+                )
             response = not_started_response(
                 request,
                 now=self._now(),
@@ -1220,7 +1387,7 @@ class ProductRunner:
             logger.warning("adapter raised %s after dispatch", type(error).__name__)
             return _Next()
         await self._call(self._invocations.record_response, plan.key, response)
-        return await self._finish_attempt(key, head, scope, attempt_id)
+        return await self._finish_attempt(key, head, scope, attempt_id, process_use_lease)
 
     async def _build_request(
         self,
@@ -1258,7 +1425,12 @@ class ProductRunner:
         )
 
     async def _finish_attempt(
-        self, key: TaskKey, head: StoredTaskRecord, scope: RunScope, attempt_id: str
+        self,
+        key: TaskKey,
+        head: StoredTaskRecord,
+        scope: RunScope,
+        attempt_id: str,
+        process_use_lease: _ProcessUseLease | None = None,
     ) -> _Next:
         """After a retained receipt: live Actions into the Run, workspace checkpoint, projection."""
         invocation = await self._invocation(scope, attempt_id)
@@ -1266,7 +1438,7 @@ class ProductRunner:
             raise RunnerConflict("the Attempt has no retained receipt to finish")
         if not receipt_is_settled(invocation):
             return await self._recover_attempt(
-                key, head, scope, attempt_id, invocation, head.task.state
+                key, head, scope, attempt_id, invocation, head.task.state, process_use_lease
             )
         await self._sync_live_actions(scope, attempt_id, invocation)
         await self._checkpoint(key.task_id, f"Checkpoint after {attempt_id}")
@@ -1284,6 +1456,7 @@ class ProductRunner:
         head: StoredTaskRecord,
         bundle: ExecutionBundle,
         attempt: AttemptRecord,
+        process_use_lease: _ProcessUseLease | None = None,
     ) -> _Next:
         """An unfinished Attempt after an interruption: retire it, recover it or finish it.
 
@@ -1293,12 +1466,20 @@ class ProductRunner:
         scope = bundle.run.scope
         invocation = await self._invocation(scope, attempt.attempt_id)
         if invocation is None or invocation.phase == "PLANNED":
-            return await self._retire_undispatched(key, head, bundle, attempt, invocation)
+            return await self._retire_undispatched(
+                key, head, bundle, attempt, invocation, process_use_lease
+            )
         if invocation.phase == "DISPATCHED":
             return await self._recover_attempt(
-                key, head, scope, attempt.attempt_id, invocation, head.task.state
+                key,
+                head,
+                scope,
+                attempt.attempt_id,
+                invocation,
+                head.task.state,
+                process_use_lease,
             )
-        return await self._finish_attempt(key, head, scope, attempt.attempt_id)
+        return await self._finish_attempt(key, head, scope, attempt.attempt_id, process_use_lease)
 
     async def _retire_undispatched(
         self,
@@ -1307,6 +1488,7 @@ class ProductRunner:
         bundle: ExecutionBundle,
         attempt: AttemptRecord,
         invocation: ProviderInvocationRecord | None,
+        process_use_lease: _ProcessUseLease | None = None,
     ) -> _Next:
         """Retire an Attempt that provably never ran as a runner-recorded "not started" result.
 
@@ -1358,7 +1540,9 @@ class ProductRunner:
             code="NEVER_DISPATCHED",
         )
         await self._call(self._invocations.record_response, invocation.plan.key, response)
-        finished = await self._finish_attempt(key, head, scope, attempt.attempt_id)
+        finished = await self._finish_attempt(
+            key, head, scope, attempt.attempt_id, process_use_lease
+        )
         # Retiring an undispatched Attempt says nothing about the profile: no fresh exclusion.
         return _Next(outcome=finished.outcome)
 
@@ -1370,6 +1554,66 @@ class ProductRunner:
         attempt_id: str,
         invocation: ProviderInvocationRecord,
         task_state: TaskState | None,
+        process_use_lease: _ProcessUseLease | None = None,
+    ) -> _Next:
+        """Resolve outside admission, then validate the proof and write under admission."""
+        typed_proof: ProcessBoundaryProofV2 | None = None
+        if self._boundary_v2 is not None:
+            fresh_bundle = (await self._bundle(scope)).bundle
+            attempt = next(
+                (item for item in fresh_bundle.attempts if item.attempt_id == attempt_id),
+                None,
+            )
+            fresh_invocation = await self._invocation(scope, attempt_id)
+            if attempt is None or fresh_invocation is None:
+                return _Next(
+                    outcome=RunnerOutcome(
+                        status="RECOVERING",
+                        task_state=task_state or head.task.state,
+                        detail="the Attempt process boundary has no current invocation facts",
+                    ),
+                    process_boundary="UNPROVEN",
+                )
+            typed_proof = await self._prove_boundary_v2(scope, attempt, fresh_invocation)
+            if typed_proof is None or typed_proof.empty is not True:
+                return _Next(
+                    outcome=RunnerOutcome(
+                        status="RECOVERING",
+                        task_state=task_state or head.task.state,
+                        detail="the Attempt process boundary is not proven empty",
+                    ),
+                    process_boundary="UNPROVEN",
+                )
+            invocation = fresh_invocation
+        if self._boundary_v2 is not None and process_use_lease is not None:
+            assert self._process_use_generation is not None
+            try:
+                async with process_use_lease.admission(self._process_use_generation):
+                    return await self._recover_attempt_after_admission(
+                        key, head, scope, attempt_id, invocation, task_state, typed_proof
+                    )
+            except ProductProcessUseGateError:
+                return _Next(
+                    outcome=RunnerOutcome(
+                        status="RECOVERING",
+                        task_state=task_state or head.task.state,
+                        detail="generation process-use admission closed before proof consumption",
+                    ),
+                    process_boundary="UNPROVEN",
+                )
+        return await self._recover_attempt_after_admission(
+            key, head, scope, attempt_id, invocation, task_state, typed_proof
+        )
+
+    async def _recover_attempt_after_admission(
+        self,
+        key: TaskKey,
+        head: StoredTaskRecord,
+        scope: RunScope,
+        attempt_id: str,
+        invocation: ProviderInvocationRecord,
+        task_state: TaskState | None,
+        typed_proof: ProcessBoundaryProofV2 | None = None,
     ) -> _Next:
         """An interrupted Attempt (DISPATCHED without a receipt, or an unsettled receipt).
 
@@ -1384,21 +1628,38 @@ class ProductRunner:
         """
         bundle = (await self._bundle(scope)).bundle
         attempt = next(item for item in bundle.attempts if item.attempt_id == attempt_id)
+        if self._boundary_v2 is not None:
+            fresh_invocation = await self._invocation(scope, attempt_id)
+            boundary_request = self._process_boundary_request_v2(scope, attempt, fresh_invocation)
+            if (
+                fresh_invocation is None
+                or boundary_request is None
+                or not self._valid_process_boundary_proof_v2(typed_proof, boundary_request)
+            ):
+                return _Next(
+                    outcome=RunnerOutcome(
+                        status="RECOVERING",
+                        task_state=task_state or head.task.state,
+                        detail="the Attempt process boundary proof no longer matches current facts",
+                    ),
+                    process_boundary="UNPROVEN",
+                )
+            invocation = fresh_invocation
         detail = (
             "a dispatched Attempt has no retained response"
             if invocation.phase == "DISPATCHED"
             else "the Attempt outcome is unknown"
         )
         if self._automatic_fixed_fake_boundary:
-            request = invocation.plan.request
+            runner_request = invocation.plan.request
             if (
                 invocation.key.scope != scope
                 or invocation.key.attempt_id != attempt_id
-                or request.scope != scope
-                or request.attempt_id != attempt_id
-                or request.agent_id != attempt.agent_id
-                or request.profile_id != attempt.profile_id
-                or request.provider != FakeProviderAdapter.identity
+                or runner_request.scope != scope
+                or runner_request.attempt_id != attempt_id
+                or runner_request.agent_id != attempt.agent_id
+                or runner_request.profile_id != attempt.profile_id
+                or runner_request.provider != FakeProviderAdapter.identity
                 or attempt.provider_id != FakeProviderAdapter.identity.provider_id
             ):
                 return _Next(
@@ -1412,9 +1673,7 @@ class ProductRunner:
                     ),
                     process_boundary="UNPROVEN",
                 )
-        typed_proof: ProcessBoundaryProofV2 | None = None
         if self._boundary_v2 is not None:
-            typed_proof = await self._prove_boundary_v2(scope, attempt, invocation)
             if typed_proof is None or typed_proof.empty is not True:
                 return _Next(
                     outcome=RunnerOutcome(
@@ -1502,6 +1761,24 @@ class ProductRunner:
     ) -> ProcessBoundaryProofV2 | None:
         if self._boundary_v2 is None or self._boundary_context is None or invocation is None:
             return None
+        typed_request = self._process_boundary_request_v2(scope, attempt, invocation)
+        if typed_request is None:
+            return None
+        try:
+            proof = await self._boundary_v2(typed_request)
+        except Exception as error:  # fail closed; a typed port never falls back to the legacy one
+            logger.warning("typed process boundary check failed (%s)", type(error).__name__)
+            return None
+        return proof if self._valid_process_boundary_proof_v2(proof, typed_request) else None
+
+    def _process_boundary_request_v2(
+        self,
+        scope: RunScope,
+        attempt: AttemptRecord,
+        invocation: ProviderInvocationRecord | None,
+    ) -> ProcessBoundaryRequest | None:
+        if self._boundary_v2 is None or self._boundary_context is None or invocation is None:
+            return None
         request = invocation.plan.request
         key = invocation.key
         if (
@@ -1514,28 +1791,56 @@ class ProductRunner:
             or request.provider.provider_id != attempt.provider_id
         ):
             return None
-        typed_request = ProcessBoundaryRequest(
+        return ProcessBoundaryRequest(
             context=self._boundary_context,
             provider_id=attempt.provider_id,
             profile_id=attempt.profile_id,
             invocation_key=key,
         )
-        try:
-            proof = await self._boundary_v2(typed_request)
-        except Exception as error:  # fail closed; a typed port never falls back to the legacy one
-            logger.warning("typed process boundary check failed (%s)", type(error).__name__)
-            return None
+
+    @staticmethod
+    def _valid_process_boundary_proof_v2(proof: object, request: ProcessBoundaryRequest) -> bool:
         if (
             type(proof) is not ProcessBoundaryProofV2
-            or proof.request != typed_request
+            or proof.request != request
             or proof.empty is not True
             or type(proof.process_use_id) is not str
             or not proof.process_use_id
             or type(proof.unit_name) is not str
             or not proof.unit_name
         ):
-            return None
-        return proof
+            return False
+        return True
+
+    async def _validate_fresh_typed_proof(
+        self,
+        key: TaskKey,
+        attempt_id: str,
+        proof: ProcessBoundaryProofV2 | None,
+    ) -> bool:
+        if proof is None or self._boundary_v2 is None:
+            return False
+        head = await self._head(key)
+        if head.current_run is None:
+            return False
+        stored = await self._bundle(head.current_run)
+        attempt = next(
+            (item for item in stored.bundle.attempts if item.attempt_id == attempt_id),
+            None,
+        )
+        if attempt is None:
+            return False
+        invocation = await self._invocation(head.current_run, attempt_id)
+        request = self._process_boundary_request_v2(head.current_run, attempt, invocation)
+        if request is None or not self._valid_process_boundary_proof_v2(proof, request):
+            return False
+        assert invocation is not None
+        entries = await self._live_entries(head.current_run, attempt_id, invocation)
+        try:
+            self._require_journal_rows(stored.bundle, attempt_id, invocation.plan, entries)
+        except (RunnerBlocked, RunnerConflict, RunnerRefused):
+            return False
+        return True
 
     async def _live_entries(
         self, scope: RunScope, attempt_id: str, invocation: ProviderInvocationRecord

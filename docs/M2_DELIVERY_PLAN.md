@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `b693e8a`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `e03fc35`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -507,6 +507,27 @@ Sol independently approved the visit coordination with no blockers,
 confirming exact Task-lock/lease co-ownership, STOP closure and recovery fencing, and the documented
 recovery/reconciliation exclusion. Evidence and review are recorded in
 [MASTER_PLAN section 178](MASTER_PLAN.md#178-m2-p2b-2k-generation-lease-and-task-lock-coheld-implemented-and-accepted-offline-2026-11-08).
+
+##### M2-P2b-2l. Gate Product proof-dependent recovery and reconciliation
+
+Status: implemented pending independent review. Baseline: `e03fc35`. Boundary:
+`core/product_runner.py`, focused ProductRunner recovery/runner tests, README, and M2 plan records.
+With a generation gate configured, `recover()` and `reconcile_attempt()` now acquire the same
+task-affine lease under the exact Task-lock capability used by `run` and quota visits. The lock is
+revalidated after lease wait. Every process-bound `_recover_attempt` path carries that lease.
+Typed boundary resolution remains outside the short admission section; inside admission the runner
+re-reads the exact invocation and journal facts, validates the resolved proof against them, and
+performs dependent Task/Run writes before STOP admission closure completes. If STOP closes first,
+the proof is discarded before dependent writes. Closed queued recovery returns `RECOVERING`, and
+closed explicit reconciliation raises `RunnerBlocked` without invoking the boundary or writing.
+No-gate standalone ProductRunner behavior remains compatible.
+
+Evidence: `uv run --locked pytest -q tests/unit/test_product_runner_recovery.py tests/unit/test_product_runner.py`
+passed 165 tests. Scoped Ruff lint, format and mypy passed for the three source/test paths; diff and
+ASCII checks are recorded with this change. This does not implement the accepted active-owner
+cleanup guard, exact process cleanup, scope-emptiness proof, Codex/Product wiring, or Codex startup
+selection. Startup remains `FIXED_FAKE_V1`; S1/S2 and live gates remain closed. See
+[MASTER_PLAN section 181](MASTER_PLAN.md#181-m2-p2b-2l-product-recovery-gated-by-generation-lease-implemented-pending-review-2026-11-08).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

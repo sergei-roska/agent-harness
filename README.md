@@ -48,9 +48,11 @@ grants no process cleanup authority and remains a prerequisite for the active-ow
 P2b-2k is independently accepted offline: fake-only Task and due quota visits co-hold the
 generation-scoped process-use lease with the exact Task lock. STOP and recovery fences close new
 lease admission while the owner loop drains already admitted work. This adds no active cleanup
-authority. The current `ProductRunner.recover()` and `reconcile_attempt()` proof paths remain an
-active-owner recovery follow-up. Codex Task/quota composition, process cleanup, systemd and live
-recovery remain open. Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
+authority. The task-lock/lease recovery gate for `ProductRunner.recover()` and
+`reconcile_attempt()` is implemented pending independent review: typed boundary resolution occurs
+outside admission, then fresh proof/journal validation and dependent writes are arbitrated against
+STOP inside admission. This does not provide active cleanup authority. Codex Task/quota composition,
+process cleanup, systemd and live recovery remain open. Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not
 establish live admission safety or close S1. Full-repository mypy now passes on 267 source files
