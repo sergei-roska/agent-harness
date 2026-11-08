@@ -419,10 +419,12 @@ launcher and cleanup task is joined; a recovery fence does not waive that drain.
 unknown units, changed fd/path identity, or uncertain cancellation produces no proof, Task mutation,
 new launch, or owner `STOPPED` claim.
 
-The resolved-only terminal-reply clarification was implemented offline on 2026-11-08. The request
-value permits only `RESOLVED`; unresolved cleanup uses an internal no-reply outcome. Independent
-review of this clarification is pending. It changes no cleanup authority and does not claim that
-the current standalone pump proves scope emptiness or descriptor ordering.
+The resolved-only terminal-reply clarification was implemented and independently accepted offline
+on 2026-11-08 with no blocking findings. The request value permits only `RESOLVED`; unresolved
+cleanup uses an internal no-reply outcome. During cancellation drain, the standalone pump cancels
+and joins the child without sending a terminal acknowledgement. Source commits: `de85c5e` and
+`32b2cbb`. This changes no cleanup authority and does not claim that the current standalone pump
+proves scope emptiness or descriptor ordering. The full repository suite was not run.
 
 The request pump never holds `GenerationDispatchHandoff` while waiting for a child, profile lock,
 scope placement, or port reply. STOP closes admission under the same admission primitive; queued

@@ -2848,4 +2848,4 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   receipt and captured-resolution race coverage. The focused request/pump command passed 46 tests;
   Ruff lint/format, scoped mypy, `git diff --check`, and ASCII checks passed. No ProductRunner
   integration, live startup, provider operation, systemd action or scope proof is added by this
-  contract correction.
+  contract correction. Source commits: `de85c5e` and `32b2cbb`.
