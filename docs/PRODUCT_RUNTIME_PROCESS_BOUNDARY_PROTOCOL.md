@@ -273,6 +273,22 @@ close/join contract; the supervisor does not receive or manipulate the session's
 handles. A close that blocks or fails to join keeps the operation unresolved and prevents lease or
 Task-lock release.
 
+### Accepted exact external session-join receipt
+
+Status: implemented and accepted offline after independent review on 2026-11-08. The external
+session returns an opaque `ExternalAppServerJoinReceipt` after its private task group and any
+handler-initiated close have joined. The receipt is bound to the exact `AppServerStreams` instance
+claimed by that session; matching a replacement container or an unrelated session is rejected.
+`OwnerProcessUsePort.request_resolution` requires the receipt as a keyword-only capability.
+
+The eventual owner coordinator must compare the receipt with the exact streams retained for that
+process-use placement before accepting FINISH or ABORT. An opaque request ID, result ID, terminal
+status, or caller-supplied boolean does not prove that the protocol task group joined. Missing or
+mismatched evidence keeps resolution unresolved and prevents terminal replies, recovery proof use,
+Task/Run writes, and lease release. This receipt proves only protocol-task join; the parent still
+owns process exit or exact stop, scope-empty observation, endpoint closure, and profile-lock
+descriptor ordering. The owner request pump and that comparison are not implemented by this slice.
+
 ### Accepted owner-task coordinator contract
 
 The `ProductRunner` owning task acquires the per-Task runner lock and then the generation lifetime

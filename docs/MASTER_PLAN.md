@@ -2761,3 +2761,26 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   Source commit: `627eead`. See the [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
   [accepted lock-source clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract),
   and [README status](../README.md).
+
+## 172. M2-P2b-2f exact external session-join receipt implemented and accepted offline (2026-11-08)
+
+- `ExternalAppServerClient` claims one exact `AppServerStreams` instance and returns an opaque
+  `ExternalAppServerJoinReceipt` only after its protocol tasks and any handler-initiated close have
+  joined. A receipt for a copied/replaced stream container or another session does not match. The
+  base `AppServerClient` constructor rejects the externally managed streams path, preventing a
+  second protocol task group from bypassing the claim. The owner resolution port requires the
+  receipt as a keyword-only argument.
+- Focused command `uv run --locked pytest -q tests/unit/test_codex_app_server_client.py
+  tests/unit/test_product_process_use_requests.py` passed 94 tests, including exact stream
+  identity, single-session claim, handler close, and cancellation-after-join behavior. Ruff lint and
+  format, mypy for the two touched source modules, `git diff --check`, and ASCII checks passed. Full
+  `uv run --locked mypy src tests` reports 24 errors, reproduced unchanged on `develop` baseline
+  `f7ada62`. The full repository test suite was not run.
+- This receipt proves only the session protocol task group joined; the owner must compare it with
+  the exact placement streams. It does not prove process termination, scope emptiness, endpoint
+  closure or descriptor ordering. Parent request pumping, process/scope supervision, ProductRunner
+  and Codex wiring, Task/quota dispatch, STOP/recovery and startup selection remain open. Startup
+  stays `FIXED_FAKE_V1`; M2-S1/S2 and live gates remain closed. Source commits: `ddbde2e` and
+  `edb170e`. See the [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
+  [receipt protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-exact-external-session-join-receipt),
+  [Codex client contract](CODEX_APP_SERVER_CLIENT.md), and [README status](../README.md).

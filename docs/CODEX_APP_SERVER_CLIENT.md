@@ -87,17 +87,25 @@ await session.close()
 ```
 
 `AppServerStdin` exposes only `write` and `drain`; `AppServerReader` exposes only `read` and
-`readline`. The session receives these wrappers, not `LaunchSpec`, `ScopeLaunch`, `ProfileLock`,
-`asyncio.subprocess.Process`, raw transports or file descriptors. Its `start()` performs the normal
-initialize handshake over the supplied streams and does not spawn. An adapter- or supervisor-driven
-close drains the session's protocol tasks and releases its wrapper references. It does not close
-parent-owned physical endpoints, control the process, stop a scope, or claim termination or containment;
-`ExternalAppServerClient.close()` returns `None` and `session.termination` remains `None`. The
-parent retains and closes endpoints and reports containment from its own observations. If a
-server-request handler initiates close, the session starts draining without waiting on that handler;
-a later close from an adapter or supervisor task outside the protocol task group joins the recorded
-handler before returning. Cancellation of that close is deferred through protocol teardown and
-handler join. The adapter must await this close before requesting parent process cleanup.
+`readline`. One exact `AppServerStreams` instance can be claimed by only one external session. The
+base `AppServerClient` constructor rejects externally managed streams; callers use
+`ExternalAppServerClient` or `AppServerClient.from_streams()`. The session receives these wrappers,
+not `LaunchSpec`, `ScopeLaunch`, `ProfileLock`, `asyncio.subprocess.Process`, raw transports or file
+descriptors. Its `start()` performs the normal initialize handshake over the supplied streams and
+does not spawn. An adapter- or supervisor-driven close drains the session's protocol tasks and
+releases its wrapper references. It does not close parent-owned physical endpoints, control the
+process, stop a scope, or claim termination or containment; `session.termination` remains `None`.
+`ExternalAppServerClient.close()` returns an opaque `ExternalAppServerJoinReceipt` only after its
+private tasks join. A close initiated by a server-request handler returns `None` to avoid self-join;
+a later close from outside the protocol task group joins the recorded handler and returns the
+receipt. The receipt matches only the exact `AppServerStreams` instance claimed by that session. If
+an outside close is cancelled, cancellation propagates after teardown and handler join, and
+`session.join_receipt` remains available. The adapter must await this close and pass its receipt
+through the owner resolution port before requesting parent process cleanup.
+
+The receipt proves only that the session-owned protocol tasks joined. It does not prove process
+termination, exact-scope emptiness, physical endpoint closure, or profile-lock descriptor ordering;
+the parent must establish those facts separately.
 
 This is only a session-boundary primitive. It does not provide the parent process supervisor, the
 adapter-side close/join integration before parent cleanup, ProductRunner's request pump, or

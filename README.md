@@ -29,23 +29,26 @@ launcher now verifies the exact `OBSERVED` append acknowledgement and durable re
 identity, sequence, kind, payload, digest and timestamp. `ProfileLock` also has an acquisition-backed
 duplicate capability that revalidates the active flock, open-file description and pinned path;
 unsupported OFD queries fail closed and retain the lock. These standalone primitives do not provide
-Product admission or scope supervision. The narrow P2b-2a external AppServer session slice is
-implemented and accepted offline:
-it consumes wrapped stdio only and leaves parent-owned endpoints and process containment to its
-supervisor. The session owns its private protocol tasks; accepted P2b-2 requires the adapter to
-close and join that session before requesting parent cleanup. The parent supervisor, ProductRunner
-admission pumping, and Product/Codex Task/quota, STOP and recovery wiring remain open. The lease is
+Product admission or scope supervision. The narrow P2b-2a external AppServer session slice and
+P2b-2f exact session-join receipt boundary are implemented and accepted offline: one restricted
+stream container belongs to one session, and its opaque receipt is issued only after the session's
+private protocol tasks join. The owner resolution port requires this receipt; the future coordinator
+must match it to the exact retained streams. This does not prove process termination or scope
+emptiness. The parent supervisor, ProductRunner admission pumping, and Product/Codex Task/quota, STOP
+and recovery wiring remain open. The lease is
 task-affine; full integration must account for adapter children, process lifecycle and descriptor
 release ordering. Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2 and
 live gates remain closed. See [M2
 delivery plan](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child), [MASTER_PLAN section 162](docs/MASTER_PLAN.md#162-m2-product-start-execution-basis-bound-across-parent-and-child-2026-11-07), [section 163](docs/MASTER_PLAN.md#163-m2-p2b-active-generation-process-use-gate-contract-accepted-offline-2026-11-07), [section 164](docs/MASTER_PLAN.md#164-m2-p2b-1-standalone-process-use-gate-implemented-and-accepted-offline-2026-11-07), [section 165](docs/MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07), [section 166](docs/MASTER_PLAN.md#166-m2-p2b-2a-external-appserver-session-boundary-implemented-and-accepted-offline-2026-11-07), [section 167](docs/MASTER_PLAN.md#167-m2-p2b-2-protocol-task-ownership-clarification-accepted-offline-2026-11-07), [section 168](docs/MASTER_PLAN.md#168-m2-p2b-2b-exact-observed-append-and-readback-implemented-and-accepted-offline-2026-11-07), [section 169](docs/MASTER_PLAN.md#169-m2-p2b-2c-acquisition-backed-profilelock-duplication-implemented-and-accepted-offline-2026-11-07), the [accepted P2 design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design), the [accepted P2b gate contract](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate), the [accepted P2b-2 mediation contract](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation), and the [Codex app-server client](docs/CODEX_APP_SERVER_CLIENT.md).
 
-The standalone P2b-2d owner request boundary is independently accepted offline. It defines immutable,
-disjoint Task and quota launch request values, binds current Product generation identity and launch
-pins, and exposes placement through exact restricted stream wrappers. Child finish/abort requests
-and parent terminal replies are separate values. This does not implement the owning-task request
+The standalone P2b-2d owner request boundary and P2b-2f joined-session receipt boundary are
+independently accepted offline. The request boundary defines immutable, disjoint Task and quota
+launch request values, binds current Product generation identity and launch pins, and exposes
+placement through exact restricted stream wrappers. Child finish/abort requests and parent terminal
+replies are separate values; resolution also requires a receipt tied to the exact joined session and
+stream container. This does not implement the owning-task request
 pump, parent process supervisor, ProductRunner/Codex wiring, Task/quota dispatch, STOP/recovery, or
-Codex startup selection. Startup remains `FIXED_FAKE_V1`; see [MASTER_PLAN section 170](docs/MASTER_PLAN.md#170-m2-p2b-2d-typed-owner-process-use-request-boundary-implemented-and-accepted-offline-2026-11-07).
+Codex startup selection. Startup remains `FIXED_FAKE_V1`; see [MASTER_PLAN section 170](docs/MASTER_PLAN.md#170-m2-p2b-2d-typed-owner-process-use-request-boundary-implemented-and-accepted-offline-2026-11-07) and [section 172](docs/MASTER_PLAN.md#172-m2-p2b-2f-exact-external-session-join-receipt-implemented-and-accepted-offline-2026-11-08).
 
 The P2b-2e lock bridge passes the child's witnessed `ProfileLock` separately from the immutable
 launch request. The owner validates it against supplied verified capsule pins and creates a
