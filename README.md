@@ -189,15 +189,18 @@ has no provider-runtime settings and does not test V2 capsule retention. See [P3
 P3j adds a hard exit at the installed parent controller's launch boundary after the exact START is
 PENDING and before child spawn. A marker verifies the exit point; retrying the same command reaches
 generation 1 and STOPPED without changing Task, Run or workspace facts or creating Attempts or
-provider invocations. The focused smoke and full touched module passed on 2026-11-08; independent
-review approved the source and assertions. A 2026-11-09 repeat timed out after 120 seconds in the
-broader installed smoke, also reproduced on unchanged `develop`; the timed-out fixture remained at
-generation 0 with the first START PENDING and no owner. Current-environment reproducibility remains
-unverified. Diagnostic tracing located the timeout in `ProductRunner.submit` while awaiting the
-threaded configuration snapshot read: the worker completed the SQLite read, but the awaiting
-coroutine did not resume. A direct synchronous read succeeds; no cause is established. This does
-not establish systemd scopes, process-tree containment, cancellation or full P3 acceptance. See
-[P3j evidence](docs/MASTER_PLAN.md#210-m2-p3j-parent-crash-after-start-intent-before-child-spawn-implemented-offline-2026-11-08).
+provider invocations. The 2026-11-09 sandboxed repeat timed out after 120 seconds in the broader
+installed smoke, also reproduced on unchanged `develop`; the timed-out fixture remained at
+generation 0 with the first START PENDING and no owner. Outside the sandbox, the focused smoke
+passed 1 test and the full touched module passed 18 tests on 2026-11-09. The sandbox-specific
+timeout cause remains unestablished. This does not establish systemd scopes, process-tree
+containment, cancellation or full P3 acceptance. See [P3j evidence](docs/MASTER_PLAN.md#210-m2-p3j-parent-crash-after-start-intent-before-child-spawn-implemented-offline-2026-11-08).
+P3k adds an installed-wheel hard exit before START intent registration and retries the exact same
+command, reaching generation 1 RUNNING after proving generation 0, no command/owner and an
+available owner lock at the crash point. This isolated case creates no Task or Run and force-kills
+its disposable child after the RUNNING assertion; it does not prove STOP/drain or Task preservation.
+The focused smoke passed 1 test and the full touched module passed 18 tests on 2026-11-09. See
+[P3k evidence](docs/MASTER_PLAN.md#211-m2-p3k-parent-crash-before-start-intent-and-same-command-retry-implemented-offline-2026-11-09).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

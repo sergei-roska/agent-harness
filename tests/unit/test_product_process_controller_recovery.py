@@ -1710,6 +1710,11 @@ def test_installed_wheel_claim_failures_recover_with_durable_facts(
     before_spawn_root, before_spawn_first = _startup_root(
         before_spawn_root_dir, command_id="command.p3j.before-spawn-first"
     )
+    before_intent_root_dir = tmp_path / "before-intent"
+    before_intent_root_dir.mkdir()
+    before_intent_root = _valid_root(before_intent_root_dir)
+    before_intent_lease = LocalOwnerLock(before_intent_root).acquire()
+    before_intent_lease.close()
     wheel_dir = tmp_path / "wheel"
     wheel_dir.mkdir()
     venv_dir = tmp_path / "external-venv"
@@ -1770,6 +1775,145 @@ def test_installed_wheel_claim_failures_recover_with_durable_facts(
         capture_output=True,
         text=True,
     )
+    before_intent_command = _runtime_command("command.p3k.before-intent", "START", 0, seconds=120)
+
+    before_intent_crash_script = r"""
+import os
+import sys
+from pathlib import Path
+
+import agent_harness
+from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.runtime.local import LocalOwnerLock
+from agent_harness.runtime.product_control import ProductRuntimeCommandService
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+
+root = Path(sys.argv[1])
+checkout = Path(sys.argv[2]).resolve()
+command = RuntimeCommand.model_validate_json(sys.argv[3])
+assert checkout not in Path(agent_harness.__file__).resolve().parents
+assert Path(sys.prefix).resolve() in Path(agent_harness.__file__).resolve().parents
+service = ProductRuntimeCommandService(root, command.runtime_id)
+controller = ProductRuntimeProcessController(root, command.runtime_id)
+def exit_before_intent(_command, _registration_end):
+    assert service.get_command(command.command_id) is None
+    head = (
+        ProductRuntimeResourceFactory(root, command.runtime_id)
+        .open_existing()
+        .control.get_head()
+    )
+    assert head.last_generation == 0
+    assert head.owner is None
+    assert head.start_command is None and head.stop_command is None
+    lease = LocalOwnerLock(root, existing_only=True).acquire()
+    lease.close()
+    os.write(1, b"BEFORE_INTENT\n")
+    os._exit(84)
+controller._register = exit_before_intent
+controller.start(command)
+raise SystemExit("injected parent failure did not exit before intent")
+"""
+    before_intent_crash = subprocess.run(
+        [
+            str(external_python),
+            "-I",
+            "-c",
+            before_intent_crash_script,
+            str(before_intent_root),
+            str(checkout),
+            before_intent_command.model_dump_json(),
+        ],
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert before_intent_crash.returncode == 84, (
+        before_intent_crash.stdout,
+        before_intent_crash.stderr,
+    )
+    assert before_intent_crash.stdout == "BEFORE_INTENT\n"
+    before_intent_service = ProductRuntimeCommandService(before_intent_root, RUNTIME)
+    assert before_intent_service.get_command(before_intent_command.command_id) is None
+    before_intent_head = (
+        ProductRuntimeResourceFactory(before_intent_root, RUNTIME)
+        .open_existing()
+        .control.get_head()
+    )
+    assert before_intent_head.last_generation == 0
+    assert before_intent_head.owner is None
+    assert before_intent_head.start_command is None
+    assert before_intent_head.stop_command is None
+    before_intent_lease = LocalOwnerLock(before_intent_root, existing_only=True).acquire()
+    before_intent_lease.close()
+
+    before_intent_retry_script = r"""
+import json
+import sys
+from pathlib import Path
+
+import agent_harness
+from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.runtime.product_control import ProductRuntimeCommandService
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+
+root = Path(sys.argv[1])
+checkout = Path(sys.argv[2]).resolve()
+command = RuntimeCommand.model_validate_json(sys.argv[3])
+assert checkout not in Path(agent_harness.__file__).resolve().parents
+assert Path(sys.prefix).resolve() in Path(agent_harness.__file__).resolve().parents
+controller = ProductRuntimeProcessController(root, command.runtime_id)
+started = controller.start(command)
+try:
+    assert started.command is not None and started.command.outcome == "SUCCEEDED", (
+        started.wait_status,
+        started.command,
+        started.inspection.head,
+    )
+    record = ProductRuntimeCommandService(root, command.runtime_id).get_command(
+        command.command_id
+    )
+    assert record is not None and record.outcome == "SUCCEEDED"
+    assert record.command.execution_basis == "FIXED_FAKE_V1"
+    assert record.command.model_dump(exclude={"execution_basis"}) == command.model_dump(
+        exclude={"execution_basis"}
+    )
+    assert started.inspection.head is not None and started.inspection.head.owner is not None
+    assert started.inspection.head.last_generation == 1
+    assert started.inspection.head.owner.identity.generation == 1
+    assert started.inspection.head.owner.state == "RUNNING"
+    print(json.dumps({"generation": 1, "outcome": "SUCCEEDED"}))
+finally:
+    for candidate in controller._candidates:
+        if candidate.process.poll() is None:
+            candidate.process.kill()
+        candidate.process.wait(timeout=5)
+"""
+    before_intent_retry = subprocess.run(
+        [
+            str(external_python),
+            "-I",
+            "-c",
+            before_intent_retry_script,
+            str(before_intent_root),
+            str(checkout),
+            before_intent_command.model_dump_json(),
+        ],
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert before_intent_retry.returncode == 0, (
+        before_intent_retry.stdout,
+        before_intent_retry.stderr,
+    )
+    assert json.loads(before_intent_retry.stdout) == {"generation": 1, "outcome": "SUCCEEDED"}
 
     script = r"""
 import asyncio

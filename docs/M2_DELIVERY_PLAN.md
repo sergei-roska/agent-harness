@@ -1008,18 +1008,19 @@ durable assertions; its own rerun could not complete in its restricted environme
 
 ### M2-P3j. Recover parent death after START intent and before child spawn
 
-Status: implemented and independently reviewed offline. A 2026-11-09 recheck timed out after 120
-seconds in the broader installed smoke; the same timeout reproduced on unchanged `develop`. At
-timeout, the first START remained PENDING at generation 0 with no owner. Current-environment
-reproducibility is unverified. Diagnostic tracing located the timeout in `ProductRunner.submit`
-while awaiting the threaded `SQLiteConfigurationStore.get_snapshot` call. The worker completed its
-read, but the awaiting coroutine did not resume; a direct synchronous read succeeds. The cause is
-not established, and this is not acceptance evidence. The installed-wheel fixed-fake fixture has a
-fourth isolated state root. In a subprocess using the installed wheel, the test calls the
-public process controller for the pending START and inject a hard exit at its launch boundary,
-after a fresh inspection verifies the exact command is PENDING, generation remains 0, there is no
-owner or process, and the owner lock is AVAILABLE. Emit a marker at that boundary before `os._exit`
-to show the child spawn function was not called.
+Status: implemented and independently reviewed offline. The sandboxed 2026-11-09 recheck timed
+out after 120 seconds in the broader installed smoke; the same timeout reproduced on unchanged
+`develop`. At timeout, the first START remained PENDING at generation 0 with no owner. Diagnostic
+tracing located the timeout in `ProductRunner.submit` while awaiting the threaded
+`SQLiteConfigurationStore.get_snapshot` call. The worker completed its read, but the awaiting
+coroutine did not resume; a direct synchronous read succeeds. Outside the sandbox, the focused
+smoke passed 1 test and the full touched module passed 18 tests on 2026-11-09. The cause of the
+sandboxed timeout is not established, and that run is not acceptance evidence. The installed-wheel
+fixed-fake fixture has a fourth isolated state root. In a subprocess using the
+installed wheel, the test calls the public process controller for the pending START and injects a
+hard exit at its launch boundary, after a fresh inspection verifies the exact command is PENDING,
+generation remains 0, there is no owner or process, and the owner lock is AVAILABLE. Emit a marker
+at that boundary before `os._exit` to show the child spawn function was not called.
 
 The parent then verifies that the same START remains PENDING with no generation claim and retries
 that same command through the public controller. It must reach generation 1 RUNNING and STOPPED
@@ -1030,8 +1031,26 @@ process-scope creation, process-tree containment, cancellation or full P3 accept
 Verification: `uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py
 -k claim_failures` passed 1 test with 17 deselected; the full touched module passed 18 tests. The
 test builds and installs the locked wheel in an external Python 3.13.12 environment. Independent
-review approved the source and assertions. The 2026-11-09 recheck did not complete and is not
-acceptance evidence. See [MASTER_PLAN section 210](MASTER_PLAN.md#210-m2-p3j-parent-crash-after-start-intent-before-child-spawn-implemented-offline-2026-11-08).
+review approved the source and assertions. The sandboxed 2026-11-09 recheck timed out and its
+diagnostic is not acceptance evidence. See [MASTER_PLAN section 210](MASTER_PLAN.md#210-m2-p3j-parent-crash-after-start-intent-before-child-spawn-implemented-offline-2026-11-08).
+
+### M2-P3k. Recover parent death before START intent registration
+
+Status: implemented and independently reviewed offline. The installed-wheel fixed-fake fixture has a
+fifth isolated root with a valid Product resource set and available owner lock. A nested public
+controller call replaces `_register` with a hard-exit seam. Before exiting, the seam verifies that
+the exact command is absent, the generation remains 0 with no owner or START/STOP binding, and the
+owner lock can be acquired. The parent repeats those durable checks, then retries the exact command
+through the installed public controller. The retry records the same request with its intentional
+`FIXED_FAKE_V1` execution-basis binding and reaches generation 1 RUNNING.
+
+This case creates no Task or Run. Its disposable child is force-killed in the retry subprocess
+after the RUNNING assertions, so the case does not establish STOP/drain, Task preservation, Codex
+process scope, process-tree containment, cancellation or full P3 acceptance. Verification on
+2026-11-09: the focused `claim_failures` smoke passed 1 test with 17 deselected and the full
+`test_product_process_controller_recovery.py` module passed 18 tests, both outside the sandbox.
+Ruff lint/format and `git diff --check` passed after the final test adjustments. Independent
+read-only review approved the test scope and assertions. See [MASTER_PLAN section 211](MASTER_PLAN.md#211-m2-p3k-parent-crash-before-start-intent-and-same-command-retry-implemented-offline-2026-11-09).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 
@@ -1041,10 +1060,11 @@ app-server, with real disposable OS process containment where the supported host
 The bounded fixed-fake Task-closure STOP/drain probe in P3c, child-death-during-pending-STOP probe
 in P3d, delayed owner-lock gate in P3e, injected process-observation gate in P3f, injected
 owner-lock-observation gate in P3g, installed ClaimStart-before-READY recovery in P3h,
-pre-ClaimStart same-command retry in P3i, and after-intent/before-spawn recovery in P3j are
+pre-ClaimStart same-command retry in P3i, after-intent/before-spawn recovery in P3j, and
+before-intent same-command retry in P3k are
 partial evidence; they do not satisfy the cancellation or process-containment requirements below.
 Accept crash points before intent commit; after intent and before spawn across the supported launch
-path (P3j is fixed-fake partial evidence); after scope creation before acknowledgement; after
+path (P3j and P3k are fixed-fake partial evidence); after scope creation before acknowledgement; after
 observation; at turn-start; during exact stop; during proof append; during Task-page scan; and
 before/after fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation drain and restart
 after a partial proof. Unknown units remain untouched; unknown effects park the Task; globally

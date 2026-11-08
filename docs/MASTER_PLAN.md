@@ -3690,12 +3690,32 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   process-scope creation, process-tree containment, cancellation, or the full P3 matrix.
 - Verification: the focused installed-wheel test passed 1 test with 17 deselected; the complete
   `test_product_process_controller_recovery.py` module passed 18 tests. Ruff lint/format and
-  `git diff --check` passed. Independent review approved the source and assertions. A 2026-11-09
-  repeat timed out after 120 seconds in the broader installed smoke; the same timeout reproduced on
-  unchanged `develop`. At timeout, the first START remained PENDING at generation 0 with no owner.
-  Diagnostic tracing located the timeout in `ProductRunner.submit` while awaiting the threaded
-  configuration snapshot read. The worker completed its SQLite read, but the awaiting coroutine did
-  not resume; a direct synchronous read succeeds. The cause is not established, and the repeat is
-  not acceptance evidence. No production source changed, and no live provider, account, model, or
-  paid operation ran.
+  `git diff --check` passed. Independent review approved the source and assertions. A sandboxed
+  2026-11-09 repeat timed out after 120 seconds in the broader installed smoke; the same timeout
+  reproduced on unchanged `develop`. At timeout, the first START remained PENDING at generation 0
+  with no owner. Diagnostic tracing located the timeout in `ProductRunner.submit` while awaiting
+  the threaded configuration snapshot read. The worker completed its SQLite read, but the awaiting
+  coroutine did not resume; a direct synchronous read succeeds. Outside the sandbox, the focused
+  test and complete module passed again on 2026-11-09. The cause of the sandboxed timeout is not
+  established, and that repeat is not acceptance evidence. No production source changed, and no
+  live provider, account, model, or paid operation ran.
 - See the [P3j delivery card](M2_DELIVERY_PLAN.md#m2-p3j-recover-parent-death-after-start-intent-and-before-child-spawn).
+
+## 211. M2-P3k parent crash before START intent and same-command retry implemented offline (2026-11-09)
+
+- Extended the installed-wheel fixed-fake recovery fixture with a fifth isolated resource root. A
+  nested controller hard-exits from the `_register` seam before START intent registration. At that
+  point it asserts that the command is absent, generation is 0 with no owner or START/STOP binding,
+  and the owner lock is available. The outer process verifies the same facts after child exit.
+- Retrying the exact same command through the installed public controller records a successful
+  command with its intentional `FIXED_FAKE_V1` execution-basis binding and reaches generation 1
+  RUNNING. The test creates no Task or Run. The retry subprocess force-kills the disposable child
+  after the RUNNING assertions; it does not establish STOP/drain or Task preservation.
+- This proves only the fixed-fake before-intent recovery point. It does not prove process-scope
+  creation, process-tree containment, cancellation, Codex launch, or the full P3 matrix.
+- Verification: the focused installed-wheel test passed 1 test with 17 deselected, and the complete
+  `test_product_process_controller_recovery.py` module passed 18 tests outside the sandbox on
+  2026-11-09. Ruff lint/format and `git diff --check` passed after the final test adjustment.
+  Independent read-only review approved the test scope and assertions. No production source
+  changed, and no live provider, account, model, or paid operation ran.
+- See the [P3k delivery card](M2_DELIVERY_PLAN.md#m2-p3k-recover-parent-death-before-start-intent-registration).
