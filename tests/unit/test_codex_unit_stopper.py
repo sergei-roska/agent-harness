@@ -265,6 +265,22 @@ async def test_same_capsule_other_intent_is_rejected_before_observation(
 
 
 @pytest.mark.asyncio
+async def test_active_stop_refuses_recovery_only_guard_before_observation(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    _capsule, _intent, _parent, anchor = _context(tmp_path)
+    guard = _FakeStopGuard()
+
+    async def observe(*_args: Any) -> Any:
+        pytest.fail("recovery authority cannot enter the active stop path")
+
+    monkeypatch.setattr(stopper, "observe_exact_unit", observe)
+    with pytest.raises(TypeError, match="Product owner-issued authority"):
+        await stopper._request_stop_active_exact_unit(guard, anchor)
+    assert not guard.calls
+
+
+@pytest.mark.asyncio
 async def test_anchor_stop_uses_only_bound_unit_and_pinned_descriptor(
     tmp_path: Any, monkeypatch: Any
 ) -> None:

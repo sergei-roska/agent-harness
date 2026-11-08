@@ -63,10 +63,19 @@ context; owner pins and Task/lease capabilities are not copied into the child co
 held profile-lock pins are checked before any launch callback; closed admission and pre-handler
 cancellation do not launch or strand the lease. M2-P2b-2n is accepted offline after independent
 Sol review on 2026-11-08; see [MASTER_PLAN section 183](docs/MASTER_PLAN.md#183-m2-p2b-2n-productrunner-owner-operation-coordinator-accepted-offline-2026-11-08).
-`ProductRuntimeGeneration` remains `FIXED_FAKE_V1` and does not expose Codex process-use
-operations; the generation startup test asserts its runners hold no coordinator. Tests use an
-explicitly configured offline coordinator for the isolated ProductRunner seam. No active stop,
-empty-scope proof, live provider, systemd, account, model or paid behavior is enabled.
+M2-P2b-2o adds a private owner coordinator guard and active-only exact-unit stop path. The guard
+requires the retained resolution request and exact external-session join receipt; its
+generation-owned source revalidates owner/process, phase, resource/provider/settings/capsule pins,
+Task lock/lease and current journal evidence. The stop path acquires its own capsule-pinned live
+manager anchor and revalidates it and the exact OBSERVED unit around the stop attempt. Uncertainty
+retains the binding, lease, locks and anchor; a source-backed callback cannot send terminal
+RESOLVED without the 2p scope proof. `RecoveryStopGuard` remains recovery-only. This is accepted
+offline after independent Sol review. `ProductRuntimeGeneration` remains `FIXED_FAKE_V1` and does
+not expose Codex process-use operations; startup tests assert its runners hold no coordinator.
+Tests use an isolated coordinator and synthetic offline control/journal data. No cgroup emptiness
+proof, descriptor release, complete Task/quota/STOP/recovery composition, process-bound START
+selection, live systemd/provider, account, model or paid behavior is enabled. The [2o acceptance](docs/MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08)
+records evidence; 2p remains next.
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

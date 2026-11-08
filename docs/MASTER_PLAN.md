@@ -3042,17 +3042,17 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   operation cannot unwind through the current lease-release `finally` or Task-lock context exit.
   It remains fenced and retains the lease, Task/owner locks, descriptors and unjoined work until
   cleanup resolves or the owner process dies into prior-owner recovery.
-- The M2 plan now orders three future offline implementation slices: (1) owner-held ProductRunner
-  binding and unresolved lease/Task-lock retention, dependent on accepted 2j/2k/2l; (2) active
-  guard issuer and phase-aware live exact-stop validation, dependent on slice 1; (3) exact-unit and
-  cgroup empty proof, supervisor reply/descriptor ordering, and Task/quota/STOP/recovery
-  composition, dependent on slices 1 and 2 plus the accepted supervisor/pump primitives. Each
-  slice requires its own implementation brief, focused failure tests and independent review.
-- This acceptance is design-contract-only. No code changed and no tests were run. Documentation
-  fence/local-link validation, ASCII checks and `git diff --check` passed. The plan does not claim
-  active guard implementation, exact stop, empty-boundary proof or supervisor/reply integration.
-  The three implementation tasks proceed separately under the approved sequence, with focused
-  failure tests and independent review.
+- The implementation sequence described by this design has advanced: the owner-held ProductRunner
+  coordinator (2n) and active guard/exact-stop seam (2o) are independently accepted offline.
+  The next slice is 2p: exact-unit and cgroup empty proof, supervisor reply/descriptor ordering,
+  and Task/quota/STOP/recovery composition. It depends on 2n/2o and the accepted supervisor/pump
+  primitives, with focused failure tests and independent review.
+- At the time of this design-contract acceptance, no code changed and no tests were run. Its
+  documentation fence/local-link validation, ASCII checks and `git diff --check` passed. The
+  implementation status has since advanced as recorded below: 2n and 2o are accepted offline;
+  2p still covers empty-boundary proof and supervisor/reply integration. The implementation tasks
+  proceed separately under the approved sequence, with focused failure tests and independent
+  review.
   Startup remains `FIXED_FAKE_V1`; systemd, Codex/Product dispatch, provider, model, account, paid
   and live gates remain closed.
 
@@ -3089,6 +3089,38 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   placement, unresolved reply, and cancellation draining. Scoped Ruff check, Ruff format check and
   mypy passed for the eight changed Python files. Diff, ASCII and relative-link checks passed.
   Independent Sol review approved with no blocking findings on 2026-11-08.
-- No active cleanup guard, exact stop, empty-scope proof, live systemd, Codex startup selection,
-  provider/model/account/paid use, or M2-S1/S2/live admission is implemented or enabled. Startup
-  remains `FIXED_FAKE_V1`.
+- Active cleanup guard and active-only exact stop are implemented as an isolated offline seam in
+  2o. No cgroup empty-scope proof, descriptor release, complete Task/quota/STOP/recovery
+  composition, live systemd, Codex startup selection, provider/model/account/paid use, or
+  M2-S1/S2/live admission is implemented or enabled. Startup remains `FIXED_FAKE_V1`.
+
+## 184. M2-P2b-2o active cleanup guard and exact stop implemented and accepted offline (2026-11-08)
+
+- Based on `develop` baseline `8769c41`. A private active cleanup guard is issued only by the
+  Product owner coordinator from its retained binding after the exact resolution request and
+  external-session join receipt match the retained placement streams. The guard is not exposed to
+  the child and its issuer is private.
+- The coordinator requires a concrete private generation-owned verifier, not a caller-supplied
+  phase enum or callback. It re-reads the held owner lock/process, durable owner/control head,
+  resource/provider/settings/capsule pins, and exact current process-use intent/OBSERVED record.
+  RUNNING authorizes only the bound operation. STOPPING requires the locally verified exact pending
+  STOP command and cancellation signal; RECOVERY_REQUIRED requires the verified generation
+  transition, current owner/process and closed admission. Source errors fail closed.
+- The active-only stop path obtains its own capsule-pinned `PinnedManagerAnchor`, matches it to the
+  retained manager-anchor identity, and checks the exact OBSERVED unit name, description, slice,
+  InvocationID and ControlGroup. After awaited manager validation it synchronously rechecks the
+  held profile lock, lease/Task lock, phase, pins and journal immediately before the exact stop.
+  It repeats validation after the stop callback, including ambiguous errors. A stop attempt is
+  one-shot; uncertain results retain the binding, lifetime lease, locks and pinned manager anchor.
+  `RecoveryStopGuard` and `request_stop_exact_unit` remain recovery-only.
+- A source-backed resolution callback cannot deliver terminal `RESOLVED` without the later 2p
+  scope proof. This slice adds no cgroup emptiness proof, descriptor release, complete Task/quota/
+  STOP/recovery composition, process-bound START selection, live systemd/provider/account/model/
+  paid behavior, or M2-S1/S2/live admission. ProductRuntimeGeneration remains `FIXED_FAKE_V1` and
+  supplies no Codex coordinator; offline tests construct the concrete verifier against disposable
+  SQLite control/journal data.
+- Verification: the combined focused owner-operation, stopper and Product resource-factory suite
+  passed 162 tests before the final targeted regressions. The final verifier/guard/stop regression
+  set passed 4 tests in 1.83s. Scoped Ruff check, Ruff format and mypy passed for five Python files;
+  `git diff --check` and ASCII checks passed. Sol approved the race corrections with no remaining
+  blocker on 2026-11-08. The full repository suite was not run. See the [2o delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2o-issue-the-active-cleanup-guard-and-exact-unit-stop) and [README status](../README.md).
