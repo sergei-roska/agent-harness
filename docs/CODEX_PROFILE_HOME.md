@@ -239,7 +239,9 @@ Pending or known limits:
   Codex-shipped directory that the generated config makes inert.
 - A host-level system config layer (`/etc/codex/config.toml`) is outside the
   Harness's control; it was absent on the dev host. The layer validator refuses a
-  non-empty one; the adapter must call it after `initialize` (not wired in this slice).
+  non-empty one, and the current adapter calls it after `initialize`. Its current
+  hardened-path behavior has not been re-verified live; see the [M2-S1 evidence
+  inventory](M2_LIVE_ADMISSION.md).
 - Whether `OPENAI_API_KEY`/`CODEX_API_KEY` would override file credentials is not
   verified; the Harness does not pass them, and `.env` in CODEX_HOME is refused.
   Keyring behavior is not exercised (file store).

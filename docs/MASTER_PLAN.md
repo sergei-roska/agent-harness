@@ -2961,3 +2961,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - `git diff --check` passed. The full repository pytest suite was not run. No live provider, account,
   model, systemd or paid action occurred. This restores the repository mypy check and does not close
   M2 or change the fake-only Product startup selection.
+
+## 180. M2-S1 live-admission evidence inventory recorded (2026-11-08)
+
+- Based on `develop` baseline `b693e8a`, this docs-only entry links the
+  [M2-S1 evidence inventory](M2_LIVE_ADMISSION.md) and corrects the stale
+  [Codex profile-home note](CODEX_PROFILE_HOME.md) about config-layer validation: current
+  `adapter.py` calls the validator after `initialize` and before account/quota/thread setup.
+- The inventory separates offline source/test evidence from the historical 2026-11-04 live
+  record. The old run used the earlier adapter/configuration path, consumed its ten-thread
+  allowance, and recorded `/tmp` write bypass and bundled skills in the model context. Current
+  hardened sandbox flags, Developer-mediated control, authentication provisioning, billing and
+  in-turn guard behavior are not established by that record.
+- This is evidence organization only. It does not close M2-S1 or M2-S2, authorize live actions,
+  claim current-path safety, activate Developer, or select Codex for Product startup. Product
+  startup remains `FIXED_FAKE_V1`.
+- The only user-owned decisions recorded here are paid-use scope and bounded authorization for a
+  new live check. The earlier ten-thread authorization is exhausted.
+- Verification: documentation link/structure, ASCII and `git diff --check` checks only. No tests,
+  provider/model/account actions, or live probes were run.

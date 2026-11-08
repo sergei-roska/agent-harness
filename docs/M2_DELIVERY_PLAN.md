@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `8b98a1d`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `b693e8a`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -527,15 +527,18 @@ Depends on: accepted Developer controls/subscription guard; may proceed alongsid
 disjoint docs/policy ownership. Boundary: provider eligibility, Developer admission and secret/auth
 reference contracts. Proposed changes need review before implementation; use consecutive contract
 and implementation briefs for missing enforcement, not a checklist-only completion.
-Result: one checklist binds the exact CLI, mediated tools, native-discovery suppression, supported
-authentication provisioning, secret-storage mechanism, billing classification and in-turn guard.
-Map each claim to existing evidence, a specific missing observation, or unsupported status. Define
-and implement any missing secret/reference or spending enforcement boundary before live admission;
-prove its refusal paths offline before S2. Never infer
+Result: [M2 live-admission evidence inventory](M2_LIVE_ADMISSION.md) binds the exact CLI, mediated
+tools, native-discovery suppression, supported authentication provisioning, secret-storage
+mechanism, billing classification and in-turn guard to offline evidence, the dated 2026-11-04 live
+record, and explicit gaps. This is an inventory only: it does not close S1, establish current-path
+live safety, or authorize a probe. Define and implement any missing secret/reference or spending
+enforcement boundary before live admission; prove its refusal paths offline before S2. Never infer
 billing support from quota availability or an account label. Unknown/metered billing stays denied.
 Accept: no native tool, approval path or subprocess bypasses mediation; changed/revoked rights
-invalidate permission; logs/artifacts exclude secrets. Resolve technical choices from source and
-supported evidence; take only unresolved product scope/paid limits to the user.
+invalidate permission; logs/artifacts exclude secrets. The inventory records offline controls but
+keeps current-path live controls, auth/secret provisioning and billing/in-turn evidence open. Only
+paid-use scope and bounded live-check authorization are user decisions; resolve technical choices
+from source and supported evidence.
 
 ### M2-S2. Obtain bounded current-path live evidence
 
