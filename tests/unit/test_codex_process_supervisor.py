@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from test_codex_manager_context import _setup
@@ -240,7 +240,7 @@ def _patch_journaled_launch(
     monkeypatch.setattr(process_use_launch_module, "journaled_spawn_scoped", controlled)
 
 
-def _request(resolution: str = "ABORT") -> ScopeResolutionRequest:
+def _request(resolution: Literal["FINISH", "ABORT"] = "ABORT") -> ScopeResolutionRequest:
     return ScopeResolutionRequest("request.one", "result.one", resolution)
 
 
@@ -549,6 +549,40 @@ async def test_blocked_watcher_prevents_terminal_result_and_release(
     assert result.resolution is Resolution.UNRESOLVED
     assert duplicate.held
     assert supervisor._watcher is not None and supervisor._watcher.done()
+    source.release()
+    duplicate.release()
+
+
+async def test_process_wait_helper_is_retained_until_the_child_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor, source, duplicate, _scope = _build(tmp_path)
+    process = _Process()
+    monkeypatch.setattr(
+        supervisor_module, "spawn_scoped", lambda *_args, **_kwargs: _resolved(process)
+    )
+    await supervisor.start()
+    receipt = await _session_join(supervisor)
+    result = await supervisor.abort(_request("ABORT"), session_join=receipt)
+    assert result.resolution is Resolution.UNRESOLVED
+    assert supervisor._scope is not None
+    object.__setattr__(supervisor._scope.settings, "kill_wait", 0.01)
+
+    assert not await supervisor.wait_for_process_exit()
+    waiter = supervisor._process_wait_task
+    assert waiter is not None and not waiter.done() and not waiter.cancelled()
+    with pytest.raises(TypeError, match="owner proof"):
+        supervisor.release_after_proven_empty(object())
+    assert duplicate.held
+
+    process.exit()
+    assert await supervisor.wait_for_process_exit()
+    await asyncio.sleep(0)
+    assert waiter.done() and not waiter.cancelled()
+    assert process.wait_calls == 1
+    with pytest.raises(TypeError, match="owner proof"):
+        supervisor.release_after_proven_empty(object())
+    assert duplicate.held
     source.release()
     duplicate.release()
 

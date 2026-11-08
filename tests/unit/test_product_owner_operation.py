@@ -77,7 +77,7 @@ from agent_harness.runtime.product_process_use_requests import (
     QuotaProcessUseLaunchRequest,
     TaskProcessUseLaunchRequest,
 )
-from agent_harness.state import ProviderInvocationPlan
+from agent_harness.state import ProviderInvocationPlan, TaskKey
 from agent_harness.state.invocations import ProviderInvocationKey, ProviderProcessUseEventInput
 
 
@@ -86,6 +86,15 @@ class _Supervisor:
         return None
 
     async def abort(self, _request: object, *, session_join: object = None) -> object:
+        return None
+
+    async def wait_for_process_exit(self) -> bool:
+        return False
+
+    async def close_output_endpoints_after_proven_empty(self, _ticket: object) -> bool:
+        return True
+
+    def release_after_proven_empty(self, _ticket: object) -> None:
         return None
 
 
@@ -409,6 +418,36 @@ def _quota_request(observation_id: str, capsule: RecoveryCapsuleV2) -> QuotaProc
         ),
         observation_id=observation_id,
     )
+
+
+async def test_quota_launch_evidence_keeps_quota_identity_separate_from_task(
+    tmp_path: Path,
+) -> None:
+    capsule = _capsule(tmp_path)
+    pins = _pins(capsule)
+    request = _quota_request("quota.observation.bound", capsule)
+    evidence = _evidence(request, capsule, _streams())
+    key = TaskKey(project_id=PROJECT, task_id="task.one")
+
+    evidence.validate_for(
+        pins,
+        QuotaOwnerOperation(
+            task_key=key,
+            observation_id=request.observation_id,
+            profile_id=request.profile_id,
+        ),
+    )
+    with pytest.raises(ProductOwnerOperationError, match="quota observation"):
+        evidence.validate_for(
+            pins,
+            QuotaOwnerOperation(
+                task_key=key,
+                observation_id="quota.observation.foreign",
+                profile_id=request.profile_id,
+            ),
+        )
+    with pytest.raises(ProductOwnerOperationError, match="Task operation"):
+        evidence.validate_for(pins, _task_operation(key))
 
 
 async def _submit_and_queue(env: RunnerEnv, adapter_factory: Any) -> Any:

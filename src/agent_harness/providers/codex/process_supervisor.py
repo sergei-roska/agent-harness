@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import re
+import weakref
 from dataclasses import dataclass
 from enum import Enum
-from typing import TypeVar, cast
+from typing import Literal, TypeVar, cast
 
 from agent_harness.providers.codex.client import (
     AppServerStreams,
@@ -52,13 +53,63 @@ class ScopeResolutionRequest:
 
     request_id: str
     result_id: str
-    resolution: str
+    resolution: Literal["FINISH", "ABORT"]
 
     def __post_init__(self) -> None:
         _require_identity(self.request_id)
         _require_identity(self.result_id)
         if type(self.resolution) is not str or self.resolution not in ("FINISH", "ABORT"):
             raise ValueError("scope resolution kind is invalid")
+
+
+class _ScopeProofReleaseTicket:
+    __slots__ = ("__weakref__",)
+
+
+_SCOPE_PROOF_RELEASE_TICKETS: weakref.WeakKeyDictionary[
+    _ScopeProofReleaseTicket,
+    tuple[ProcessScopeSupervisor, ScopeResolutionRequest, ExternalAppServerJoinReceipt],
+] = weakref.WeakKeyDictionary()
+
+
+def _issue_scope_proof_release_ticket(
+    supervisor: ProcessScopeSupervisor,
+    request: ScopeResolutionRequest,
+    session_join: ExternalAppServerJoinReceipt,
+    proof: object,
+) -> object:
+    """Issue a one-use descriptor-release ticket after owner-side empty-scope proof."""
+    if (
+        type(request) is not ScopeResolutionRequest
+        or type(session_join) is not ExternalAppServerJoinReceipt
+    ):
+        raise TypeError("scope release requires exact resolution and join evidence")
+    if asyncio.current_task() is not supervisor._owner_task:
+        raise RuntimeError("scope release ticket must be issued by the supervisor owner task")
+    streams = supervisor._streams
+    if streams is None or not external_session_join_receipt_matches(streams, session_join):
+        raise ValueError("scope release ticket requires the exact joined streams")
+    if request != supervisor._resolution_request or session_join is not supervisor._resolution_join:
+        raise ValueError("scope release ticket differs from the settled supervisor request")
+    if supervisor._resolution_result is None:
+        raise ValueError("scope supervisor work has not settled")
+    from agent_harness.runtime.product_owner_operation import (
+        _is_owner_verified_scope_empty,
+    )
+    from agent_harness.runtime.product_process_use_requests import (
+        ProcessUseResolutionRequest,
+    )
+
+    owner_request = ProcessUseResolutionRequest(
+        request_id=request.request_id,
+        result_id=request.result_id,
+        resolution=request.resolution,
+    )
+    if not _is_owner_verified_scope_empty(proof, supervisor, owner_request, session_join):
+        raise ValueError("scope descriptor release lacks coordinator-owned empty proof")
+    ticket = _ScopeProofReleaseTicket()
+    _SCOPE_PROOF_RELEASE_TICKETS[ticket] = (supervisor, request, session_join)
+    return ticket
 
 
 class ProcessScopeSupervisor:
@@ -71,6 +122,8 @@ class ProcessScopeSupervisor:
         self._scope: ScopeLaunch | None = None
         self._lock: ProfileLockDuplicate | None = None
         self._process: asyncio.subprocess.Process | None = None
+        self._stdout_reader: asyncio.StreamReader | None = None
+        self._stderr_reader: asyncio.StreamReader | None = None
         self._streams: AppServerStreams | None = None
         self._watcher: asyncio.Task[int] | None = None
         self._start_task: asyncio.Task[AppServerStreams] | None = None
@@ -84,6 +137,12 @@ class ProcessScopeSupervisor:
         self._stdin_closed = False
         self._stdin_close_failed = False
         self._cancellation_seen = False
+        self._process_exited = False
+        self._process_waited = False
+        self._process_wait_task: asyncio.Task[int] | None = None
+        self._stdout_finalize_task: asyncio.Task[None] | None = None
+        self._stderr_finalize_task: asyncio.Task[None] | None = None
+        self._output_endpoints_finalized = False
 
     async def start(self) -> AppServerStreams:
         """Run the journaled scope launch and return only protocol stream capabilities."""
@@ -130,6 +189,8 @@ class ProcessScopeSupervisor:
             raise LaunchBoundaryUnavailableError("spawn result differs from retained process")
         if process.stdin is None or process.stdout is None or process.stderr is None:
             raise LaunchBoundaryUnavailableError("scoped process did not provide all stdio pipes")
+        self._stdout_reader = process.stdout
+        self._stderr_reader = process.stderr
         self._streams = AppServerStreams.from_asyncio_streams(
             process.stdin, process.stdout, process.stderr
         )
@@ -160,6 +221,149 @@ class ProcessScopeSupervisor:
     ) -> LifecycleResult:
         """Resolve only after the exact external protocol session has joined."""
         return await self._complete(request, session_join=session_join)
+
+    async def wait_for_process_exit(self) -> bool:
+        """Wait for the retained subprocess itself after exact-unit cleanup was requested."""
+        if asyncio.current_task() is not self._owner_task:
+            raise RuntimeError("only the process supervisor owner task may wait for its process")
+        process = self._process
+        scope = self._scope
+        if (
+            process is None
+            or scope is None
+            or self._resolution_request is None
+            or self._resolution_join is None
+            or self._resolution_result is None
+            or self._watcher is None
+            or not self._watcher.done()
+        ):
+            return False
+        if self._process_waited:
+            return process.returncode is not None
+        waiter = self._process_wait_task
+        if waiter is None:
+            waiter = asyncio.create_task(process.wait(), name="codex-scope-process-wait")
+            self._process_wait_task = waiter
+        if process.returncode is not None:
+            self._process_exited = True
+            if waiter.done():
+                try:
+                    waiter.result()
+                except BaseException:
+                    return False
+                self._process_waited = True
+            return True
+        deadline = asyncio.get_running_loop().time() + scope.settings.kill_wait
+        while not waiter.done():
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                self._process_exited = process.returncode is not None
+                return self._process_exited
+            done, _ = await asyncio.wait((waiter,), timeout=remaining)
+            if not done:
+                self._process_exited = process.returncode is not None
+                return self._process_exited
+        try:
+            waiter.result()
+        except BaseException:
+            return False
+        self._process_waited = process.returncode is not None
+        self._process_exited = self._process_waited
+        return self._process_waited
+
+    async def close_output_endpoints_after_proven_empty(self, ticket: object) -> bool:
+        """Close and drain both parent-owned output pipes under an empty-scope ticket."""
+        if asyncio.current_task() is not self._owner_task:
+            raise RuntimeError("only the process supervisor owner task may close its output")
+        facts = self._require_proof_release_ticket(ticket)
+        if facts[0] is not self:
+            raise ValueError("scope release ticket belongs to another supervisor")
+        if self._output_endpoints_finalized:
+            return True
+        if not self._process_exited or self._process_wait_task is None:
+            return False
+        stdout = self._stdout_reader
+        stderr = self._stderr_reader
+        scope = self._scope
+        process = self._process
+        if stdout is None or stderr is None or scope is None or process is None:
+            return False
+        if self._stdout_finalize_task is None:
+            self._stdout_finalize_task = asyncio.create_task(
+                self._close_and_discard_output(stdout), name="codex-scope-stdout-finalize"
+            )
+        if self._stderr_finalize_task is None:
+            self._stderr_finalize_task = asyncio.create_task(
+                self._close_and_discard_output(stderr), name="codex-scope-stderr-finalize"
+            )
+        tasks = (
+            self._stdout_finalize_task,
+            self._stderr_finalize_task,
+            self._process_wait_task,
+        )
+        deadline = asyncio.get_running_loop().time() + scope.settings.kill_wait
+        while any(not task.done() for task in tasks):
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return False
+            done, _ = await asyncio.wait(tasks, timeout=remaining)
+            if not done:
+                return False
+        try:
+            for task in tasks:
+                task.result()
+        except BaseException:
+            return False
+        self._process_waited = process.returncode is not None
+        if not self._process_waited:
+            return False
+        self._output_endpoints_finalized = True
+        return True
+
+    @staticmethod
+    async def _close_and_discard_output(reader: asyncio.StreamReader) -> None:
+        while await reader.read(64 * 1024):
+            pass
+        if not reader.at_eof():
+            raise RuntimeError("retained subprocess output did not reach EOF")
+        transport = getattr(reader, "_transport", None)
+        close = getattr(transport, "close", None)
+        if not callable(close):
+            raise RuntimeError("retained subprocess output has no closeable transport")
+        close()
+
+    def _require_proof_release_ticket(
+        self, ticket: object
+    ) -> tuple[ProcessScopeSupervisor, ScopeResolutionRequest, ExternalAppServerJoinReceipt]:
+        if type(ticket) is not _ScopeProofReleaseTicket:
+            raise TypeError("scope descriptor release requires owner proof authority")
+        facts = _SCOPE_PROOF_RELEASE_TICKETS.get(ticket)
+        if facts is None or facts[0] is not self:
+            raise ValueError("scope release ticket is unknown, stale, or already used")
+        if facts[1] != self._resolution_request or facts[2] is not self._resolution_join:
+            raise ValueError("scope release ticket differs from the retained resolution")
+        return facts
+
+    def release_after_proven_empty(self, ticket: object) -> None:
+        """Release the parent profile-lock duplicate after endpoint finalization."""
+        if asyncio.current_task() is not self._owner_task:
+            raise RuntimeError("only the process supervisor owner task may release its scope")
+        self._require_proof_release_ticket(ticket)
+        if (
+            not self._process_waited
+            or self._process_wait_task is None
+            or not self._process_wait_task.done()
+        ):
+            raise ValueError("retained subprocess has not exited")
+        if not self._output_endpoints_finalized:
+            raise ValueError("retained subprocess output endpoints have not finalized")
+        _SCOPE_PROOF_RELEASE_TICKETS.pop(cast(_ScopeProofReleaseTicket, ticket), None)
+        lock = self._lock
+        if lock is not None:
+            lock.release()
+            if lock.held:
+                raise ValueError("supervisor profile-lock duplicate did not release")
+            self._lock = None
 
     def _validated_scope(self) -> ScopeLaunch:
         scope = self._launch_spec.scope

@@ -238,6 +238,26 @@ async def test_anchor_holds_descriptors_and_revalidates_on_normal_exit(tmp_path:
 
 
 @pytest.mark.asyncio
+async def test_anchor_closes_only_after_explicit_successful_revalidation(
+    tmp_path: Path,
+) -> None:
+    setup = _setup(tmp_path)
+    anchor = None
+    async with _context(setup) as pinned:
+        anchor = pinned
+        with pytest.raises(ManagerContextUnavailableError, match="successful final revalidation"):
+            pinned.close_after_revalidation()
+        descriptors = pinned._held_fds
+        await pinned.revalidate()
+        pinned.close_after_revalidation()
+        assert pinned._closed
+        for fd in descriptors:
+            with pytest.raises(OSError):
+                os.fstat(fd)
+    assert anchor is not None and anchor._closed
+
+
+@pytest.mark.asyncio
 async def test_prelaunch_manager_root_is_held_without_stop_capability(tmp_path: Path) -> None:
     capsule = _make_v2_capsule(tmp_path)
     setup = _setup(tmp_path, capsule=capsule)
@@ -248,7 +268,8 @@ async def test_prelaunch_manager_root_is_held_without_stop_capability(tmp_path: 
         assert held.physical_identity == setup[1].manager_control_group_root_identity
         assert held.anchor._stop_capability is None
         assert await held.anchor.revalidate()
-    assert capture is not None and capture.anchor.after is None
+    assert capture is not None and capture.anchor.after is not None
+    assert capture.anchor._closed
     with pytest.raises(ManagerContextUnavailableError):
         await capture.anchor.revalidate()
 

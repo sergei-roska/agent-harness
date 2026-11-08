@@ -13,6 +13,10 @@ from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar, cast
 
 from agent_harness.contracts.runtime import LocalProcessIdentity, RuntimeOwnerIdentity
+from agent_harness.providers.codex.cgroup_v2 import (
+    CgroupV2SubtreeSnapshot,
+    observe_cgroup_v2_subtree_snapshot,
+)
 from agent_harness.providers.codex.client import (
     ExternalAppServerJoinReceipt,
     external_session_join_receipt_matches,
@@ -24,12 +28,23 @@ from agent_harness.providers.codex.manager_context import (
     pinned_manager_anchor,
 )
 from agent_harness.providers.codex.process_use import (
+    CgroupSubtreeAbsent,
+    CgroupSubtreePopulatedEmpty,
     CodexObservedProcessUseV2,
     CodexProcessUseIntentV2,
+    QuotaObservationProcessUseIntentV2,
+    TaskAttemptProcessUseIntentV2,
+    UnitAbsentObservation,
+    UnitObservation,
+    UnitPresentActiveObservation,
+    UnitPresentStoppedObservation,
+    UnitPresentStoppedPrunedObservation,
     decode_observed_process_use_v2,
     decode_process_use_intent_v2,
+    expected_unit_description,
 )
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2, capsule_sha256
+from agent_harness.providers.codex.unit_observer import observe_exact_unit
 from agent_harness.runtime.local import read_current_process_identity
 from agent_harness.runtime.product_process_use_gate import ProductProcessUseLease
 from agent_harness.runtime.product_process_use_pump import (
@@ -67,17 +82,23 @@ class OwnerScopeSupervisor(Protocol):
 
     async def finish(
         self,
-        request: object,
+        request: Any,
         *,
         session_join: ExternalAppServerJoinReceipt | None = None,
     ) -> object: ...
 
     async def abort(
         self,
-        request: object,
+        request: Any,
         *,
         session_join: ExternalAppServerJoinReceipt | None = None,
     ) -> object: ...
+
+    async def wait_for_process_exit(self) -> bool: ...
+
+    async def close_output_endpoints_after_proven_empty(self, ticket: object) -> bool: ...
+
+    def release_after_proven_empty(self, ticket: object) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,9 +303,46 @@ class _OwnerOperationBinding:
     unresolved: bool = False
     cleanup_attempted: bool = False
     stop_attempted: bool = False
+    scope_empty_proven: bool = False
+    cleanup_guard: Any | None = None
     stop_result: object | None = None
     manager_anchor: PinnedManagerAnchor | None = None
     manager_anchor_context: Any | None = None
+
+
+class _VerifiedOwnerScopeEmpty:
+    __slots__ = ("__weakref__",)
+
+
+_VERIFIED_OWNER_SCOPE_EMPTY: weakref.WeakKeyDictionary[
+    _VerifiedOwnerScopeEmpty,
+    tuple[_OwnerOperationBinding, ProcessUseResolutionRequest, ExternalAppServerJoinReceipt],
+] = weakref.WeakKeyDictionary()
+
+
+def _is_owner_verified_scope_empty(
+    proof: object,
+    supervisor: object,
+    request: ProcessUseResolutionRequest,
+    receipt: ExternalAppServerJoinReceipt,
+) -> bool:
+    if type(proof) is not _VerifiedOwnerScopeEmpty:
+        return False
+    facts = _VERIFIED_OWNER_SCOPE_EMPTY.get(proof)
+    return bool(
+        facts is not None
+        and facts[0].launch_evidence is not None
+        and facts[0].launch_evidence.supervisor is supervisor
+        and facts[0].resolution_request == request
+        and facts[0].session_join is receipt
+        and facts[0].cleanup_attempted
+        and facts[0].scope_empty_proven
+        and facts[0].cleanup_guard is not None
+        and _is_owner_issued_active_cleanup_guard(facts[0].cleanup_guard)
+        and facts[0].cleanup_guard._binding is facts[0]
+        and facts[1] == request
+        and facts[2] is receipt
+    )
 
 
 class _ProductOwnerActiveCleanupGuard:
@@ -496,14 +554,32 @@ class ProductOwnerOperationCoordinator:
             raise ProductOwnerOperationError("generation phase does not permit cleanup") from error
         guard = _ProductOwnerActiveCleanupGuard(self, binding)
         _ACTIVE_CLEANUP_GUARDS.add(guard)
+        binding.cleanup_guard = guard
         return guard
 
     def _deliver_terminal_reply(
         self,
         binding: _OwnerOperationBinding,
         reply: ProcessUseTerminalReply,
+        *,
+        proof: object | None = None,
     ) -> ProcessUseTerminalReply | None:
-        if self._generation_source is not None or binding.cleanup_attempted:
+        if self._generation_source is not None:
+            if type(proof) is not _VerifiedOwnerScopeEmpty:
+                binding.unresolved = True
+                return None
+            facts = _VERIFIED_OWNER_SCOPE_EMPTY.pop(proof, None)
+            if (
+                facts is None
+                or facts[0] is not binding
+                or binding.resolution_request != facts[1]
+                or binding.session_join is not facts[2]
+                or reply.request_id != facts[1].request_id
+                or reply.result_id != facts[1].result_id
+            ):
+                binding.unresolved = True
+                return None
+        if binding.cleanup_attempted and proof is None:
             binding.unresolved = True
             return None
         binding.terminal_reply = reply
@@ -520,9 +596,7 @@ class ProductOwnerOperationCoordinator:
         binding = self._active_binding
         if binding is None:
             raise ProductOwnerOperationError("there is no active owner operation")
-        if isinstance(binding.stop_result, UnitStopResult) and (
-            binding.stop_result.status == "NO_STOP"
-        ):
+        if isinstance(binding.stop_result, UnitStopResult):
             self._require_owner_binding(binding)
             if self._generation_source is None:
                 raise ProductOwnerOperationError("generation-owned phase source is unavailable")
@@ -537,9 +611,18 @@ class ProductOwnerOperationCoordinator:
                 or not external_session_join_receipt_matches(binding.placement.streams, receipt)
                 or binding.manager_anchor is None
             ):
-                raise ProductOwnerOperationError("retained no-stop evidence is incomplete")
+                raise ProductOwnerOperationError("retained exact-stop evidence is incomplete")
             self._generation_source.validate(binding, for_launch=False)
             await binding.manager_anchor.revalidate()
+            self._require_owner_binding(binding)
+            if binding.launch_request is None or binding.profile_lock is None:
+                raise ProductOwnerOperationError("retained exact-stop pins are unavailable")
+            self._validate_launch(binding, binding.launch_request, binding.profile_lock)
+            evidence = binding.launch_evidence
+            if evidence is None:
+                raise ProductOwnerOperationError("retained exact-stop evidence is unavailable")
+            evidence.validate_for(binding.pins, binding.operation)
+            self._generation_source.validate(binding, for_launch=False)
             return binding.stop_result
         guard = self._issue_active_cleanup_guard()
         evidence = guard._evidence()
@@ -555,8 +638,7 @@ class ProductOwnerOperationCoordinator:
             raise
         binding.cleanup_attempted = True
         binding.unresolved = True
-        if result.status == "NO_STOP":
-            binding.stop_result = result
+        binding.stop_result = result
         return result
 
     @property
@@ -726,15 +808,30 @@ class ProductOwnerOperationCoordinator:
             except BaseException:
                 binding.unresolved = True
                 raise
-            if reply is None:
+            if reply is None and self._generation_source is None:
                 binding.unresolved = True
                 return None
-            if type(reply) is not ProcessUseTerminalReply or (
-                reply.request_id != placement.request_id or reply.result_id != placement.result_id
+            if reply is not None and (
+                type(reply) is not ProcessUseTerminalReply
+                or reply.request_id != placement.request_id
+                or reply.result_id != placement.result_id
             ):
                 binding.unresolved = True
                 raise ProductOwnerOperationError("terminal reply differs from retained placement")
-            return self._deliver_terminal_reply(binding, reply)
+            if self._generation_source is None:
+                assert reply is not None
+                return self._deliver_terminal_reply(binding, reply)
+            try:
+                proof = await self._settle_and_prove_scope_empty(binding, request, receipt)
+            except BaseException:
+                binding.unresolved = True
+                raise
+            owner_reply = ProcessUseTerminalReply(
+                request_id=placement.request_id,
+                result_id=placement.result_id,
+                resolution="RESOLVED",
+            )
+            return self._deliver_terminal_reply(binding, owner_reply, proof=proof)
 
         pump = ProductProcessUseRequestPump(
             request_kind=kind,
@@ -755,6 +852,229 @@ class ProductOwnerOperationCoordinator:
         finally:
             if not binding.unresolved and self._active_binding is binding:
                 self._active_binding = None
+
+    async def _settle_and_prove_scope_empty(
+        self,
+        binding: _OwnerOperationBinding,
+        request: ProcessUseResolutionRequest,
+        receipt: ExternalAppServerJoinReceipt,
+    ) -> object:
+        """Settle parent work, prove the exact bound subtree empty, then close descriptors."""
+        self._require_owner_binding(binding)
+        evidence = binding.launch_evidence
+        placement = binding.placement
+        if (
+            evidence is None
+            or placement is None
+            or placement.streams is not evidence.placement.streams
+        ):
+            raise ProductOwnerOperationError("scope proof lost the retained launch evidence")
+        if (
+            binding.resolution_request != request
+            or binding.session_join is not receipt
+            or not external_session_join_receipt_matches(placement.streams, receipt)
+        ):
+            raise ProductOwnerOperationError("scope proof requires the exact joined resolution")
+        supervisor = evidence.supervisor
+        from agent_harness.providers.codex.process_supervisor import (
+            LifecycleResult,
+            Resolution,
+            ScopeResolutionRequest,
+            _issue_scope_proof_release_ticket,
+        )
+
+        scope_request = ScopeResolutionRequest(
+            request_id=request.request_id,
+            result_id=request.result_id,
+            resolution=request.resolution,
+        )
+        settle = supervisor.finish if request.resolution == "FINISH" else supervisor.abort
+        settled = await settle(scope_request, session_join=receipt)
+        self._require_owner_binding(binding)
+        if type(settled) is not LifecycleResult:
+            raise ProductOwnerOperationError("scope supervisor did not return a settled result")
+        if settled.resolution is not Resolution.UNRESOLVED or settled.reason not in {
+            "accepted exact-unit cleanup and fresh emptiness evidence are unavailable",
+            "process exit was not observed before the bound",
+        }:
+            raise ProductOwnerOperationError("scope supervisor uncertainty is not recoverable here")
+        from agent_harness.providers.codex.process_supervisor import ProcessScopeSupervisor
+
+        if type(supervisor) is not ProcessScopeSupervisor:
+            raise ProductOwnerOperationError("scope cleanup requires its retained supervisor")
+        stop_result = await self.stop_active_exact_unit()
+        self._require_owner_binding(binding)
+        if getattr(stop_result, "status", None) not in ("NO_STOP", "COMMAND_COMPLETED"):
+            raise ProductOwnerOperationError("exact-unit stop did not settle")
+        if not await supervisor.wait_for_process_exit():
+            raise ProductOwnerOperationError("retained subprocess did not exit after exact stop")
+        self._require_owner_binding(binding)
+        await self._prove_empty_subtree(binding)
+
+        anchor = binding.manager_anchor
+        anchor_context = binding.manager_anchor_context
+        lock_source = binding.profile_lock
+        if anchor is None or anchor_context is None or lock_source is None:
+            raise ProductOwnerOperationError("scope proof lost a parent-owned descriptor")
+        task_lock = binding.task_lock
+        source = self._generation_source
+        if source is None:
+            raise ProductOwnerOperationError("generation source is unavailable after proof")
+        task_lock.revalidate(binding.task_key)
+        source.validate(binding, for_launch=False)
+        proof = _VerifiedOwnerScopeEmpty()
+        _VERIFIED_OWNER_SCOPE_EMPTY[proof] = (binding, request, receipt)
+        try:
+            ticket = _issue_scope_proof_release_ticket(supervisor, scope_request, receipt, proof)
+            if not await supervisor.close_output_endpoints_after_proven_empty(ticket):
+                raise ProductOwnerOperationError(
+                    "retained subprocess output endpoints did not finalize"
+                )
+            await self._validate_cleanup_after_await(binding, anchor)
+            supervisor.release_after_proven_empty(ticket)
+            anchor.close_after_revalidation()
+            await anchor_context.__aexit__(None, None, None)
+            binding.manager_anchor = None
+            binding.manager_anchor_context = None
+        except BaseException:
+            _VERIFIED_OWNER_SCOPE_EMPTY.pop(proof, None)
+            binding.scope_empty_proven = False
+            raise
+        return proof
+
+    async def _prove_empty_subtree(self, binding: _OwnerOperationBinding) -> None:
+        """Validate two exact terminal observations around one complete cgroup snapshot."""
+        evidence = binding.launch_evidence
+        anchor = binding.manager_anchor
+        if evidence is None or anchor is None:
+            raise ProductOwnerOperationError("scope proof has no retained evidence or anchor")
+        self._require_owner_binding(binding)
+        intent = evidence.typed_intent
+        parent = evidence.process_use_record.intent
+        capsule = binding.pins.capsule
+        source = self._generation_source
+        if source is None:
+            raise ProductOwnerOperationError("generation source is unavailable for active proof")
+        if type(intent) not in (TaskAttemptProcessUseIntentV2, QuotaObservationProcessUseIntentV2):
+            raise ProductOwnerOperationError("scope proof requires an exact V2 intent")
+        source.validate(binding, for_launch=False)
+        manager_before = await anchor.revalidate()
+        await self._validate_cleanup_after_await(binding, anchor)
+        before = await observe_exact_unit(intent, parent, capsule, anchor)
+        await self._validate_cleanup_after_await(binding, anchor)
+        snapshot = observe_cgroup_v2_subtree_snapshot(intent, parent, capsule)
+        self._validate_unit_and_snapshot(binding, before, snapshot)
+        self._require_owner_binding(binding)
+        source.validate(binding, for_launch=False)
+        after = await observe_exact_unit(intent, parent, capsule, anchor)
+        await self._validate_cleanup_after_await(binding, anchor)
+        manager_after = await anchor.revalidate()
+        await self._validate_cleanup_after_await(binding, anchor)
+        self._validate_unit_and_snapshot(binding, after, snapshot)
+        if (
+            before.observed_at > snapshot.started_at
+            or snapshot.started_at > snapshot.completed_at
+            or snapshot.completed_at > after.observed_at
+        ):
+            raise ProductOwnerOperationError(
+                "exact observations do not bracket the cgroup snapshot"
+            )
+        if manager_before.model_dump(exclude={"observed_at"}) != (
+            manager_after.model_dump(exclude={"observed_at"})
+        ):
+            raise ProductOwnerOperationError("manager identity changed during empty-scope proof")
+        if isinstance(before, UnitAbsentObservation) and not isinstance(
+            after, UnitAbsentObservation
+        ):
+            raise ProductOwnerOperationError("exact unit appeared during empty-scope proof")
+        if isinstance(before, UnitPresentStoppedPrunedObservation) and isinstance(
+            after, UnitPresentStoppedObservation
+        ):
+            raise ProductOwnerOperationError("pruned exact unit reappeared during proof")
+        if (
+            isinstance(before, UnitPresentStoppedPrunedObservation)
+            or isinstance(after, UnitPresentStoppedPrunedObservation)
+        ) and snapshot.observation.status != "ABSENT":
+            raise ProductOwnerOperationError("pruned unit requires an independently absent subtree")
+        binding.scope_empty_proven = True
+
+    async def _validate_cleanup_after_await(
+        self,
+        binding: _OwnerOperationBinding,
+        anchor: PinnedManagerAnchor,
+    ) -> None:
+        self._require_owner_binding(binding)
+        await anchor.revalidate()
+        self._require_owner_binding(binding)
+        source = self._generation_source
+        if source is None:
+            raise ProductOwnerOperationError("generation source is unavailable during cleanup")
+        source.validate(binding, for_launch=False)
+        evidence = binding.launch_evidence
+        request = binding.launch_request
+        lock_source = binding.profile_lock
+        if evidence is None or request is None or lock_source is None:
+            raise ProductOwnerOperationError("cleanup lost retained owner pins")
+        self._validate_launch(binding, request, lock_source)
+        evidence.validate_for(binding.pins, binding.operation)
+
+    @staticmethod
+    def _validate_unit_and_snapshot(
+        binding: _OwnerOperationBinding,
+        unit: object,
+        snapshot: object,
+    ) -> None:
+        evidence = binding.launch_evidence
+        if evidence is None:
+            raise ProductOwnerOperationError("scope proof lost its launch evidence")
+        intent = evidence.typed_intent
+        observed = evidence.observed
+        if type(unit) is UnitPresentActiveObservation:
+            raise ProductOwnerOperationError("active unit cannot prove an empty scope")
+        if type(unit) not in (
+            UnitAbsentObservation,
+            UnitPresentStoppedObservation,
+            UnitPresentStoppedPrunedObservation,
+        ):
+            raise ProductOwnerOperationError("exact-unit observation is unresolved or mismatched")
+        checked_unit = cast(UnitObservation, unit)
+        if checked_unit.unit_name != intent.unit_name:
+            raise ProductOwnerOperationError("exact-unit observation is unresolved or mismatched")
+        if type(checked_unit) is not UnitAbsentObservation:
+            present_unit = cast(
+                UnitPresentStoppedObservation | UnitPresentStoppedPrunedObservation,
+                checked_unit,
+            )
+            if (
+                present_unit.unit_id != intent.unit_name
+                or present_unit.description
+                != expected_unit_description(
+                    intent.process_use_id, intent.launch_token, intent.capsule_digest
+                )
+                or present_unit.slice != intent.unit_slice
+                or present_unit.invocation_id != observed.invocation_id
+                or (
+                    type(present_unit) is UnitPresentStoppedObservation
+                    and present_unit.control_group != observed.control_group
+                )
+            ):
+                raise ProductOwnerOperationError(
+                    "terminal unit differs from retained OBSERVED identity"
+                )
+        if type(snapshot) is not CgroupV2SubtreeSnapshot:
+            raise ProductOwnerOperationError("cgroup snapshot is incomplete or untyped")
+        if type(snapshot.observation) not in (CgroupSubtreeAbsent, CgroupSubtreePopulatedEmpty):
+            raise ProductOwnerOperationError("cgroup snapshot is not a complete empty result")
+        if (
+            snapshot.observation.control_group != intent.expected_control_group
+            or snapshot.cgroup2_mount_point_identity != binding.pins.capsule.cgroup_root
+            or snapshot.observation.status not in ("ABSENT", "POPULATED")
+            or (
+                snapshot.observation.status == "POPULATED"
+                and getattr(snapshot.observation, "populated", None) != 0
+            )
+        ):
+            raise ProductOwnerOperationError("exact cgroup subtree is not proven empty")
 
     def _require_owner_binding(self, binding: _OwnerOperationBinding) -> None:
         if asyncio.current_task() is not binding.owner_task:

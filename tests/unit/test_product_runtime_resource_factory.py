@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -54,6 +55,10 @@ from agent_harness.core.product_runner_types import (
 from agent_harness.core.workspaces import WorkspaceManager
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.base import DispatchHandoffResult
+from agent_harness.providers.codex.cgroup_v2 import (
+    CgroupSubtreePopulatedNonempty,
+    CgroupV2SubtreeSnapshot,
+)
 from agent_harness.providers.codex.client import (
     AppServerReader,
     AppServerStdin,
@@ -70,9 +75,17 @@ from agent_harness.providers.codex.manager_context import (
     PinnedManagerAnchor,
     _ExactUnitStopCapability,
 )
+from agent_harness.providers.codex.process_supervisor import (
+    LifecycleResult,
+    ProcessScopeSupervisor,
+    Resolution,
+    ScopeResolutionRequest,
+)
 from agent_harness.providers.codex.process_use import (
+    CgroupSubtreePopulatedEmpty,
     TaskAttemptProcessUseIntentV2,
     UnitPresentActiveObservation,
+    UnitPresentStoppedObservation,
     build_process_use_intent_v2,
     encode_observed_process_use_v2,
     expected_unit_description,
@@ -158,6 +171,12 @@ from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
 from agent_harness.state.sqlite_tasks import SQLiteTaskStore
 from agent_harness.state.tasks import TaskKey
+
+
+async def _cancel_when_proof_starts(task: asyncio.Task[Any], proof_waiting: asyncio.Event) -> None:
+    await proof_waiting.wait()
+    task.cancel()
+
 
 RUNTIME = "runtime.local"
 ROLE = "role.developer"
@@ -2369,7 +2388,21 @@ async def test_begin_stop_serializes_with_handoff_and_fences_later_send(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("final_anchor_change", ["none", "cancellation", "profile_lock"])
+@pytest.mark.parametrize(
+    "final_anchor_change",
+    [
+        "none",
+        "cancellation",
+        "profile_lock",
+        "complete",
+        "phase_during_output_close",
+        "output_timeout",
+        "nonempty",
+        "wrong_unit",
+        "cgroup_mismatch",
+        "cancel",
+    ],
+)
 async def test_generation_operation_source_reads_codex_running_head_and_rejects_unverified_stop(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2537,11 +2570,53 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
             )
             record = resources.invocations.get_process_use(parent_intent.process_use_id)
             assert record is not None and record.events == (event,)
-            streams = AppServerStreams(
-                AppServerStdin(cast(Any, object())),
-                AppServerReader(asyncio.StreamReader()),
-                AppServerReader(asyncio.StreamReader()),
-            )
+            real_process: asyncio.subprocess.Process | None = None
+            stdout_reader: asyncio.StreamReader | None = None
+            stderr_reader: asyncio.StreamReader | None = None
+            if final_anchor_change in (
+                "complete",
+                "phase_during_output_close",
+                "output_timeout",
+                "cancel",
+            ):
+                real_process = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-c",
+                    (
+                        "import os, sys; sys.stdin.buffer.read(1); "
+                        "os.write(1, b'o' * 15000); os.write(2, b'e' * 15000)"
+                    ),
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    limit=4096,
+                )
+                assert real_process.stdin is not None
+                stdout_reader = real_process.stdout
+                stderr_reader = real_process.stderr
+                assert stdout_reader is not None and stderr_reader is not None
+                for reader in (stdout_reader, stderr_reader):
+                    transport = getattr(reader, "_transport", None)
+                    pipe = transport.get_extra_info("pipe") if transport is not None else None
+                    assert pipe is not None
+                    fcntl.fcntl(pipe.fileno(), fcntl.F_SETPIPE_SZ, 32768)
+                real_process.stdin.write(b"x")
+                await real_process.stdin.drain()
+                real_process.stdin.close()
+                while real_process.returncode is None:
+                    await asyncio.sleep(0.01)
+                await asyncio.sleep(0)
+                assert getattr(stdout_reader, "_paused", False)
+                assert getattr(stderr_reader, "_paused", False)
+                streams = AppServerStreams.from_asyncio_streams(
+                    real_process.stdin, stdout_reader, stderr_reader
+                )
+            else:
+                streams = AppServerStreams(
+                    AppServerStdin(cast(Any, object())),
+                    AppServerReader(asyncio.StreamReader()),
+                    AppServerReader(asyncio.StreamReader()),
+                )
             placement = ProcessUseLaunchPlacement(request.request_id, "result.source", streams)
             session = ExternalAppServerClient(
                 streams, check_outgoing=lambda _method, _params: OutgoingVerdict(True)
@@ -2556,6 +2631,15 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                 async def abort(self, *_args: Any, **_kwargs: Any) -> None:
                     return None
 
+                async def wait_for_process_exit(self) -> bool:
+                    return False
+
+                async def close_output_endpoints_after_proven_empty(self, _ticket: object) -> bool:
+                    return True
+
+                def release_after_proven_empty(self, _ticket: object) -> None:
+                    return None
+
             evidence = OwnerOperationLaunchEvidence(
                 placement=placement,
                 supervisor=_Supervisor(),
@@ -2567,6 +2651,54 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                 observed_event=event,
                 manager_anchor_identity=_manager_snapshot(typed_intent, capsule, now),
             )
+            scope_supervisor: Any | None = None
+            if final_anchor_change in (
+                "complete",
+                "phase_during_output_close",
+                "output_timeout",
+                "nonempty",
+                "wrong_unit",
+                "cgroup_mismatch",
+                "cancel",
+            ):
+
+                class _Process:
+                    returncode = 0
+
+                    async def wait(self) -> int:
+                        return 0
+
+                scope_supervisor = cast(Any, object.__new__(ProcessScopeSupervisor))
+                scope_supervisor._request_id = placement.request_id
+                scope_supervisor._result_id = placement.result_id
+                scope_supervisor._owner_task = owner_task
+                scope_supervisor._streams = streams
+                scope_supervisor._resolution_request = ScopeResolutionRequest(
+                    request_id=placement.request_id,
+                    result_id=placement.result_id,
+                    resolution="ABORT",
+                )
+                scope_supervisor._resolution_join = receipt
+                scope_supervisor._resolution_result = LifecycleResult(
+                    Resolution.UNRESOLVED,
+                    reason=(
+                        "accepted exact-unit cleanup and fresh emptiness evidence are unavailable"
+                    ),
+                )
+                scope_supervisor._scope = SimpleNamespace(settings=SimpleNamespace(kill_wait=1))
+                scope_supervisor._process = real_process or _Process()
+                scope_supervisor._stdout_reader = stdout_reader
+                scope_supervisor._stderr_reader = stderr_reader
+                scope_supervisor._process_exited = False
+                scope_supervisor._output_endpoints_finalized = False
+                scope_supervisor._stdout_finalize_task = None
+                scope_supervisor._stderr_finalize_task = None
+                scope_supervisor._watcher = asyncio.create_task(asyncio.sleep(0))
+                await scope_supervisor._watcher
+                scope_supervisor._process_waited = False
+                scope_supervisor._process_wait_task = None
+                scope_supervisor._lock = profile_lock.duplicate_for_supervisor()
+                evidence = replace(evidence, supervisor=scope_supervisor)
             binding.launch_request = request
             binding.profile_lock = profile_lock
             binding.launch_evidence = evidence
@@ -2684,7 +2816,262 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                 return active_observation
 
             monkeypatch.setattr(unit_stopper, "observe_exact_unit", observe_exact)
-            if final_anchor_change != "none":
+            if final_anchor_change in (
+                "complete",
+                "phase_during_output_close",
+                "output_timeout",
+                "nonempty",
+                "wrong_unit",
+                "cgroup_mismatch",
+                "cancel",
+            ):
+
+                async def no_stop(
+                    _guard: object, _anchor: PinnedManagerAnchor
+                ) -> unit_stopper.UnitStopResult:
+                    return unit_stopper.UnitStopResult(
+                        status="NO_STOP", unit_name=typed_intent.unit_name
+                    )
+
+                proof_observations = 0
+                cancellation_triggered = False
+                proof_waiting = asyncio.Event()
+
+                async def observe_proof(*_args: Any) -> UnitPresentStoppedObservation:
+                    nonlocal cancellation_triggered, proof_observations
+                    proof_observations += 1
+                    if final_anchor_change == "cancel" and not cancellation_triggered:
+                        cancellation_triggered = True
+                        proof_waiting.set()
+                        await asyncio.Event().wait()
+                    observed_at = now + timedelta(microseconds=proof_observations * 3)
+                    return UnitPresentStoppedObservation(
+                        status="PRESENT_STOPPED",
+                        unit_id=typed_intent.unit_name,
+                        unit_name=typed_intent.unit_name,
+                        description=observed.unit_description,
+                        slice="codex.slice",
+                        invocation_id=(
+                            "ffffffffffffffffffffffffffffffff"
+                            if final_anchor_change == "wrong_unit"
+                            else observed.invocation_id
+                        ),
+                        load_state="loaded",
+                        active_state="inactive",
+                        sub_state="dead",
+                        job_id=0,
+                        job_path="/",
+                        control_group=observed.control_group,
+                        observed_at=observed_at,
+                    )
+
+                monkeypatch.setattr(unit_stopper, "_request_stop_active_exact_unit", no_stop)
+                monkeypatch.setattr(product_owner_operation, "observe_exact_unit", observe_proof)
+
+                def snapshot() -> CgroupV2SubtreeSnapshot:
+                    if final_anchor_change == "nonempty":
+                        observation: Any = CgroupSubtreePopulatedNonempty(
+                            status="POPULATED_NONEMPTY",
+                            control_group=typed_intent.expected_control_group,
+                            populated=1,
+                        )
+                    else:
+                        observation = CgroupSubtreePopulatedEmpty(
+                            status="POPULATED",
+                            control_group=(
+                                f"{typed_intent.expected_control_group}.foreign"
+                                if final_anchor_change == "cgroup_mismatch"
+                                else typed_intent.expected_control_group
+                            ),
+                            populated=0,
+                        )
+                    return CgroupV2SubtreeSnapshot(
+                        observation=observation,
+                        cgroup2_mount_id=1,
+                        cgroup2_mount_point_identity=capsule.cgroup_root,
+                        started_at=now + timedelta(microseconds=proof_observations * 3 + 1),
+                        completed_at=now + timedelta(microseconds=proof_observations * 3 + 2),
+                    )
+
+                assert scope_supervisor is not None
+                monkeypatch.setattr(
+                    product_owner_operation,
+                    "observe_cgroup_v2_subtree_snapshot",
+                    lambda *_args: snapshot(),
+                )
+                if final_anchor_change == "complete":
+                    proof_coordinator = ProductOwnerOperationCoordinator(
+                        "1",
+                        pins,
+                        lambda _request, _lock: asyncio.sleep(0, result=evidence),
+                        lambda _request, _receipt: asyncio.sleep(0, result=None),
+                        generation_source=source,
+                    )
+
+                    async def proof_child(port: Any) -> ProcessUseTerminalReply:
+                        placement_reply = await port.request_launch(
+                            request, lock_source=profile_lock
+                        )
+                        assert placement_reply.streams is streams
+                        assert profile_lock.held
+                        terminal = await port.request_resolution(
+                            ProcessUseResolutionRequest(
+                                request_id=placement_reply.request_id,
+                                result_id=placement_reply.result_id,
+                                resolution="ABORT",
+                            ),
+                            session_join=receipt,
+                        )
+                        assert terminal.resolution == "RESOLVED"
+                        assert scope_supervisor is not None
+                        assert scope_supervisor._lock is None
+                        assert profile_lock.held
+                        assert anchor._closed
+                        assert stdout_reader is not None and stdout_reader.at_eof()
+                        assert stderr_reader is not None and stderr_reader.at_eof()
+                        stdout_transport = getattr(stdout_reader, "_transport", None)
+                        stderr_transport = getattr(stderr_reader, "_transport", None)
+                        assert stdout_transport is not None and stdout_transport.is_closing()
+                        assert stderr_transport is not None and stderr_transport.is_closing()
+                        return cast(ProcessUseTerminalReply, terminal)
+
+                    result = await proof_coordinator.run_task(
+                        operation,
+                        task_lock=task_lock,
+                        lease=lease,
+                        child=proof_child,
+                    )
+                    assert result.resolution == "RESOLVED"
+                    assert proof_observations == 2
+                    assert scope_supervisor._lock is None
+                    assert profile_lock.held
+                    assert anchor._closed
+                    assert proof_coordinator._active_binding is None
+                    assert scope_supervisor._process_waited
+                    assert scope_supervisor._process_wait_task is not None
+                    assert scope_supervisor._process_wait_task.done()
+                elif final_anchor_change == "phase_during_output_close":
+                    assert scope_supervisor is not None
+                    assert stdout_reader is not None and stderr_reader is not None
+                    close_output = ProcessScopeSupervisor._close_and_discard_output
+
+                    async def change_phase_after_close(reader: asyncio.StreamReader) -> None:
+                        await close_output(reader)
+                        source.cancellation.set()
+
+                    scope_supervisor._close_and_discard_output = change_phase_after_close
+                    with pytest.raises(
+                        ProductRuntimeGenerationError,
+                        match="RUNNING phase is inconsistent with its fence",
+                    ):
+                        await coordinator._settle_and_prove_scope_empty(
+                            binding, binding.resolution_request, receipt
+                        )
+                    assert binding.terminal_reply is None and binding.unresolved
+                    assert not binding.scope_empty_proven
+                    assert scope_supervisor._output_endpoints_finalized
+                    assert scope_supervisor._lock is not None
+                    assert profile_lock.held and not anchor._closed
+                    assert stdout_reader.at_eof() and stderr_reader.at_eof()
+                elif final_anchor_change == "output_timeout":
+                    assert scope_supervisor is not None
+                    assert stdout_reader is not None and stderr_reader is not None
+                    assert scope_supervisor._scope is not None
+                    scope_supervisor._scope.settings.kill_wait = 0.01
+                    allow_output_close = asyncio.Event()
+                    close_output = ProcessScopeSupervisor._close_and_discard_output
+
+                    async def delayed_close(reader: asyncio.StreamReader) -> None:
+                        await allow_output_close.wait()
+                        await close_output(reader)
+
+                    scope_supervisor._close_and_discard_output = delayed_close
+                    with pytest.raises(
+                        ProductOwnerOperationError,
+                        match="output endpoints did not finalize",
+                    ):
+                        await coordinator._settle_and_prove_scope_empty(
+                            binding, binding.resolution_request, receipt
+                        )
+                    assert binding.terminal_reply is None and binding.unresolved
+                    assert scope_supervisor._lock is not None
+                    assert profile_lock.held and not anchor._closed
+                    assert scope_supervisor._stdout_finalize_task is not None
+                    assert scope_supervisor._stderr_finalize_task is not None
+                    assert not scope_supervisor._stdout_finalize_task.done()
+                    assert not scope_supervisor._stderr_finalize_task.done()
+
+                    allow_output_close.set()
+                    proof = await coordinator._settle_and_prove_scope_empty(
+                        binding, binding.resolution_request, receipt
+                    )
+                    terminal = coordinator._deliver_terminal_reply(
+                        binding,
+                        ProcessUseTerminalReply(
+                            request_id=request.request_id,
+                            result_id=placement.result_id,
+                            resolution="RESOLVED",
+                        ),
+                        proof=proof,
+                    )
+                    assert terminal is not None and binding.terminal_reply is terminal
+                    assert stdout_reader.at_eof() and stderr_reader.at_eof()
+                    assert scope_supervisor._lock is None
+                elif final_anchor_change == "nonempty":
+                    with pytest.raises(ProductOwnerOperationError, match="complete empty result"):
+                        await coordinator._settle_and_prove_scope_empty(
+                            binding, binding.resolution_request, receipt
+                        )
+                    assert binding.terminal_reply is None and not binding.scope_empty_proven
+                    assert scope_supervisor._lock is not None
+                    assert profile_lock.held and not anchor._closed
+                elif final_anchor_change == "wrong_unit":
+                    with pytest.raises(ProductOwnerOperationError, match="terminal unit"):
+                        await coordinator._settle_and_prove_scope_empty(
+                            binding, binding.resolution_request, receipt
+                        )
+                    assert binding.terminal_reply is None and not binding.scope_empty_proven
+                    assert scope_supervisor._lock is not None
+                    assert profile_lock.held and not anchor._closed
+                elif final_anchor_change == "cgroup_mismatch":
+                    with pytest.raises(ProductOwnerOperationError, match="exact cgroup subtree"):
+                        await coordinator._settle_and_prove_scope_empty(
+                            binding, binding.resolution_request, receipt
+                        )
+                    assert binding.terminal_reply is None and not binding.scope_empty_proven
+                    assert scope_supervisor._lock is not None
+                    assert profile_lock.held and not anchor._closed
+                else:
+                    owner_task = asyncio.current_task()
+                    assert owner_task is not None
+                    cancel_owner = asyncio.create_task(
+                        _cancel_when_proof_starts(owner_task, proof_waiting)
+                    )
+                    with pytest.raises(asyncio.CancelledError):
+                        await coordinator._settle_and_prove_scope_empty(
+                            binding, binding.resolution_request, receipt
+                        )
+                    await cancel_owner
+                    assert binding.terminal_reply is None and not binding.scope_empty_proven
+                    assert scope_supervisor._lock is not None
+                    assert profile_lock.held and not anchor._closed
+                    proof = await coordinator._settle_and_prove_scope_empty(
+                        binding, binding.resolution_request, receipt
+                    )
+                    cancel_result = coordinator._deliver_terminal_reply(
+                        binding,
+                        ProcessUseTerminalReply(
+                            request_id=request.request_id,
+                            result_id=placement.result_id,
+                            resolution="RESOLVED",
+                        ),
+                        proof=proof,
+                    )
+                    assert cancel_result is not None and binding.terminal_reply == cancel_result
+                    assert proof_observations == 3
+                    assert scope_supervisor._lock is None
+                    assert profile_lock.held and anchor._closed
+            elif final_anchor_change != "none":
                 with pytest.raises(ProductOwnerOperationError, match="authority revalidation"):
                     await coordinator.stop_active_exact_unit()
                 assert stop_calls == []
@@ -2694,23 +3081,32 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                     await coordinator.stop_active_exact_unit()
                 assert stop_calls == [typed_intent.unit_name]
                 assert binding.stop_attempted
-            assert observation_count == 2
-            assert binding.unresolved
-            assert binding.manager_anchor is anchor
-            assert (
-                coordinator._deliver_terminal_reply(
-                    binding,
-                    ProcessUseTerminalReply(
-                        request_id=request.request_id,
-                        result_id=placement.result_id,
-                        resolution="RESOLVED",
-                    ),
+            if final_anchor_change not in (
+                "complete",
+                "phase_during_output_close",
+                "output_timeout",
+                "nonempty",
+                "wrong_unit",
+                "cgroup_mismatch",
+                "cancel",
+            ):
+                assert observation_count == 2
+                assert binding.unresolved
+                assert binding.manager_anchor is anchor
+                assert (
+                    coordinator._deliver_terminal_reply(
+                        binding,
+                        ProcessUseTerminalReply(
+                            request_id=request.request_id,
+                            result_id=placement.result_id,
+                            resolution="RESOLVED",
+                        ),
+                    )
+                    is None
                 )
-                is None
-            )
-            assert binding.terminal_reply is None and binding.unresolved
-            with pytest.raises(ProductOwnerOperationError):
-                await coordinator.stop_active_exact_unit()
+                assert binding.terminal_reply is None and binding.unresolved
+                with pytest.raises(ProductOwnerOperationError):
+                    await coordinator.stop_active_exact_unit()
 
             stop = RuntimeCommand(
                 command_id="command.stop.unverified-source",

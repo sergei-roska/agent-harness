@@ -72,10 +72,17 @@ retains the binding, lease, locks and anchor; a source-backed callback cannot se
 RESOLVED without the 2p scope proof. `RecoveryStopGuard` remains recovery-only. This is accepted
 offline after independent Sol review. `ProductRuntimeGeneration` remains `FIXED_FAKE_V1` and does
 not expose Codex process-use operations; startup tests assert its runners hold no coordinator.
-Tests use an isolated coordinator and synthetic offline control/journal data. No cgroup emptiness
-proof, descriptor release, complete Task/quota/STOP/recovery composition, process-bound START
-selection, live systemd/provider, account, model or paid behavior is enabled. The [2o acceptance](docs/MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08)
-records evidence; 2p remains next.
+M2-P2b-2p adds exact unit and cgroup subtree emptiness proof, retained process/session/output
+settlement, and proof-gated terminal resolution. The owner validates two exact unit observations
+around a complete cgroup snapshot, revalidates the manager anchor and owner evidence, drains
+stdout/stderr to EOF, and rechecks authority after output finalization before releasing the parent
+profile-lock duplicate or manager anchor. Timeout, cancellation or changed phase withholds the
+reply and retains unresolved ownership. This is accepted offline after independent Sol review.
+The full touched suite passed 184 tests; the exact review order passed 87 tests. Scoped Ruff,
+format, mypy, diff and ASCII checks passed. The [2p acceptance](docs/MASTER_PLAN.md#185-m2-p2b-2p-exact-scope-empty-proof-and-terminal-resolution-accepted-offline-2026-11-08)
+records evidence. `ProductRuntimeGeneration` remains `FIXED_FAKE_V1` and does not expose Codex
+process-use operations; process-bound START selection, P3 installed-child recovery acceptance,
+live systemd/provider, account, model or paid behavior remain open. M2 remains in progress.
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

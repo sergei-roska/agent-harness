@@ -642,13 +642,24 @@ provider, account, model or paid operation is enabled. See [MASTER_PLAN section 
 
 ##### M2-P2b-2p. Prove exact scope emptiness and compose terminal resolution
 
-Next implementation slice. Depends on accepted 2o plus the supervisor, request-pump and owner
-binding primitives. Add exact-unit and cgroup empty-boundary proof, supervisor reply and descriptor
-ordering, and Task/quota/STOP/recovery composition. Keep unresolved cleanup without terminal reply
-or resource release; arbitrate proof against STOP before any dependent Task/Run write. Verify helper
-and session joins, exact journal evidence, cancellation and lock/lease retention using offline
-fixtures. This does not select process-bound Product startup or enable live systemd/provider,
-account, model or paid operation. Do not create or start M3 as part of this slice.
+Implemented and accepted offline after independent Sol review on 2026-11-08. The owner coordinator
+requires the exact joined session and retained OBSERVED identity, resolves the supervisor, requests
+the exact-unit stop when needed, joins the retained process wait, then validates two exact-unit
+observations around a complete cgroup subtree snapshot under the pinned manager anchor. Only an
+empty, identity-matched proof allows output settlement and terminal resolution. The supervisor
+drains both output readers to EOF, closes their transports, and joins the retained output and
+process-wait tasks under the cleanup bound. The coordinator revalidates owner/task/lease, held
+profile lock, phase, journal and manager anchor after this await and before synchronously releasing
+the supervisor duplicate and manager descriptors. Cancellation, phase changes, timeout or failed
+proof retain the unresolved binding and withhold terminal reply and descriptor release.
+
+Evidence: the focused supervisor, owner-operation and Product resource-factory suite passed 184
+tests. The exact independent review order passed 87 tests. Scoped Ruff check, Ruff format check and
+mypy passed for the eight changed Python files; `git diff --check` and ASCII checks passed. Sol
+approved with no blocking findings. The full repository suite was not run. This remains an offline
+seam: Product startup stays `FIXED_FAKE_V1`; process-bound START selection, P3 installed-child
+recovery acceptance, live systemd/provider, account, model and paid operations remain closed. M2
+remains open. Do not create or start M3 as part of this slice.
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 
