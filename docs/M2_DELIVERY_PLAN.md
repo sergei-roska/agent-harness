@@ -1169,6 +1169,9 @@ open. See the [quota-wait reconciliation protocol](QUOTA_WAIT_RECONCILIATION_PRO
 
 ### M2-T1. Expose the Product task and result path
 
+Status: an additive local API contract proposal is available at
+[M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md). It awaits user review after an
+independent read-only PASS on 2026-11-09; no Product HTTP route is implemented.
 Depends on: P3 and accepted Product catalog/runner contracts. Boundary: `control_plane/` Product
 service/API/operator surface, using existing catalog, Task/Run journals and Runtime command service.
 Agree the additive request/status/cancellation/review contract before implementation. Keep fixture
