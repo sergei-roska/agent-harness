@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Agent Harness | M2 UI proposal</title>
+  <script>
+    (function () {
+      var theme = new URLSearchParams(window.location.search).get("theme") || "";
+      if (theme !== "light" && theme !== "dark") {
+        try { theme = localStorage.getItem("harness-m2-preview-theme") || ""; } catch (error) {}
+      }
+      if (theme !== "light" && theme !== "dark") {
+        theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
+      document.documentElement.dataset.theme = theme;
+    }());
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      --canvas: #edf1f6;
+      --surface: #edf1f6;
+      --surface-strong: #f5f7fa;
+      --inset: #e5eaf1;
+      --ink: #202b3c;
+      --muted: #596779;
+      --line: #d5dce6;
+      --accent: #3d5fae;
+      --accent-soft: #e1e9ff;
+      --good: #26785f;
+      --good-bg: #e0f2e9;
+      --warn: #805313;
+      --warn-bg: #f8edd7;
+      --bad: #a64650;
+      --bad-bg: #f8e5e7;
+      --disabled: #596779;
+      --disabled-bg: #dfe5ed;
+      --disabled-line: #8a96a6;
+      --focus: #244eb3;
+      --shadow-raised: 7px 7px 16px #cfd5de, -7px -7px 16px #fff;
+      --shadow-soft: 3px 3px 8px #d0d6df, -3px -3px 8px #fff;
+      --shadow-inset: inset 3px 3px 7px #d0d6df, inset -3px -3px 7px #fff;
+      --radius: 18px;
+      --radius-sm: 12px;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --canvas: #202733;
+      --surface: #252e3b;
+      --surface-strong: #2b3543;
+      --inset: #202834;
+      --ink: #edf2f8;
+      --muted: #a9b5c5;
+      --line: #394454;
+      --accent: #9bb4ff;
+      --accent-soft: #344466;
+      --good: #8cd5b5;
+      --good-bg: #244537;
+      --warn: #efc778;
+      --warn-bg: #4b3b20;
+      --bad: #f0a0a6;
+      --bad-bg: #4a2d34;
+      --disabled: #a2adbd;
+      --disabled-bg: #1d2430;
+      --disabled-line: #5b6779;
+      --focus: #c1d0ff;
+      --shadow-raised: 7px 7px 16px #171d25, -7px -7px 16px #303b49;
+      --shadow-soft: 3px 3px 8px #171e27, -3px -3px 8px #303b49;
+      --shadow-inset: inset 3px 3px 7px #18202a, inset -3px -3px 7px #303b49;
+    }
+    * { box-sizing: border-box; }
+    html { min-width: 320px; scroll-behavior: smooth; }
+    body { margin: 0; background: var(--canvas); color: var(--ink); font-size: 14px; line-height: 1.5; }
+    button, input, textarea, select { color: inherit; font: inherit; }
+    button, a { -webkit-tap-highlight-color: transparent; }
+    button:focus-visible, a:focus-visible, select:focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 3px;
+    }
+    button { cursor: pointer; }
+    a { color: inherit; text-decoration: none; }
+    .shell { min-height: 100vh; display: grid; grid-template-columns: 246px minmax(0, 1fr); }
+    .sidebar { display: flex; flex-direction: column; gap: 26px; padding: 24px 18px; border-right: 1px solid var(--line); }
+    .brand { display: flex; align-items: center; gap: 11px; font-size: 16px; font-weight: 760; letter-spacing: -.03em; }
+    .brand-mark { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 13px; background: var(--surface); color: var(--accent); box-shadow: var(--shadow-soft); font-weight: 800; }
+    .eyebrow { color: var(--muted); font-size: 10px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
+    .project-button { width: 100%; padding: 11px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--inset); box-shadow: var(--shadow-inset); text-align: left; font-weight: 700; }
+    .project-button small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; font-weight: 500; }
+    .nav-group { display: grid; gap: 8px; }
+    .nav { display: grid; gap: 5px; }
+    .nav a { display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: var(--radius-sm); color: var(--muted); font-weight: 620; }
+    .nav a:hover { background: var(--surface-strong); color: var(--ink); }
+    .nav a[aria-current="page"] { background: var(--accent-soft); box-shadow: var(--shadow-soft); color: var(--accent); }
+    .nav-icon { width: 19px; color: currentColor; text-align: center; font-size: 12px; font-weight: 800; }
+    .side-bottom { display: grid; gap: 12px; margin-top: auto; }
+    .runtime-mini { padding: 13px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-soft); }
+    .runtime-mini-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 700; }
+    .fixture-note { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; color: var(--muted); font-size: 11px; }
+    .main { min-width: 0; }
+    .topbar { min-height: 74px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 32px; border-bottom: 1px solid var(--line); }
+    .topbar-start, .topbar-actions { display: flex; align-items: center; gap: 12px; }
+    .breadcrumb { color: var(--muted); font-weight: 600; }
+    .content { width: min(1160px, 100%); margin: 0 auto; padding: 30px 32px 48px; }
+    .preview-banner { display: flex; align-items: flex-start; gap: 11px; margin-bottom: 26px; padding: 13px 15px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--muted); }
+    .preview-banner strong { display: block; color: var(--ink); }
+    .preview-mark { display: grid; flex: 0 0 22px; width: 22px; height: 22px; place-items: center; border-radius: 50%; background: var(--warn-bg); color: var(--warn); font-weight: 800; }
+    .page { display: none; }
+    .page.active { display: block; }
+    .page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 22px; }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 { margin-bottom: 4px; font-size: clamp(24px, 3vw, 30px); line-height: 1.2; letter-spacing: -.035em; }
+    h2 { margin-bottom: 14px; font-size: 16px; letter-spacing: -.015em; }
+    h3 { margin-bottom: 5px; font-size: 14px; }
+    .subhead { margin: 0; color: var(--muted); }
+    .grid { display: grid; gap: 18px; }
+    .grid.two { grid-template-columns: minmax(0, 1.4fr) minmax(270px, .9fr); }
+    .grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .card { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-soft); }
+    .card.inset { background: var(--inset); box-shadow: var(--shadow-inset); }
+    .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 15px; }
+    .metric { display: flex; align-items: baseline; gap: 12px; margin: 6px 0 2px; font-size: 27px; font-weight: 760; letter-spacing: -.04em; }
+    .metric .metric-label { font-size: 13px; letter-spacing: 0; }
+    .status { display: inline-flex; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid transparent; border-radius: 999px; font-size: 11px; font-weight: 750; white-space: nowrap; }
+    .status.warn { background: var(--warn-bg); color: var(--warn); }
+    .status.good { background: var(--good-bg); color: var(--good); }
+    .status.bad { background: var(--bad-bg); color: var(--bad); }
+    .status.neutral { border-color: var(--line); background: var(--surface-strong); color: var(--muted); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    .fact-list { display: grid; gap: 0; margin: 0; }
+    .fact { display: flex; justify-content: space-between; gap: 18px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .fact:last-child { border-bottom: 0; }
+    .fact dt { color: var(--muted); }
+    .fact dd { margin: 0; text-align: right; font-weight: 650; }
+    .action-row { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 18px; }
+    .button { min-height: 38px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); box-shadow: var(--shadow-soft); font-weight: 650; }
+    .button.primary { border-color: transparent; background: var(--accent); color: #fff; }
+    .button.danger { border-color: var(--bad); color: var(--bad); }
+    .button:disabled { cursor: not-allowed; border: 1px dashed var(--disabled-line); background: var(--disabled-bg); box-shadow: var(--shadow-inset); color: var(--disabled); opacity: 1; }
+    .button.primary:disabled { background: var(--disabled-bg); color: var(--disabled); }
+    .disabled-reason { margin: 9px 0 0; color: var(--muted); font-size: 12px; }
+    .list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+    .task-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 13px 14px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface-strong); }
+    .task-title { display: block; font-weight: 700; }
+    .task-meta { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+    .notice { display: flex; align-items: flex-start; gap: 10px; padding: 13px 14px; border-radius: 13px; background: var(--warn-bg); color: var(--warn); }
+    .notice strong { display: block; color: inherit; }
+    .notice p { margin: 0; font-size: 12px; }
+    .progress { height: 8px; overflow: hidden; margin: 13px 0 7px; border-radius: 99px; background: var(--inset); box-shadow: var(--shadow-inset); }
+    .progress span { display: block; width: 68%; height: 100%; border-radius: inherit; background: var(--accent); }
+    .theme-button { min-height: 38px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); box-shadow: var(--shadow-soft); font-weight: 650; }
+    .empty-state { padding: 17px; border: 1px dashed var(--line); border-radius: 13px; color: var(--muted); }
+    .detail-layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(260px, .8fr); gap: 18px; }
+    .task-input { width: 100%; min-height: 104px; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--inset); box-shadow: var(--shadow-inset); }
+    .help { color: var(--muted); font-size: 11px; }
+    .footer-note { margin-top: 28px; color: var(--muted); font-size: 11px; text-align: center; }
+    [hidden] { display: none !important; }
+    @media (max-width: 920px) {
+      .shell { grid-template-columns: 210px minmax(0, 1fr); }
+      .content { padding: 24px 20px 38px; }
+      .grid.three { grid-template-columns: 1fr 1fr; }
+      .grid.two, .detail-layout { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 650px) {
+      .shell { display: block; }
+      .sidebar { gap: 14px; padding: 14px 16px; border-right: 0; border-bottom: 1px solid var(--line); }
+      .brand { display: none; }
+      .project-button { max-width: 100%; }
+      .nav-group { gap: 5px; }
+      .nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 2px; }
+      .nav a { min-width: 0; padding: 9px 11px; }
+      .side-bottom { display: none; }
+      .topbar { min-height: 58px; padding: 9px 16px; }
+      .content { padding: 18px 14px 32px; }
+      .preview-banner { margin-bottom: 19px; }
+      .page-heading { align-items: flex-start; flex-direction: column; }
+      .grid.three { grid-template-columns: 1fr; }
+      .card { padding: 16px; }
+      .task-row { grid-template-columns: 1fr; justify-items: start; }
+      .fact { gap: 12px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">AH</span><span>Agent Harness</span></a>
+      <div>
+        <div class="eyebrow">Project context</div>
+        <button class="project-button" type="button" disabled aria-describedby="project-help">
+          agent-harness <small>Local workspace preview</small>
+        </button>
+        <p class="help" id="project-help">Project switching is not connected in this proposal.</p>
+      </div>
+      <div class="nav-group">
+        <div class="eyebrow">Workspace</div>
+        <nav class="nav" aria-label="Workspace pages">
+          <a href="#overview" data-page="overview" aria-current="page"><span class="nav-icon" aria-hidden="true">OV</span>Overview</a>
+          <a href="#tasks" data-page="tasks"><span class="nav-icon" aria-hidden="true">TK</span>Tasks</a>
+          <a href="#accounts" data-page="accounts"><span class="nav-icon" aria-hidden="true">AC</span>Accounts</a>
+          <a href="#runtime" data-page="runtime"><span class="nav-icon" aria-hidden="true">RT</span>Runtime</a>
+        </nav>
+      </div>
+      <div class="side-bottom">
+        <section class="runtime-mini" aria-label="Runtime summary">
+          <div class="runtime-mini-head"><span>Runtime</span><span class="status neutral"><span class="dot"></span>Stopped</span></div>
+          <p class="help" style="margin:8px 0 0">Provider dispatch is unavailable.</p>
+        </section>
+        <div class="fixture-note">Design proposal with fixture data. No account, task, or Runtime action is connected.</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-start"><span class="breadcrumb" id="breadcrumb">Workspace / Overview</span></div>
+        <div class="topbar-actions">
+          <span class="status warn">Design preview</span>
+          <button class="theme-button" id="themeButton" type="button" aria-pressed="false">Dark theme</button>
+        </div>
+      </header>
+      <div class="content">
+        <div class="preview-banner" role="note">
+          <span class="preview-mark" aria-hidden="true">i</span>
+          <div><strong>Design proposal - fixture data</strong>This screen shows proposed M2 account, task, result, and Runtime states. It does not read or change product state.</div>
+        </div>
+
+        <section class="page active" id="page-overview" aria-labelledby="overview-title">
+          <div class="page-heading"><div><h1 id="overview-title">Project overview</h1><p class="subhead">A compact view of work, provider eligibility, and Runtime state.</p></div><span class="status neutral">agent-harness</span></div>
+          <div class="grid three" style="margin-bottom:18px">
+            <article class="card">
+              <div class="eyebrow">Product Runtime</div>
+              <div class="metric">Stopped</div>
+              <div class="metric-label">No owner process is active.</div>
+              <div class="action-row"><button class="button primary" type="button" disabled aria-describedby="runtime-disabled">Start Runtime</button></div>
+              <p class="disabled-reason" id="runtime-disabled">Unavailable until the process-bound provider path is accepted.</p>
+            </article>
+            <article class="card">
+              <div class="eyebrow">Tasks</div>
+              <div class="metric">2 <span class="metric-label">fixture records</span></div>
+              <div class="metric-label">One waiting for approval, one in recovery.</div>
+              <div class="action-row"><a class="button" href="#tasks">View tasks</a><button class="button primary" type="button" disabled aria-describedby="submit-disabled">Submit Task</button></div>
+              <p class="disabled-reason" id="submit-disabled">Task submission is not connected in this design preview.</p>
+            </article>
+            <article class="card">
+              <div class="eyebrow">Provider access</div>
+              <div class="metric">Unknown</div>
+              <div class="metric-label">No current quota observation or billing confirmation.</div>
+              <div class="action-row"><a class="button" href="#accounts">Review account</a></div>
+            </article>
+          </div>
+          <div class="grid two">
+            <section class="card">
+              <div class="card-head"><div><h2>Recent Tasks</h2><p class="subhead">Fixture state is labeled on each row.</p></div><a class="button" href="#tasks">All Tasks</a></div>
+              <ul class="list">
+                <li class="task-row"><div><a class="task-title" href="#tasks">Update local bootstrap documentation</a><span class="task-meta">Fixture task - project setup</span></div><span class="status warn">Waiting for approval</span></li>
+                <li class="task-row"><div><a class="task-title" href="#tasks">Inspect interrupted run evidence</a><span class="task-meta">Fixture task - recovery state</span></div><span class="status bad">Recovery required</span></li>
+              </ul>
+            </section>
+            <section class="card inset">
+              <div class="card-head"><div><h2>Account and quota</h2><p class="subhead">Source and freshness are visible with the value.</p></div><span class="status neutral">Codex profile</span></div>
+              <dl class="fact-list">
+                <div class="fact"><dt>Credential state</dt><dd><span class="status warn">Present, unverified</span></dd></div>
+                <div class="fact"><dt>Quota</dt><dd>Unknown</dd></div>
+                <div class="fact"><dt>Billing</dt><dd>Unknown</dd></div>
+                <div class="fact"><dt>Observation source</dt><dd>None</dd></div>
+              </dl>
+              <p class="disabled-reason">Unknown is not zero remaining quota and does not imply eligibility.</p>
+            </section>
+          </div>
+        </section>
+
+        <section class="page" id="page-tasks" aria-labelledby="tasks-title" hidden>
+          <div class="page-heading"><div><h1 id="tasks-title">Tasks and results</h1><p class="subhead">Submission, approval, progress, recovery, and result stay in one project context.</p></div><button class="button primary" type="button" disabled aria-describedby="task-page-disabled">New Task</button></div>
+          <p class="disabled-reason" id="task-page-disabled">The Product Task API is not connected to this proposal.</p>
+          <div class="detail-layout" style="margin-top:18px">
+            <section class="card">
+              <div class="card-head"><div><h2>Task queue</h2><p class="subhead">All rows are illustrative fixture records.</p></div><span class="status neutral">2 records</span></div>
+              <ul class="list">
+                <li class="task-row"><div><a class="task-title" href="#tasks">Update local bootstrap documentation</a><span class="task-meta">Run 1 - final review is required before closure.</span></div><span class="status warn">Waiting for approval</span></li>
+                <li class="task-row"><div><a class="task-title" href="#tasks">Inspect interrupted run evidence</a><span class="task-meta">Run 2 - external effect status is unresolved.</span></div><span class="status bad">Recovery required</span></li>
+              </ul>
+            </section>
+            <section class="card">
+              <div class="card-head"><div><h2>Task detail</h2><p class="subhead">Update local bootstrap documentation</p></div><span class="status warn">Waiting for approval</span></div>
+              <div class="notice"><div><strong>Approval required</strong><p>The Task cannot continue until the requested action is reviewed.</p></div></div>
+              <div class="progress" aria-label="Task progress"><span></span></div>
+              <p class="help">2 of 3 fixture steps complete. Progress is illustrative, not live execution evidence.</p>
+              <div class="card inset" style="margin-top:17px">
+                <div class="eyebrow">Result</div>
+                <p style="margin:7px 0 0">A proposed documentation change is ready for review. No artifact is attached in this fixture state.</p>
+              </div>
+              <div class="action-row"><button class="button danger" type="button" disabled aria-describedby="cancel-disabled">Cancel Task</button><button class="button" type="button" disabled>Review result</button></div>
+              <p class="disabled-reason" id="cancel-disabled">Task controls are unavailable in this design preview.</p>
+            </section>
+          </div>
+        </section>
+
+        <section class="page" id="page-accounts" aria-labelledby="accounts-title" hidden>
+          <div class="page-heading"><div><h1 id="accounts-title">Accounts and providers</h1><p class="subhead">Profile state is separate from current quota and billing evidence.</p></div><span class="status warn">No live connection</span></div>
+          <div class="grid two">
+            <section class="card">
+              <div class="card-head"><div><h2>Codex profile</h2><p class="subhead">Harness-owned profile - fixture data</p></div><span class="status warn">Present, unverified</span></div>
+              <dl class="fact-list">
+                <div class="fact"><dt>Profile</dt><dd>codex-profile-local</dd></div>
+                <div class="fact"><dt>Credential source</dt><dd>Harness profile home</dd></div>
+                <div class="fact"><dt>Authentication</dt><dd>Not verified</dd></div>
+                <div class="fact"><dt>Quota value</dt><dd>Unknown</dd></div>
+                <div class="fact"><dt>Observed at</dt><dd>Not observed</dd></div>
+                <div class="fact"><dt>Billing classification</dt><dd>Unknown</dd></div>
+              </dl>
+              <div class="action-row"><button class="button primary" type="button" disabled aria-describedby="account-actions-disabled">Connect profile</button><button class="button" type="button" disabled>Check account</button><button class="button danger" type="button" disabled>Remove profile</button></div>
+              <p class="disabled-reason" id="account-actions-disabled">Provisioning and account operations are not accepted or connected.</p>
+            </section>
+            <section class="card inset">
+              <div class="card-head"><div><h2>Spending controls</h2><p class="subhead">Unknown billing stays unavailable.</p></div><span class="status neutral">Credits off</span></div>
+              <label for="creditToggle" style="display:block;font-weight:700">Allow credit use</label>
+              <div style="display:flex;align-items:center;gap:10px;margin:9px 0 5px">
+                <input id="creditToggle" type="checkbox" disabled aria-describedby="credit-help">
+                <span>Off</span>
+              </div>
+              <p class="disabled-reason" id="credit-help">This control is disabled. Paid use has no approved scope, and billing enforcement is unverified.</p>
+              <div class="notice" style="margin-top:20px"><div><strong>Quota is unknown</strong><p>No recent observation is available. A reset hint alone would not confirm availability.</p></div></div>
+            </section>
+          </div>
+        </section>
+
+        <section class="page" id="page-runtime" aria-labelledby="runtime-title" hidden>
+          <div class="page-heading"><div><h1 id="runtime-title">Runtime controls</h1><p class="subhead">Runtime lifecycle is independent from Task submission and cancellation.</p></div><span class="status neutral"><span class="dot"></span>Stopped</span></div>
+          <div class="grid two">
+            <section class="card">
+              <div class="card-head"><div><h2>Product Runtime</h2><p class="subhead">No owner generation is active.</p></div><span class="status neutral">Stopped</span></div>
+              <dl class="fact-list">
+                <div class="fact"><dt>Owner generation</dt><dd>None</dd></div>
+                <div class="fact"><dt>Execution basis</dt><dd>Not selected</dd></div>
+                <div class="fact"><dt>Process observation</dt><dd>Not available</dd></div>
+                <div class="fact"><dt>Recovery state</dt><dd>None</dd></div>
+              </dl>
+              <div class="action-row"><button class="button primary" type="button" disabled aria-describedby="runtime-actions-disabled">Start Runtime</button><button class="button danger" type="button" disabled>Stop Runtime</button><button class="button" type="button" disabled>Inspect recovery</button></div>
+              <p class="disabled-reason" id="runtime-actions-disabled">Process-bound Codex startup and operator actions are not accepted in this proposal.</p>
+            </section>
+            <section class="card">
+              <h2>Runtime versus Task</h2>
+              <ul class="list">
+                <li class="task-row"><div><span class="task-title">Runtime</span><span class="task-meta">Owns scheduling and process lifecycle.</span></div><span class="status neutral">Stopped</span></li>
+                <li class="task-row"><div><span class="task-title">Task</span><span class="task-meta">Owns one requested unit of project work.</span></div><span class="status warn">Waiting for approval</span></li>
+              </ul>
+              <p class="disabled-reason" style="margin-top:14px">Starting the Runtime does not submit a Task. Stopping the Runtime does not claim that a Task was cancelled or an external effect was reversed.</p>
+            </section>
+          </div>
+        </section>
+        <p class="footer-note">Static M2 design proposal. View navigation and theme are local preview behavior only.</p>
+      </div>
+    </main>
+  </div>
+  <script>
+    (function () {
+      var navLinks = Array.from(document.querySelectorAll("[data-page]"));
+      var pages = Array.from(document.querySelectorAll(".page"));
+      var breadcrumb = document.getElementById("breadcrumb");
+      var pageNames = { overview: "Overview", tasks: "Tasks", accounts: "Accounts", runtime: "Runtime" };
+      function setPage(name) {
+        if (!pageNames[name]) name = "overview";
+        pages.forEach(function (page) {
+          var active = page.id === "page-" + name;
+          page.hidden = !active;
+          page.classList.toggle("active", active);
+        });
+        navLinks.forEach(function (link) {
+          if (link.dataset.page === name) link.setAttribute("aria-current", "page");
+          else link.removeAttribute("aria-current");
+        });
+        breadcrumb.textContent = "Workspace / " + pageNames[name];
+      }
+      function routeFromHash() { setPage(window.location.hash.slice(1) || "overview"); }
+      window.addEventListener("hashchange", routeFromHash);
+      routeFromHash();
+      var themeButton = document.getElementById("themeButton");
+      function updateThemeButton() {
+        var dark = document.documentElement.dataset.theme === "dark";
+        themeButton.textContent = dark ? "Light theme" : "Dark theme";
+        themeButton.setAttribute("aria-pressed", String(dark));
+      }
+      themeButton.addEventListener("click", function () {
+        var next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+        document.documentElement.dataset.theme = next;
+        try { localStorage.setItem("harness-m2-preview-theme", next); } catch (error) {}
+        updateThemeButton();
+      });
+      updateThemeButton();
+    }());
+  </script>
+</body>
+</html>
