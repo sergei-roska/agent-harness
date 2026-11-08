@@ -400,6 +400,27 @@ def _auth_file_identity(info: os.stat_result) -> CodexAuthFileIdentity:
     )
 
 
+def _directory_path_matches(path: Path, descriptor: int, *, private: bool = False) -> bool:
+    try:
+        path_info = os.stat(path, follow_symlinks=False)
+        descriptor_info = os.fstat(descriptor)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(path_info.st_mode) or (path_info.st_dev, path_info.st_ino) != (
+        descriptor_info.st_dev,
+        descriptor_info.st_ino,
+    ):
+        return False
+    if private and (
+        path_info.st_uid != os.geteuid()
+        or stat.S_IMODE(path_info.st_mode) != _DIR_MODE
+        or descriptor_info.st_uid != os.geteuid()
+        or stat.S_IMODE(descriptor_info.st_mode) != _DIR_MODE
+    ):
+        return False
+    return True
+
+
 def inspect_auth_file_identity(layout: CodexProfileLayout) -> CodexAuthFileIdentity | None:
     """Inspect auth.json metadata without reading its contents; None means absent only."""
     profile_id = _validated_profile_id(layout.profile_id)
@@ -424,34 +445,57 @@ def inspect_auth_file_identity(layout: CodexProfileLayout) -> CodexAuthFileIdent
                 dir_fd=codex_fd,
             )
         except FileNotFoundError:
-            return None
+            auth_fd = None
         except OSError as exc:
             raise CodexProfileHomeIntegrityError("auth.json cannot be opened safely") from exc
 
-        info = os.fstat(auth_fd)
-        mode = stat.S_IMODE(info.st_mode)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or mode & 0o077 != 0
-            or mode & 0o7000 != 0
-            or mode & stat.S_IRUSR == 0
-            or mode & stat.S_IXUSR != 0
-            or info.st_nlink != 1
-        ):
-            raise CodexProfileHomeIntegrityError("auth.json metadata is unsafe")
+        identity: CodexAuthFileIdentity | None = None
+        if auth_fd is None:
+            try:
+                os.stat(_AUTH_FILE_NAME, dir_fd=codex_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise CodexProfileHomeIntegrityError(
+                    "auth.json changed during metadata inspection"
+                ) from exc
+            else:
+                raise CodexProfileHomeIntegrityError("auth.json changed during metadata inspection")
+        else:
+            info = os.fstat(auth_fd)
+            mode = stat.S_IMODE(info.st_mode)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or mode & 0o077 != 0
+                or mode & 0o7000 != 0
+                or mode & stat.S_IRUSR == 0
+                or mode & stat.S_IXUSR != 0
+                or info.st_nlink != 1
+            ):
+                raise CodexProfileHomeIntegrityError("auth.json metadata is unsafe")
 
-        try:
-            path_info = os.stat(_AUTH_FILE_NAME, dir_fd=codex_fd, follow_symlinks=False)
-        except OSError as exc:
+            try:
+                path_info = os.stat(_AUTH_FILE_NAME, dir_fd=codex_fd, follow_symlinks=False)
+            except OSError as exc:
+                raise CodexProfileHomeIntegrityError(
+                    "auth.json changed during metadata inspection"
+                ) from exc
+            if not stat.S_ISREG(path_info.st_mode) or _auth_file_identity(
+                path_info
+            ) != _auth_file_identity(info):
+                raise CodexProfileHomeIntegrityError("auth.json changed during metadata inspection")
+            identity = _auth_file_identity(info)
+
+        if not (
+            _directory_path_matches(layout.profile_dir.parent, root_fd)
+            and _directory_path_matches(layout.profile_dir, profile_fd, private=True)
+            and _directory_path_matches(layout.codex_home, codex_fd, private=True)
+        ):
             raise CodexProfileHomeIntegrityError(
-                "auth.json changed during metadata inspection"
-            ) from exc
-        if not stat.S_ISREG(path_info.st_mode) or _auth_file_identity(
-            path_info
-        ) != _auth_file_identity(info):
-            raise CodexProfileHomeIntegrityError("auth.json changed during metadata inspection")
-        return _auth_file_identity(info)
+                "Codex profile path changed during auth-file inspection"
+            )
+        return identity
     finally:
         if auth_fd is not None:
             os.close(auth_fd)

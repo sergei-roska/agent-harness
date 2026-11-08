@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import agent_harness.providers.codex.profile_home as profile_home_module
 from agent_harness.providers.codex.profile_home import (
     CHILD_ENVIRONMENT_KEYS,
     CODEX_CONFIG_TOML,
@@ -448,6 +449,37 @@ def test_auth_file_refuses_symlinks_and_hardlinks(tmp_path: Path, root: Path) ->
     os.mkfifo(auth_file)
     with pytest.raises(CodexProfileHomeIntegrityError):
         verify_home_integrity(layout)
+
+
+def test_auth_file_refuses_codex_directory_replacement_during_inspection(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = prepare_profile_home(root, "acct-main")
+    auth_file = layout.codex_home / "auth.json"
+    auth_file.write_text("safe detached test file", encoding="ascii")
+    auth_file.chmod(0o600)
+    detached = layout.profile_dir / "codex-detached"
+    replacement_auth = layout.codex_home / "auth.json"
+    original_open = profile_home_module._private_directory_fd
+    replaced = False
+
+    def replace_codex_after_open(parent_fd: int, name: str) -> int:
+        nonlocal replaced
+        descriptor = original_open(parent_fd, name)
+        if name == "codex" and not replaced:
+            replaced = True
+            layout.codex_home.rename(detached)
+            layout.codex_home.mkdir(mode=0o700)
+            replacement_auth.write_text("unsafe replacement", encoding="ascii")
+            replacement_auth.chmod(0o644)
+        return descriptor
+
+    monkeypatch.setattr(profile_home_module, "_private_directory_fd", replace_codex_after_open)
+    with pytest.raises(CodexProfileHomeIntegrityError):
+        inspect_auth_file_identity(layout)
+
+    assert replaced
+    assert stat.S_IMODE(os.lstat(replacement_auth).st_mode) == 0o644
 
 
 def test_auth_file_refuses_foreign_owner_metadata(
