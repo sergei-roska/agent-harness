@@ -1305,7 +1305,7 @@ Single-pin coordinator callers remain supported. Independent Sol review accepted
 on 2026-11-08. This amendment does not wire ProductRuntimeGeneration, quota composition, startup,
 or live process-use authority.
 
-## Candidate: owner-mediated Codex quota observation
+## Accepted offline: owner-mediated Codex quota observation
 
 When both owner arguments are absent, composition uses the existing standalone scoped quota path.
 When both are present, the observer uses the supplied profile, exact quota observation ID, and
@@ -1321,6 +1321,6 @@ cannot produce a successful quota result: they request ABORT and propagate the f
 resolution. The profile lock is released only before launch entry, after a typed prelaunch
 refusal/cancellation, or after exact owner RESOLVED. Ambiguous placement, failed close/join,
 failed resolution, or unconfirmed terminal reply retains the lock with the unresolved owner state.
-The standalone scoped observer retains its existing launch and cleanup behavior. This is an
-implementation candidate pending independent review; it does not wire ProductRuntimeGeneration,
+The standalone scoped observer retains its existing launch and cleanup behavior. Independent Sol
+review accepted this implementation on 2026-11-08. This does not wire ProductRuntimeGeneration,
 startup, START, controller, or live process-use authority.
