@@ -68,15 +68,15 @@ end-to-end restart acceptance remain open.
 
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
-Status: design, P2a, P2b/P2b-1, the P2b-2 mediation contract, its P2b-2a external AppServer
-session slice, P2b-2f exact session-join receipt boundary, P2b-2g parent-owned supervisor
-scaffold, and P2b-2h standalone owner-task request-pump primitive are accepted offline after
-independent review. The active-owner cleanup authority design is accepted offline, but its
-implementation remains open. P2b-2n owner-operation coordinator integration is accepted offline
-after independent Sol review on 2026-11-08. Overall composition remains incomplete;
-Product/Codex wiring and exact live scope cleanup remain open.
-Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See
-[accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation)
+Status: P2 composition design, P2a, P2b gate contract/standalone primitive, and P2b-2 contracts
+and implementation slices through 2p are accepted offline after independent review. The latest
+2n owner-operation coordinator, 2o active cleanup guard/exact stop, and 2p exact-scope
+proof/terminal resolution are independently accepted by Sol. Overall composition remains
+incomplete: normal Product/Codex launch wiring, process-bound START selection, and installed
+recovery integration remain open. Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates
+remain closed. See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
+[section 185](MASTER_PLAN.md#185-m2-p2b-2p-exact-scope-empty-proof-and-terminal-resolution-accepted-offline-2026-11-08),
+the [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
 and [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).
 Depends on: P1 accepted and the accepted [fixed-child composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design).
 Boundary: `runtime/product_resources.py`, `product_startup.py`,
@@ -123,7 +123,9 @@ P2b-2 protocol-task ownership clarification accepted offline after independent S
 2026-11-07. The P2b-2a external client session, P2b-2b standalone exact `OBSERVED` readback,
 P2b-2c acquisition-backed profile-lock duplication, P2b-2d typed owner request boundary, and
 P2b-2e owner profile-lock capability bridge are also implemented and accepted offline.
-Product/Codex Task/quota launch, STOP and recovery wiring remain open. See the
+The active owner-operation cleanup path now proves exact scope emptiness and gates terminal
+resolution through 2p. Product/Codex Task/quota dispatch and installed STOP/recovery lifecycle
+integration remain open; the current Product startup is still fixed-fake only. See the
 [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate),
 [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
 and [protocol-task ownership clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-p2b-2-protocol-task-ownership-clarification).
@@ -131,6 +133,8 @@ Implementation evidence is in [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2
 [section 167](MASTER_PLAN.md#167-m2-p2b-2-protocol-task-ownership-clarification-accepted-offline-2026-11-07),
 and [section 168](MASTER_PLAN.md#168-m2-p2b-2b-exact-observed-append-and-readback-implemented-and-accepted-offline-2026-11-07)
 and [section 169](MASTER_PLAN.md#169-m2-p2b-2c-acquisition-backed-profilelock-duplication-implemented-and-accepted-offline-2026-11-07).
+The offline cleanup implementation is recorded in [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08)
+and [section 185](MASTER_PLAN.md#185-m2-p2b-2p-exact-scope-empty-proof-and-terminal-resolution-accepted-offline-2026-11-08).
 Prerequisites: accepted M2-P1, accepted M2-P2 design, and accepted P2a. The reviewed contract is
 the required basis for a separate runner implementation brief.
 Objective: specify active `RUNNING` owner authority, bounded admission through launcher join and
