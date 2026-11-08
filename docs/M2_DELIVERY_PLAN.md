@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `43f987e`, 2026-11-07. M2 is open. This is the
+Planning baseline: `develop` at `f7ada62`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -68,8 +68,9 @@ end-to-end restart acceptance remain open.
 
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
-Status: design, P2a, P2b/P2b-1, the P2b-2 mediation contract, and its narrow P2b-2a external
-AppServer session slice accepted offline after independent Sol review on 2026-11-07. Overall
+Status: design, P2a, P2b/P2b-1, the P2b-2 mediation contract, its P2b-2a external AppServer
+session slice, and the P2b-2f exact session-join receipt boundary are accepted offline after
+independent review. Overall
 composition remains incomplete; Product/Codex wiring remains open.
 Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See
 [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation)
@@ -220,10 +221,10 @@ process watcher, teardown, abort, stop, and exact-unit cleanup tasks. A blocked 
 terminal reply, proof consumption, Task writes, and lease release. Recovery lock/proof follows
 exact-empty proof, duplicate close, child-original close, child join, and confirmation that inherited
 descriptors are gone. Fixed-fake startup and M2-S1/M2-S2/live authority remain closed. Only the
-narrow P2b-2a client session, exact standalone `OBSERVED` readback, acquisition-backed profile-lock
-duplication, typed request boundary, and profile-lock capability bridge described below are
-implemented; full P2b-2 Product/Codex integration remains open. The named future implementation
-acceptance tests have not been run.
+narrow P2b-2a client session, P2b-2f session-join receipt, exact standalone `OBSERVED` readback,
+acquisition-backed profile-lock duplication, typed request boundary, and profile-lock capability
+bridge described below are implemented; full P2b-2 Product/Codex integration remains open. The
+named future implementation acceptance tests have not been run.
 
 ##### M2-P2b-2a. Implement external AppServer session boundary
 
@@ -336,6 +337,31 @@ request pump, supervise a Process/scope, write journal records, wire ProductRunn
 Task/quota/STOP/recovery lifecycle. Those remain in the P2b-2 integration boundary; startup remains
 `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See [protocol lock-source clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract),
 [MASTER_PLAN section 171](MASTER_PLAN.md#171-m2-p2b-2e-owner-profile-lock-capability-bridge-implemented-and-accepted-offline-2026-11-07).
+
+##### M2-P2b-2f. Require an exact joined-session receipt before owner resolution
+
+Status: implemented and accepted offline after independent review on 2026-11-08. Source commits:
+`ddbde2e` and `edb170e`. Boundary: `providers/codex/client.py`,
+`runtime/product_process_use_requests.py`, and their focused tests. One exact `AppServerStreams`
+instance can be claimed by one `ExternalAppServerClient`; a receipt is issued only after its
+session-owned tasks and any recorded handler close have joined. The receipt is bound to that exact
+stream-container identity, so unrelated and replaced containers do not match. The base
+`AppServerClient` constructor rejects externally managed streams.
+`OwnerProcessUsePort.request_resolution` requires the receipt as a keyword-only argument.
+
+The focused command `uv run --locked pytest -q tests/unit/test_codex_app_server_client.py
+tests/unit/test_product_process_use_requests.py` passed 94 tests. Ruff lint/format, mypy for the two
+touched source modules, `git diff --check`, and ASCII checks passed. Full `uv run --locked mypy src
+tests` still reports 24 existing errors; the same errors reproduce on the `develop` baseline
+`f7ada62`. The full test suite was not run.
+
+This is an ownership-evidence boundary only. The owner request pump must still compare the receipt
+against the exact streams retained for the placement. It does not prove process termination, scope
+emptiness, physical endpoint closure, or lock-descriptor ordering, and does not implement parent
+supervision, ProductRunner/Codex wiring, Task/quota execution, STOP/recovery, or Codex startup
+selection. Startup stays `FIXED_FAKE_V1`; M2-S1/S2 and live gates remain closed. See the [accepted
+receipt protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-exact-external-session-join-receipt),
+[Codex client contract](CODEX_APP_SERVER_CLIENT.md), and [MASTER_PLAN section 172](MASTER_PLAN.md#172-m2-p2b-2f-exact-external-session-join-receipt-implemented-and-accepted-offline-2026-11-08).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

@@ -10,7 +10,7 @@ import sys
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -20,13 +20,16 @@ from agent_harness.providers.codex.client import (
     DECLINE_RESULTS,
     SERVER_REQUEST_METHODS,
     AppServerClient,
+    AppServerReader,
     AppServerStateError,
+    AppServerStdin,
     AppServerStreams,
     CallTimeoutError,
     ClientClosedError,
     ClientLimits,
     ClientState,
     ExternalAppServerClient,
+    ExternalAppServerJoinReceipt,
     HandshakeError,
     LaunchError,
     LaunchSpec,
@@ -38,6 +41,7 @@ from agent_harness.providers.codex.client import (
     ProtocolViolationError,
     ResourceLimitError,
     ServerRequestHandler,
+    external_session_join_receipt_matches,
 )
 from agent_harness.providers.codex.jsonrpc import (
     JsonRpcError,
@@ -327,7 +331,8 @@ async def test_external_close_from_server_handler_does_not_wait_on_itself(rig: R
 
     async def handler(request: JsonRpcRequest) -> Any:
         assert clients
-        await clients[0].close()
+        assert await clients[0].close() is None
+        assert clients[0].join_receipt is None
         close_returned.set()
         return {"closed": True}
 
@@ -338,7 +343,9 @@ async def test_external_close_from_server_handler_does_not_wait_on_itself(rig: R
         "test/serverRequest", {"method": "item/commandExecution/requestApproval"}
     ) == {"sent": True}
     await asyncio.wait_for(close_returned.wait(), timeout=1.0)
-    await client.close()
+    receipt = await client.close()
+    assert type(receipt) is ExternalAppServerJoinReceipt
+    assert client.join_receipt is receipt
     async with asyncio.timeout(1.0):
         while client._server_tasks:
             await asyncio.sleep(0)
@@ -370,7 +377,9 @@ async def test_external_close_joins_handler_that_initiated_cleanup(rig: Rig) -> 
     await asyncio.sleep(0.05)
     assert not closer.done()
     release_handler.set()
-    await asyncio.wait_for(closer, timeout=1.0)
+    receipt = await asyncio.wait_for(closer, timeout=1.0)
+    assert type(receipt) is ExternalAppServerJoinReceipt
+    assert client.join_receipt is receipt
     async with asyncio.timeout(1.0):
         while client._server_tasks:
             await asyncio.sleep(0)
@@ -426,7 +435,42 @@ async def test_cancelled_external_close_joins_handler_before_propagating(
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(closer, timeout=1.0)
     assert handler_finished.is_set()
+    assert type(client.join_receipt) is ExternalAppServerJoinReceipt
     assert alive(process.pid)
+
+
+async def test_external_join_receipt_is_bound_to_one_exact_stream_session() -> None:
+    def streams() -> AppServerStreams:
+        return AppServerStreams(
+            AppServerStdin(cast(Any, object())),
+            AppServerReader(asyncio.StreamReader()),
+            AppServerReader(asyncio.StreamReader()),
+        )
+
+    exact_streams = streams()
+    unrelated_streams = streams()
+    replaced_streams = dataclasses.replace(
+        exact_streams, stdout=AppServerReader(asyncio.StreamReader())
+    )
+    with pytest.raises(AppServerStateError, match="require ExternalAppServerClient"):
+        AppServerClient(None, check_outgoing=Policy(), streams=exact_streams)
+    client = ExternalAppServerClient(exact_streams, check_outgoing=Policy())
+    with pytest.raises(AppServerStateError, match="already belong to a session"):
+        ExternalAppServerClient(exact_streams, check_outgoing=Policy())
+    with pytest.raises(AppServerStateError, match="already belong to a session"):
+        ExternalAppServerClient(replaced_streams, check_outgoing=Policy())
+    receipt = await client.close()
+    assert type(receipt) is ExternalAppServerJoinReceipt
+    assert external_session_join_receipt_matches(exact_streams, receipt)
+    assert not external_session_join_receipt_matches(unrelated_streams, receipt)
+    assert not external_session_join_receipt_matches(replaced_streams, receipt)
+    assert await client.close() is receipt
+    with pytest.raises(TypeError, match="issued by ExternalAppServerClient"):
+        ExternalAppServerJoinReceipt(
+            exact_streams._join_authority,
+            exact_streams._stream_identity,
+            _seal=object(),
+        )
 
 
 async def test_external_protocol_failure_closes_session_without_containment_claim(
