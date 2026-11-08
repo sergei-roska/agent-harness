@@ -1,9 +1,10 @@
 # Product quota-wait index reconciliation protocol
 
 Status: accepted contract. ProductRunner page discovery and locked due-visit revalidation are
-implemented. Runtime owner, scheduler, timer, provider dispatch and live quota action remain open.
-The TaskStore remains authoritative for Task identity and lifecycle. The separate durable
-observation-retry implementation is an M2-R1 candidate pending independent review.
+implemented. The separate durable observer-retry implementation is accepted offline in
+[MASTER_PLAN section 199](MASTER_PLAN.md#199-m2-r1-durable-quota-observation-retry-implementation-accepted-offline-2026-11-08).
+Runtime owner, scheduler, timer, provider dispatch and live quota action remain open. The TaskStore
+remains authoritative for Task identity and lifecycle.
 
 ## Product behavior this supports
 
@@ -92,6 +93,7 @@ visit after an index loss or an ambiguous legacy entry. The visit must still rec
 state and wait timing under the Task lock, and all independent Spending Guard and execution
 permissions still apply. This protocol grants no live execution authorization.
 
+The offline observer-retry implementation was independently reviewed and accepted on 2026-11-08.
 Observation failures have a different meaning from confirmed exhaustion and must not be written as
 `QuotaWait` evidence. For a Task already in `WAITING_FOR_QUOTA`, each failed fresh observation
 atomically increments a positive failure count and records `failed_at` and a bounded `next_retry_at`
@@ -101,9 +103,9 @@ state creates no retry record. On a later successful observation that still find
 profiles exhausted, ProductRunner writes the normal quota wait and clears the observation retry.
 When the Task leaves `WAITING_FOR_QUOTA`, its retry record is removed. The retry directory is an
 existing-only Product Runtime resource and is included in opened directory pins and the fixed
-generation digest. This candidate does not establish owner-driven resume or profile switching.
+generation digest. This does not establish owner-driven resume or profile switching.
 
-## Candidate revalidation and state changes
+## Due-task revalidation and state changes
 
 A page is advisory because a Task or wait record can change after it is read. The caller must not
 pass a cached candidate directly to generic `run()` as proof that a wait is due. ProductRunner

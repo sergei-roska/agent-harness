@@ -887,7 +887,7 @@ and Runtime scheduler suites passed 183 tests; the fake-server Codex/ProductRunn
 This closes only the missing-index recovery case;
 integrated owner-driven Codex resume and profile switching remain open.
 
-Implementation candidate pending independent review (2026-11-08): a separate atomic
+Offline accepted on 2026-11-08 after independent review: a separate atomic
 Project/Task-scoped quota-observation retry record stores failed time, positive failure count and
 next retry time using the bounded quota back-off policy. Discovery and locked due-visit honor a
 future retry even when the normal quota-wait record is missing or expired. At retry time a fresh
@@ -898,8 +898,12 @@ the fixed generation resource digest. Focused evidence covers missing and expire
 restart persistence, repeated pre-retry discovery, back-off and scope, exhausted restoration,
 Task exit, and Runtime directory identity.
 
-This candidate does not establish integrated owner-driven Codex resume/profile switch, live
-provider behavior, or M2 exit. See the [quota-wait reconciliation protocol](QUOTA_WAIT_RECONCILIATION_PROTOCOL.md).
+Verification: the focused ProductRunner and Runtime resource/scheduler suites passed 360 tests;
+three post-suite targeted regressions also passed. Locked Ruff lint/format, mypy for src/tests,
+diff, ASCII and local Markdown-link checks passed. The full repository pytest suite was not run.
+No live provider, process, model turn, account or paid operation was used. This closes only the
+observation-retry loop; integrated owner-driven Codex resume/profile switch and M2 exit remain
+open. See the [quota-wait reconciliation protocol](QUOTA_WAIT_RECONCILIATION_PROTOCOL.md).
 
 ### M2-T1. Expose the Product task and result path
 
