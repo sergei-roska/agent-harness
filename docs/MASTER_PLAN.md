@@ -3233,3 +3233,19 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   quota mediation, wider P2, P3 installed-child recovery, S1/S2, credentials and live authority
   remain open. Startup remains `FIXED_FAKE_V1`; M2 remains open. See the
   [2q delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2q-route-the-codex-task-adapter-through-owner-process-use-requests).
+
+## 190. M2-P2b-2q cancelled-child lock classification correction (2026-11-08)
+
+- Follow-up commit on the Task-side candidate fixes the pre-launch cancellation drain when the
+  child itself ends with plain `CancelledError`. If its retained source profile lock is still
+  held, the pump now marks the path unresolved and raises `ProductProcessUsePumpUnresolved`;
+  cancellation propagates only after lock release.
+- Verification: focused process-use pump, Codex adapter and runner suites passed 238 tests. The
+  real pump-channel regression delivers the typed pre-handler refusal, cancels the child during
+  cleanup, and confirms the held source lock is classified unresolved. Ruff, format (393 files),
+  mypy (269 source files), `git diff --check` and ASCII checks passed. Full repository pytest was
+  not run. Fake-only checks; no process authority or provider action.
+- ProductRuntime wiring, normal Codex selection, quota mediation, wider P2, P3 installed-child
+  recovery, S1/S2 and live authority remain open. Startup remains `FIXED_FAKE_V1`; M2 remains
+  open. See the
+  [2q delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2q-route-the-codex-task-adapter-through-owner-process-use-requests).

@@ -685,11 +685,12 @@ profile lock. Cleanup errors remain visible; generic CancelledError remains ambi
 not release the lock.
 
 Evidence uses only the fake app-server through a fake owner process-stream port. The focused
-process-use pump plus Codex adapter/runner suites passed 237 tests, including real parent-task
+process-use pump plus Codex adapter/runner suites passed 238 tests, including real parent-task
 cancellation with child cleanup before outer propagation, adapter classification of typed
 pre-handler cancellation and source-lock release, repeated cancellation during paused cleanup,
-cleanup RuntimeError propagation, real ProductProcessUseRequestPump channel launch/resolution,
-failed-resolution lock retention, and generic/entered cancellation cases.
+cleanup RuntimeError propagation, unresolved classification when child cancellation leaves the
+source lock held, real ProductProcessUseRequestPump channel launch/resolution, failed-resolution
+lock retention, and generic/entered cancellation cases.
 `uv run --locked ruff check .`,
 `uv run --locked ruff format --check .` (393 files) and `uv run --locked mypy src tests`
 (269 source files) passed. The full repository pytest suite was not run. This does not wire

@@ -555,6 +555,13 @@ class ProductProcessUseRequestPump:
                     raise ProductProcessUsePumpUnresolved(
                         "child did not release its profile lock after pre-launch refusal"
                     ) from error
+            except asyncio.CancelledError:
+                if lock_source.held:
+                    self._unresolved = True
+                    raise ProductProcessUsePumpUnresolved(
+                        "cancelled child did not release its profile lock after pre-launch refusal"
+                    ) from None
+                raise
             else:
                 if lock_source.held:
                     self._unresolved = True

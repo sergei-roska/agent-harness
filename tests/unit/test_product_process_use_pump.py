@@ -421,6 +421,30 @@ async def test_parent_cancel_does_not_hide_child_cleanup_error_after_prelaunch_r
     _assert_no_pump_tasks()
 
 
+async def test_cancelled_child_with_held_lock_is_unresolved_after_prelaunch_refusal() -> None:
+    lock_state = SimpleNamespace(held=True)
+    lock_source = cast(ProfileLock, lock_state)
+
+    async def launch_handler(_request: Any, _lock_source: Any) -> ProcessUseLaunchPlacement:
+        raise ProductProcessUseRequestCancelled("owner canceled before handler entry")
+
+    pump = _pump(launch_handler=launch_handler)
+
+    async def child() -> str:
+        try:
+            await pump.request_launch(_task_request(), lock_source=lock_source)
+        except ProductProcessUseRequestCancelled:
+            raise asyncio.CancelledError
+        raise AssertionError("pre-handler cancellation proof was lost")
+
+    with pytest.raises(ProductProcessUsePumpUnresolved, match="profile lock"):
+        await pump.run(child())
+    assert lock_state.held
+    assert pump.unresolved
+    assert pump._placement is None
+    _assert_no_pump_tasks()
+
+
 async def test_rejects_resolution_before_launch_and_queued_launch_after_child_exit() -> None:
     streams = _streams()
     placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
