@@ -535,6 +535,70 @@ cleanup guard, exact process cleanup, scope-emptiness proof, Codex/Product wirin
 selection. Startup remains `FIXED_FAKE_V1`; S1/S2 and live gates remain closed. See
 [MASTER_PLAN section 181](MASTER_PLAN.md#181-m2-p2b-2l-product-recovery-gated-by-generation-lease-implemented-and-accepted-offline-2026-11-08).
 
+##### M2-P2b-2m. Specify owner-held operation binding for active cleanup
+
+Status: contract clarification accepted offline after two independent Sol reviews on 2026-11-08,
+with no blockers. Baseline: `5fcd435`. This is design-contract-only and grants no implementation
+authority. The current generation remains fake-only; the active cleanup guard is not implemented.
+The source gap is that ProductRunner's owner-held Task/lease context is not connected to a Codex
+launch operation, the pump routes resolution IDs and a join receipt without reconstructing the
+launch operation, and quota launch requests do not carry their enclosing TaskKey.
+
+Accepted design: before intent or spawn, the exact ProductRunner task owning the generation lease and
+Task lock creates a private owner-held operation binding inside bounded `lease.admission()`. That
+section covers binding creation, intent/readback, launcher placement/join, exact-unit observation,
+and verified OBSERVED readback, then ends; it does not span provider runtime. The binding, lifetime
+lease, and Task lock stay with the owner task through operation and cleanup resolution. The binding
+pins owner/process and generation, `CODEX_PROCESS_BOUND_V1` basis,
+resource/provider/settings/capsule and manager-anchor identities, exact TaskKey, and exactly one
+operation identity: full Task invocation/Attempt/plan, or quota-observation ID registered to that
+TaskKey. For Task work, invocation Project/Task equals both the enclosing TaskKey and the
+Task-lock capability's TaskKey. The object advances through intent, launch/supervisor, exact
+OBSERVED readback, placement/restricted-stream/join and descriptor state. The retained manager
+anchor is identity evidence only; cleanup must acquire and hold a live capsule-pinned
+`PinnedManagerAnchor` with exact-unit stop capability through stop and revalidation, after matching
+it to that identity. Never reuse a closed prelaunch anchor. Ambiguous admission remains unresolved
+even without placement. The pump remains routing-only. Quota Task identity comes from the enclosing
+visit; the child request schema need not change, and cross-Task substitution is refused.
+
+The accepted design requires unresolved work to keep the owner task alive and fenced. It cannot unwind
+through the current ProductRunner lease-release `finally` or Task-lock context exit while cleanup,
+descriptors or helpers remain unresolved. Resolved cleanup must satisfy the accepted 2i phase,
+exact-stop, empty-scope, descriptor and reply/join requirements. This contract clarification does
+not claim those mechanisms are implemented or integrate Codex with Product startup.
+
+The two Sol design reviews approved the owner-held object, operation binding and unresolved
+retention contract without blockers. Their review scope was documentation only; no code or live
+action was reviewed or authorized. No source code changed and no tests were run for this design
+acceptance. Future implementation tests must cover foreign task/context
+reuse, wrong/inactive lease or Task lock, fixed-fake/recovery-only owners, Task/quota substitution
+including cross-Task quota, ambiguous admission before placement, stale/replayed journal and unit
+identity, phase and pin changes, STOPPING cancellation provenance, cancellation, no-reply
+lock/lease/descriptor retention, and release/reply ordering. Offline fake profile/systemd/process
+fixtures only. Startup remains `FIXED_FAKE_V1`; no live provider, systemd, account, model, paid
+action, or active cleanup claim is made. See the [accepted owner-held binding
+clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#m2-p2b-2m-owner-held-active-operation-binding-clarification).
+
+The ordered implementation sequence remains a plan only; none of these code slices is implemented
+or authorized by this design acceptance:
+
+1. ProductRunner owner-held operation coordinator binding plus lifetime lease and Task-lock
+   retention on unresolved work. Depends on the accepted 2j lock capability and 2k lease
+   co-holding, with 2l recovery gating. Verify Task/quota-to-Task binding, operation phases and
+   no-unwind retention before adding stop authority.
+2. Active guard issuer and active-only exact stop entrypoint. Depends on slice 1. Verify owner,
+   basis, resource/provider/settings/capsule pins, phase transitions, journal/OBSERVED identity,
+   live manager-anchor matching and revalidation immediately around exact stop. Keep
+   `RecoveryStopGuard` recovery-only.
+3. Exact-unit and cgroup empty-boundary proof, supervisor reply and descriptor ordering, and
+   Task/quota/STOP/recovery composition. Depends on reviewed slices 1 and 2 plus the accepted
+   supervisor and request-pump primitives. Verify helper/session joins, no reply on uncertainty,
+   proof ordering and STOP arbitration before any Task/Run write.
+
+Each slice needs its own implementation brief, focused offline failure tests and independent
+review. All three retain `FIXED_FAKE_V1` startup; they do not authorize live systemd, provider,
+account, model, or paid operation.
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.
