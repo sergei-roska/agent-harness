@@ -987,6 +987,25 @@ bounded claims. The hard exit proves this one ClaimStart-before-READY crash poin
 establish process-tree containment, cancellation or Codex/systemd behavior. No live provider,
 account, model or paid operation ran. See [MASTER_PLAN section 206](MASTER_PLAN.md#206-m2-p3h-installed-child-recovers-after-claimstart-before-ready-failure-2026-11-08).
 
+### M2-P3i. Retry after hard exit before ClaimStart
+
+Status: implemented and independently approved offline. Extend the installed-wheel fixed-fake
+fixture with a third isolated state root. After START registration and startup preparation, hard
+exit the bootstrap subprocess immediately before `_apply_claim`. Verify generation remains 0 with
+no owner or bound START reference, the same START remains PENDING, and the owner lock is AVAILABLE.
+Then use the public process controller to retry the exact same command ID and reach generation 1
+RUNNING. Confirm the parked Task, Run and workspace facts remain unchanged, with zero Attempts and
+no provider invocation, then STOP the generation to STOPPED.
+
+This is a fixed-fake pre-ClaimStart crash point only. It does not establish Codex process-scope,
+systemd, process-tree containment, cancellation or full P3 acceptance. The fixture has no
+provider-runtime settings and does not test V2 recovery-capsule retention. Verification:
+`uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py -k
+claim_failures` passed 1 test with 17 deselected, including external-wheel build/install and the
+existing handled and post-ClaimStart hard-exit cases. Independent review approved the diff and
+durable assertions; its own rerun could not complete in its restricted environment. See
+[MASTER_PLAN section 209](MASTER_PLAN.md#209-m2-p3i-hard-exit-before-claimstart-and-same-command-retry-implemented-offline-2026-11-08).
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.
@@ -994,7 +1013,8 @@ Result: wheel-installed fixed child completes the full recovery/claim sequence u
 app-server, with real disposable OS process containment where the supported host permits it.
 The bounded fixed-fake Task-closure STOP/drain probe in P3c, child-death-during-pending-STOP probe
 in P3d, delayed owner-lock gate in P3e, injected process-observation gate in P3f, injected
-owner-lock-observation gate in P3g and installed ClaimStart-before-READY recovery in P3h are
+owner-lock-observation gate in P3g, installed ClaimStart-before-READY recovery in P3h and
+pre-ClaimStart same-command retry in P3i are
 partial evidence; they do not satisfy the cancellation or process-containment requirements below.
 Accept crash points before intent commit, after intent/before spawn, after scope creation/before
 acknowledgement, after observation, at turn-start, during exact stop, during proof append, during

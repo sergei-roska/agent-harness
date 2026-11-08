@@ -1690,7 +1690,7 @@ print(json.dumps({
     assert report["final_owner_state"] == "STOPPED"
 
 
-def test_installed_wheel_claim_before_ready_failure_recovers_next_generation(
+def test_installed_wheel_claim_failures_recover_with_durable_facts(
     tmp_path: Path,
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
@@ -1699,6 +1699,11 @@ def test_installed_wheel_claim_before_ready_failure_recovers_next_generation(
     hard_exit_root_dir.mkdir()
     hard_exit_root, hard_exit_first = _startup_root(
         hard_exit_root_dir, command_id="command.p3h.hard-exit-first"
+    )
+    before_claim_root_dir = tmp_path / "before-claim"
+    before_claim_root_dir.mkdir()
+    before_claim_root, before_claim_first = _startup_root(
+        before_claim_root_dir, command_id="command.p3i.before-claim-first"
     )
     wheel_dir = tmp_path / "wheel"
     wheel_dir.mkdir()
@@ -1799,6 +1804,9 @@ assert external_root in distribution_path.parents
 
 runtime_id = "runtime.local"
 service = ProductRuntimeCommandService(root, runtime_id)
+first_record = service.get_command(first_command_id)
+assert first_record is not None
+first = first_record.command
 resources = ProductRuntimeResourceFactory(root, runtime_id).open_existing()
 build_product_snapshot(
     resources.catalog,
@@ -1870,6 +1878,17 @@ root = Path(sys.argv[1])
 command_id = sys.argv[2]
 crash_mode = sys.argv[4]
 binding = ProductRuntimeLaunchBinding(**json.loads(sys.argv[3]))
+apply_claim = product_startup._apply_claim
+def fail_claim(*args, **kwargs):
+    if crash_mode == "before-claim":
+        resources = args[0]
+        head = resources.control.get_head()
+        assert head.last_generation == 0
+        assert head.owner is None
+        assert head.start_command is None
+        os._exit(86)
+    return apply_claim(*args, **kwargs)
+product_startup._apply_claim = fail_claim
 def fail_ready(*_args, **_kwargs):
     if crash_mode == "hard-exit":
         resources = _args[0]
@@ -1911,11 +1930,11 @@ bootstrap = subprocess.run(
     text=True,
     timeout=30,
 )
-if crash_mode == "hard-exit":
+if crash_mode in ("hard-exit", "before-claim"):
     assert bootstrap.returncode == 86, (bootstrap.returncode, bootstrap.stdout, bootstrap.stderr)
     assert bootstrap.stdout == ""
     bootstrap_report = {"error_type": None, "error": None}
-    failed_owner_state = "STARTING"
+    failed_owner_state = "STARTING" if crash_mode == "hard-exit" else None
     first_start_outcome = "PENDING"
 else:
     assert bootstrap.returncode == 17, (bootstrap.returncode, bootstrap.stdout, bootstrap.stderr)
@@ -1927,11 +1946,16 @@ else:
 
 head_after_failure = resources.control.get_head()
 first_record_after_failure = resources.control.get_command(first_command_id)
-assert head_after_failure.owner is not None
-assert head_after_failure.owner.identity.generation == 1
-assert head_after_failure.owner.state == failed_owner_state
-assert head_after_failure.start_command is not None
-assert head_after_failure.start_command.command.command_id == first_command_id
+if crash_mode == "before-claim":
+    assert head_after_failure.last_generation == 0
+    assert head_after_failure.owner is None
+    assert head_after_failure.start_command is None
+else:
+    assert head_after_failure.owner is not None
+    assert head_after_failure.owner.identity.generation == 1
+    assert head_after_failure.owner.state == failed_owner_state
+    assert head_after_failure.start_command is not None
+    assert head_after_failure.start_command.command.command_id == first_command_id
 assert first_record_after_failure is not None
 assert first_record_after_failure.command.command_id == first_command_id
 assert first_record_after_failure.command.execution_basis == "FIXED_FAKE_V1"
@@ -1939,8 +1963,12 @@ assert first_record_after_failure.outcome == first_start_outcome
 LocalOwnerLock(root, existing_only=True).acquire().close()
 controller = ProductRuntimeProcessController(root, runtime_id)
 failed_inspection = controller.inspect(first_command_id)
-assert failed_inspection.head.owner.state == failed_owner_state
-assert failed_inspection.process is not None and failed_inspection.process.status == "ABSENT"
+if crash_mode == "before-claim":
+    assert failed_inspection.head.owner is None
+    assert failed_inspection.process is None
+else:
+    assert failed_inspection.head.owner.state == failed_owner_state
+    assert failed_inspection.process is not None and failed_inspection.process.status == "ABSENT"
 assert failed_inspection.lock_status == "AVAILABLE"
 
 def cleanup():
@@ -1975,26 +2003,29 @@ second = RuntimeCommand(
     requested_at=datetime.now(UTC),
     deadline=datetime.now(UTC) + timedelta(seconds=60),
 )
-service.register(second)
+retry_command = first if crash_mode == "before-claim" else second
+if retry_command.command_id != first.command_id:
+    service.register(second)
 recovery_deadline = time.monotonic() + 30
-recovered = controller.start(second)
+recovered = controller.start(retry_command)
 launch_count = len(controller._candidates)
 while (
     recovered.command is not None
     and recovered.command.outcome == "PENDING"
     and time.monotonic() < recovery_deadline
 ):
-    recovered = controller.start(second)
+    recovered = controller.start(retry_command)
     assert len(controller._candidates) == launch_count
 assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED", (
     recovered.wait_status,
     recovered.command,
     recovered.inspection.head,
 )
-assert recovered.command.command.command_id == second.command_id
+assert recovered.command.command.command_id == retry_command.command_id
 assert recovered.command.command.execution_basis == "FIXED_FAKE_V1"
 assert recovered.inspection.head is not None and recovered.inspection.head.owner is not None
-assert recovered.inspection.head.owner.identity.generation == 2
+expected_generation = 1 if crash_mode == "before-claim" else 2
+assert recovered.inspection.head.owner.identity.generation == expected_generation
 assert recovered.inspection.head.owner.state == "RUNNING"
 task_after_recovery = resources.tasks.get_task(task_key)
 run_after_recovery = resources.execution.get_run_bundle(scope)
@@ -2010,7 +2041,7 @@ stop = RuntimeCommand(
     runtime_id=runtime_id,
     actor_ref="user.owner",
     operation="STOP",
-    target_generation=2,
+    target_generation=expected_generation,
     requested_at=datetime.now(UTC),
     deadline=datetime.now(UTC) + timedelta(seconds=20),
 )
@@ -2025,12 +2056,21 @@ print(json.dumps({
     "bootstrap_exit_code": bootstrap.returncode,
     "bootstrap_error_type": bootstrap_report["error_type"],
     "bootstrap_error": bootstrap_report["error"],
-    "failed_generation": head_after_failure.owner.identity.generation,
-    "failed_owner_state": head_after_failure.owner.state,
-    "first_start_id_retained": head_after_failure.start_command.command.command_id,
+    "failed_generation": (
+        0 if head_after_failure.owner is None else head_after_failure.owner.identity.generation
+    ),
+    "failed_owner_state": (
+        None if head_after_failure.owner is None else head_after_failure.owner.state
+    ),
+    "first_start_id_retained": (
+        None
+        if head_after_failure.start_command is None
+        else head_after_failure.start_command.command.command_id
+    ),
     "first_start_outcome": first_record_after_failure.outcome,
     "owner_lock_released_after_failure": failed_inspection.lock_status == "AVAILABLE",
     "recovered_generation": recovered.inspection.head.owner.identity.generation,
+    "recovered_command_id": recovered.command.command.command_id,
     "recovered_owner_state": recovered.inspection.head.owner.state,
     "task_unchanged": task_after_recovery == before_task,
     "task_state": task_after_recovery.task.state,
@@ -2127,3 +2167,44 @@ print(json.dumps({
     assert hard_exit_report["final_stop_outcome"] == "SUCCEEDED"
     assert hard_exit_report["final_owner_state"] == "STOPPED"
     assert hard_exit_report["final_owner_lock"] == "AVAILABLE"
+
+    before_claim_smoke = subprocess.run(
+        [
+            str(external_python),
+            "-I",
+            "-c",
+            script,
+            str(before_claim_root),
+            str(checkout),
+            before_claim_first.command_id,
+            "before-claim",
+        ],
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert before_claim_smoke.returncode == 0, (
+        "installed pre-ClaimStart recovery failed:\n"
+        f"{before_claim_smoke.stdout}\n{before_claim_smoke.stderr}"
+    )
+    before_claim_report = json.loads(before_claim_smoke.stdout)
+    assert before_claim_report["bootstrap_exit_code"] == 86
+    assert before_claim_report["failed_generation"] == 0
+    assert before_claim_report["failed_owner_state"] is None
+    assert before_claim_report["first_start_id_retained"] is None
+    assert before_claim_report["first_start_outcome"] == "PENDING"
+    assert before_claim_report["owner_lock_released_after_failure"] is True
+    assert before_claim_report["recovered_generation"] == 1
+    assert before_claim_report["recovered_command_id"] == before_claim_first.command_id
+    assert before_claim_report["recovered_owner_state"] == "RUNNING"
+    assert before_claim_report["task_unchanged"] is True
+    assert before_claim_report["run_unchanged"] is True
+    assert before_claim_report["attempts"] == 0
+    assert before_claim_report["invocation_absent"] is True
+    assert before_claim_report["workspace_unchanged"] is True
+    assert before_claim_report["final_stop_outcome"] == "SUCCEEDED"
+    assert before_claim_report["final_owner_state"] == "STOPPED"
+    assert before_claim_report["final_owner_lock"] == "AVAILABLE"

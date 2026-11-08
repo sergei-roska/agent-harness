@@ -3654,3 +3654,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   and the ASCII check passed. Independent read-only review approved the bounded claim. No product
   source changed.
 - See the [2v delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2v-exercise-the-generation-derived-codex-task-adapter-offline).
+
+## 209. M2-P3i hard exit before ClaimStart and same-command retry implemented offline (2026-11-08)
+
+- Extended the installed-wheel fixed-fake recovery fixture with a third isolated state root. The
+  bootstrap subprocess hard-exits with `os._exit(86)` immediately before `_apply_claim`, after
+  registering the START and completing earlier startup preparation. The durable head remains at
+  generation 0 with no owner or bound START reference; the command remains PENDING, and the owner
+  lock is AVAILABLE after the subprocess exits.
+- The public process controller retries that same command ID. The fixture reaches generation 1
+  RUNNING, then STOPPED, while preserving exact Task, Run and workspace facts with zero Attempts
+  and no provider invocation. This covers only the fixed-fake pre-ClaimStart boundary; it does not
+  establish Codex process-scope, systemd, process-tree containment, cancellation, or full P3 safety.
+  The fixture has no provider-runtime settings and does not test V2 recovery-capsule retention.
+- Verification: `uv run --locked pytest -q
+  tests/unit/test_product_process_controller_recovery.py -k claim_failures` passed 1 test with
+  17 deselected. The check built and installed the locked wheel in an external Python 3.13.12
+  environment. Independent review approved the diff and durable assertions; its rerun could not
+  complete in its restricted environment. No production source changed, and no live provider,
+  account, model or paid operation ran.
+- See the [P3i delivery card](M2_DELIVERY_PLAN.md#m2-p3i-retry-after-hard-exit-before-claimstart).

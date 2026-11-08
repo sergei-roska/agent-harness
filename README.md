@@ -179,6 +179,13 @@ reference before `os._exit(86)`, then confirms the process is absent, the owner 
 a public controller START recovers generation 2 while preserving the parked Task, Run and
 workspace facts. Independent review approved this bounded crash-point evidence on 2026-11-08. It
 does not establish process-tree containment or the full P3 crash matrix. See [P3h evidence](docs/MASTER_PLAN.md#206-m2-p3h-installed-child-recovers-after-claimstart-before-ready-failure-2026-11-08).
+P3i extends the installed-wheel fixed-fake fixture with a hard exit immediately before durable
+ClaimStart. The original START remains PENDING at generation 0 with no owner; retrying the same
+command reaches generation 1 and STOPPED without changing Task, Run or workspace facts or creating
+Attempts/provider invocations. Its focused check passed on 2026-11-08; independent review approved
+the diff and assertions, while its own rerun could not complete. This does not establish Codex
+process-scope, systemd, process-tree containment, cancellation or full P3 acceptance; the fixture
+has no provider-runtime settings and does not test V2 capsule retention. See [P3i evidence](docs/MASTER_PLAN.md#209-m2-p3i-hard-exit-before-claimstart-and-same-command-retry-implemented-offline-2026-11-08).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not
