@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -298,12 +299,15 @@ async def test_pre_handler_launch_cancellation_is_delivered_as_typed_refusal() -
 
     pump = _pump(launch_handler=launch_handler)
     observed: list[BaseException] = []
+    lock_state = SimpleNamespace(held=True)
+    lock_source = cast(ProfileLock, lock_state)
 
     async def child() -> str:
         try:
-            await pump.request_launch(_task_request(), lock_source=cast(ProfileLock, object()))
+            await pump.request_launch(_task_request(), lock_source=lock_source)
         except ProductProcessUseRequestCancelled as error:
             observed.append(error)
+            lock_state.held = False
             return "proven-prelaunch-cancel"
         raise AssertionError("typed pre-handler cancellation was lost")
 
@@ -319,7 +323,11 @@ async def test_pre_handler_launch_cancellation_is_delivered_as_typed_refusal() -
 async def test_parent_cancel_propagates_after_child_processes_pre_handler_refusal() -> None:
     handler_entered = asyncio.Event()
     never_continue = asyncio.Event()
+    cleanup_started = asyncio.Event()
+    finish_cleanup = asyncio.Event()
     child_cleanup = asyncio.Event()
+    lock_state = SimpleNamespace(held=True)
+    lock_source = cast(ProfileLock, lock_state)
 
     async def launch_handler(_request: Any, _lock_source: Any) -> ProcessUseLaunchPlacement:
         handler_entered.set()
@@ -335,8 +343,11 @@ async def test_parent_cancel_propagates_after_child_processes_pre_handler_refusa
 
     async def child() -> str:
         try:
-            await pump.request_launch(_task_request(), lock_source=cast(ProfileLock, object()))
+            await pump.request_launch(_task_request(), lock_source=lock_source)
         except ProductProcessUseRequestCancelled:
+            cleanup_started.set()
+            await finish_cleanup.wait()
+            lock_state.held = False
             child_cleanup.set()
             return "lock-cleanup-complete"
         raise AssertionError("pre-handler cancellation proof was lost")
@@ -348,14 +359,65 @@ async def test_parent_cancel_propagates_after_child_processes_pre_handler_refusa
         await handler_entered.wait()
         owner.cancel()
 
+    async def cancel_owner_again_during_cleanup() -> None:
+        await cleanup_started.wait()
+        owner.cancel()
+        await asyncio.sleep(0)
+        finish_cleanup.set()
+
     canceller = asyncio.create_task(cancel_owner())
+    cleanup_canceller = asyncio.create_task(cancel_owner_again_during_cleanup())
     with pytest.raises(asyncio.CancelledError):
         await pump.run(child())
     await canceller
+    await cleanup_canceller
     assert child_cleanup.is_set()
     assert pump._placement is None
     assert not pump.unresolved
-    owner.uncancel()
+    while owner.cancelling():
+        owner.uncancel()
+    _assert_no_pump_tasks()
+
+
+async def test_parent_cancel_does_not_hide_child_cleanup_error_after_prelaunch_refusal() -> None:
+    handler_entered = asyncio.Event()
+    never_continue = asyncio.Event()
+    lock_source = cast(ProfileLock, SimpleNamespace(held=True))
+
+    async def launch_handler(_request: Any, _lock_source: Any) -> ProcessUseLaunchPlacement:
+        handler_entered.set()
+        try:
+            await never_continue.wait()
+        except asyncio.CancelledError as error:
+            raise ProductProcessUseRequestCancelled(
+                "cancelled before launch handler entry"
+            ) from error
+        raise AssertionError("launch handler unexpectedly continued")
+
+    pump = _pump(launch_handler=launch_handler)
+
+    async def child() -> str:
+        try:
+            await pump.request_launch(_task_request(), lock_source=lock_source)
+        except ProductProcessUseRequestCancelled:
+            raise RuntimeError("profile lock cleanup failed")
+        raise AssertionError("pre-handler cancellation proof was lost")
+
+    owner = asyncio.current_task()
+    assert owner is not None
+
+    async def cancel_owner() -> None:
+        await handler_entered.wait()
+        owner.cancel()
+
+    canceller = asyncio.create_task(cancel_owner())
+    with pytest.raises(RuntimeError, match="profile lock cleanup failed"):
+        await pump.run(child())
+    await canceller
+    assert pump._placement is None
+    assert not pump.unresolved
+    while owner.cancelling():
+        owner.uncancel()
     _assert_no_pump_tasks()
 
 

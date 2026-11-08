@@ -3214,3 +3214,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - No process authority or Product Runtime generation wiring was added. Normal Codex selection,
   quota mediation, wider P2, P3 installed-child recovery, S1/S2 and live gates remain open. Startup
   remains `FIXED_FAKE_V1`; M2 remains open.
+
+## 189. M2-P2b-2q repeated-cancellation cleanup correction (2026-11-08)
+
+- Follow-up correction on this branch preserves the exact `ProductProcessUseRequestCancelled`
+  sentinel through adapter cleanup. The pump retains the typed launch's source lock, defers
+  repeated parent cancellation while joining the tracked child, and propagates outer cancellation
+  only after the child releases that lock. A child cleanup `RuntimeError` remains visible; a
+  missing lock release is unresolved. No `BaseException` suppression or adapter-specific pump
+  result marker is used.
+- Verification: focused process-use pump, Codex adapter and runner suites passed 237 tests.
+  Regressions cover a second parent cancellation while cleanup pauses before lock release, cleanup
+  `RuntimeError` propagation, and the real pump channel carrying typed refusal through adapter
+  cleanup. `uv run --locked ruff check .`, `uv run --locked ruff format --check .` (393 files),
+  and `uv run --locked mypy src tests` (269 source files) passed. Full repository pytest was not
+  run. Checks used fake process streams and app-server behavior only.
+- This remains a Task-side offline candidate. ProductRuntime wiring, normal Codex selection,
+  quota mediation, wider P2, P3 installed-child recovery, S1/S2, credentials and live authority
+  remain open. Startup remains `FIXED_FAKE_V1`; M2 remains open. See the
+  [2q delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2q-route-the-codex-task-adapter-through-owner-process-use-requests).

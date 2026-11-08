@@ -678,15 +678,18 @@ reply before returning a normal result. Both port requests execute inline in the
 task. An entered launch without placement and any missing/mismatched resolution retain the child
 profile lock; only the pump's typed pre-handler refusal/cancellation releases it as proven no
 launch. Errors do not fall back to child process spawning or profile-only cleanup. Standalone
-calls without an owner port keep their existing path. The pump relays a typed pre-handler
-cancellation proof to the child, waits for child cleanup, then propagates the outer cancellation.
-Generic CancelledError remains ambiguous and does not release the lock.
+calls without an owner port keep their existing path. The adapter preserves the exact typed
+pre-handler cancellation through lock cleanup. The pump waits for the tracked child despite
+repeated parent cancellation, then propagates cancellation only after the child has released its
+profile lock. Cleanup errors remain visible; generic CancelledError remains ambiguous and does
+not release the lock.
 
 Evidence uses only the fake app-server through a fake owner process-stream port. The focused
-process-use pump plus Codex adapter/runner suites passed 236 tests, including real parent-task
+process-use pump plus Codex adapter/runner suites passed 237 tests, including real parent-task
 cancellation with child cleanup before outer propagation, adapter classification of typed
-pre-handler cancellation, real ProductProcessUseRequestPump channel launch/resolution, failed-
-resolution lock retention, and generic/entered cancellation cases.
+pre-handler cancellation and source-lock release, repeated cancellation during paused cleanup,
+cleanup RuntimeError propagation, real ProductProcessUseRequestPump channel launch/resolution,
+failed-resolution lock retention, and generic/entered cancellation cases.
 `uv run --locked ruff check .`,
 `uv run --locked ruff format --check .` (393 files) and `uv run --locked mypy src tests`
 (269 source files) passed. The full repository pytest suite was not run. This does not wire

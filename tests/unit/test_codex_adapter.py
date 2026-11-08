@@ -323,7 +323,7 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(
     snapshot = ConfigurationSnapshot.model_validate(snapshot_values)
     request = make_request(profile_id="alpha")
     attempt = make_attempt().model_copy(update={"profile_id": "alpha"})
-    observed_launch_errors: list[CodexLaunchBoundaryError] = []
+    observed_launch_refusals: list[ProductProcessUseRequestCancelled] = []
 
     def make_adapter(owner_port: object) -> CodexAppServerAdapter:
         return CodexAppServerAdapter(
@@ -343,8 +343,8 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(
     async def execute_child(owner_port: object) -> ProviderAdapterResult:
         try:
             return await make_adapter(owner_port).execute(request, snapshot, attempt)
-        except CodexLaunchBoundaryError as error:
-            observed_launch_errors.append(error)
+        except ProductProcessUseRequestCancelled as error:
+            observed_launch_refusals.append(error)
             raise
 
     pump = ProductProcessUseRequestPump(
@@ -355,8 +355,8 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(
     if pre_handler_cancel:
         with pytest.raises(asyncio.CancelledError):
             await pump.run_with_port(execute_child)
-        assert len(observed_launch_errors) == 1
-        assert observed_launch_errors[0].contained is True
+        assert len(observed_launch_refusals) == 1
+        assert type(observed_launch_refusals[0]) is ProductProcessUseRequestCancelled
         assert owner_port.request is not None
         assert owner_port.lock_source is not None and not owner_port.lock_source.held
         assert owner_port.placement is None
