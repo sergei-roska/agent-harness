@@ -761,6 +761,29 @@ first_partial_run = resources.execution.get_run_bundle(scope)
 first_partial_workspace = resources.workspace_managers[0].validate_binding(key.task_id)
 assert first_partial is not None
 assert first_partial_run is not None and len(first_partial_run.bundle.attempts) == 1
+partial_attempt_id = first_partial_run.bundle.attempts[0].attempt_id
+unknown_attempt_revisions = []
+for revision in range(1, first_partial_run.storage_revision + 1):
+    receipt = resources.execution.get_run_revision(scope, revision)
+    if receipt is None:
+        continue
+    historical_attempt = next(
+        (item for item in receipt.stored.bundle.attempts if item.attempt_id == partial_attempt_id),
+        None,
+    )
+    if historical_attempt is not None and historical_attempt.outcome == "UNKNOWN":
+        unknown_attempt_revisions.append(revision)
+assert unknown_attempt_revisions, (
+    partial_attempt_id,
+    first_partial_run.storage_revision,
+    tuple(unknown_attempt_revisions),
+    first_partial_run.bundle.attempts[0].outcome,
+)
+assert first_partial_run.bundle.attempts[0].outcome == "FAILED", (
+    partial_attempt_id,
+    tuple(unknown_attempt_revisions),
+    first_partial_run.bundle.attempts[0].outcome,
+)
 assert first_partial_run.bundle.attempts[0].outcome != crashed_run.bundle.attempts[0].outcome, (
     first_partial.task.state,
     crashed_task.task.state,
