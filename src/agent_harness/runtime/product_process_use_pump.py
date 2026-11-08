@@ -294,9 +294,9 @@ class ProductProcessUseRequestPump:
         return result
 
     async def _service(self, message: _Message) -> None:
-        if message.reply.cancelled():
-            raise ProductProcessUsePumpError("child abandoned a pending owner request")
         if isinstance(message, _LaunchMessage):
+            if message.reply.cancelled():
+                raise ProductProcessUsePumpError("child abandoned a pending launch request")
             if self._placement is not None:
                 raise ProductProcessUsePumpError("child submitted a duplicate launch")
             try:

@@ -246,6 +246,23 @@ async def test_queue_is_bounded_and_validates_configured_capacity() -> None:
         _pump(max_pending_requests=17)
 
 
+async def test_canceled_queued_launch_future_is_rejected_before_routing() -> None:
+    routed: list[Any] = []
+
+    async def launch_handler(request: Any, _lock_source: Any) -> ProcessUseLaunchPlacement:
+        routed.append(request)
+        return ProcessUseLaunchPlacement(request.request_id, "result.one", _streams())
+
+    pump = _pump(launch_handler=launch_handler)
+    reply: asyncio.Future[ProcessUseLaunchPlacement] = asyncio.get_running_loop().create_future()
+    reply.cancel()
+    message = _LaunchMessage(_task_request(), cast(ProfileLock, object()), reply)
+
+    with pytest.raises(ProductProcessUsePumpError, match="abandoned a pending launch"):
+        await pump._service(message)
+    assert routed == []
+
+
 async def test_rejects_resolution_before_launch_and_queued_launch_after_child_exit() -> None:
     streams = _streams()
     placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
@@ -524,6 +541,54 @@ async def test_owner_cancellation_drains_exact_child_resolution_and_joins_helper
     await canceller
     assert child_cancelling.is_set()
     assert resolved == [ProcessUseResolutionRequest("request.task", "result.one", "ABORT")]
+    assert pump.unresolved
+    _assert_no_pump_tasks()
+
+
+async def test_canceled_child_resolution_future_still_routes_abort_and_records_reply() -> None:
+    streams = _streams()
+    placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
+    terminal = ProcessUseTerminalReply("request.task", "result.one", "UNRESOLVED")
+    receipt = await _receipt(streams)
+    request = ProcessUseResolutionRequest("request.task", "result.one", "ABORT")
+    queued = asyncio.Event()
+    resume_service = asyncio.Event()
+    routed: list[ProcessUseResolutionRequest] = []
+
+    async def resolution_handler(
+        value: ProcessUseResolutionRequest, _session_join: Any
+    ) -> ProcessUseTerminalReply:
+        routed.append(value)
+        return terminal
+
+    pump = _pump(placement=placement, terminal=terminal, resolution_handler=resolution_handler)
+    original_service = pump._service
+
+    async def delayed_service(message: Any) -> None:
+        if isinstance(message, _ResolutionMessage):
+            queued.set()
+            await resume_service.wait()
+        await original_service(message)
+
+    cast(Any, pump)._service = delayed_service
+
+    async def child() -> None:
+        await pump.request_launch(_task_request(), lock_source=cast(ProfileLock, object()))
+        await pump.request_resolution(request, session_join=receipt)
+
+    async def cancel_child() -> None:
+        await queued.wait()
+        child_task = pump._child_task
+        assert child_task is not None
+        child_task.cancel()
+        resume_service.set()
+
+    canceller = asyncio.create_task(cancel_child())
+    with pytest.raises(asyncio.CancelledError):
+        await pump.run(child())
+    await canceller
+    assert routed == [request]
+    assert cast(Any, pump)._terminal_reply is terminal
     assert pump.unresolved
     _assert_no_pump_tasks()
 
