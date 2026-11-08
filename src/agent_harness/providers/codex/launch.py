@@ -22,7 +22,7 @@ import os
 import re
 import signal
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
@@ -41,6 +41,7 @@ _F_DUPFD_QUERY = getattr(fcntl, "F_DUPFD_QUERY", 1027)
 _BULLET = chr(0x25CF)  # systemctl marks failed units with a bullet
 _ID = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$")
 _LAUNCH_ID = re.compile(r"^[a-z][a-z0-9]*(?:[._][a-z0-9]+)*$")
+_ProcessCreatedCallback = Callable[[asyncio.subprocess.Process], None]
 
 
 class LaunchBoundaryUnavailableError(Exception):
@@ -850,6 +851,7 @@ async def _spawn_scoped_unjournaled(
     cwd: str,
     *,
     limit: int = 2**16,
+    _on_spawn: _ProcessCreatedCallback | None = None,
 ) -> asyncio.subprocess.Process:
     """Start `argv` inside a new systemd user scope and return the process (pipes on stdio).
 
@@ -882,6 +884,8 @@ async def _spawn_scoped_unjournaled(
     except (OSError, ValueError):
         raise LaunchBoundaryUnavailableError("systemd-run could not be started") from None
     try:
+        if _on_spawn is not None:
+            _on_spawn(process)
         await _await_join(process, scope)
     except BaseException as exc:
         cleanup = asyncio.ensure_future(_abort_spawn(process, scope))
@@ -907,10 +911,13 @@ async def spawn_scoped(
     cwd: str,
     *,
     limit: int = 2**16,
+    _on_spawn: _ProcessCreatedCallback | None = None,
 ) -> asyncio.subprocess.Process:
     """Start through the retained process-use journal when context is supplied."""
     if scope.process_use_context is None:
-        return await _spawn_scoped_unjournaled(scope, argv, env, cwd, limit=limit)
+        return await _spawn_scoped_unjournaled(
+            scope, argv, env, cwd, limit=limit, _on_spawn=_on_spawn
+        )
     from agent_harness.providers.codex.process_use_launch import journaled_spawn_scoped
 
-    return await journaled_spawn_scoped(scope, argv, env, cwd, limit=limit)
+    return await journaled_spawn_scoped(scope, argv, env, cwd, limit=limit, _on_spawn=_on_spawn)

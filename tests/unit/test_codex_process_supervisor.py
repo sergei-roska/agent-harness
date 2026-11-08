@@ -7,9 +7,21 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from test_codex_manager_context import _setup
+from test_codex_process_use_launch import (
+    _codex_argv,
+    _empty_inventory,
+    _root_context,
+    _scope_and_lock,
+    _UnitObserver,
+)
+from test_codex_process_use_launch import (
+    _Journal as _ProcessUseJournal,
+)
 from test_codex_recovery_capsule import _make_v2_capsule
 
 import agent_harness.providers.codex.process_supervisor as supervisor_module
+import agent_harness.providers.codex.process_use_launch as process_use_launch_module
 from agent_harness.providers.codex.client import (
     AppServerReader,
     AppServerStdin,
@@ -29,7 +41,10 @@ from agent_harness.providers.codex.process_supervisor import (
     ScopeResolutionRequest,
 )
 from agent_harness.providers.codex.process_use import new_process_use_unit_identity
-from agent_harness.providers.codex.process_use_launch import ProcessUseLaunchContext
+from agent_harness.providers.codex.process_use_launch import (
+    ProcessUseLaunchContext,
+    new_quota_launch_context,
+)
 
 
 class _Journal:
@@ -132,6 +147,89 @@ def _build(tmp_path: Path) -> tuple[ProcessScopeSupervisor, Any, ProfileLockDupl
     spec = LaunchSpec((codex.identity.physical.path, "app-server"), {}, str(tmp_path), scope)
     supervisor = ProcessScopeSupervisor(spec, request_id="request.one", result_id="result.one")
     return supervisor, source, duplicate, scope
+
+
+def _build_journaled(
+    tmp_path: Path,
+) -> tuple[
+    ProcessScopeSupervisor,
+    Any,
+    ProfileLockDuplicate,
+    ScopeLaunch,
+    Any,
+    tuple[Any, ...],
+    _ProcessUseJournal,
+]:
+    capsule = _make_v2_capsule(tmp_path)
+    setup = _setup(tmp_path, capsule=capsule)
+    journal = _ProcessUseJournal()
+    context = new_quota_launch_context(capsule, journal, "quota.observation.9", "alpha")
+    source_scope, source = _scope_and_lock(capsule, context)
+    duplicate = source.duplicate_for_supervisor()
+    scope = ScopeLaunch(
+        source_scope.settings,
+        duplicate,
+        context.identity.launch_token,
+        context,
+    )
+    spec = LaunchSpec(_codex_argv(capsule), {"PATH": "/usr/bin"}, "/tmp", scope)
+    supervisor = ProcessScopeSupervisor(
+        spec, request_id="request.journal", result_id="result.journal"
+    )
+    return supervisor, source, duplicate, scope, capsule, setup, journal
+
+
+def _patch_journaled_launch(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    supervisor: ProcessScopeSupervisor,
+    capsule: Any,
+    setup: tuple[Any, ...],
+    process: _Process,
+    observer: _UnitObserver | None = None,
+    join: Any = None,
+) -> None:
+    monkeypatch.setattr(
+        ScopeSettings,
+        "launcher_environment",
+        lambda settings: {
+            "PATH": settings.launcher_path,
+            "XDG_RUNTIME_DIR": str(settings.runtime_dir),
+        },
+    )
+
+    async def create_process(*_args: Any, **_kwargs: Any) -> _Process:
+        return process
+
+    monkeypatch.setattr(process_use_launch_module.asyncio, "create_subprocess_exec", create_process)
+    if join is not None:
+        monkeypatch.setattr(process_use_launch_module, "_await_join", join)
+    actual = process_use_launch_module.journaled_spawn_scoped
+
+    async def controlled(
+        scope: ScopeLaunch,
+        argv: Any,
+        env: Any,
+        cwd: str,
+        *,
+        limit: int = 2**16,
+        _on_spawn: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        return await actual(
+            scope,
+            argv,
+            env,
+            cwd,
+            limit=limit,
+            _manager_capture=_root_context(capsule, setup),
+            _unit_inventory=_empty_inventory,
+            _unit_observer=observer if observer is not None else _UnitObserver(),
+            _on_spawn=_on_spawn,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(process_use_launch_module, "journaled_spawn_scoped", controlled)
 
 
 def _request(resolution: str = "ABORT") -> ScopeResolutionRequest:
@@ -378,6 +476,120 @@ async def test_partial_start_failure_joins_watcher_and_retains_process_lock(
     result = await supervisor.abort(_request())
     assert result.resolution is Resolution.UNRESOLVED
     assert process.stdin.closed and process.stdin.waited
+    assert watcher.done()
+    assert cast(Any, supervisor._process) is process
+    assert duplicate.held
+    source.release()
+    duplicate.release()
+
+
+async def test_journaled_spawn_callback_retains_process_before_scope_join(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor, source, duplicate, _scope, capsule, setup, journal = _build_journaled(tmp_path)
+    process = _Process()
+
+    async def join(_process: Any, _scope: ScopeLaunch) -> None:
+        assert cast(Any, supervisor._process) is process
+        assert supervisor._watcher is not None and not supervisor._watcher.done()
+
+    _patch_journaled_launch(
+        monkeypatch,
+        supervisor=supervisor,
+        capsule=capsule,
+        setup=setup,
+        process=process,
+        join=join,
+    )
+    streams = await supervisor.start()
+    assert type(streams) is AppServerStreams
+    assert journal.record is not None and len(journal.record.events) == 1
+    assert journal.event is not None and journal.event.event_kind == "OBSERVED"
+    process.exit()
+    request = ScopeResolutionRequest("request.journal", "result.journal", "ABORT")
+    result = await supervisor.abort(request)
+    assert result.resolution is Resolution.UNRESOLVED
+    assert supervisor._watcher is not None and supervisor._watcher.done()
+    assert duplicate.held
+    source.release()
+    duplicate.release()
+
+
+async def test_observed_append_failure_retains_spawned_process_and_joins_watcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor, source, duplicate, _scope, capsule, setup, journal = _build_journaled(tmp_path)
+    process = _Process()
+    journal.fail_append = True
+    joined: list[Any] = []
+
+    async def join(_process: Any, _scope: ScopeLaunch) -> None:
+        assert cast(Any, supervisor._process) is process
+
+    async def kill(process_arg: Any, _timeout: float) -> None:
+        joined.append(process_arg)
+        process.exit()
+
+    monkeypatch.setattr(process_use_launch_module, "_kill_spawned_group", kill)
+    _patch_journaled_launch(
+        monkeypatch,
+        supervisor=supervisor,
+        capsule=capsule,
+        setup=setup,
+        process=process,
+        join=join,
+    )
+    with pytest.raises(LaunchBoundaryUnavailableError, match="observation remains unresolved"):
+        await supervisor.start()
+    assert joined == [process]
+    request = ScopeResolutionRequest("request.journal", "result.journal", "ABORT")
+    result = await supervisor.abort(request)
+    assert result.resolution is Resolution.UNRESOLVED
+    assert cast(Any, supervisor._process) is process
+    assert supervisor._watcher is not None and supervisor._watcher.done()
+    assert duplicate.held
+    source.release()
+    duplicate.release()
+
+
+async def test_journaled_launch_cancellation_retains_process_and_joins_watcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor, source, duplicate, _scope, capsule, setup, _journal = _build_journaled(tmp_path)
+    process = _Process()
+    joining = asyncio.Event()
+    killed: list[Any] = []
+
+    async def join(_process: Any, _scope: ScopeLaunch) -> None:
+        joining.set()
+        await asyncio.Future()
+
+    async def kill(process_arg: Any, _timeout: float) -> None:
+        killed.append(process_arg)
+        process.exit()
+
+    monkeypatch.setattr(process_use_launch_module, "_kill_spawned_group", kill)
+    _patch_journaled_launch(
+        monkeypatch,
+        supervisor=supervisor,
+        capsule=capsule,
+        setup=setup,
+        process=process,
+        join=join,
+    )
+    start_call = asyncio.create_task(supervisor.start())
+    await joining.wait()
+    assert cast(Any, supervisor._process) is process
+    watcher = supervisor._watcher
+    assert watcher is not None and not watcher.done()
+    assert supervisor._start_task is not None
+    supervisor._start_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start_call
+    assert killed == [process]
+    request = ScopeResolutionRequest("request.journal", "result.journal", "ABORT")
+    result = await supervisor.abort(request)
+    assert result.resolution is Resolution.UNRESOLVED
     assert watcher.done()
     assert cast(Any, supervisor._process) is process
     assert duplicate.held

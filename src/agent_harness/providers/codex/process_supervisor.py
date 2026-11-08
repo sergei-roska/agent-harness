@@ -101,18 +101,30 @@ class ProcessScopeSupervisor:
         self._scope = scope
         self._lock = cast(ProfileLockDuplicate, scope.lock)
         process = await spawn_scoped(
-            scope, self._launch_spec.argv, self._launch_spec.env, self._launch_spec.cwd
+            scope,
+            self._launch_spec.argv,
+            self._launch_spec.env,
+            self._launch_spec.cwd,
+            _on_spawn=self._retain_process,
         )
-        self._process = process
-        self._watcher = asyncio.create_task(
-            self._watch_process(process), name="codex-scope-process-watcher"
-        )
+        if self._process is None:
+            self._retain_process(process)
+        elif self._process is not process:
+            raise LaunchBoundaryUnavailableError("spawn result differs from retained process")
         if process.stdin is None or process.stdout is None or process.stderr is None:
             raise LaunchBoundaryUnavailableError("scoped process did not provide all stdio pipes")
         self._streams = AppServerStreams.from_asyncio_streams(
             process.stdin, process.stdout, process.stderr
         )
         return self._streams
+
+    def _retain_process(self, process: asyncio.subprocess.Process) -> None:
+        if self._process is not None:
+            raise RuntimeError("scope supervisor received more than one Process")
+        self._process = process
+        self._watcher = asyncio.create_task(
+            self._watch_process(process), name="codex-scope-process-watcher"
+        )
 
     async def finish(self, request: ScopeResolutionRequest) -> LifecycleResult:
         """Handle the owner's request; the owner port must enforce prior adapter session join."""

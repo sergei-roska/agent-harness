@@ -50,6 +50,8 @@ from agent_harness.state.invocations import (
     ProviderProcessUseEventInput,
 )
 
+_ProcessCreatedCallback = Callable[[asyncio.subprocess.Process], None]
+
 
 @dataclass
 class ProcessUseLaunchContext:
@@ -119,6 +121,7 @@ async def _spawn_without_stop_authority(
     cwd: str,
     description: str,
     limit: int,
+    _on_spawn: _ProcessCreatedCallback | None = None,
 ) -> asyncio.subprocess.Process:
     settings = scope.settings
     launcher_env = settings.launcher_environment()
@@ -142,6 +145,8 @@ async def _spawn_without_stop_authority(
         )
     except (OSError, ValueError):
         raise LaunchBoundaryUnavailableError("systemd-run could not be started") from None
+    if _on_spawn is not None:
+        _on_spawn(process)
     try:
         await _await_join(process, scope)
     except BaseException as error:
@@ -226,6 +231,7 @@ async def journaled_spawn_scoped(
     _unit_inventory: Callable[..., Awaitable[tuple[str, ...]]] | None = None,
     _unit_observer: Callable[..., Awaitable[object]] = observe_exact_unit,
     _spawn: Callable[..., Awaitable[asyncio.subprocess.Process]] = _spawn_without_stop_authority,
+    _on_spawn: _ProcessCreatedCallback | None = None,
 ) -> asyncio.subprocess.Process:
     """Persist and read back the exact typed intent before creating a provider scope."""
     context = scope.process_use_context
@@ -298,7 +304,20 @@ async def journaled_spawn_scoped(
         description = expected_unit_description(
             typed_intent.process_use_id, typed_intent.launch_token, typed_intent.capsule_digest
         )
-        process = await _spawn(scope, argv, env, cwd, description, limit)
+        if _spawn is _spawn_without_stop_authority:
+            process = await _spawn(
+                scope,
+                argv,
+                env,
+                cwd,
+                description,
+                limit,
+                _on_spawn=_on_spawn,
+            )
+        else:
+            process = await _spawn(scope, argv, env, cwd, description, limit)
+            if _on_spawn is not None:
+                _on_spawn(process)
         try:
             await manager_root.anchor.revalidate()
             unit = await _unit_observer(decoded, parent, capsule, manager_root.anchor)
