@@ -3528,3 +3528,24 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This is partial P3 evidence only. Cancellation, process containment, unknown-effect parking,
   UNVERIFIED host handling and the complete P3 crash matrix remain open. No process-bound START
   selection or M2 exit is established. See the [P3d delivery card](M2_DELIVERY_PLAN.md#m2-p3d-recover-after-child-death-during-pending-stop).
+
+## 203. M2-P3e delayed owner-lock recovery gate accepted offline (2026-11-08)
+
+- Extended the installed-wheel fixed-fake child-death fixture with a second parent-held
+  `LocalOwnerLock`. After generation 1 dies during pending STOP and the owner lock is confirmed
+  AVAILABLE, the fixture acquires the same owner lock through a separate local lease. The public
+  generation-2 START remains PENDING and returns TIMED_OUT; it spawns no child, observes process
+  ABSENT and lock CONTENDED, and leaves the old STOP PENDING.
+- Releasing the lease lets the same START recover generation 2 and changes the old STOP to UNKNOWN.
+  The FAILED Run remains without Attempts or invocation; final STOP reaches STOPPED and makes the
+  owner lock AVAILABLE.
+- Verification: `uv run --locked pytest -q
+  tests/unit/test_product_process_controller_recovery.py -k
+  installed_wheel_child_crash_during_stop_preserves_unknown_stop` passed 1 test with 16 deselected.
+  Ruff lint and format checks for the touched test, plus `git diff --check`, passed. Independent
+  read-only review approved the bounded evidence. No production source changed, and no live
+  provider, account, model or paid operation ran.
+- This proves only the gate under a parent-held lock lease; it does not prove an inherited
+  descriptor or process-tree containment. Cancellation, unknown-effect parking, UNVERIFIED host
+  handling and the full P3 crash matrix remain open. No process-bound START selection or M2 exit is
+  established. See the [P3e delivery card](M2_DELIVERY_PLAN.md#m2-p3e-gate-recovery-on-delayed-owner-lock-availability).

@@ -1298,8 +1298,9 @@ controller = ProductRuntimeProcessController(root, runtime_id)
 task_write_hold = None
 task_lock_fd = -1
 stop_executor = None
+owner_lock_hold = None
 def cleanup():
-    global task_write_hold, task_lock_fd
+    global task_write_hold, task_lock_fd, owner_lock_hold
     if task_write_hold is not None:
         try:
             task_write_hold.rollback()
@@ -1314,6 +1315,12 @@ def cleanup():
         except Exception:
             pass
         task_lock_fd = -1
+    if owner_lock_hold is not None:
+        try:
+            owner_lock_hold.close()
+        except Exception:
+            pass
+        owner_lock_hold = None
     try:
         inspection = controller.inspect()
         owner = None if inspection.head is None else inspection.head.owner
@@ -1454,9 +1461,30 @@ second = RuntimeCommand(
     operation="START",
     target_generation=1,
     requested_at=datetime.now(UTC),
-    deadline=datetime.now(UTC) + timedelta(seconds=30),
+    deadline=datetime.now(UTC) + timedelta(seconds=60),
 )
 recovery_deadline = time.monotonic() + 30
+launch_count_before_lock_hold = len(controller._candidates)
+owner_lock_hold = LocalOwnerLock(root, existing_only=True).acquire()
+try:
+    delayed_start = controller.start(second)
+    delayed_inspection = controller.inspect(second.command_id)
+    delayed_stop_record = resources.control.get_command(stop.command_id)
+    assert delayed_start.wait_status == "TIMED_OUT"
+    assert delayed_start.command is not None and delayed_start.command.outcome == "PENDING"
+    assert delayed_start.spawned_candidate is False
+    assert delayed_inspection.status == "KNOWN"
+    assert delayed_inspection.command is not None
+    assert delayed_inspection.command.outcome == "PENDING"
+    assert delayed_inspection.process is not None
+    assert delayed_inspection.process.status == "ABSENT"
+    assert delayed_inspection.lock_status == "CONTENDED"
+    assert delayed_stop_record is not None and delayed_stop_record.outcome == "PENDING"
+    assert len(controller._candidates) == launch_count_before_lock_hold
+finally:
+    owner_lock_hold.close()
+    owner_lock_hold = None
+
 recovered = controller.start(second)
 launch_count = len(controller._candidates)
 while (
@@ -1505,6 +1533,15 @@ print(json.dumps({
     "old_owner_state_after_child_death": after_death.head.owner.state,
     "old_process_after_child_death": after_death.process.status,
     "old_owner_lock_after_child_death": after_death.lock_status,
+    "delayed_start_wait_status": delayed_start.wait_status,
+    "delayed_start_pending": delayed_start.command.outcome == "PENDING",
+    "delayed_start_spawned_candidate": delayed_start.spawned_candidate,
+    "delayed_start_process_status": delayed_inspection.process.status,
+    "delayed_start_lock_status": delayed_inspection.lock_status,
+    "delayed_start_old_stop_outcome": delayed_stop_record.outcome,
+    "delayed_start_candidate_count_unchanged": (
+        len(controller._candidates) == launch_count_before_lock_hold
+    ),
     "task_lock_contended_before_stop": task_lock_contended,
     "task_state_while_closure_blocked": held_task.task.state,
     "task_state_after_death": dead_task.task.state,
@@ -1535,6 +1572,13 @@ print(json.dumps({
     assert report["old_owner_state_after_child_death"] == "STOPPING"
     assert report["old_process_after_child_death"] == "ABSENT"
     assert report["old_owner_lock_after_child_death"] == "AVAILABLE"
+    assert report["delayed_start_wait_status"] == "TIMED_OUT"
+    assert report["delayed_start_pending"] is True
+    assert report["delayed_start_spawned_candidate"] is False
+    assert report["delayed_start_process_status"] == "ABSENT"
+    assert report["delayed_start_lock_status"] == "CONTENDED"
+    assert report["delayed_start_old_stop_outcome"] == "PENDING"
+    assert report["delayed_start_candidate_count_unchanged"] is True
     assert report["task_lock_contended_before_stop"] is True
     assert report["task_state_while_closure_blocked"] == "RUNNING"
     assert report["task_state_after_death"] == "RUNNING"

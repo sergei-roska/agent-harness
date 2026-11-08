@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `6b52e71`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `658ba31`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -846,14 +846,33 @@ claims. No live provider, account, model or paid operation ran. This does not co
 process containment, unknown-effect parking, UNVERIFIED host handling or the complete P3 crash
 matrix. See [MASTER_PLAN section 202](MASTER_PLAN.md#202-m2-p3d-installed-child-death-during-pending-stop-accepted-offline-2026-11-08).
 
+### M2-P3e. Gate recovery on delayed owner-lock availability
+
+Status: implemented and independently reviewed offline on 2026-11-08; full P3 remains open.
+Baseline: `658ba31`. Boundary: extend only the installed-wheel fixed-fake recovery fixture; no
+production source changes. After the generation-1 child dies during pending STOP and the first
+inspection reports process ABSENT and owner lock AVAILABLE, the fixture acquires a second
+parent-owned `LocalOwnerLock`. A public generation-2 START then returns TIMED_OUT with the command
+PENDING, reports no spawned child, observes process ABSENT and lock CONTENDED, and leaves the old
+STOP PENDING. After the lease is released, the same START recovers generation 2 and the old STOP
+becomes UNKNOWN. The FAILED Run has zero Attempts and no invocation, and generation 2 completes
+STOP with owner STOPPED and the lock AVAILABLE.
+
+Evidence: `uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py -k
+installed_wheel_child_crash_during_stop_preserves_unknown_stop` passed 1 test with 16 deselected.
+Ruff lint, format and `git diff --check` passed; independent read-only review approved the bounded
+claims. The lock is held by a separate parent-owned lease; this does not prove an inherited file
+descriptor, process-tree containment, or the remaining crash matrix. No live provider, account,
+model or paid operation ran. See [MASTER_PLAN section 203](MASTER_PLAN.md#203-m2-p3e-delayed-owner-lock-recovery-gate-accepted-offline-2026-11-08).
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.
 Result: wheel-installed fixed child completes the full recovery/claim sequence using a fake
 app-server, with real disposable OS process containment where the supported host permits it.
-The bounded fixed-fake Task-closure STOP/drain probe is accepted as partial evidence in P3c; it
-and the child-death-during-pending-STOP probe in P3d do not satisfy the cancellation or
-process-containment requirements below.
+The bounded fixed-fake Task-closure STOP/drain probe in P3c, child-death-during-pending-STOP probe
+in P3d and delayed owner-lock gate in P3e are partial evidence; they do not satisfy the cancellation
+or process-containment requirements below.
 Accept crash points before intent commit, after intent/before spawn, after scope creation/before
 acknowledgement, after observation, at turn-start, during exact stop, during proof append, during
 Task-page scan, and before/after fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation

@@ -141,6 +141,12 @@ RUNNING without closure. A fresh START recovers generation 2 and changes the old
 the FAILED Run remains without Attempts or invocations. Generation 2 then reaches STOPPED and
 releases the owner lock. The test makes no claim about Task state after restart. Independent review
 approved this bounded evidence on 2026-11-08. Full P3 remains open. See [P3d evidence](docs/MASTER_PLAN.md#202-m2-p3d-installed-child-death-during-pending-stop-accepted-offline-2026-11-08).
+A P3e installed-wheel extension holds a second parent-owned Runtime lock after the generation-1
+child dies. The same public generation-2 START remains PENDING, reports no child launch, observes
+the process ABSENT and lock CONTENDED, and leaves the old STOP PENDING. After releasing the lock,
+that START recovers generation 2 and the old STOP becomes UNKNOWN. Independent review approved the
+bounded gate on 2026-11-08. This does not prove an inherited descriptor or process-tree containment;
+the full P3 crash matrix remains open. See [P3e evidence](docs/MASTER_PLAN.md#203-m2-p3e-delayed-owner-lock-recovery-gate-accepted-offline-2026-11-08).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not
