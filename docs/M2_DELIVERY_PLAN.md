@@ -965,21 +965,27 @@ operation ran. See [MASTER_PLAN section 205](MASTER_PLAN.md#205-m2-p3g-unknown-o
 ### M2-P3h. Recover installed child failure after ClaimStart
 
 Status: implemented and independently reviewed offline on 2026-11-08; full P3 remains open.
-Baseline: `b73aa73`. Boundary: add an installed-wheel fixture for Product startup failure; no
-production source changes. The fixture registers a fixed-fake generation-1 START and pins its
-launch binding. A nested isolated subprocess imports the installed wheel, calls
-`start_product_runtime`, and injects an exception at `_apply_ready` after `_apply_claim` succeeds.
-The child records generation 1 as RECOVERY_REQUIRED, retains the exact first START as UNKNOWN,
-and releases the owner lock. The public process controller then starts generation 2 and recovers
-the old generation. The parked Task, Run, invocation and workspace facts remain unchanged; there
-are zero Attempts and no invocation.
+Original baseline: `b73aa73`; hard-exit extension baseline: `8987703`. Boundary: installed-wheel
+fixtures for Product startup recovery; no production source changes. The original nested isolated
+subprocess imports the installed wheel, calls `start_product_runtime`, and injects a handled
+exception at `_apply_ready` after `_apply_claim` succeeds. It records generation 1 as
+RECOVERY_REQUIRED, retains the exact first START as UNKNOWN, and releases the owner lock. The
+public process controller then starts generation 2 and recovers the old generation.
+
+A second fixture root preserves this handled-exception case and also runs a separate nested
+installed-wheel subprocess that exits abruptly with `os._exit(86)` at `_apply_ready`. Immediately
+before exit, the child verifies durable generation-1 STARTING state and the exact first START
+reference, then bypasses Python exception and cleanup handlers. The parent observes exit 86, the
+durable STARTING/PENDING state, an ABSENT process and an AVAILABLE owner lock. A fresh public
+controller START recovers and claims generation 2. Both scenarios preserve the parked Task, Run
+and workspace facts, with zero Attempts and no invocation.
 
 Evidence: `uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py -k
-installed_wheel_claim_before_ready_failure_recovers_next_generation` passed 1 test with 17
-deselected. Ruff lint, format and `git diff --check` passed; independent read-only review approved
-the bounded claims. This is an injected handled bootstrap failure, not a hard kill between the two
-durable writes; it does not establish process containment or Codex/systemd behavior. No live
-provider, account, model or paid operation ran. See [MASTER_PLAN section 206](MASTER_PLAN.md#206-m2-p3h-installed-child-recovers-after-claimstart-before-ready-failure-2026-11-08).
+claim_before_ready` passed 1 test with 17 deselected; the full module passed 18 tests. Ruff lint,
+format, mypy, ASCII and `git diff --check` passed; independent read-only review approved the
+bounded claims. The hard exit proves this one ClaimStart-before-READY crash point only. It does not
+establish process-tree containment, cancellation or Codex/systemd behavior. No live provider,
+account, model or paid operation ran. See [MASTER_PLAN section 206](MASTER_PLAN.md#206-m2-p3h-installed-child-recovers-after-claimstart-before-ready-failure-2026-11-08).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

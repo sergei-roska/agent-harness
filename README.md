@@ -173,12 +173,12 @@ ABSENT. The same generation-2 START stays PENDING without launching a child; gen
 STOPPING and the old STOP remains PENDING. The fixture restores the real lock observer before
 continuing the parent-held lock gate and recovery. Independent review approved this injected gate
 on 2026-11-08. It does not establish a real host lock failure. See [P3g evidence](docs/MASTER_PLAN.md#205-m2-p3g-unknown-owner-lock-observation-refusal-accepted-offline-2026-11-08).
-P3h uses an isolated installed-wheel subprocess to inject a failure at READY after durable
-ClaimStart. The generation-1 owner becomes RECOVERY_REQUIRED, the original START is UNKNOWN, and
-the owner lock is released. A public controller START recovers generation 2 while preserving the
-parked Task, Run, invocation and workspace facts. Independent review approved this handled
-bootstrap-failure evidence on 2026-11-08. It does not simulate a hard kill between writes or prove
-process containment. See [P3h evidence](docs/MASTER_PLAN.md#206-m2-p3h-installed-child-recovers-after-claimstart-before-ready-failure-2026-11-08).
+P3h preserves the handled installed-wheel bootstrap-failure check and adds a hard-exit case at
+READY after durable ClaimStart. It verifies generation-1 STARTING state and the original START
+reference before `os._exit(86)`, then confirms the process is absent, the owner lock is released and
+a public controller START recovers generation 2 while preserving the parked Task, Run and
+workspace facts. Independent review approved this bounded crash-point evidence on 2026-11-08. It
+does not establish process-tree containment or the full P3 crash matrix. See [P3h evidence](docs/MASTER_PLAN.md#206-m2-p3h-installed-child-recovers-after-claimstart-before-ready-failure-2026-11-08).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not
