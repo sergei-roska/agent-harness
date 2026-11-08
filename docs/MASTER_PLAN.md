@@ -3343,7 +3343,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   open. See the
   [2q delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2q-route-the-codex-task-adapter-through-owner-process-use-requests).
 
-## 194. M2-P2b profile-specific owner pins implementation candidate (2026-11-08)
+## 194. M2-P2b profile-specific owner pins accepted offline (2026-11-08)
 
 - The owner-operation coordinator now has an immutable pin-set form keyed by exact Project/profile
   membership. Task and quota paths select by the enclosing Task Project and operation profile
@@ -3357,5 +3357,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   tests/unit/test_product_runner.py` passed 96 tests. Locked Ruff check and format check passed;
   full `uv run --locked mypy src tests` passed for 270 source files. `git diff --check` and ASCII
   checks passed. Full repository pytest was not run.
-- This is a candidate pending independent review, not accepted implementation status. See the
+- Independent Sol review approved the immutable pin selection on 2026-11-08, reran all 96 focused
+  tests, and probed six Task/quota operations across shared and distinct Project/profile mappings.
+  No blockers were found. This accepts pin selection only; Runtime composition, quota mediation,
+  START and live process-use authority remain open. See the
   [2r delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2r-select-immutable-owner-pins-by-exact-projectprofile).
