@@ -2896,3 +2896,44 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   systemd, process-use dispatch, active-cleanup guard, or startup selection is wired; Product startup
   remains `FIXED_FAKE_V1`. M2-P2b-2i active cleanup guard issuance and Product/Codex wiring remain
   open.
+
+## 178. M2-P2b-2k generation lease and Task lock co-held pending independent review (2026-11-08)
+
+- Based on develop baseline `5b592f5`, each `ProductRuntimeGeneration` creates one
+  `ProductProcessUseGate` bound to its generation and shares it with every ProductRunner binding.
+  Product startup remains `FIXED_FAKE_V1`.
+- Runnable `run` calls and due quota-wait visits acquire the gate lease while holding the exact
+  Task-lock capability in the same asyncio task. The runner revalidates the Task lock before and
+  after lease acquisition and keeps both through its bounded visit and awaited local work. Lease
+  release occurs in that same task after the visit settles. If admission is closed, the runner
+  returns `DISPATCH_FENCED` with a read-only current Task state and performs no Task/Run write or
+  fake dispatch.
+- STOP closes gate admission inside the `GenerationDispatchHandoff.stop` commit callback, after
+  exact pending STOP and RUNNING owner validation and before durable `BEGIN_STOP`; control identity
+  is revalidated after the awaited close and before apply. A pre-admitted fake visit may drain, while
+  later visits are refused. Invalid STOP identity does not close gate admission. Recovery and
+  owner-state uncertainty fences close new lease admission while leaving an active lease to drain.
+- `ProductRunner.recover()` and `ProductRunner.reconcile_attempt()` remain outside this lease. Their
+  RUNNING process-bound proof/recovery paths need a separate active-owner recovery slice that
+  acquires under the Task lock while admission is open and refuses queued entry after closure; the
+  gate cannot issue a new lease after `RECOVERY_REQUIRED`.
+- Focused tests cover shared generation binding, Task-lock/lease task co-ownership, foreign-task
+  release refusal, blocking fake visit retention, quota-wait visit retention, STOP close/drain and
+  subsequent no-write/no-dispatch fencing, invalid STOP preservation, and recovery admission
+  closure. The combined focused command passed 216 tests:
+
+  ```sh
+  uv run --locked pytest -q tests/unit/test_product_process_use_gate.py tests/unit/test_product_runner.py tests/unit/test_product_runtime_resource_factory.py
+  ```
+
+- Scoped Ruff, format and mypy passed with the same seven owned source/test paths:
+
+  ```sh
+  uv run --locked ruff check src/agent_harness/core/product_runner.py src/agent_harness/core/product_runner_types.py src/agent_harness/runtime/product_process_use_gate.py src/agent_harness/runtime/product_generation.py tests/unit/test_product_runner.py tests/unit/test_product_process_use_gate.py tests/unit/test_product_runtime_resource_factory.py
+  uv run --locked ruff format --check src/agent_harness/core/product_runner.py src/agent_harness/core/product_runner_types.py src/agent_harness/runtime/product_process_use_gate.py src/agent_harness/runtime/product_generation.py tests/unit/test_product_runner.py tests/unit/test_product_process_use_gate.py tests/unit/test_product_runtime_resource_factory.py
+  uv run --locked mypy src/agent_harness/core/product_runner.py src/agent_harness/core/product_runner_types.py src/agent_harness/runtime/product_process_use_gate.py src/agent_harness/runtime/product_generation.py tests/unit/test_product_runner.py tests/unit/test_product_process_use_gate.py tests/unit/test_product_runtime_resource_factory.py
+  ```
+
+- `git diff --check` and ASCII checks passed; the full repository suite was not run.
+- This is offline fake-only visit coordination. It adds no Codex, systemd, provider, model, account,
+  paid, active cleanup, process-stop, or empty-scope authority. Independent review is pending.

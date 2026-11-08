@@ -161,6 +161,101 @@ async def test_the_runner_lock_refuses_a_second_concurrent_call(tmp_path: Path) 
     assert outcome.status == "WAITING_FOR_APPROVAL"
 
 
+async def test_runner_coholds_task_lock_and_generation_lease_until_fake_visit_settles(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    import agent_harness.core.product_runner as product_runner_module
+    from agent_harness.runtime.product_process_use_gate import (
+        ProductProcessUseGate,
+        ProductProcessUseGateError,
+    )
+
+    env = make_env(tmp_path)
+    key = await submit(env)
+    release_fake = asyncio.Event()
+    adapters: list[Any] = []
+
+    def build_blocked_adapter(context: Any) -> Any:
+        adapter = env.scripted(gate=release_fake)(context)
+        adapters.append(adapter)
+        return adapter
+
+    env.factory_queue.append(build_blocked_adapter)
+    gate = ProductProcessUseGate("generation.test")
+    env.runner = env.new_runner(process_use_gate=gate, process_use_generation="generation.test")
+
+    visit = asyncio.create_task(env.runner.run(key))
+    for _ in range(200):
+        if adapters and adapters[0].executed:
+            break
+        await asyncio.sleep(0.01)
+    assert adapters and adapters[0].executed
+    lease = gate._active_lease
+    assert lease is not None
+    assert lease._owner_task is visit
+    active_task_locks = [
+        state
+        for state in product_runner_module._PRODUCT_TASK_LOCK_CAPABILITIES.values()
+        if state.key == key
+    ]
+    assert len(active_task_locks) == 1
+    assert active_task_locks[0].owner_task is visit
+
+    async def foreign_release() -> None:
+        with pytest.raises(ProductProcessUseGateError, match="another task"):
+            gate.release(lease)
+
+    await asyncio.create_task(foreign_release())
+    assert gate._active_lease is lease
+    assert not visit.done()
+    release_fake.set()
+    assert (await visit).status == "WAITING_FOR_APPROVAL"
+    assert gate._active_lease is None
+
+
+async def test_due_quota_visit_holds_generation_lease_while_observer_settles(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    from datetime import timedelta
+
+    from agent_harness.core.product_runner_types import ProductRunnerSettings
+    from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+
+    settings = ProductRunnerSettings(quota_backoff_seconds=1, quota_backoff_max_seconds=1)
+    env = make_env(tmp_path, default_reading=reading("EXHAUSTED"), settings=settings)
+    key = await submit(env)
+    assert (await env.runner.run(key)).status == "WAITING_FOR_QUOTA"
+    wait = await env.runner.quota_wait(key)
+    assert wait is not None
+    observer_started = asyncio.Event()
+    release_observer = asyncio.Event()
+
+    async def blocking_observer(_profile_id: str) -> Any:
+        observer_started.set()
+        await release_observer.wait()
+        return reading("EXHAUSTED")
+
+    gate = ProductProcessUseGate("generation.test")
+    env.runner = env.new_runner(
+        quota_observer=blocking_observer,
+        clock=lambda: wait.next_check_at + timedelta(seconds=1),
+        process_use_gate=gate,
+        process_use_generation="generation.test",
+    )
+    visit = asyncio.create_task(env.runner.visit_due_quota_wait(key))
+    await asyncio.wait_for(observer_started.wait(), timeout=1)
+    lease = gate._active_lease
+    assert lease is not None and lease._owner_task is visit
+    assert not visit.done()
+    release_observer.set()
+    outcome = await visit
+    assert outcome is not None and outcome.status == "WAITING_FOR_QUOTA"
+    assert gate._active_lease is None
+
+
 async def test_task_lock_capability_revalidates_only_its_bound_task(tmp_path: Path) -> None:
     env = make_env(tmp_path)
     key = env.key()

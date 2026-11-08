@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from agent_harness.contracts import AccountProfile, AgentDefinition, ConfigurationSnapshot
 from agent_harness.contracts.execution import TaskState
@@ -40,6 +40,17 @@ class RunnerConflict(ProductRunnerError):
 
 class RunnerBlocked(ProductRunnerError):
     """A step needs a decision (for example a workspace checkpoint failed); state is unchanged."""
+
+
+class ProductProcessUseGatePort(Protocol):
+    """Generation lease port used only around one ProductRunner owner-task visit."""
+
+    @property
+    def generation(self) -> str: ...
+
+    async def acquire_if_open(self, generation: str) -> object | None: ...
+
+    def release(self, lease: object) -> None: ...
 
 
 @dataclass(frozen=True)

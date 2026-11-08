@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `db75c29`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `5b592f5`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -470,6 +470,38 @@ Scoped Ruff lint/format and mypy passed, as did `git diff --check` and ASCII che
 review approved the final capability design and ran the focused tests plus Ruff/diff checks. The full
 repository suite was not run. This prerequisite alone does not issue the active-owner cleanup guard
 or change fake-only startup. See [MASTER_PLAN section 177](MASTER_PLAN.md#177-m2-p2b-2j-scoped-product-task-lock-capability-implemented-and-accepted-offline-2026-11-08).
+
+##### M2-P2b-2k. Co-hold the Product Task lock and generation process-use lease
+
+Status: implemented offline, pending independent review. Baseline: `5b592f5`. Boundary:
+`core/product_runner.py`, `core/product_runner_types.py`, `runtime/product_process_use_gate.py`,
+`runtime/product_generation.py`, and focused ProductRunner, gate, and generation tests. Each
+`ProductRuntimeGeneration` creates one generation-bound gate and shares it with all fake-only
+ProductRunner bindings. `run` and due quota-wait visits acquire its task-affine lease only while the
+exact Task-lock capability is held in the same asyncio task, then retain both through the complete
+bounded visit and awaited local work. Closed admission returns a read-only `DISPATCH_FENCED`
+outcome. STOP closes new lease admission after exact pending-command and RUNNING-owner validation,
+immediately before durable `BEGIN_STOP`; an already admitted visit drains. Recovery fences also
+close admission while preserving active leases for drain.
+
+Accept: every Project runner on a generation shares its exact gate; Task-lock and lease ownership
+match the visit task; a blocking fake visit retains the lease until completion; quota-wait visits
+also hold the lease; STOP and RECOVERY_REQUIRED closure reject later visits without Task/Run writes
+or fake dispatch; an admitted visit can settle; invalid STOP identity does not close admission.
+Startup remains `FIXED_FAKE_V1`. This adds no Codex, systemd, provider, model, account, paid, active
+cleanup, or process-stop authority. The existing `ProductRunner.recover()` and
+`ProductRunner.reconcile_attempt()` entry points are not wrapped by this lease; coordinating their
+RUNNING proof/recovery path before lease admission closes is a separate active-owner recovery slice.
+Evidence: the combined focused command passed 216 tests:
+
+```sh
+uv run --locked pytest -q tests/unit/test_product_process_use_gate.py tests/unit/test_product_runner.py tests/unit/test_product_runtime_resource_factory.py
+```
+
+Scoped Ruff lint, format and mypy, `git diff --check`, and ASCII checks passed. Exact scoped static
+commands are recorded in MASTER_PLAN section 178. The full repository suite was not run.
+Independent review is pending. Evidence and review status are recorded in
+[MASTER_PLAN section 178](MASTER_PLAN.md#178-m2-p2b-2k-generation-lease-and-task-lock-coheld-pending-independent-review-2026-11-08).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

@@ -13,6 +13,7 @@ from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import ProcessBoundary
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.runtime.local import LocalOwnerLock, read_current_process_identity
+from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
 from agent_harness.runtime.product_resources import (
     ProductManifestError,
     ProductProviderRuntimeConfigurationError,
@@ -63,6 +64,7 @@ class ProductRuntimeGeneration:
         self.generation = str(owner_identity.generation)
         self.cancellation = cancellation if cancellation is not None else asyncio.Event()
         self.process_boundary = process_boundary
+        self.process_use_gate = ProductProcessUseGate(self.generation)
         self._recovery_recorded = False
         self._failure: str | None = None
         self._stop_committed = False
@@ -96,6 +98,8 @@ class ProductRuntimeGeneration:
                     process_boundary=process_boundary,
                     dispatch_handoff=self.handoff,
                     dispatch_generation=self.generation,
+                    process_use_gate=self.process_use_gate,
+                    process_use_generation=self.generation,
                 ),
             )
             for index, base in enumerate(resources.bindings)
@@ -143,6 +147,26 @@ class ProductRuntimeGeneration:
                 ):
                     raise ProductRuntimeGenerationError(
                         "STOP command is not pending for this generation"
+                    )
+                await self.process_use_gate.close_admission(self.generation)
+                self._validate_owner_lock()
+                self.resources.validate_storage()
+                try:
+                    self.resources.revalidate_manifest()
+                except ProductManifestError:
+                    await self._require_recovery()
+                    raise ProductRuntimeGenerationError("manifest changed before STOP")
+                head = self.resources.control.get_head()
+                self._require_running_head(head)
+                record = self.resources.control.get_command(command_id)
+                if (
+                    record is None
+                    or record.outcome != "PENDING"
+                    or record.command.operation != "STOP"
+                    or record.command.target_generation != self.owner_identity.generation
+                ):
+                    raise ProductRuntimeGenerationError(
+                        "STOP command changed before durable transition"
                     )
                 self._validate_owner_lock()
                 self.resources.validate_storage()
@@ -196,6 +220,7 @@ class ProductRuntimeGeneration:
 
     async def _generation_is_active(self, generation: str) -> bool:
         if generation != self.generation:
+            self.process_use_gate.fence_admission(self.generation)
             self.cancellation.set()
             return False
         if self._failure is not None or self._recovery_recorded:
@@ -204,6 +229,7 @@ class ProductRuntimeGeneration:
             self._validate_owner_lock()
             self.resources.validate_storage()
         except Exception:
+            self.process_use_gate.fence_admission(self.generation)
             self._record_failure("owner lock or Product storage identity is uncertain")
             return False
 
@@ -213,6 +239,7 @@ class ProductRuntimeGeneration:
             await self._require_recovery()
             return False
         except Exception:
+            self.process_use_gate.fence_admission(self.generation)
             self._record_failure("manifest observation is uncertain")
             return False
 
@@ -224,6 +251,7 @@ class ProductRuntimeGeneration:
             )
             return False
         except Exception:
+            self.process_use_gate.fence_admission(self.generation)
             self._record_failure("provider-runtime configuration observation is uncertain")
             return False
 
@@ -232,9 +260,11 @@ class ProductRuntimeGeneration:
             self.resources.validate_storage()
             head = self.resources.control.get_head()
             if not self._is_running_head(head):
+                self.process_use_gate.fence_admission(self.generation)
                 self._record_failure("durable owner state is not RUNNING")
                 return False
         except Exception:
+            self.process_use_gate.fence_admission(self.generation)
             self._record_failure("durable owner state is uncertain")
             return False
         return True
@@ -251,6 +281,7 @@ class ProductRuntimeGeneration:
         reason: str = "Product Runtime manifest changed or became invalid",
     ) -> None:
         try:
+            await self.process_use_gate.close_admission(self.generation)
             for _attempt in range(3):
                 self._validate_owner_lock()
                 self.resources.validate_storage()

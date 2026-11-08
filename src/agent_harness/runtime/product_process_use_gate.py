@@ -70,11 +70,20 @@ class ProductProcessUseGate:
 
     async def acquire(self, generation: str) -> ProductProcessUseLease:
         """Acquire the exclusive process-use lifetime lease for Task or quota work."""
+        lease = await self.acquire_if_open(generation)
+        if lease is None:
+            raise ProductProcessUseGateError("process-use admission is closed")
+        return lease
+
+    async def acquire_if_open(self, generation: str) -> ProductProcessUseLease | None:
+        """Acquire the lifetime lease, or return None when admission is already closed."""
         self._check_generation(generation)
+        if self._admission_closed:
+            return None
         await self._lifetime_lock.acquire()
         if self._admission_closed:
             self._lifetime_lock.release()
-            raise ProductProcessUseGateError("process-use admission is closed")
+            return None
         owner_task = asyncio.current_task()
         if owner_task is None:
             self._lifetime_lock.release()
@@ -83,7 +92,7 @@ class ProductProcessUseGate:
         self._active_lease = lease
         return lease
 
-    def release(self, lease: ProductProcessUseLease) -> None:
+    def release(self, lease: object) -> None:
         """Release exactly the active lease; reject duplicate and foreign releases."""
         if (
             isinstance(lease, ProductProcessUseLease)
@@ -115,8 +124,11 @@ class ProductProcessUseGate:
         self._check_generation(generation)
         if asyncio.current_task() is self._admission_task:
             raise ProductProcessUseGateError("cannot close admission from inside its section")
+        self._admission_closed = True
         await self._admission_lock.acquire()
-        try:
-            self._admission_closed = True
-        finally:
-            self._admission_lock.release()
+        self._admission_lock.release()
+
+    def fence_admission(self, generation: str) -> None:
+        """Synchronously reject new lifetime leases after an owner fence or uncertainty."""
+        self._check_generation(generation)
+        self._admission_closed = True

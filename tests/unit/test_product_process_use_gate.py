@@ -86,6 +86,7 @@ async def test_admission_and_close_linearize_and_closed_gate_cannot_reopen() -> 
 
     await gate.close_admission(GENERATION)
     assert gate.admission_closed
+    assert await gate.acquire_if_open(GENERATION) is None
     with pytest.raises(ProductProcessUseGateError, match="closed"):
         await gate.acquire(GENERATION)
 

@@ -99,6 +99,7 @@ from agent_harness.core.product_runner_types import (
     ProcessBoundaryProofV2,
     ProcessBoundaryRequest,
     ProcessBoundaryV2,
+    ProductProcessUseGatePort,
     ProductRunnerSettings,
     QuotaObservationFailure,
     QuotaObserver,
@@ -213,6 +214,8 @@ class ProductRunner:
         automatic_fixed_fake_boundary: bool = False,
         dispatch_handoff: DispatchHandoffPort | None = None,
         dispatch_generation: str | None = None,
+        process_use_gate: ProductProcessUseGatePort | None = None,
+        process_use_generation: str | None = None,
         existing_only_directories: bool = False,
     ) -> None:
         if not isinstance(state_root, Path) or not state_root.is_absolute():
@@ -251,8 +254,17 @@ class ProductRunner:
             )
         if dispatch_generation is not None and not dispatch_generation:
             raise RunnerRefused("dispatch_generation must be non-empty")
+        if (process_use_gate is None) != (process_use_generation is None):
+            raise RunnerRefused("process-use gate and generation must be configured together")
+        if process_use_generation is not None:
+            if not process_use_generation or process_use_gate is None:
+                raise RunnerRefused("process-use generation must be non-empty")
+            if process_use_gate.generation != process_use_generation:
+                raise RunnerRefused("process-use generation does not match its gate")
         self._dispatch_handoff = dispatch_handoff
         self._dispatch_generation = dispatch_generation
+        self._process_use_gate = process_use_gate
+        self._process_use_generation = process_use_generation
         self._existing_only_directories = existing_only_directories
         self._lock_dir = state_root / "runner-locks"
         if existing_only_directories:
@@ -349,8 +361,10 @@ class ProductRunner:
         Safe to repeat: after WAITING_FOR_QUOTA it is also the resume call. A stored review
         decision never dispatches (Steps and Attempts are never added after it).
         """
-        with self._lock(key):
-            return await self._run_locked(key, cancellation)
+        with self._lock(key) as task_lock:
+            return await self._with_process_use(
+                key, task_lock, lambda: self._run_locked(key, cancellation)
+            )
 
     async def recover(self, key: TaskKey) -> RecoveryOutcome:
         """Resolve only existing interrupted facts and never start another Attempt.
@@ -513,21 +527,50 @@ class ProductRunner:
         key = self._validated_key(key)
         if key.project_id != self._project_id:
             raise RunnerRefused("Task belongs to another Project")
-        with self._lock(key):
-            head = await self._call(self._tasks.get_task, key)
-            if (
-                head is None
-                or head.task.project_id != key.project_id
-                or head.task.task_id != key.task_id
-                or head.task.runner_kind != "PRODUCT"
-                or head.task.state != "WAITING_FOR_QUOTA"
-            ):
-                return None
-            now = self._now()
-            wait = await self._call(self._waits.get, key.project_id, key.task_id)
-            if wait is not None and now < wait.next_check_at:
-                return None
-            return await self._run_locked(key, cancellation)
+        with self._lock(key) as task_lock:
+
+            async def visit() -> RunnerOutcome | None:
+                head = await self._call(self._tasks.get_task, key)
+                if (
+                    head is None
+                    or head.task.project_id != key.project_id
+                    or head.task.task_id != key.task_id
+                    or head.task.runner_kind != "PRODUCT"
+                    or head.task.state != "WAITING_FOR_QUOTA"
+                ):
+                    return None
+                now = self._now()
+                wait = await self._call(self._waits.get, key.project_id, key.task_id)
+                if wait is not None and now < wait.next_check_at:
+                    return None
+                return await self._run_locked(key, cancellation)
+
+            return await self._with_process_use(key, task_lock, visit)
+
+    async def _with_process_use(
+        self,
+        key: TaskKey,
+        task_lock: _ProductTaskLockCapability,
+        visit: Callable[[], Awaitable[T]],
+    ) -> T | RunnerOutcome:
+        gate = self._process_use_gate
+        generation = self._process_use_generation
+        if gate is None or generation is None:
+            return await visit()
+        task_lock.revalidate(key)
+        lease = await gate.acquire_if_open(generation)
+        if lease is None:
+            head = await self._head(key)
+            return RunnerOutcome(
+                status="DISPATCH_FENCED",
+                task_state=head.task.state,
+                detail="generation process-use admission is closed",
+            )
+        try:
+            task_lock.revalidate(key)
+            return await visit()
+        finally:
+            gate.release(lease)
 
     async def quota_wait(self, key: TaskKey) -> QuotaWait | None:
         """The recorded wait of a Task (earliest hint, next check, back-off), if any."""

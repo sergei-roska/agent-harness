@@ -2040,6 +2040,8 @@ async def test_generation_binds_one_handoff_and_generation_to_all_projects(
     bound_runners = [cast(ProductRunner, binding.runner) for binding in generation.bindings]
     assert all(runner._dispatch_handoff is generation.handoff for runner in bound_runners)
     assert all(runner._dispatch_generation == generation.generation for runner in bound_runners)
+    assert all(runner._process_use_gate is generation.process_use_gate for runner in bound_runners)
+    assert all(runner._process_use_generation == generation.generation for runner in bound_runners)
     assert not hasattr(generation, "confirm_stopped")
     agent = resources.catalog.get_agent("agent.fake")
     profile = resources.catalog.get_profile("profile.fake")
@@ -2056,6 +2058,139 @@ async def test_generation_binds_one_handoff_and_generation_to_all_projects(
         )
         assert isinstance(adapter, FakeProviderAdapter)
         assert adapter.effect_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_stop_closes_new_visits_and_drains_an_admitted_fake_visit(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    tmp_path: Path,
+) -> None:
+    from product_runner_support import make_env, submit
+
+    _, resources, _, _, generation = running_generation
+    env = make_env(tmp_path / "runner")
+    active_key = await submit(env, task_id="task.active")
+    later_key = await submit(env, task_id="task.later")
+    release_fake = asyncio.Event()
+    active_adapters: list[Any] = []
+
+    def build_active_adapter(context: Any) -> Any:
+        adapter = env.scripted(gate=release_fake)(context)
+        active_adapters.append(adapter)
+        return adapter
+
+    env.factory_queue.extend([build_active_adapter, env.fake("SUCCESS")])
+    env.runner = env.new_runner(
+        process_use_gate=generation.process_use_gate,
+        process_use_generation=generation.generation,
+    )
+    active_visit = asyncio.create_task(
+        env.runner.run(active_key, cancellation=generation.cancellation)
+    )
+    for _ in range(200):
+        if active_adapters and active_adapters[0].executed:
+            break
+        await asyncio.sleep(0.01)
+    assert active_adapters and active_adapters[0].executed
+    assert generation.process_use_gate._active_lease is not None
+    assert not active_visit.done()
+
+    _register_stop(resources.control)
+    await generation.stop("command.stop")
+    assert generation.process_use_gate.admission_closed
+    assert generation.cancellation.is_set()
+    assert not active_visit.done()
+
+    later_head = env.task_store.get_task(later_key)
+    assert later_head is not None
+    later_revision = later_head.storage_revision
+    later_bundle = env.bundle(task_id="task.later")
+    outcome = await asyncio.wait_for(env.runner.run(later_key), timeout=1)
+    assert outcome.status == "DISPATCH_FENCED"
+    assert outcome.task_state == "RUNNING"
+    later_head_after = env.task_store.get_task(later_key)
+    assert later_head_after is not None
+    assert later_head_after.storage_revision == later_revision
+    assert env.bundle(task_id="task.later") == later_bundle
+    assert len(env.factory_queue) == 1
+    assert len(env.contexts) == 1
+
+    release_fake.set()
+    active_outcome = await active_visit
+    assert active_outcome.status in ("DISPATCH_FENCED", "WAITING_FOR_APPROVAL")
+    assert generation.process_use_gate._active_lease is None
+
+
+@pytest.mark.asyncio
+async def test_recovery_fence_closes_admission_and_leaves_active_visit_to_drain(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    tmp_path: Path,
+) -> None:
+    from product_runner_support import make_env, submit
+
+    root, resources, _, _, generation = running_generation
+    env = make_env(tmp_path / "runner")
+    active_key = await submit(env, task_id="task.active")
+    later_key = await submit(env, task_id="task.later")
+    release_fake = asyncio.Event()
+    active_adapters: list[Any] = []
+
+    def build_active_adapter(context: Any) -> Any:
+        adapter = env.scripted(gate=release_fake)(context)
+        active_adapters.append(adapter)
+        return adapter
+
+    env.factory_queue.extend([build_active_adapter, env.fake("SUCCESS")])
+    env.runner = env.new_runner(
+        process_use_gate=generation.process_use_gate,
+        process_use_generation=generation.generation,
+    )
+    active_visit = asyncio.create_task(
+        env.runner.run(active_key, cancellation=generation.cancellation)
+    )
+    for _ in range(200):
+        if active_adapters and active_adapters[0].executed:
+            break
+        await asyncio.sleep(0.01)
+    assert active_adapters and active_adapters[0].executed
+    active_lease = generation.process_use_gate._active_lease
+    assert active_lease is not None and not active_visit.done()
+
+    manifest = root / "product-runtime.json"
+    manifest.write_bytes(manifest.read_bytes() + b" ")
+    assert not await generation._generation_is_active(generation.generation)
+    assert generation.process_use_gate.admission_closed
+    assert generation.process_use_gate._active_lease is active_lease
+    head = resources.control.get_head()
+    assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
+
+    later_head = env.task_store.get_task(later_key)
+    assert later_head is not None
+    later_revision = later_head.storage_revision
+    later_bundle = env.bundle(task_id="task.later")
+    outcome = await asyncio.wait_for(env.runner.run(later_key), timeout=1)
+    assert outcome.status == "DISPATCH_FENCED"
+    later_head_after = env.task_store.get_task(later_key)
+    assert later_head_after is not None and later_head_after.storage_revision == later_revision
+    assert env.bundle(task_id="task.later") == later_bundle
+    assert len(env.factory_queue) == 1
+
+    release_fake.set()
+    active_outcome = await active_visit
+    assert active_outcome.status == "DISPATCH_FENCED"
+    assert generation.process_use_gate._active_lease is None
 
 
 def test_generation_rejects_owner_record_for_another_process(tmp_path: Path) -> None:
@@ -2208,6 +2343,7 @@ async def test_begin_stop_refusal_keeps_cancellation_unset_and_fences_dispatch(
 
     assert not generation.stop_committed
     assert not generation.cancellation.is_set()
+    assert generation.process_use_gate.admission_closed
     assert generation.recovery_failure is not None
     head = resources.control.get_head()
     assert head.owner is not None and head.owner.state == "RUNNING"
@@ -2223,6 +2359,25 @@ async def test_begin_stop_refusal_keeps_cancellation_unset_and_fences_dispatch(
     assert marked == []
     assert not sent
     assert not hasattr(generation, "confirm_stopped")
+
+
+@pytest.mark.asyncio
+async def test_invalid_stop_does_not_close_process_use_admission(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+) -> None:
+    _, _, _, _, generation = running_generation
+    with pytest.raises(ProductRuntimeGenerationError, match="not pending"):
+        await generation.stop("command.missing")
+    assert not generation.process_use_gate.admission_closed
+    lease = await generation.process_use_gate.acquire_if_open(generation.generation)
+    assert lease is not None
+    generation.process_use_gate.release(lease)
 
 
 @pytest.mark.asyncio
@@ -2251,6 +2406,7 @@ async def test_manifest_replacement_durably_requires_recovery_before_next_send(
     assert marked == []
     assert not sent
     assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
+    assert generation.process_use_gate.admission_closed
     assert generation.cancellation.is_set()
     assert not generation.stop_committed
 
@@ -2307,6 +2463,7 @@ async def test_provider_config_change_fences_and_owner_loop_awaits_cancelled_wor
         head = resources.control.get_head()
         assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
         assert config_check_result == [False]
+        assert generation.process_use_gate.admission_closed
         assert not owner_task.done()
         assert not generation.stop_committed
     finally:
