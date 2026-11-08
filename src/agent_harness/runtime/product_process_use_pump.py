@@ -1,0 +1,464 @@
+"""Inline owner-task pump for one adapter or quota-observer child."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import dataclass
+from typing import Any, Literal, TypeVar, cast
+
+from agent_harness.providers.codex.client import (
+    ExternalAppServerJoinReceipt,
+    external_session_join_receipt_matches,
+)
+from agent_harness.providers.codex.launch import ProfileLock
+from agent_harness.runtime.product_process_use_requests import (
+    ProcessUseLaunchPlacement,
+    ProcessUseResolutionRequest,
+    ProcessUseTerminalReply,
+    QuotaProcessUseLaunchRequest,
+    TaskProcessUseLaunchRequest,
+)
+
+_MAX_PENDING_REQUESTS = 16
+ProcessUseKind = Literal["TASK", "QUOTA"]
+LaunchRequest = TaskProcessUseLaunchRequest | QuotaProcessUseLaunchRequest
+LaunchHandler = Callable[[LaunchRequest, ProfileLock], Awaitable[ProcessUseLaunchPlacement]]
+ResolutionHandler = Callable[
+    [ProcessUseResolutionRequest, ExternalAppServerJoinReceipt],
+    Awaitable[ProcessUseTerminalReply],
+]
+_T = TypeVar("_T")
+
+
+class ProductProcessUsePumpError(Exception):
+    """A child request violated the pump protocol or could not be routed safely."""
+
+
+class ProductProcessUsePumpUnresolved(ProductProcessUsePumpError):
+    """A process-use placement has no correlated terminal resolution evidence."""
+
+
+@dataclass(frozen=True, slots=True)
+class _LaunchMessage:
+    request: LaunchRequest
+    lock_source: ProfileLock
+    reply: asyncio.Future[ProcessUseLaunchPlacement]
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolutionMessage:
+    request: ProcessUseResolutionRequest
+    session_join: ExternalAppServerJoinReceipt
+    reply: asyncio.Future[ProcessUseTerminalReply]
+
+
+_Message = _LaunchMessage | _ResolutionMessage
+
+
+class ProductProcessUseRequestPump:
+    """Service one child inline in its owning task; routing callbacks add no authority."""
+
+    def __init__(
+        self,
+        *,
+        request_kind: ProcessUseKind,
+        launch_handler: LaunchHandler,
+        resolution_handler: ResolutionHandler,
+        max_pending_requests: int = 1,
+    ) -> None:
+        if request_kind not in ("TASK", "QUOTA") or type(request_kind) is not str:
+            raise ValueError("request_kind must be TASK or QUOTA")
+        if not callable(launch_handler) or not callable(resolution_handler):
+            raise TypeError("process-use request handlers must be callable")
+        if (
+            type(max_pending_requests) is not int
+            or not 1 <= max_pending_requests <= _MAX_PENDING_REQUESTS
+        ):
+            raise ValueError("max_pending_requests is outside the supported bound")
+        self._request_kind: ProcessUseKind = request_kind
+        self._launch_handler: LaunchHandler = launch_handler
+        self._resolution_handler: ResolutionHandler = resolution_handler
+        self._queue: asyncio.Queue[_Message] = asyncio.Queue(maxsize=max_pending_requests)
+        try:
+            self._owner_task: asyncio.Task[Any] | None = asyncio.current_task()
+        except RuntimeError:
+            self._owner_task = None
+        self._child_task: asyncio.Task[Any] | None = None
+        self._started: bool = False
+        self._running: bool = False
+        self._launch_seen: bool = False
+        self._resolution_seen: bool = False
+        self._placement: ProcessUseLaunchPlacement | None = None
+        self._terminal_reply: ProcessUseTerminalReply | None = None
+        self._unresolved: bool = False
+        self._active_message: _Message | None = None
+
+    @property
+    def unresolved(self) -> bool:
+        """Whether the child or callbacks left a placement without proven resolution."""
+        return self._unresolved
+
+    @property
+    def pending_request_limit(self) -> int:
+        """The fixed bound of the internal request queue."""
+        return self._queue.maxsize
+
+    async def run(self, child: Coroutine[Any, Any, _T]) -> _T:
+        """Run the child and service its requests in this caller task until it joins."""
+        if not asyncio.iscoroutine(child):
+            raise TypeError("process-use pump requires a child coroutine")
+        if self._started:
+            child.close()
+            raise ProductProcessUsePumpError("process-use pump is one-shot")
+        owner = asyncio.current_task()
+        if owner is None:
+            child.close()
+            raise ProductProcessUsePumpError("process-use pump requires an asyncio owner task")
+        if self._owner_task is not None and owner is not self._owner_task:
+            child.close()
+            raise ProductProcessUsePumpError("process-use pump must run in its owning task")
+        if self._owner_task is None:
+            self._owner_task = owner
+        self._started = True
+        self._running = True
+        self._child_task = asyncio.create_task(child, name="product-process-use-child")
+        helper: asyncio.Task[_Message] | None = None
+        try:
+            while True:
+                helper = asyncio.create_task(
+                    self._queue.get(), name="product-process-use-request-wait"
+                )
+                done, _pending = await asyncio.wait(
+                    {self._child_task, helper}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if helper in done:
+                    message = helper.result()
+                    helper = None
+                    if self._child_task in done and isinstance(message, _LaunchMessage):
+                        self._fail_message(
+                            message,
+                            ProductProcessUsePumpError(
+                                "child ended before its queued launch request was serviced"
+                            ),
+                        )
+                        return cast(_T, self._child_result())
+                    self._active_message = message
+                    await self._service(message)
+                    self._active_message = None
+                    if self._child_task.done():
+                        return cast(_T, self._child_result())
+                    continue
+                if self._child_task in done:
+                    if not self._queue.empty():
+                        assert helper is not None
+                        message = await helper
+                        helper = None
+                        if isinstance(message, _LaunchMessage):
+                            self._fail_message(
+                                message,
+                                ProductProcessUsePumpError(
+                                    "child ended before its queued launch request was serviced"
+                                ),
+                            )
+                        else:
+                            self._active_message = message
+                            await self._service(message)
+                            self._active_message = None
+                        return cast(_T, self._child_result())
+                    cancellation_seen = await self._cancel_and_join((helper,))
+                    helper = None
+                    if cancellation_seen:
+                        raise asyncio.CancelledError
+                    return cast(_T, self._child_result())
+        except BaseException as error:
+            if helper is not None and helper.done() and not helper.cancelled():
+                queued = helper.result()
+                helper = None
+                if isinstance(queued, _ResolutionMessage):
+                    try:
+                        await self._service(queued)
+                    except BaseException:
+                        self._unresolved = True
+                        self._fail_message(
+                            queued,
+                            ProductProcessUsePumpUnresolved("queued resolution was interrupted"),
+                        )
+                else:
+                    self._unresolved = True
+                    self._fail_message(
+                        queued,
+                        ProductProcessUsePumpUnresolved(
+                            "queued launch was refused during owner cancellation"
+                        ),
+                    )
+            active_message = self._active_message
+            if active_message is not None:
+                self._unresolved = True
+                self._fail_message(
+                    active_message,
+                    ProductProcessUsePumpUnresolved("owner request handling was interrupted"),
+                )
+                self._active_message = None
+            cancellation_seen = await self._cancel_child_and_drain()
+            if cancellation_seen and not isinstance(error, asyncio.CancelledError):
+                raise asyncio.CancelledError from error
+            raise error
+        finally:
+            self._unresolved = self._unresolved or (
+                self._placement is not None and self._terminal_reply is None
+            )
+            tasks = tuple(task for task in (helper, self._child_task) if task is not None)
+            cancellation_seen = await self._cancel_and_join(tasks)
+            self._drain_queued_messages()
+            self._running = False
+            if cancellation_seen:
+                raise asyncio.CancelledError
+
+    async def request_launch(
+        self,
+        request: TaskProcessUseLaunchRequest | QuotaProcessUseLaunchRequest,
+        *,
+        lock_source: ProfileLock,
+    ) -> ProcessUseLaunchPlacement:
+        """Submit one typed launch request from the tracked child task."""
+        self._require_child_task()
+        if type(request) not in (TaskProcessUseLaunchRequest, QuotaProcessUseLaunchRequest):
+            raise ProductProcessUsePumpError("launch request has an unsupported exact type")
+        expected_type = (
+            TaskProcessUseLaunchRequest
+            if self._request_kind == "TASK"
+            else QuotaProcessUseLaunchRequest
+        )
+        if type(request) is not expected_type:
+            raise ProductProcessUsePumpError("launch request kind does not match this child")
+        if self._launch_seen or self._placement is not None:
+            raise ProductProcessUsePumpError("child submitted a duplicate or conflicting launch")
+        self._launch_seen = True
+        reply: asyncio.Future[ProcessUseLaunchPlacement] = (
+            asyncio.get_running_loop().create_future()
+        )
+        await self._queue.put(_LaunchMessage(request, lock_source, reply))
+        return await reply
+
+    async def request_resolution(
+        self,
+        request: ProcessUseResolutionRequest,
+        *,
+        session_join: ExternalAppServerJoinReceipt,
+    ) -> ProcessUseTerminalReply:
+        """Submit one resolution request after exact placement and session join."""
+        self._require_child_task()
+        if type(request) is not ProcessUseResolutionRequest:
+            raise ProductProcessUsePumpError("resolution request has an unsupported exact type")
+        placement = self._placement
+        if placement is None:
+            raise ProductProcessUsePumpError("resolution arrived before a launch placement")
+        if self._resolution_seen:
+            raise ProductProcessUsePumpError(
+                "child submitted a duplicate or conflicting resolution"
+            )
+        if request.request_id != placement.request_id or request.result_id != placement.result_id:
+            raise ProductProcessUsePumpError("resolution identity does not match its placement")
+        if type(session_join) is not ExternalAppServerJoinReceipt or not (
+            external_session_join_receipt_matches(placement.streams, session_join)
+        ):
+            raise ProductProcessUsePumpError("exact placement session-join receipt is required")
+        self._resolution_seen = True
+        reply: asyncio.Future[ProcessUseTerminalReply] = asyncio.get_running_loop().create_future()
+        await self._queue.put(_ResolutionMessage(request, session_join, reply))
+        return await reply
+
+    def _require_child_task(self) -> None:
+        if not self._running or self._child_task is None:
+            raise ProductProcessUsePumpError("process-use pump is not running")
+        if asyncio.current_task() is not self._child_task:
+            raise ProductProcessUsePumpError("only the tracked child task may submit requests")
+
+    def _child_result(self) -> Any:
+        assert self._child_task is not None
+        try:
+            result = self._child_task.result()
+        except BaseException as error:
+            if self._placement is not None and self._terminal_reply is None:
+                self._unresolved = True
+                if isinstance(error, ProductProcessUsePumpError):
+                    raise
+                raise ProductProcessUsePumpUnresolved(
+                    "child ended before process-use resolution"
+                ) from error
+            raise
+        if self._placement is not None and self._terminal_reply is None:
+            self._unresolved = True
+            raise ProductProcessUsePumpUnresolved("child ended before process-use resolution")
+        return result
+
+    async def _service(self, message: _Message) -> None:
+        if message.reply.cancelled():
+            raise ProductProcessUsePumpError("child abandoned a pending owner request")
+        if isinstance(message, _LaunchMessage):
+            if self._placement is not None:
+                raise ProductProcessUsePumpError("child submitted a duplicate launch")
+            try:
+                placement = await self._launch_handler(message.request, message.lock_source)
+            except Exception as error:
+                self._unresolved = True
+                pump_error = ProductProcessUsePumpUnresolved("launch request routing failed")
+                self._fail_message(message, pump_error)
+                raise pump_error from error
+            if type(placement) is not ProcessUseLaunchPlacement or (
+                placement.request_id != message.request.request_id
+            ):
+                self._unresolved = True
+                pump_error = ProductProcessUsePumpUnresolved(
+                    "launch placement does not match its request"
+                )
+                self._fail_message(message, pump_error)
+                raise pump_error
+            self._placement = placement
+            if not message.reply.done():
+                message.reply.set_result(placement)
+            return
+
+        resolved_placement = self._placement
+        if resolved_placement is None:
+            raise ProductProcessUsePumpError("resolution arrived before a launch placement")
+        if (
+            message.request.request_id != resolved_placement.request_id
+            or message.request.result_id != resolved_placement.result_id
+        ):
+            self._unresolved = True
+            raise ProductProcessUsePumpUnresolved("resolution does not match its placement")
+        if not external_session_join_receipt_matches(
+            resolved_placement.streams, message.session_join
+        ):
+            self._unresolved = True
+            raise ProductProcessUsePumpUnresolved(
+                "resolution receipt does not match its placement streams"
+            )
+        try:
+            terminal = await self._resolution_handler(message.request, message.session_join)
+        except Exception as error:
+            self._unresolved = True
+            pump_error = ProductProcessUsePumpUnresolved("resolution request routing failed")
+            self._fail_message(message, pump_error)
+            raise pump_error from error
+        if type(terminal) is not ProcessUseTerminalReply or (
+            terminal.request_id != resolved_placement.request_id
+            or terminal.result_id != resolved_placement.result_id
+        ):
+            self._unresolved = True
+            pump_error = ProductProcessUsePumpUnresolved(
+                "terminal reply does not match its placement"
+            )
+            self._fail_message(message, pump_error)
+            raise pump_error
+        self._terminal_reply = terminal
+        self._unresolved = terminal.resolution == "UNRESOLVED"
+        if not message.reply.done():
+            message.reply.set_result(terminal)
+
+    def _fail_message(self, message: _Message, error: Exception) -> None:
+        if not message.reply.done():
+            child = self._child_task
+            if child is not None and child.done():
+                message.reply.cancel()
+            else:
+                message.reply.set_exception(error)
+
+    async def _cancel_child_and_drain(self) -> bool:
+        child = self._child_task
+        if child is None:
+            return False
+        if not child.done():
+            child.cancel()
+        helper: asyncio.Task[_Message] | None = None
+        drained = 0
+        cancellation_seen = False
+        try:
+            while not child.done() or not self._queue.empty():
+                helper = asyncio.create_task(
+                    self._queue.get(), name="product-process-use-cancel-drain"
+                )
+                done, _pending = await asyncio.wait(
+                    {child, helper}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if helper not in done:
+                    cancellation_seen = await self._cancel_and_join((helper,)) or cancellation_seen
+                    helper = None
+                    continue
+                message = helper.result()
+                helper = None
+                drained += 1
+                if drained > self._queue.maxsize:
+                    self._fail_message(
+                        message,
+                        ProductProcessUsePumpUnresolved(
+                            "cancellation drain exceeded its request bound"
+                        ),
+                    )
+                    self._unresolved = True
+                    continue
+                if isinstance(message, _ResolutionMessage):
+                    try:
+                        await self._service(message)
+                    except BaseException as error:
+                        self._unresolved = True
+                        self._fail_message(
+                            message,
+                            ProductProcessUsePumpUnresolved("resolution drain was interrupted"),
+                        )
+                        if isinstance(error, asyncio.CancelledError):
+                            current = asyncio.current_task()
+                            if current is not None:
+                                current.uncancel()
+                            cancellation_seen = True
+                else:
+                    self._unresolved = True
+                    self._fail_message(
+                        message,
+                        ProductProcessUsePumpUnresolved(
+                            "launch requests are refused during cancellation drain"
+                        ),
+                    )
+        finally:
+            if helper is not None:
+                cancellation_seen = await self._cancel_and_join((helper,)) or cancellation_seen
+            cancellation_seen = await self._cancel_and_join((child,)) or cancellation_seen
+            self._drain_queued_messages()
+        return cancellation_seen
+
+    async def _cancel_and_join(self, tasks: tuple[asyncio.Task[Any], ...]) -> bool:
+        pending = tuple(task for task in tasks if not task.done())
+        for task in pending:
+            task.cancel()
+        if not pending:
+            return False
+        joined = asyncio.gather(*pending, return_exceptions=True)
+        cancellation_seen = False
+        while not joined.done():
+            try:
+                await asyncio.shield(joined)
+            except asyncio.CancelledError:
+                cancellation_seen = True
+                current = asyncio.current_task()
+                if current is not None:
+                    current.uncancel()
+        return cancellation_seen
+
+    def _drain_queued_messages(self) -> None:
+        while True:
+            try:
+                message = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            self._fail_message(
+                message, ProductProcessUsePumpError("process-use pump closed before replying")
+            )
+
+
+__all__ = [
+    "ProductProcessUsePumpError",
+    "ProductProcessUsePumpUnresolved",
+    "ProductProcessUseRequestPump",
+]
