@@ -119,6 +119,8 @@ from agent_harness.core.product_runner_types import (
     is_eligible,
 )
 from agent_harness.core.product_runner_waits import (
+    QuotaObservationRetry,
+    QuotaObservationRetryRegistry,
     QuotaWait,
     QuotaWaitPage,
     QuotaWaitRegistry,
@@ -322,6 +324,10 @@ class ProductRunner:
             self._lock_dir.mkdir(mode=0o700, exist_ok=True)
         self._waits = QuotaWaitRegistry(
             state_root / "runner-quota-waits",
+            existing_only=existing_only_directories,
+        )
+        self._observation_retries = QuotaObservationRetryRegistry(
+            state_root / "runner-quota-observation-retries",
             existing_only=existing_only_directories,
         )
 
@@ -649,6 +655,11 @@ class ProductRunner:
                 continue
             key = TaskKey(project_id=task.project_id, task_id=task.task_id)
             wait = await self._call(self._waits.get, key.project_id, key.task_id)
+            retry = await self._observation_retry(key)
+            if retry is not None:
+                if now >= retry.next_retry_at:
+                    due.append(key)
+                continue
             if wait is None or now >= wait.next_check_at:
                 due.append(key)
         return QuotaWaitPage(task_keys=tuple(due), next_cursor=page.next_cursor)
@@ -678,6 +689,11 @@ class ProductRunner:
                     return None
                 now = self._now()
                 wait = await self._call(self._waits.get, key.project_id, key.task_id)
+                retry = await self._observation_retry(key)
+                if retry is not None:
+                    if now < retry.next_retry_at:
+                        return None
+                    return await self._run_locked(key, cancellation, lease)
                 if wait is not None and now < wait.next_check_at:
                     return None
                 return await self._run_locked(key, cancellation, lease)
@@ -940,7 +956,7 @@ class ProductRunner:
     ) -> _Next:
         selection = await self._select(bundle)
         if isinstance(selection, QuotaObservationFailure):
-            return _Next(outcome=self._observation_failed(head))
+            return _Next(outcome=await self._observation_failed(head))
         if isinstance(selection, NoEligibleAgent):
             return _Next(outcome=await self._wait_for_quota(head, selection.reset_hint))
         return await self._open_step_and_start(
@@ -1024,7 +1040,7 @@ class ProductRunner:
         if isinstance(other, QuotaObservationFailure) or (
             isinstance(preferred, QuotaObservationFailure) and isinstance(other, NoEligibleAgent)
         ):
-            return _Next(outcome=self._observation_failed(head))
+            return _Next(outcome=await self._observation_failed(head))
         if isinstance(other, NoEligibleAgent):
             return _Next(outcome=await self._wait_for_quota(head, other.reset_hint))
         scope = bundle.run.scope
@@ -1139,10 +1155,10 @@ class ProductRunner:
             seen_accounts=retry_seen_accounts if klass == "PROVIDER" else None,
         )
         if isinstance(selection, QuotaObservationFailure):
-            return _Next(outcome=self._observation_failed(head))
+            return _Next(outcome=await self._observation_failed(head))
         if isinstance(selection, NoEligibleAgent):
             if prior_observation_failed:
-                return _Next(outcome=self._observation_failed(head))
+                return _Next(outcome=await self._observation_failed(head))
             return _Next(outcome=await self._wait_for_quota(head, selection.reset_hint))
         if selection.agent.agent_id == step.agent_id:
             if check.step_attempts_exhausted:
@@ -1253,8 +1269,18 @@ class ProductRunner:
             seen_accounts=seen_accounts,
         )
 
-    @staticmethod
-    def _observation_failed(head: StoredTaskRecord) -> RunnerOutcome:
+    async def _observation_failed(self, head: StoredTaskRecord) -> RunnerOutcome:
+        if head.task.state == "WAITING_FOR_QUOTA":
+            try:
+                await self._call(
+                    self._observation_retries.record_failure,
+                    head.key.project_id,
+                    head.key.task_id,
+                    self._now(),
+                    self._settings,
+                )
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise RunnerBlocked("quota observation retry schedule is unavailable") from error
         return RunnerOutcome(
             status="OBSERVATION_FAILED",
             task_state=head.task.state,
@@ -1284,6 +1310,7 @@ class ProductRunner:
                 unknown_count=unknown,
             ),
         )
+        await self._call(self._observation_retries.remove, head.key.project_id, head.key.task_id)
         reason = (
             "No eligible Agent; earliest reset hint " + hint.isoformat()
             if hint is not None
@@ -2335,7 +2362,16 @@ class ProductRunner:
         if state != "WAITING_FOR_QUOTA":
             # The wait record is an index; a Task that is no longer waiting has no entry.
             await self._call(self._waits.remove, head.key.project_id, head.key.task_id)
+            await self._call(
+                self._observation_retries.remove, head.key.project_id, head.key.task_id
+            )
         return stored
+
+    async def _observation_retry(self, key: TaskKey) -> QuotaObservationRetry | None:
+        try:
+            return await self._call(self._observation_retries.get, key.project_id, key.task_id)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise RunnerBlocked("quota observation retry schedule is unreadable") from error
 
     def _require_same_submission(
         self,

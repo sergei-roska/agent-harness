@@ -135,7 +135,12 @@ def product_runtime_resource_digest(
 
 
 def _fixed_directory_names(project_ids: Sequence[str]) -> set[str]:
-    names = {"runner-locks", "runner-quota-waits", "projects"}
+    names = {
+        "runner-locks",
+        "runner-quota-waits",
+        "runner-quota-observation-retries",
+        "projects",
+    }
     for project_id in project_ids:
         project_hash = hashlib.sha256(project_id.encode("ascii")).hexdigest()
         root = f"projects/{project_hash}"

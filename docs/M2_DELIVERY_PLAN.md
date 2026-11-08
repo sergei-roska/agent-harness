@@ -739,8 +739,7 @@ process-bound START, or live execution.
 Evidence: the focused composition regressions passed 9 tests; the complete
 `test_product_runtime_resource_factory.py` suite passed 153 tests, owner-operation tests passed 25,
 and Codex runner/quota tests passed 148. Full Ruff lint and format checks plus mypy for 270 source
-files passed. Full repository pytest was not run. See [MASTER_PLAN section 196](
-MASTER_PLAN.md#196-m2-p2b-2t-private-generation-composition-test-seam-accepted-offline-2026-11-08).
+files passed. Full repository pytest was not run. See [MASTER_PLAN section 196](MASTER_PLAN.md#196-m2-p2b-2t-private-generation-composition-test-seam-accepted-offline-2026-11-08).
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
@@ -888,19 +887,23 @@ and Runtime scheduler suites passed 183 tests; the fake-server Codex/ProductRunn
 This closes only the missing-index recovery case;
 integrated owner-driven Codex resume and profile switching remain open.
 
-Open follow-up: if the fresh observer fails after the wait index is missing or expired,
-`OBSERVATION_FAILED` leaves the Task in `WAITING_FOR_QUOTA` without advancing any schedule. The
-next owner discovery therefore selects it immediately again. The offline probe exercised the
-missing-index case; source inspection confirms the same due condition for an expired record. Add a
-durable observation-retry schedule that does not represent the failure as confirmed quota
-exhaustion. Verify that discovery respects the retry time before and after owner restart, and that
-the later visit performs fresh observation before any dispatch. Cover both missing and expired
-quota-wait records, preserve Project/Task scope and monotonic failure back-off, and prove that
-repeated owner passes before the retry time create no Attempt or dispatch. On a fresh observation,
-restore the normal quota wait when the account is still exhausted; clear the retry schedule when
-the Task leaves `WAITING_FOR_QUOTA`. Bind the retry storage into the existing-only Product Runtime
-resource set and generation identity; update `ProductRuntimePaths`, its directory identity checks,
-and fixed child binding. A direct-runner-only fixture is insufficient.
+Offline accepted on 2026-11-08 after independent review: a separate atomic
+Project/Task-scoped quota-observation retry record stores failed time, positive failure count and
+next retry time using the bounded quota back-off policy. Discovery and locked due-visit honor a
+future retry even when the normal quota-wait record is missing or expired. At retry time a fresh
+observation remains required before any dispatch; observer failure does not create or overwrite a
+confirmed quota wait. Successful exhausted observations restore the normal wait and remove the
+retry record. Retry storage is included in existing-only Product Runtime directory validation and
+the fixed generation resource digest. Focused evidence covers missing and expired wait records,
+restart persistence, repeated pre-retry discovery, back-off and scope, exhausted restoration,
+Task exit, and Runtime directory identity.
+
+Verification: the focused ProductRunner and Runtime resource/scheduler suites passed 360 tests;
+three post-suite targeted regressions also passed. Locked Ruff lint/format, mypy for src/tests,
+diff, ASCII and local Markdown-link checks passed. The full repository pytest suite was not run.
+No live provider, process, model turn, account or paid operation was used. This closes only the
+observation-retry loop; integrated owner-driven Codex resume/profile switch and M2 exit remain
+open. See the [quota-wait reconciliation protocol](QUOTA_WAIT_RECONCILIATION_PROTOCOL.md).
 
 ### M2-T1. Expose the Product task and result path
 

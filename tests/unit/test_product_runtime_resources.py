@@ -145,6 +145,7 @@ def test_fixed_paths_are_derived_without_creating_stores(state_root: Path) -> No
     assert paths.artifacts == state_root / "artifacts.sqlite"
     assert paths.runner_locks == state_root / "runner-locks"
     assert paths.runner_quota_waits == state_root / "runner-quota-waits"
+    assert paths.runner_quota_observation_retries == state_root / "runner-quota-observation-retries"
     assert (
         paths.project_workspace_root("project.alpha")
         == paths.projects / hashlib.sha256(b"project.alpha").hexdigest()

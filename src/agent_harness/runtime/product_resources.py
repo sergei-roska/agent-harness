@@ -687,6 +687,7 @@ class ProductRuntimePaths:
     artifacts: Path
     runner_locks: Path
     runner_quota_waits: Path
+    runner_quota_observation_retries: Path
     projects: Path
 
     def project_workspace_root(self, project_id: str) -> Path:
@@ -711,6 +712,7 @@ def derive_product_runtime_paths(state_root: Path) -> ProductRuntimePaths:
         artifacts=state_root / "artifacts.sqlite",
         runner_locks=state_root / "runner-locks",
         runner_quota_waits=state_root / "runner-quota-waits",
+        runner_quota_observation_retries=state_root / "runner-quota-observation-retries",
         projects=state_root / "projects",
     )
 
@@ -1465,6 +1467,7 @@ def _resource_directory_paths(
     directories = {
         "runner-locks": paths.runner_locks,
         "runner-quota-waits": paths.runner_quota_waits,
+        "runner-quota-observation-retries": paths.runner_quota_observation_retries,
         "projects": paths.projects,
     }
     for project_id in project_ids:

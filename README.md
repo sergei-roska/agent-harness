@@ -96,10 +96,12 @@ controller and commands remain FIXED_FAKE_V1. This seam does not establish succe
 installed-child recovery, process-bound START, or live execution. See [M2-P2b-2t](docs/M2_DELIVERY_PLAN.md#m2-p2b-2t-add-a-private-offline-productruntimegeneration-test-composition-seam)
 and [MASTER_PLAN section 196](docs/MASTER_PLAN.md#196-m2-p2b-2t-private-generation-composition-test-seam-accepted-offline-2026-11-08).
 A focused M2-R1 regression also verifies that a missing or unreadable quota-wait index causes a
-fresh quota observation; a still-exhausted profile restores the wait without dispatch. Integrated
-owner-driven resume and profile switching remain open. The fake-server Codex/ProductRunner suite
-also passes. A separate gap remains: observer failure after a missing or expired wait index leaves
-the Task due again immediately. See [M2-R1](docs/M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch).
+fresh quota observation; a still-exhausted profile restores the wait without dispatch. The bounded
+observer-retry slice is accepted offline. It adds a separate durable retry schedule, retry-aware
+discovery, and Product Runtime directory identity binding. The focused runner and Runtime suites
+passed 360 tests; integrated owner-driven Codex resume and profile switching remain open, as does
+M2. See [M2-R1](docs/M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch)
+and the [quota-wait protocol](docs/QUOTA_WAIT_RECONCILIATION_PROTOCOL.md).
 M2-P2b-2p adds exact unit and cgroup subtree emptiness proof, retained process/session/output
 settlement, and proof-gated terminal resolution. The owner validates two exact unit observations
 around a complete cgroup snapshot, revalidates the manager anchor and owner evidence, drains
