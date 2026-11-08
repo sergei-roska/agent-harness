@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `345f455`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `006d349`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -69,8 +69,9 @@ end-to-end restart acceptance remain open.
 ### M2-P2. Compose one pinned provider boundary through the fixed child
 
 Status: design, P2a, P2b/P2b-1, the P2b-2 mediation contract, its P2b-2a external AppServer
-session slice, P2b-2f exact session-join receipt boundary, and P2b-2g parent-owned supervisor
-scaffold are accepted offline after independent review. Overall composition remains incomplete;
+session slice, P2b-2f exact session-join receipt boundary, P2b-2g parent-owned supervisor
+scaffold, and P2b-2h standalone owner-task request-pump primitive are accepted offline after
+independent review. Overall composition remains incomplete;
 Product/Codex wiring and exact live scope cleanup remain open.
 Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See
 [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation)
@@ -387,6 +388,31 @@ Checks: `uv run --locked pytest -q tests/unit/test_codex_process_supervisor.py
 tests/unit/test_codex_process_use_launch.py` (47 passed); focused Ruff lint/format, scoped mypy,
 `git diff --check`, and ASCII checks passed. The full suite was not run. See
 [MASTER_PLAN section 173](MASTER_PLAN.md#173-m2-p2b-2g-parent-owned-supervisor-scaffold-implemented-and-accepted-offline-2026-11-08)
+and the [accepted coordinator contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract).
+
+##### M2-P2b-2h. Implement the standalone owner-task process-use request pump
+
+Status: implemented and accepted offline after independent Sol review on 2026-11-08. Source commits:
+`8567d1f`, `09b622c`, `ce43f35`, `fb6f7c5`, `3fc0540`, and `569e66b`. Boundary:
+`runtime/product_process_use_pump.py` and `tests/unit/test_product_process_use_pump.py` only.
+The one-shot pump runs one tracked Task or quota child and services a bounded typed request queue
+inline in the captured owner task. It validates exact launch placement, request/result identity,
+terminal reply identity, and a joined-session receipt for the exact placement streams. Cancellation
+drains and joins the child and queue waiter, including repeated cancellation and an already-captured
+resolution message; unfinished or uncertain resolution remains explicit. Completed teardown task
+exceptions are observed without changing their stored result.
+
+This is a standalone runtime primitive, not ProductRunner, ProductRuntimeGeneration, Codex adapter,
+quota observer, supervisor, or STOP/recovery integration. It creates no provider process, has no
+active cleanup authority, proves no scope emptiness, sends no terminal Product reply, and does not
+release the Product task lock or generation lease. Startup remains `FIXED_FAKE_V1` and M2-S1/S2 and
+live gates remain closed.
+
+Checks: `uv run --locked pytest -q tests/unit/test_product_process_use_pump.py` (18 passed); focused
+Ruff lint/format, scoped mypy, `git diff --check`, and ASCII checks passed. Independent review
+approved after regressions for queued launches, canceled resolution, waiter cancellation, repeated
+owner cancellation, captured ABORT delivery, and completed-task exception observation. The full
+repository suite was not run. See [MASTER_PLAN section 174](MASTER_PLAN.md#174-m2-p2b-2h-owner-task-process-use-pump-implemented-and-accepted-offline-2026-11-08)
 and the [accepted coordinator contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract).
 
 ### M2-P3. Accept installed process recovery and STOP/drain

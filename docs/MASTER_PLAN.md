@@ -2805,3 +2805,26 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   selection remain open. Startup stays `FIXED_FAKE_V1`; no live systemd, provider, account, model,
   paid, or external action occurred. Source commits: `a6daf9b`, `f6c8bb7`, `a744597`, `caecba0`,
   `7aa2949`, `a8fe53d`, `7e14c03`, and `42d92ca`. See the [P2b-2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child), [accepted coordinator contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract), and [README status](../README.md).
+
+## 174. M2-P2b-2h owner-task process-use pump implemented and accepted offline (2026-11-08)
+
+- Added `ProductProcessUseRequestPump`, a one-shot owner-task primitive that runs one tracked Task
+  or quota child and services its typed launch/resolution requests through a bounded queue. It
+  validates request and result identities, exact placement streams, and the matching external
+  session-join receipt before returning a terminal process-use reply.
+- Cancellation retains one queue waiter, defers repeated owner cancellation while draining, routes
+  a resolution already captured by the waiter even if the child also exits, and joins child/helper
+  tasks. Uncertain scope resolution remains explicit. Exceptions from completed teardown tasks are
+  observed without changing their stored result or suppressing owner cancellation.
+- Focused command `uv run --locked pytest -q tests/unit/test_product_process_use_pump.py` passed 18
+  tests. Scoped Ruff lint/format, mypy, `git diff --check`, and ASCII checks passed. Independent Sol
+  review approved the cancellation and teardown paths. The full repository suite was not run.
+- This is a standalone primitive only. It is not integrated into ProductRunner, ProductRuntime
+  generation, Codex adapter/quota observer, the parent supervisor, Task/quota dispatch, or
+  STOP/recovery. It does not grant active cleanup authority, stop a unit, prove cgroup emptiness,
+  send terminal Product replies, or release a task lock or generation lease. Startup remains
+  `FIXED_FAKE_V1`; M2-S1/S2 and live gates remain closed. No live systemd, provider, account, model,
+  paid, or external action occurred. Source commits: `8567d1f`, `09b622c`, `ce43f35`, `fb6f7c5`,
+  `3fc0540`, and `569e66b`. See the [P2b-2h delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
+  [accepted coordinator contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract),
+  and [README status](../README.md).

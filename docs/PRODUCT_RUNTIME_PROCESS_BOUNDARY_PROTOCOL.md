@@ -353,9 +353,15 @@ The parent supervisor scaffold is implemented and independently accepted offline
 Process, profile-lock duplicate and watcher; checks owner-task identity and the exact session-join
 receipt; and defers cancellation while bounded waiters join. It still returns `UNRESOLVED`, retains
 the duplicate, and performs no exact-unit stop or fresh cgroup emptiness proof. It is not wired to
-ProductRunner, the owner request pump, Task/quota dispatch, or STOP/recovery. This scaffold does not
-change any authority or lifecycle requirement below. The external session owns its private
-reader, stderr and server-request tasks and `close()` cancels/joins them before dropping restricted
+ProductRunner, Task/quota dispatch, or STOP/recovery. A standalone bounded
+`ProductProcessUseRequestPump` primitive is implemented and independently accepted offline. It runs
+one tracked Task or quota child in its owner task and services typed launch and resolution messages
+through a bounded queue, requiring the session-join receipt to match the exact placement streams.
+Cancellation drains and joins child/waiter work and preserves captured resolution messages. The pump
+does not supply cleanup authority or prove process termination, exact-unit stop, or scope emptiness,
+and it is not integrated with this supervisor, ProductRunner, Task/quota dispatch, or STOP/recovery.
+This scaffold does not change any authority or lifecycle requirement below. The external session
+owns its private reader, stderr and server-request tasks and `close()` cancels/joins them before dropping restricted
 wrappers. Its adapter caller must await session close from outside the session task group before it
 sends a typed finish/abort request. This also joins a handler that initiated close. The session does
 not close parent-owned physical endpoints, trigger process teardown, signal the process group, wait
