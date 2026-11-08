@@ -3385,7 +3385,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   run. No ProductRuntime, startup, START, controller, or live process-use authority was added. See
   the [2s delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2s-route-codex-quota-observation-through-the-owner-process-use-port).
 
-## 196. M2-P2b-2t private generation composition test seam candidate (2026-11-08)
+## 196. M2-P2b-2t private generation composition test seam accepted offline (2026-11-08)
 
 - Added a private direct-construction-only test composition to ProductRuntimeGeneration. It
   validates CODEX_PROCESS_BOUND_V1 owner identity/process, current resource and provider digests,
@@ -3400,13 +3400,13 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   boundary requests are checked against context and Project/profile, and the wrapper forces every
   result to refuse emptiness. A fake RESOLVED reply cannot release the profile lock or generation
   lease without the source-backed scope proof.
-- Verification: `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py`
-  passed 153 tests; `uv run --locked pytest -q tests/unit/test_product_owner_operation.py` passed
-  25 tests; `uv run --locked pytest -q tests/unit/test_codex_runner.py tests/unit/test_codex_quota.py`
-  passed 148 tests. `uv run --locked ruff check .`, `uv run --locked ruff format --check .`
-  (394 files), and `uv run --locked mypy src tests` (270 source files) passed. `git diff --check`,
-  ASCII and local Markdown link checks passed. Full repository pytest was not run.
-- This is an offline implementation candidate pending independent review. Ordinary resource
+- Verification: the focused composition regressions passed 9 tests; the complete resource-factory
+  suite passed 153 tests, owner-operation tests passed 25, and Codex runner/quota tests passed 148.
+  Ruff lint, format (394 files), and mypy (270 source files) passed. `git diff --check` passed.
+  Tests ran against the candidate source in the existing locked Python 3.13.12 environment. The
+  sandbox UID mapping made the capsule executable-ownership tests unsuitable, so focused checks ran
+  in the supported execution context. Full repository pytest was not run.
+- Independent Sol review approved the diff and accepted focused test evidence. Ordinary resource
   factory composition, startup, controller, command/control API and parent selection remain
-  FIXED_FAKE_V1. This does not claim successful active cleanup, installed-child recovery,
+  FIXED_FAKE_V1. This offline seam does not claim successful active cleanup, installed-child recovery,
   process-bound START or live execution.

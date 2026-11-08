@@ -725,8 +725,8 @@ controller or live actions.
 
 ##### M2-P2b-2t. Add a private offline ProductRuntimeGeneration test-composition seam
 
-Status: implementation candidate pending independent review. Direct construction may inject only a
-private fake owner composition for offline tests. ProductRuntimeGeneration derives Codex adapter
+Status: implemented and accepted offline after independent review on 2026-11-08. Direct construction
+may inject only a private fake owner composition for offline tests. ProductRuntimeGeneration derives Codex adapter
 and quota settings from its opened resources, checks the exact process-bound owner, resource and
 provider digests, retained capsule, and complete Project/profile pin membership before constructing
 any runner. Every Project runner shares one coordinator, generation gate, dispatch handoff, immutable
@@ -736,6 +736,11 @@ Project/profile and are forced to refuse emptiness; they cannot establish cleanu
 resource factory composition, startup, controller, commands, and parent selection remain
 FIXED_FAKE_V1. This seam does not establish successful active cleanup, installed-child recovery,
 process-bound START, or live execution.
+Evidence: the focused composition regressions passed 9 tests; the complete
+`test_product_runtime_resource_factory.py` suite passed 153 tests, owner-operation tests passed 25,
+and Codex runner/quota tests passed 148. Full Ruff lint and format checks plus mypy for 270 source
+files passed. Full repository pytest was not run. See [MASTER_PLAN section 196](
+MASTER_PLAN.md#196-m2-p2b-2t-private-generation-composition-test-seam-accepted-offline-2026-11-08).
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 

@@ -1327,9 +1327,9 @@ The standalone scoped observer retains its existing launch and cleanup behavior.
 review accepted this implementation on 2026-11-08. This does not wire ProductRuntimeGeneration,
 startup, START, controller, or live process-use authority.
 
-## Candidate pending review: private generation composition for offline tests
+## Accepted implementation: private generation composition for offline tests
 
-The proposed ProductRuntimeGeneration seam is private and available only through direct
+The ProductRuntimeGeneration seam is private and available only through direct
 construction. It derives Codex adapter and quota settings, retained capsule, and process-use journal
 from the already-open ProductRuntimeResources. Before any runner receives a coordinator, it checks
 the current RUNNING owner identity and CODEX_PROCESS_BOUND_V1 basis, process identity, resource
@@ -1345,7 +1345,8 @@ Project/profile, but the private wrapper always changes its result to non-empty-
 cannot establish process emptiness. A fake RESOLVED callback cannot bypass the coordinator's
 concrete supervisor, exact scope-empty proof, or retained-lock and generation-lease rules.
 
-This candidate changes no ordinary resource-factory composition, startup child selection, command
+This seam changes no ordinary resource-factory composition, startup child selection, command
 or control API, parent controller, CLI, or environment variable. These remain FIXED_FAKE_V1. It
 does not claim successful active cleanup, installed-child recovery, process-bound START, or live
-execution. Independent review is required before this candidate can be accepted.
+execution. Independent Sol review accepted this offline seam on 2026-11-08; verification evidence is
+recorded in [MASTER_PLAN section 196](MASTER_PLAN.md#196-m2-p2b-2t-private-generation-composition-test-seam-accepted-offline-2026-11-08).
