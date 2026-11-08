@@ -87,6 +87,14 @@ observer accepts the owner port and exact observation ID, uses only owner-return
 and resolves through the coordinator while retaining the profile lock. The standalone scoped quota
 observer is used only when both owner arguments are absent. ProductRuntime wiring and live process
 use remain open. See [MASTER_PLAN section 195](docs/MASTER_PLAN.md#195-m2-p2b-2s-owner-mediated-codex-quota-observation-accepted-offline-2026-11-08).
+The next ProductRuntimeGeneration composition seam is an implementation candidate pending
+independent review. It is private and direct-construction-only for offline fake tests: it derives
+Codex adapter/quota settings from opened Product resources, validates exact process-bound owner and
+Project/profile pins before runner binding, and retains the concrete generation proof source.
+Injected boundary callbacks are typed but cannot return positive emptiness proof; injected RESOLVED
+replies cannot release a Task/profile lock or generation lease without the concrete scope proof.
+Ordinary startup, controller and commands remain FIXED_FAKE_V1. This candidate does not establish
+successful active cleanup, installed-child recovery, process-bound START, or live execution.
 M2-P2b-2p adds exact unit and cgroup subtree emptiness proof, retained process/session/output
 settlement, and proof-gated terminal resolution. The owner validates two exact unit observations
 around a complete cgroup snapshot, revalidates the manager anchor and owner evidence, drains

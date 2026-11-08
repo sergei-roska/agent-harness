@@ -1326,3 +1326,26 @@ failed resolution, or unconfirmed terminal reply retains the lock with the unres
 The standalone scoped observer retains its existing launch and cleanup behavior. Independent Sol
 review accepted this implementation on 2026-11-08. This does not wire ProductRuntimeGeneration,
 startup, START, controller, or live process-use authority.
+
+## Candidate pending review: private generation composition for offline tests
+
+The proposed ProductRuntimeGeneration seam is private and available only through direct
+construction. It derives Codex adapter and quota settings, retained capsule, and process-use journal
+from the already-open ProductRuntimeResources. Before any runner receives a coordinator, it checks
+the current RUNNING owner identity and CODEX_PROCESS_BOUND_V1 basis, process identity, resource
+digest, provider observation digest, retained capsule digest and generation, and exact complete
+Project/profile pin membership. An optional injected settings expectation must equal the derived
+settings.
+
+One immutable pin set, owner coordinator, generation lease gate, dispatch handoff, and Codex
+adapter/quota composition are shared across all Project runners. The coordinator must retain the
+actual _ProductGenerationOperationSource. The existing Codex composition's profile-wide
+process_boundary is never installed. A typed test resolver checks the exact boundary context and
+Project/profile, but the private wrapper always changes its result to non-empty-proof status; it
+cannot establish process emptiness. A fake RESOLVED callback cannot bypass the coordinator's
+concrete supervisor, exact scope-empty proof, or retained-lock and generation-lease rules.
+
+This candidate changes no ordinary resource-factory composition, startup child selection, command
+or control API, parent controller, CLI, or environment variable. These remain FIXED_FAKE_V1. It
+does not claim successful active cleanup, installed-child recovery, process-bound START, or live
+execution. Independent review is required before this candidate can be accepted.

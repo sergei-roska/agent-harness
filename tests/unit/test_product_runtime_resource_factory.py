@@ -49,6 +49,9 @@ from agent_harness.core.product_runner_types import (
     AdapterContext,
     BoundaryProof,
     ProcessBoundary,
+    ProcessBoundaryContext,
+    ProcessBoundaryProofV2,
+    ProcessBoundaryRequest,
     QuotaReading,
     RunnerRefused,
 )
@@ -94,6 +97,7 @@ from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsuleV2,
     load_recovery_capsule,
 )
+from agent_harness.providers.codex.runner import CodexRunnerSettings
 from agent_harness.runtime.local import (
     LocalOwnerLock,
     LocalOwnerLockContended,
@@ -104,6 +108,7 @@ from agent_harness.runtime.product_generation import (
     ProductRuntimeGeneration,
     ProductRuntimeGenerationError,
     _ProductGenerationOperationSource,
+    _ProductRuntimeTestComposition,
 )
 from agent_harness.runtime.product_launch_binding import (
     ProductRuntimeLaunchBinding,
@@ -114,6 +119,8 @@ from agent_harness.runtime.product_owner_operation import (
     ProductOwnerOperationCoordinator,
     ProductOwnerOperationError,
     ProductOwnerOperationPins,
+    ProductOwnerOperationPinSet,
+    QuotaOwnerOperation,
     TaskOwnerOperation,
     _OwnerOperationBinding,
 )
@@ -1257,6 +1264,101 @@ def _configure_codex_capsule(root: Path, *, selected: bool = True) -> tuple[str,
     return digest, profiles_root
 
 
+def _process_bound_generation_inputs(
+    root: Path,
+) -> tuple[
+    ProductRuntimeResources,
+    LocalOwnerLock,
+    RuntimeOwnerIdentity,
+    ProductOwnerOperationPinSet,
+    ProcessBoundaryContext,
+]:
+    provider_digest, _profiles_root = _configure_codex_capsule(root)
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=provider_digest
+    ).open_existing()
+    owner_lock = LocalOwnerLock(root).acquire()
+    identity = RuntimeOwnerIdentity(runtime_id=RUNTIME, generation=1, owner_token="d" * 64)
+    capsule_digest = resources.capture_provider_recovery_capsule(1)
+    assert capsule_digest is not None
+    capsule = load_recovery_capsule(
+        resources.invocations, RUNTIME, 1, expected_sha256=capsule_digest
+    )
+    assert isinstance(capsule, RecoveryCapsuleV2)
+    now = datetime.now(UTC)
+    command = RuntimeCommand(
+        command_id="command.start.private-test-composition",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=0,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+        execution_basis="CODEX_PROCESS_BOUND_V1",
+    )
+    _apply_control(resources.control, RegisterCommand(command=command))
+    lock_stat = (root / "runtime-owner.lock").stat()
+    lock_identity = (
+        lock_stat.st_dev,
+        lock_stat.st_ino,
+        lock_stat.st_uid,
+        stat.S_IMODE(lock_stat.st_mode),
+    )
+    resource_digest = resources.fixed_resource_digest(lock_identity)
+    _apply_control(
+        resources.control,
+        ClaimStart(
+            command_id=command.command_id,
+            owner_identity=identity,
+            process_identity=read_current_process_identity(),
+            resource_digest=resource_digest,
+            provider_recovery_capsule_digest=capsule_digest,
+            execution_basis="CODEX_PROCESS_BOUND_V1",
+        ),
+    )
+    _apply_control(
+        resources.control,
+        Ready(command_id=command.command_id, owner_identity=identity),
+    )
+    manager_root = (
+        f"/user.slice/user-{capsule.runtime_uid}.slice/user@{capsule.runtime_uid}.service"
+    )
+    typed = SimpleNamespace(
+        manager_control_group_root=manager_root,
+        manager_control_group_root_identity=_manager_root_identity(capsule, manager_root),
+    )
+    manager_identity = _manager_snapshot(typed, capsule, now)
+    settings_digest = resources.provider_runtime_observation.digest
+    assert settings_digest is not None
+    pins = ProductOwnerOperationPinSet(
+        tuple(
+            (
+                project_id,
+                profile_id,
+                ProductOwnerOperationPins(
+                    owner_identity=identity,
+                    owner_process=read_current_process_identity(),
+                    execution_basis="CODEX_PROCESS_BOUND_V1",
+                    resource_digest=resource_digest,
+                    provider_id="provider.codex",
+                    profile_id=profile_id,
+                    settings_digest=settings_digest,
+                    capsule=capsule,
+                    capsule_digest=capsule_digest,
+                    manager_anchor_identity=manager_identity,
+                ),
+            )
+            for project_id, profile_id in capsule.project_profiles
+        )
+    )
+    context = ProcessBoundaryContext(
+        runtime_id=RUNTIME,
+        owner_generation=1,
+        capsule_digest=capsule_digest,
+    )
+    return resources, owner_lock, identity, pins, context
+
+
 def test_startup_claims_exact_pending_command_and_returns_locked_generation(
     tmp_path: Path,
 ) -> None:
@@ -1296,6 +1398,256 @@ def test_startup_claims_exact_pending_command_and_returns_locked_generation(
         assert head.owner.provider_recovery_capsule_digest is None
     finally:
         generation._owner_lock.close()
+
+
+@pytest.mark.asyncio
+async def test_private_test_composition_is_shared_and_cannot_prove_cleanup(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    resources, owner_lock, identity, pins, boundary_context = _process_bound_generation_inputs(root)
+    handler_calls: list[str] = []
+
+    async def launch_handler(_request: Any, _lock: ProfileLock) -> OwnerOperationLaunchEvidence:
+        handler_calls.append("launch")
+        raise AssertionError("fake launch handler must not be called")
+
+    async def resolution_handler(
+        request: ProcessUseResolutionRequest, _receipt: Any
+    ) -> ProcessUseTerminalReply:
+        handler_calls.append("resolution")
+        return ProcessUseTerminalReply(request.request_id, request.result_id, "RESOLVED")
+
+    async def positive_test_boundary(
+        request: ProcessBoundaryRequest,
+    ) -> ProcessBoundaryProofV2:
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="process.use.test-positive",
+            unit_name="codex-profile-test.scope",
+            empty=True,
+        )
+
+    composition = _ProductRuntimeTestComposition(
+        pins=pins,
+        launch_handler=launch_handler,
+        resolution_handler=resolution_handler,
+        process_boundary_v2=positive_test_boundary,
+        process_boundary_context=boundary_context,
+    )
+    generation = ProductRuntimeGeneration(
+        resources,
+        owner_lock,
+        identity,
+        _test_composition=composition,
+    )
+    try:
+        runners = [cast(ProductRunner, binding.runner) for binding in generation.bindings]
+        coordinator = generation._owner_operation_coordinator
+        assert coordinator is not None
+        assert coordinator._pins is pins
+        assert coordinator._generation_source is generation._operation_source
+        assert len(runners) == len(resources.bindings) == 2
+        assert all(runner._owner_operation_coordinator is coordinator for runner in runners)
+        assert all(runner._process_use_gate is generation.process_use_gate for runner in runners)
+        assert all(runner._dispatch_handoff is generation.handoff for runner in runners)
+        assert runners[0]._adapter_factory is runners[1]._adapter_factory
+        assert runners[0]._observer is runners[1]._observer
+        assert all(runner._boundary is None for runner in runners)
+        with pytest.raises(ProductOwnerOperationError, match="omits"):
+            ProductOwnerOperationPinSet(pins.entries[:-1])
+
+        first_project, first_profile = pins.entries[0][:2]
+        boundary_request = ProcessBoundaryRequest(
+            context=boundary_context,
+            provider_id="provider.codex",
+            profile_id=first_profile,
+            invocation_key=ProviderInvocationKey(
+                scope=RunScope(
+                    project_id=first_project,
+                    task_id="task.private-boundary",
+                    run_id="run.private-boundary",
+                ),
+                attempt_id="attempt.private-boundary",
+                request_id="request.private-boundary",
+            ),
+        )
+        resolver = runners[0]._boundary_v2
+        assert resolver is not None
+        proof = await resolver(boundary_request)
+        assert proof.request == boundary_request
+        assert not proof.empty
+
+        lease = await generation.process_use_gate.acquire(generation.generation)
+        assert lease is not None
+        selected_pins = pins.resolve(first_project, first_profile)
+        task_key = TaskKey(project_id=first_project, task_id="task.fake-resolved")
+        operation = QuotaOwnerOperation(
+            task_key=task_key,
+            observation_id="quota.observation.fake-resolved",
+            profile_id=first_profile,
+        )
+        profile_lock = acquire_profile_lock_only(
+            Path(selected_pins.capsule.profiles_root.path), first_profile
+        )
+        assert isinstance(profile_lock, ProfileLock)
+        try:
+            with runners[0]._lock(task_key) as task_lock:
+                owner_task = asyncio.current_task()
+                assert owner_task is not None
+                binding = _OwnerOperationBinding(
+                    owner_task=owner_task,
+                    task_key=task_key,
+                    task_lock=task_lock,
+                    lease=lease,
+                    generation=generation.generation,
+                    pins=selected_pins,
+                    kind="QUOTA",
+                    operation=operation,
+                    profile_lock=profile_lock,
+                )
+                coordinator._active_binding = binding
+                fake_reply = await resolution_handler(
+                    ProcessUseResolutionRequest(
+                        request_id="request.fake-resolved",
+                        result_id="result.fake-resolved",
+                        resolution="FINISH",
+                    ),
+                    object(),
+                )
+                assert coordinator._deliver_terminal_reply(binding, fake_reply) is None
+                assert binding.unresolved
+                assert binding.terminal_reply is None
+                assert generation.process_use_gate._active_lease is lease
+                assert profile_lock.held
+                assert handler_calls == ["resolution"]
+                task_lock.revalidate(task_key)
+        finally:
+            if profile_lock.held:
+                profile_lock.release()
+            if generation.process_use_gate._active_lease is lease:
+                generation.process_use_gate.release(lease)
+    finally:
+        owner_lock.close()
+
+
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        "resource",
+        "settings",
+        "context",
+        "codex_settings",
+        "codex_capsule",
+        "codex_journal",
+    ],
+)
+def test_private_test_composition_mismatch_refuses_before_runner_binding(
+    tmp_path: Path,
+    mismatch: str,
+) -> None:
+    root = _valid_root(tmp_path)
+    resources, owner_lock, identity, pins, boundary_context = _process_bound_generation_inputs(root)
+    with pytest.raises(ProductOwnerOperationError, match="process-bound basis"):
+        replace(pins.entries[0][2], execution_basis=cast(Any, "FIXED_FAKE_V1"))
+    handler_calls: list[str] = []
+
+    async def launch_handler(_request: Any, _lock: ProfileLock) -> OwnerOperationLaunchEvidence:
+        handler_calls.append("launch")
+        raise AssertionError("mismatched composition reached launch handler")
+
+    async def resolution_handler(
+        request: ProcessUseResolutionRequest, _receipt: Any
+    ) -> ProcessUseTerminalReply:
+        handler_calls.append("resolution")
+        return ProcessUseTerminalReply(request.request_id, request.result_id, "RESOLVED")
+
+    async def boundary(request: ProcessBoundaryRequest) -> ProcessBoundaryProofV2:
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="process.use.mismatch",
+            unit_name="codex-profile-mismatch.scope",
+            empty=False,
+        )
+
+    if mismatch in ("resource", "settings"):
+        entries = tuple(
+            (
+                project_id,
+                profile_id,
+                (
+                    replace(pins.resolve(project_id, profile_id), resource_digest="e" * 64)
+                    if mismatch == "resource"
+                    else replace(pins.resolve(project_id, profile_id), settings_digest="e" * 64)
+                ),
+            )
+            for project_id, profile_id, _ in pins.entries
+        )
+        pins = ProductOwnerOperationPinSet(entries)
+    if mismatch == "context":
+        boundary_context = replace(boundary_context, capsule_digest="f" * 64)
+    expected_settings = None
+    if mismatch in ("codex_settings", "codex_capsule", "codex_journal"):
+        provider = resources.provider_runtime_observation.settings
+        assert provider is not None
+        expected_settings = CodexRunnerSettings(
+            codex_binary=(
+                Path("/usr/bin/not-the-pinned-codex")
+                if mismatch == "codex_settings"
+                else provider.codex_binary
+            ),
+            profiles_root=provider.profiles_root,
+            path=provider.path,
+            cli_version=provider.cli_version,
+            scope=provider.scope,
+            client_limits=provider.client_limits,
+            process_use_capsule=(
+                None if mismatch == "codex_capsule" else pins.entries[0][2].capsule
+            ),
+            process_use_journal=(
+                None
+                if mismatch == "codex_capsule"
+                else cast(Any, object())
+                if mismatch == "codex_journal"
+                else resources.invocations
+            ),
+        )
+    composition = _ProductRuntimeTestComposition(
+        pins=pins,
+        launch_handler=launch_handler,
+        resolution_handler=resolution_handler,
+        process_boundary_v2=boundary,
+        process_boundary_context=boundary_context,
+        expected_codex_settings=expected_settings,
+    )
+    try:
+        with pytest.raises(ProductRuntimeGenerationError):
+            ProductRuntimeGeneration(
+                resources,
+                owner_lock,
+                identity,
+                _test_composition=composition,
+            )
+        assert handler_calls == []
+    finally:
+        owner_lock.close()
+
+
+def test_generation_rejects_non_test_composition_before_runner_binding(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    resources, owner_lock, identity, _pins_value, _context = _process_bound_generation_inputs(root)
+    try:
+        with pytest.raises(ProductRuntimeGenerationError, match="private test composition"):
+            ProductRuntimeGeneration(
+                resources,
+                owner_lock,
+                identity,
+                _test_composition=cast(Any, object()),
+            )
+    finally:
+        owner_lock.close()
 
 
 @pytest.mark.parametrize(

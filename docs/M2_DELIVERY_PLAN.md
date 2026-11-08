@@ -723,6 +723,20 @@ absent. Focused quota, runner and owner-operation suites passed 173 tests; indep
 approved the path and sentinel handling. This slice does not wire ProductRuntimeGeneration, START,
 controller or live actions.
 
+##### M2-P2b-2t. Add a private offline ProductRuntimeGeneration test-composition seam
+
+Status: implementation candidate pending independent review. Direct construction may inject only a
+private fake owner composition for offline tests. ProductRuntimeGeneration derives Codex adapter
+and quota settings from its opened resources, checks the exact process-bound owner, resource and
+provider digests, retained capsule, and complete Project/profile pin membership before constructing
+any runner. Every Project runner shares one coordinator, generation gate, dispatch handoff, immutable
+pin set, and derived Codex adapter/quota composition. The coordinator retains the concrete
+generation operation source. Typed test boundary callbacks are scoped to the exact context and
+Project/profile and are forced to refuse emptiness; they cannot establish cleanup. Ordinary
+resource factory composition, startup, controller, commands, and parent selection remain
+FIXED_FAKE_V1. This seam does not establish successful active cleanup, installed-child recovery,
+process-bound START, or live execution.
+
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
 Status: independently reviewed and accepted offline on 2026-11-08. Baseline: `aa5e791`.

@@ -3,17 +3,36 @@
 from __future__ import annotations
 
 import asyncio
+import stat
 import threading
 import uuid
+from dataclasses import dataclass
 from typing import Literal
 
 from agent_harness.contracts.runtime import RuntimeOwnerIdentity
 from agent_harness.core.product_dispatch import GenerationDispatchHandoff
 from agent_harness.core.product_runner import ProductRunner
-from agent_harness.core.product_runner_types import ProcessBoundary
+from agent_harness.core.product_runner_types import (
+    ProcessBoundary,
+    ProcessBoundaryContext,
+    ProcessBoundaryProofV2,
+    ProcessBoundaryRequest,
+    ProcessBoundaryV2,
+)
 from agent_harness.providers import FakeProviderAdapter
+from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2, load_recovery_capsule
+from agent_harness.providers.codex.runner import (
+    CodexRunnerComposition,
+    CodexRunnerSettings,
+    compose_codex_runner,
+)
 from agent_harness.runtime.local import LocalOwnerLock, read_current_process_identity
-from agent_harness.runtime.product_owner_operation import ProductOwnerOperationCoordinator
+from agent_harness.runtime.product_owner_operation import (
+    LaunchHandler,
+    ProductOwnerOperationCoordinator,
+    ProductOwnerOperationPinSet,
+    ResolutionHandler,
+)
 from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
 from agent_harness.runtime.product_resources import (
     ProductManifestError,
@@ -32,6 +51,18 @@ from agent_harness.state.runtime_control import (
 
 class ProductRuntimeGenerationError(Exception):
     """The current Product Runtime generation is fenced or cannot stop safely."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ProductRuntimeTestComposition:
+    """Private direct-construction seam for offline fake owner-composition tests."""
+
+    pins: ProductOwnerOperationPinSet
+    launch_handler: LaunchHandler
+    resolution_handler: ResolutionHandler
+    process_boundary_v2: ProcessBoundaryV2
+    process_boundary_context: ProcessBoundaryContext
+    expected_codex_settings: CodexRunnerSettings | None = None
 
 
 class _ProductGenerationOperationSource:
@@ -216,6 +247,7 @@ class ProductRuntimeGeneration:
         *,
         process_boundary: ProcessBoundary | None = None,
         cancellation: asyncio.Event | None = None,
+        _test_composition: _ProductRuntimeTestComposition | None = None,
     ) -> None:
         if not isinstance(resources, ProductRuntimeResources):
             raise ProductRuntimeGenerationError("Product Runtime resources are required")
@@ -225,6 +257,15 @@ class ProductRuntimeGeneration:
             raise ProductRuntimeGenerationError("the claimed owner identity is required")
         if process_boundary is not None and not callable(process_boundary):
             raise ProductRuntimeGenerationError("process boundary must be callable")
+        if (
+            _test_composition is not None
+            and type(_test_composition) is not _ProductRuntimeTestComposition
+        ):
+            raise ProductRuntimeGenerationError("private test composition is invalid")
+        if _test_composition is not None and process_boundary is not None:
+            raise ProductRuntimeGenerationError(
+                "private test composition cannot install legacy process cleanup"
+            )
         if owner_identity.runtime_id != resources.manifest_observation.manifest.runtime_id:
             raise ProductRuntimeGenerationError("owner Runtime identity does not match resources")
         if resources.control.mode != "PRODUCT_DISPATCH":
@@ -243,6 +284,23 @@ class ProductRuntimeGeneration:
         self._stop_command_id: str | None = None
         self._operation_source = _ProductGenerationOperationSource(
             resources, owner_lock, owner_identity, self.cancellation
+        )
+        self._test_composition = _test_composition
+        codex_composition = (
+            self._validate_test_composition(_test_composition)
+            if _test_composition is not None
+            else None
+        )
+        self._owner_operation_coordinator = (
+            ProductOwnerOperationCoordinator(
+                self.generation,
+                _test_composition.pins,
+                _test_composition.launch_handler,
+                _test_composition.resolution_handler,
+                generation_source=self._operation_source,
+            )
+            if _test_composition is not None
+            else None
         )
         self._owner_loop_claim_lock = threading.Lock()
         self._owner_loop_claimed = False
@@ -269,18 +327,171 @@ class ProductRuntimeGeneration:
                     task_store=resources.tasks,
                     catalog=resources.catalog,
                     workspaces=workspaces[index],
-                    adapter_factory=lambda _context: FakeProviderAdapter(fixture_test_only=True),
-                    quota_observer=_fake_quota_observer,
+                    adapter_factory=(
+                        codex_composition.adapter_factory
+                        if codex_composition is not None
+                        else lambda _context: FakeProviderAdapter(fixture_test_only=True)
+                    ),
+                    quota_observer=(
+                        codex_composition.observe_quota
+                        if codex_composition is not None
+                        else _fake_quota_observer
+                    ),
                     process_boundary=process_boundary,
+                    process_boundary_v2=(
+                        self._test_boundary_for_project(base.project_id, _test_composition)
+                        if _test_composition is not None
+                        else None
+                    ),
+                    process_boundary_context=(
+                        _test_composition.process_boundary_context
+                        if _test_composition is not None
+                        else None
+                    ),
                     dispatch_handoff=self.handoff,
                     dispatch_generation=self.generation,
                     process_use_gate=self.process_use_gate,
                     process_use_generation=self.generation,
-                    owner_operation_coordinator=self._owner_operation_coordinator_for_runner(),
+                    owner_operation_coordinator=(
+                        self._owner_operation_coordinator
+                        if self._test_composition is not None
+                        else self._owner_operation_coordinator_for_runner()
+                    ),
                 ),
             )
             for index, base in enumerate(resources.bindings)
         )
+
+    def _validate_test_composition(
+        self, composition: _ProductRuntimeTestComposition
+    ) -> CodexRunnerComposition:
+        """Validate private test pins and derive Codex ports from current resources."""
+        try:
+            self._validate_owner_lock()
+            self.resources.validate()
+            head = self.resources.control.get_head()
+            owner = getattr(head, "owner", None)
+            pins = composition.pins
+            if (
+                type(pins) is not ProductOwnerOperationPinSet
+                or owner is None
+                or owner.identity != self.owner_identity
+                or owner.state != "RUNNING"
+                or owner.execution_basis != "CODEX_PROCESS_BOUND_V1"
+                or owner.process != read_current_process_identity()
+                or owner.process != pins.entries[0][2].owner_process
+                or pins.entries[0][2].owner_identity != self.owner_identity
+                or pins.entries[0][2].resource_digest != owner.resource_digest
+                or pins.entries[0][2].settings_digest
+                != self.resources.provider_runtime_observation.digest
+                or owner.provider_recovery_capsule_digest != pins.entries[0][2].capsule_digest
+            ):
+                raise ProductRuntimeGenerationError("test composition owner pins do not match")
+            capsule = load_recovery_capsule(
+                self.resources.invocations,
+                self.owner_identity.runtime_id,
+                self.owner_identity.generation,
+                expected_sha256=owner.provider_recovery_capsule_digest,
+            )
+            if (
+                type(capsule) is not RecoveryCapsuleV2
+                or capsule != pins.entries[0][2].capsule
+                or capsule.provider_runtime_digest
+                != self.resources.provider_runtime_observation.digest
+            ):
+                raise ProductRuntimeGenerationError("test composition capsule does not match")
+            if set((project_id, profile_id) for project_id, profile_id, _ in pins.entries) != set(
+                capsule.project_profiles
+            ):
+                raise ProductRuntimeGenerationError("test composition membership is incomplete")
+            if {project_id for project_id, _ in capsule.project_profiles} - {
+                binding.project_id for binding in self.resources.bindings
+            }:
+                raise ProductRuntimeGenerationError("test composition Project membership changed")
+            owner_lock_stat = (self.resources.paths.state_root / "runtime-owner.lock").stat()
+            resource_digest = self.resources.fixed_resource_digest(
+                (
+                    owner_lock_stat.st_dev,
+                    owner_lock_stat.st_ino,
+                    owner_lock_stat.st_uid,
+                    stat.S_IMODE(owner_lock_stat.st_mode),
+                )
+            )
+            if any(
+                entry[2].owner_identity != self.owner_identity
+                or entry[2].owner_process != owner.process
+                or entry[2].execution_basis != "CODEX_PROCESS_BOUND_V1"
+                or entry[2].resource_digest != resource_digest
+                or entry[2].settings_digest != self.resources.provider_runtime_observation.digest
+                or entry[2].capsule != capsule
+                or entry[2].capsule_digest != owner.provider_recovery_capsule_digest
+                for entry in pins.entries
+            ):
+                raise ProductRuntimeGenerationError("test composition pins changed")
+            context = composition.process_boundary_context
+            if (
+                type(context) is not ProcessBoundaryContext
+                or context.runtime_id != self.owner_identity.runtime_id
+                or context.owner_generation != self.owner_identity.generation
+                or context.capsule_digest != owner.provider_recovery_capsule_digest
+                or not callable(composition.process_boundary_v2)
+                or not callable(composition.launch_handler)
+                or not callable(composition.resolution_handler)
+            ):
+                raise ProductRuntimeGenerationError("test composition boundary is invalid")
+            provider = self.resources.provider_runtime_observation.settings
+            if provider is None or self.resources.provider_runtime_observation.digest is None:
+                raise ProductRuntimeGenerationError("test Codex settings are unavailable")
+            codex_settings = CodexRunnerSettings(
+                codex_binary=provider.codex_binary,
+                profiles_root=provider.profiles_root,
+                path=provider.path,
+                cli_version=provider.cli_version,
+                scope=provider.scope,
+                client_limits=provider.client_limits,
+                process_use_capsule=capsule,
+                process_use_journal=self.resources.invocations,
+            )
+            if (
+                composition.expected_codex_settings is not None
+                and composition.expected_codex_settings != codex_settings
+            ):
+                raise ProductRuntimeGenerationError("injected Codex settings differ from resources")
+            return compose_codex_runner(codex_settings)
+        except ProductRuntimeGenerationError:
+            raise
+        except Exception as error:
+            raise ProductRuntimeGenerationError("test composition validation failed") from error
+
+    @staticmethod
+    def _test_boundary_for_project(
+        project_id: str,
+        composition: _ProductRuntimeTestComposition,
+    ) -> ProcessBoundaryV2:
+        """Keep the injected resolver typed while making positive proof impossible."""
+
+        async def resolve(request: ProcessBoundaryRequest) -> ProcessBoundaryProofV2:
+            if (
+                type(request) is not ProcessBoundaryRequest
+                or request.context != composition.process_boundary_context
+                or request.provider_id != "provider.codex"
+                or (request.invocation_key.scope.project_id, request.profile_id)
+                not in set((project, profile) for project, profile, _ in composition.pins.entries)
+                or request.invocation_key.scope.project_id != project_id
+            ):
+                raise ProductRuntimeGenerationError("typed test boundary request is mismatched")
+            proof = await composition.process_boundary_v2(request)
+            if type(proof) is not ProcessBoundaryProofV2 or proof.request != request:
+                raise ProductRuntimeGenerationError("typed test boundary response is mismatched")
+            return ProcessBoundaryProofV2(
+                request=request,
+                process_use_id=proof.process_use_id,
+                unit_name=proof.unit_name,
+                empty=False,
+                detail="private test composition cannot establish process-bound emptiness",
+            )
+
+        return resolve
 
     @property
     def recovery_failure(self) -> str | None:

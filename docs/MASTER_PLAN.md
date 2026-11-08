@@ -3384,3 +3384,27 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   files), `git diff --check`, ASCII and docs structure checks passed. Full repository pytest was not
   run. No ProductRuntime, startup, START, controller, or live process-use authority was added. See
   the [2s delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2s-route-codex-quota-observation-through-the-owner-process-use-port).
+
+## 196. M2-P2b-2t private generation composition test seam candidate (2026-11-08)
+
+- Added a private direct-construction-only test composition to ProductRuntimeGeneration. It
+  validates CODEX_PROCESS_BOUND_V1 owner identity/process, current resource and provider digests,
+  retained capsule/generation, and exact Project/profile pin membership before binding runners.
+  Codex adapter and quota ports are derived from the opened Product settings, capsule and journal;
+  an optional expected settings value must match exactly.
+- All Project runners share the same immutable pin set, owner coordinator, generation lease gate,
+  dispatch handoff and Codex adapter/quota composition. The coordinator retains the concrete
+  generation operation source. The Codex composition's legacy process_boundary is not installed.
+  Typed test boundary requests are checked against context and Project/profile, and the wrapper
+  forces every result to refuse emptiness. A fake RESOLVED reply cannot release the profile lock or
+  generation lease without the source-backed scope proof.
+- Verification: `uv run --locked pytest -q tests/unit/test_product_runtime_resource_factory.py`
+  passed 152 tests; `uv run --locked pytest -q tests/unit/test_product_owner_operation.py` passed
+  25 tests; `uv run --locked pytest -q tests/unit/test_codex_runner.py tests/unit/test_codex_quota.py`
+  passed 148 tests. `uv run --locked ruff check .`, `uv run --locked ruff format --check .`
+  (394 files), and `uv run --locked mypy src tests` (270 source files) passed. `git diff --check`,
+  ASCII and local Markdown link checks passed. Full repository pytest was not run.
+- This is an offline implementation candidate pending independent review. Ordinary resource
+  factory composition, startup, controller, command/control API and parent selection remain
+  FIXED_FAKE_V1. This does not claim successful active cleanup, installed-child recovery,
+  process-bound START or live execution.
