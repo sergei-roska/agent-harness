@@ -37,7 +37,9 @@ provider result. Unresolved owner cleanup fails closed and does not use child pr
 as containment evidence. Both owner-port calls stay in the tracked Product child task. An entered
 launch without placement or a matching RESOLVED reply retains the child profile lock; only exact
 typed pre-handler refusal/cancellation is treated as proof that no process-use launch occurred.
-Calls without an owner port retain the existing standalone behavior.
+The request pump delivers the typed pre-handler cancellation to the child for lock cleanup, then
+propagates outer cancellation after the child finishes. Generic cancellation never becomes a
+no-launch proof. Calls without an owner port retain the existing standalone behavior.
 Product Runtime generation composition, quota mediation, normal Codex startup selection, P3
 installed-child recovery acceptance, S1/S2 and live admission remain open; this path has only
 fake-process-stream offline evidence.

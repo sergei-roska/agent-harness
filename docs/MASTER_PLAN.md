@@ -3194,3 +3194,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This correction adds no ProductRuntimeGeneration wiring, Codex startup selection, quota mediation,
   P3 installed-child recovery, S1/S2, credentials or live authority. Startup remains
   `FIXED_FAKE_V1`; wider P2 and M2 remain open.
+
+## 188. M2-P2b-2q typed pre-handler cancellation delivery (2026-11-08)
+
+- Follow-up commit `7662f03e3c950c37077aa233ee42f7aa45e45552` corrects the pump's cancellation
+  handoff. When the owner launch callback raises the exact `ProductProcessUseRequestCancelled`
+  sentinel before external handler entry, the pump now delivers that sentinel as the launch
+  Future's exception. It does not convert the proof into an indistinguishable cancelled Future.
+- The adapter recognizes only that exact typed proof as no-launch, reports a contained boundary
+  refusal and releases its source lock after cleanup. Generic task cancellation remains ambiguous
+  and retains the lock. The pump waits for child cleanup after the typed refusal, then propagates
+  outer CancelledError so the original owner cancellation is preserved.
+- Verification: the focused process-use pump, Codex adapter and runner suites passed 236 tests.
+  The real parent-task cancellation regression confirms the child sees the typed proof and
+  finishes cleanup before the pump propagates cancellation; the end-to-end adapter regression
+  confirms contained classification and source-lock release. Generic and entered-launch
+  cancellation retain the lock. Locked Ruff check, format check (393 files), and mypy (269 source
+  files) passed. Full repository pytest was not run.
+- No process authority or Product Runtime generation wiring was added. Normal Codex selection,
+  quota mediation, wider P2, P3 installed-child recovery, S1/S2 and live gates remain open. Startup
+  remains `FIXED_FAKE_V1`; M2 remains open.
