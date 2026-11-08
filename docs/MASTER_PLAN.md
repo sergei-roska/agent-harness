@@ -3506,3 +3506,25 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   source changed, and no live provider, account, model or paid operation ran.
 - This tightens the P3b offline recovery evidence only. It does not close full P3, process
   containment or M2. See the [P3b delivery card](M2_DELIVERY_PLAN.md#m2-p3b-retry-after-a-partial-recovery-proof).
+
+## 202. M2-P3d installed child death during pending STOP accepted offline (2026-11-08)
+
+- Extended the installed-wheel fixed-fake recovery fixture. The generation-1 child holds the
+  target Task lock while a terminal FAILED Run's Task closure is blocked by a parent SQLite write
+  transaction. STOP remains PENDING with the owner STOPPING, exact process MATCH and Runtime lock
+  CONTENDED. Killing the child leaves STOP PENDING, owner STOPPING, process ABSENT and the owner
+  lock AVAILABLE; the controller does not treat STOP as successful. Before recovery, the Task is
+  still RUNNING without closure, and the Run is FAILED with zero Attempts and no invocation.
+- After releasing the TaskStore transaction and lock probe, a fresh START recovers generation 2
+  and changes the retained STOP to UNKNOWN. The Run remains FAILED with zero Attempts and no
+  invocation; the test makes no claim about Task state after restart. Generation 2 completes STOP,
+  reaches STOPPED and releases the owner lock.
+- Verification: `uv run --locked pytest -q
+  tests/unit/test_product_process_controller_recovery.py -k
+  installed_wheel_child_crash_during_stop_preserves_unknown_stop` passed 1 test with 16 deselected.
+  Ruff lint and format checks for the touched test, plus `git diff --check`, passed. Independent
+  read-only review approved the bounded evidence. No production source changed, and no live
+  provider, account, model or paid operation ran.
+- This is partial P3 evidence only. Cancellation, process containment, unknown-effect parking,
+  UNVERIFIED host handling and the complete P3 crash matrix remain open. No process-bound START
+  selection or M2 exit is established. See the [P3d delivery card](M2_DELIVERY_PLAN.md#m2-p3d-recover-after-child-death-during-pending-stop).

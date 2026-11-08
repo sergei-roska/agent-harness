@@ -824,13 +824,36 @@ the bounded STOP/drain evidence and the narrowed launch-predicate claim. No live
 model or paid operation ran. This does not cover cancellation, process containment, unknown-effect
 parking, UNVERIFIED host handling or the complete crash matrix. See [MASTER_PLAN section 200](MASTER_PLAN.md#200-m2-p3c-installed-fixed-fake-stop-drains-terminal-run-task-closure-2026-11-08).
 
+### M2-P3d. Recover after child death during pending STOP
+
+Status: implemented and independently reviewed offline on 2026-11-08; full P3 remains open.
+Baseline: `4bce72a`. Boundary: extend only the installed-wheel fixed-fake recovery fixture; no
+production source changes. The generation-1 child holds the target Task lock while a terminal
+FAILED Run's Task closure is blocked by a parent SQLite write transaction. STOP remains PENDING
+with the owner STOPPING, exact child MATCH and Runtime lock CONTENDED. After killing that child,
+STOP is still PENDING, the owner remains STOPPING, process observation is ABSENT, the owner lock is
+AVAILABLE, and the controller does not treat STOP as successful. The Task remains RUNNING without
+closure; the Run remains FAILED with zero Attempts and no provider invocation.
+
+After releasing the TaskStore transaction and lock probe, a fresh START recovers generation 2 and
+reconciles the retained STOP to UNKNOWN. The Run remains FAILED without Attempts or invocation,
+and generation 2 then completes STOP with owner STOPPED and the owner lock AVAILABLE. The test does
+not assert Task state after restart because the replacement scheduler may visit it immediately.
+Evidence: `uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py -k
+installed_wheel_child_crash_during_stop_preserves_unknown_stop` passed 1 test with 16 deselected.
+Ruff lint, format and `git diff --check` passed; independent read-only review approved the bounded
+claims. No live provider, account, model or paid operation ran. This does not cover cancellation,
+process containment, unknown-effect parking, UNVERIFIED host handling or the complete P3 crash
+matrix. See [MASTER_PLAN section 202](MASTER_PLAN.md#202-m2-p3d-installed-child-death-during-pending-stop-accepted-offline-2026-11-08).
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.
 Result: wheel-installed fixed child completes the full recovery/claim sequence using a fake
 app-server, with real disposable OS process containment where the supported host permits it.
 The bounded fixed-fake Task-closure STOP/drain probe is accepted as partial evidence in P3c; it
-does not satisfy the cancellation or process-containment requirements below.
+and the child-death-during-pending-STOP probe in P3d do not satisfy the cancellation or
+process-containment requirements below.
 Accept crash points before intent commit, after intent/before spawn, after scope creation/before
 acknowledgement, after observation, at turn-start, during exact stop, during proof append, during
 Task-page scan, and before/after fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation
