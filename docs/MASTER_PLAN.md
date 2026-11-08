@@ -2849,3 +2849,27 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   Ruff lint/format, scoped mypy, `git diff --check`, and ASCII checks passed. No ProductRunner
   integration, live startup, provider operation, systemd action or scope proof is added by this
   contract correction. Source commits: `de85c5e` and `32b2cbb`.
+
+## 176. M2-P2b-2i active-owner process cleanup authority design accepted offline (2026-11-08)
+
+- The active-owner cleanup contract defines a distinct owner-task-bound guard for already admitted
+  Task or quota process-use operations. It binds the current Product owner/process, generation lease,
+  Task lock, `CODEX_PROCESS_BOUND_V1` basis, resource/provider/settings/capsule pins, exact operation,
+  durable intent and `OBSERVED` unit identity. The recovery-only `RecoveryStopGuard` remains separate.
+- `RUNNING` permits cleanup only for the exact admitted operation; `STOPPING` requires the exact
+  pending STOP and its cancellation signal; active-owner `RECOVERY_REQUIRED` requires a verified
+  same-owner transition and permits cleanup-only work. FINISH/ABORT and session-join receipts are
+  prerequisites, not authority. Live cleanup never appends or consumes `PROVEN_EMPTY`.
+- Exact-unit stop is revalidated against the durable observation and capsule-pinned manager anchor.
+  Fresh exact-unit observations bracket a complete empty cgroup snapshot and follow the accepted
+  observation transition matrix. Parent-owned cleanup helpers and lock descriptors must be joined
+  and closed before `RESOLVED`; unresolved cleanup sends no terminal reply and retains the lease and
+  locks. Provider outcome remains separate from cleanup completion.
+- Sol independently approved the design after the draft was clarified to separate manager-anchor
+  identity from OBSERVED unit fields, reject `ABSENT`-to-present and pruned-to-exact transitions, and
+  require parent cleanup helpers to join before `RESOLVED`. Documentation structural, ASCII and
+  `git diff --check` checks passed. No tests were needed or run for this documentation-only slice.
+- Design acceptance only: no implementation authority, ProductRunner/Codex wiring, provider action,
+  systemd operation, scope proof, or live gate is added. Startup remains `FIXED_FAKE_V1`; M2-P2
+  composition and M2 exit remain open. See the [accepted contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2i-active-owner-process-cleanup-authority-contract)
+  and [M2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).

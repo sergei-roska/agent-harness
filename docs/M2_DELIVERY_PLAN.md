@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `09d1ba0`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `a8b60e2`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -71,7 +71,8 @@ end-to-end restart acceptance remain open.
 Status: design, P2a, P2b/P2b-1, the P2b-2 mediation contract, its P2b-2a external AppServer
 session slice, P2b-2f exact session-join receipt boundary, P2b-2g parent-owned supervisor
 scaffold, and P2b-2h standalone owner-task request-pump primitive are accepted offline after
-independent review. Overall composition remains incomplete;
+independent review. The active-owner cleanup authority design is accepted offline, but its
+implementation remains open. Overall composition remains incomplete;
 Product/Codex wiring and exact live scope cleanup remain open.
 Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See
 [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation)
@@ -420,6 +421,33 @@ approved after regressions for queued launches, canceled resolution, waiter canc
 owner cancellation, captured ABORT delivery, and completed-task exception observation. The full
 repository suite was not run. See [MASTER_PLAN section 174](MASTER_PLAN.md#174-m2-p2b-2h-owner-task-process-use-pump-implemented-and-accepted-offline-2026-11-08)
 and the [accepted coordinator contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract).
+
+##### M2-P2b-2i. Specify active-owner process cleanup authority
+
+Status: design contract accepted after independent Sol review on 2026-11-08. No implementation
+authority is granted by this card. Boundary: the active Product owner-task cleanup guard and its
+interaction with the generation lease, Task lock, owner identity, process-use journal, exact-unit
+stop, cgroup proof, descriptor lifetime, terminal reply, STOPPING, and RECOVERY_REQUIRED. The
+existing recovery-only `RecoveryStopGuard` is not active-owner authority.
+
+The accepted design requires one owner-task-bound guard bound to the current
+`CODEX_PROCESS_BOUND_V1` owner, process identity, resource/provider/settings/capsule pins, lease and
+Task lock, exact Task or quota operation, durable process-use intent and `OBSERVED`
+InvocationID/ControlGroup. It defines separate
+`RUNNING`, exact `STOPPING`, and same-owner `RECOVERY_REQUIRED` permissions. FINISH/ABORT and
+session-join receipts do not issue authority. Exact stop is revalidated before action; fresh exact
+unit observations bracket a complete empty cgroup snapshot; live cleanup never writes
+`PROVEN_EMPTY`. Unresolved cleanup has no terminal reply or lease/lock release. See the [accepted
+contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2i-active-owner-process-cleanup-authority-contract).
+
+Accept: Sol review approved issuer, phase transitions, revalidation, cancellation and proof ordering
+on 2026-11-08. Clarifications require parent cleanup helpers to join before `RESOLVED`, validate the
+manager anchor separately from OBSERVED unit identity, and apply the exact-unit observation
+transition matrix. The failure matrix rejects stale/replayed evidence, identity substitution,
+unjoined helpers, timeouts, and any unresolved release or terminal reply. This is a design
+acceptance only; implementation needs a separate card. Startup remains `FIXED_FAKE_V1`; no live
+provider, systemd, account, model, paid, or external action is part of this design review. See
+[MASTER_PLAN section 176](MASTER_PLAN.md#176-m2-p2b-2i-active-owner-process-cleanup-authority-design-accepted-offline-2026-11-08).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

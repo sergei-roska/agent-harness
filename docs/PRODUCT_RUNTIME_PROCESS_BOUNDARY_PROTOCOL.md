@@ -450,6 +450,114 @@ this documentation-only contract acceptance. Current startup stays `FIXED_FAKE_V
 P2b-2 contract grants no Codex selection, provider/account/model/paid action, or S1/S2/live
 authority.
 
+### Accepted M2-P2b-2i active-owner process cleanup authority contract
+
+Status: design contract independently accepted after Sol review on 2026-11-08. This contract is
+additive to the accepted owner-task coordinator contract above; it does not implement or authorize
+Codex startup, provider execution, systemd action, live account use, or paid behavior. Startup
+remains `FIXED_FAKE_V1`.
+
+The current `RecoveryStopGuard` is for recovery of an already fenced prior owner. It requires the
+recovery-only Product state and cannot authorize cleanup while the Product generation is still the
+current live owner. Active cleanup requires a separate owner-task-bound guard. A FINISH/ABORT request,
+external session-join receipt, launch placement, process handle, journal row, or caller callback is
+only evidence/input; none issues that guard or authorizes a stop by itself.
+
+#### Issuer and exact operation binding
+
+Only the Product owner coordinator may issue the active cleanup guard, while running in the same
+asyncio task that owns the current generation lifetime lease and the exact Task lock. It binds the
+guard to the active owner identity and current process identity, retained `CODEX_PROCESS_BOUND_V1`
+basis, Product resource digest, pinned provider/settings digest, retained RecoveryCapsuleV2 digest,
+generation lease identity, Task lock identity, and the exact Task-or-quota operation. It also binds
+the capsule-pinned manager anchor, exact process-use intent, and its durable `OBSERVED` event.
+
+For Task work, the operation key includes the complete `ProviderInvocationKey`, matching Attempt,
+and plan digest. For quota work, it includes the exact quota-observation ID; quota identity cannot
+satisfy Task proof. The process-use ID must be unique in the exact current generation journal, and
+the intent, full digest, request/result IDs, provider/profile/settings pins, unit name, and
+`OBSERVED` InvocationID/ControlGroup must match the retained operation and capsule. Missing or
+ambiguous `OBSERVED` evidence is unresolved and grants no stop target.
+
+The guard is valid only in its captured owner task and while all bound owner, lock, lease, resource,
+provider, capsule, journal, manager-anchor, and phase facts still match. It does not derive authority
+from the cleanup request or join receipt. Revalidate these facts immediately before each stop and
+after each bounded systemd action. The standalone `RecoveryStopGuard` remains distinct and
+recovery-only; an active guard cannot be reused after owner exit or for a later generation.
+
+#### Phase-specific permission
+
+- `RUNNING`: permit cleanup only for the exact already-admitted Task or quota operation while its
+  lifetime lease is active. Do not reopen admission, start another operation, or treat FINISH/ABORT
+  as permission. A natural provider exit may proceed to fresh proof; a still-active unit may be
+  stopped only after the exact identity and intent checks below.
+- `STOPPING`: require the exact durable pending STOP command for this owner generation and the
+  cancellation signal caused by that command. Admission is already closed. Cleanup may cover only
+  an operation admitted before STOP; queued work must be refused before intent or spawn. A generic
+  cancellation, stale STOP identity, or child request cannot authorize this phase.
+- `RECOVERY_REQUIRED`: require the still-current owner identity and process, held Product owner
+  lock, and a verified transition written by that same generation. Admit cleanup only for already
+  retained scopes; permit no new Task/quota work, provider calls, Task/Run writes, or successful STOP
+  confirmation. If the owner has exited or the control head is recovery-only, this active guard is
+  unavailable and the existing prior-owner recovery coordinator is required.
+
+Every phase requires the same exact generation, operation, capsule, manager anchor, durable intent,
+and `OBSERVED` identity. Phase changes revoke prior authorization except where the exact admitted
+operation remains eligible under the matching STOP or RECOVERY_REQUIRED transition. The lease and
+owner/task locks remain held across revalidation; an owner-state label alone never grants cleanup.
+
+#### Stop, empty-scope proof, and reply ordering
+
+The active guard authorizes only the exact unit from the retained V2 intent. Before stopping, take a
+fresh exact-unit observation and compare unit name, description, slice, InvocationID, and
+ControlGroup with the durable `OBSERVED` record. Validate the manager anchor separately against the
+capsule-pinned manager identity; manager identity is not an `OBSERVED` unit field. Recheck the live
+guard immediately before invoking the exact-unit stop helper. A different unit or manager identity,
+missing `OBSERVED`, changed pin, failed query, timeout, or ambiguous stop remains unresolved; never
+search by profile prefix or retry with a new intent.
+
+Natural exit and stop-command completion are not proof of an empty boundary. After either path,
+validate the manager anchor, obtain a fresh terminal/absent exact-unit observation, capture one
+complete fresh cgroup-v2 subtree snapshot for the intent-bound ControlGroup, then repeat exact-unit
+and manager-anchor validation. Both unit observations must be compatible with the retained unit
+identity; any present InvocationID or nonempty ControlGroup must match the durable observation. Apply
+the existing [exact-unit observation transition matrix](#exact-process-scope-journal): reject
+`ABSENT` to present and pruned-stopped to exact-present transitions; allow exact-stopped to absent
+only under the matrix's complete subtree check. The snapshot must be complete and prove the exact
+subtree empty. The stop command's return code, process watcher, one unit observation, or one cgroup
+snapshot alone is insufficient.
+
+Run privileged orchestration in the owning task. Use deadlines around awaited phases without
+detaching or canceling the authoritative cleanup coroutine. Track and join every parent-owned
+subprocess, watcher, observation, and cleanup helper before sending `RESOLVED`. A deadline or
+cancellation is uncertainty, never permission to release a descriptor or issue a terminal reply.
+If cleanup cannot finish, transition to the exact verified `RECOVERY_REQUIRED` state where
+possible, keep admission closed, and retain all still-held owner/Task locks, the generation lease,
+parent lock duplicates, and unjoined cleanup work.
+
+Live cleanup does not append or consume `PROVEN_EMPTY`; that event belongs to prior-generation
+recovery. After the exact scope is proven empty and every parent-owned cleanup helper has joined,
+close every parent-owned profile-lock descriptor before sending the child-facing `RESOLVED` reply.
+The child closes its original descriptor only after that reply, then exits; the coordinator joins the
+child and any remaining local helper tasks. Only after descriptor closure and all joins may the
+coordinator acquire a profile recovery lock, consume current-pass proof, or perform proof-dependent
+Task/Run writes. A failed or unproven cleanup sends no terminal reply and does not release the lease
+or Task lock. `RESOLVED` means cleanup is complete, not that the provider Task succeeded; provider
+outcome stays a separate fact.
+
+#### Independent review and implementation acceptance
+
+The independent review approved the issuer, phase and cleanup protocol after clarifying helper join
+ordering, manager-anchor comparison, and observation transitions. Review must challenge
+foreign-task issuance/use, wrong owner/process/lock, basis or digest changes,
+foreign or replayed journal identity, stale or substituted InvocationID/ControlGroup, and every
+phase transition. Failure tests must cover owner cancellation during stop, observation, and child
+drain; delayed or unjoined helpers; stop timeout followed by a continuing systemd job; unit exit
+without empty cgroup; changing manager anchors; descriptor close order; and refusal of `PROVEN_EMPTY`
+in live cleanup. Prove that unresolved cleanup emits no terminal reply and cannot release the lease,
+Task lock, owner lock, parent duplicate, proof, Task/Run write, or `STOPPED` claim. Use offline fake
+systemd/profile/process fixtures only. Keep live gates closed.
+
 ## Problem
 
 The Product recovery coordinator currently accepts a `ProcessBoundary(profile_id)` callback, while

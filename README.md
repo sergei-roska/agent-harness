@@ -40,7 +40,8 @@ and profile-lock duplicate; and joins bounded cancellation/cleanup waiters. A st
 owner-task request-pump primitive is also implemented and accepted offline; it is not integrated
 with ProductRunner or the supervisor. The supervisor retains an internal `UNRESOLVED` result
 because active Product cleanup authority, exact-unit stop, and fresh cgroup emptiness evidence are
-not wired; it sends no child-facing terminal reply in that state.
+not wired; it sends no child-facing terminal reply in that state. The active-owner cleanup
+authority design is independently accepted offline, but implementation remains open.
 Product/Codex Task/quota, STOP and recovery wiring remain open. The lease is
 task-affine; full integration must account for adapter children, process lifecycle and descriptor
 release ordering. Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2 and
@@ -61,7 +62,7 @@ acknowledgment. A future Product coordinator must retain its Task lock and gener
 recovery permits release; the pump itself owns no lease. The parent-owned supervisor scaffold
 remains fail-closed pending exact live cleanup authority and emptiness evidence.
 ProductRunner/Codex wiring, Task/quota dispatch, STOP/recovery, and Codex startup selection remain
-open. Startup remains `FIXED_FAKE_V1`; see [MASTER_PLAN section 170](docs/MASTER_PLAN.md#170-m2-p2b-2d-typed-owner-process-use-request-boundary-implemented-and-accepted-offline-2026-11-07), [section 172](docs/MASTER_PLAN.md#172-m2-p2b-2f-exact-external-session-join-receipt-implemented-and-accepted-offline-2026-11-08), [section 173](docs/MASTER_PLAN.md#173-m2-p2b-2g-parent-owned-supervisor-scaffold-implemented-and-accepted-offline-2026-11-08), [section 174](docs/MASTER_PLAN.md#174-m2-p2b-2h-owner-task-process-use-pump-implemented-and-accepted-offline-2026-11-08), and [section 175](docs/MASTER_PLAN.md#175-m2-p2b-terminal-cleanup-replies-require-resolved-only-proof-2026-11-08).
+open. Startup remains `FIXED_FAKE_V1`; see [MASTER_PLAN section 170](docs/MASTER_PLAN.md#170-m2-p2b-2d-typed-owner-process-use-request-boundary-implemented-and-accepted-offline-2026-11-07), [section 172](docs/MASTER_PLAN.md#172-m2-p2b-2f-exact-external-session-join-receipt-implemented-and-accepted-offline-2026-11-08), [section 173](docs/MASTER_PLAN.md#173-m2-p2b-2g-parent-owned-supervisor-scaffold-implemented-and-accepted-offline-2026-11-08), [section 174](docs/MASTER_PLAN.md#174-m2-p2b-2h-owner-task-process-use-pump-implemented-and-accepted-offline-2026-11-08), [section 175](docs/MASTER_PLAN.md#175-m2-p2b-terminal-cleanup-replies-require-resolved-only-proof-2026-11-08), and [section 176](docs/MASTER_PLAN.md#176-m2-p2b-2i-active-owner-process-cleanup-authority-design-accepted-offline-2026-11-08).
 
 The P2b-2e lock bridge passes the child's witnessed `ProfileLock` separately from the immutable
 launch request. The owner validates it against supplied verified capsule pins and creates a
