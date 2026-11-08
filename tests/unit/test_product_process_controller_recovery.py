@@ -1493,6 +1493,33 @@ try:
 finally:
     controller._observe_owner = actual_observer
 
+launch_count_before_unknown_lock = len(controller._candidates)
+actual_lock_observer = controller._observe_lock
+controller._observe_lock = lambda: "UNKNOWN"
+try:
+    unknown_lock_start = controller.start(second)
+    unknown_lock_inspection = controller.inspect(second.command_id)
+    unknown_lock_stop_record = resources.control.get_command(stop.command_id)
+    assert unknown_lock_start.wait_status == "TIMED_OUT"
+    assert unknown_lock_start.command is not None
+    assert unknown_lock_start.command.outcome == "PENDING"
+    assert unknown_lock_start.spawned_candidate is False
+    assert unknown_lock_inspection.status == "UNKNOWN"
+    assert unknown_lock_inspection.command is not None
+    assert unknown_lock_inspection.command.outcome == "PENDING"
+    assert unknown_lock_inspection.head is not None
+    assert unknown_lock_inspection.head.owner is not None
+    assert unknown_lock_inspection.head.owner.identity == old_owner.identity
+    assert unknown_lock_inspection.head.owner.state == "STOPPING"
+    assert unknown_lock_inspection.process is not None
+    assert unknown_lock_inspection.process.status == "ABSENT"
+    assert unknown_lock_inspection.lock_status == "UNKNOWN"
+    assert unknown_lock_stop_record is not None
+    assert unknown_lock_stop_record.outcome == "PENDING"
+    assert len(controller._candidates) == launch_count_before_unknown_lock
+finally:
+    controller._observe_lock = actual_lock_observer
+
 launch_count_before_lock_hold = len(controller._candidates)
 owner_lock_hold = LocalOwnerLock(root, existing_only=True).acquire()
 try:
@@ -1574,6 +1601,18 @@ print(json.dumps({
     "unknown_start_candidate_count_unchanged": (
         len(controller._candidates) == launch_count_before_unknown_observation
     ),
+    "unknown_lock_start_wait_status": unknown_lock_start.wait_status,
+    "unknown_lock_start_pending": unknown_lock_start.command.outcome == "PENDING",
+    "unknown_lock_start_spawned_candidate": unknown_lock_start.spawned_candidate,
+    "unknown_lock_start_process_status": unknown_lock_inspection.process.status,
+    "unknown_lock_start_inspection_status": unknown_lock_inspection.status,
+    "unknown_lock_start_owner_state": unknown_lock_inspection.head.owner.state,
+    "unknown_lock_start_owner_generation": unknown_lock_inspection.head.owner.identity.generation,
+    "unknown_lock_start_lock_status": unknown_lock_inspection.lock_status,
+    "unknown_lock_start_old_stop_outcome": unknown_lock_stop_record.outcome,
+    "unknown_lock_start_candidate_count_unchanged": (
+        len(controller._candidates) == launch_count_before_unknown_lock
+    ),
     "delayed_start_wait_status": delayed_start.wait_status,
     "delayed_start_pending": delayed_start.command.outcome == "PENDING",
     "delayed_start_spawned_candidate": delayed_start.spawned_candidate,
@@ -1623,6 +1662,16 @@ print(json.dumps({
     assert report["unknown_start_lock_status"] == "AVAILABLE"
     assert report["unknown_start_old_stop_outcome"] == "PENDING"
     assert report["unknown_start_candidate_count_unchanged"] is True
+    assert report["unknown_lock_start_wait_status"] == "TIMED_OUT"
+    assert report["unknown_lock_start_pending"] is True
+    assert report["unknown_lock_start_spawned_candidate"] is False
+    assert report["unknown_lock_start_process_status"] == "ABSENT"
+    assert report["unknown_lock_start_inspection_status"] == "UNKNOWN"
+    assert report["unknown_lock_start_owner_state"] == "STOPPING"
+    assert report["unknown_lock_start_owner_generation"] == 1
+    assert report["unknown_lock_start_lock_status"] == "UNKNOWN"
+    assert report["unknown_lock_start_old_stop_outcome"] == "PENDING"
+    assert report["unknown_lock_start_candidate_count_unchanged"] is True
     assert report["delayed_start_wait_status"] == "TIMED_OUT"
     assert report["delayed_start_pending"] is True
     assert report["delayed_start_spawned_candidate"] is False

@@ -153,6 +153,11 @@ generation 1 stays STOPPING and the old STOP stays PENDING while the owner lock 
 test restores the real observer before continuing the P3e lock gate and recovery. Independent
 review approved this injected-observation gate on 2026-11-08; it does not establish an actual host
 observation failure. The full P3 matrix remains open. See [P3f evidence](docs/MASTER_PLAN.md#204-m2-p3f-unknown-process-observation-refusal-accepted-offline-2026-11-08).
+P3g injects an UNKNOWN owner-lock observation while the dead generation-1 process remains
+ABSENT. The same generation-2 START stays PENDING without launching a child; generation 1 remains
+STOPPING and the old STOP remains PENDING. The fixture restores the real lock observer before
+continuing the parent-held lock gate and recovery. Independent review approved this injected gate
+on 2026-11-08. It does not establish a real host lock failure. See [P3g evidence](docs/MASTER_PLAN.md#205-m2-p3g-unknown-owner-lock-observation-refusal-accepted-offline-2026-11-08).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not
