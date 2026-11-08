@@ -3051,5 +3051,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This acceptance is design-contract-only. No code changed and no tests were run. Documentation
   fence/local-link validation, ASCII checks and `git diff --check` passed. The plan does not claim
   active guard implementation, exact stop, empty-boundary proof or supervisor/reply integration.
+  The three implementation tasks proceed separately under the approved sequence, with focused
+  failure tests and independent review.
   Startup remains `FIXED_FAKE_V1`; systemd, Codex/Product dispatch, provider, model, account, paid
   and live gates remain closed.

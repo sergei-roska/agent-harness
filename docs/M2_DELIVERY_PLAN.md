@@ -538,8 +538,8 @@ selection. Startup remains `FIXED_FAKE_V1`; S1/S2 and live gates remain closed. 
 ##### M2-P2b-2m. Specify owner-held operation binding for active cleanup
 
 Status: contract clarification accepted offline after two independent Sol reviews on 2026-11-08,
-with no blockers. Baseline: `5fcd435`. This is design-contract-only and grants no implementation
-authority. The current generation remains fake-only; the active cleanup guard is not implemented.
+with no blockers. Baseline: `5fcd435`. This is design-only and adds no runtime cleanup or live
+behavior. The current generation remains fake-only; the active cleanup guard is not implemented.
 The source gap is that ProductRunner's owner-held Task/lease context is not connected to a Codex
 launch operation, the pump routes resolution IDs and a join receipt without reconstructing the
 launch operation, and quota launch requests do not carry their enclosing TaskKey.
@@ -579,8 +579,8 @@ fixtures only. Startup remains `FIXED_FAKE_V1`; no live provider, systemd, accou
 action, or active cleanup claim is made. See the [accepted owner-held binding
 clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#m2-p2b-2m-owner-held-active-operation-binding-clarification).
 
-The ordered implementation sequence remains a plan only; none of these code slices is implemented
-or authorized by this design acceptance:
+The approved sequence identifies the next separately scoped implementation tasks; none of these
+code slices is implemented by this design record:
 
 1. ProductRunner owner-held operation coordinator binding plus lifetime lease and Task-lock
    retention on unresolved work. Depends on the accepted 2j lock capability and 2k lease

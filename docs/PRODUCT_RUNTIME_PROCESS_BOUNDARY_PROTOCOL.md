@@ -561,10 +561,10 @@ systemd/profile/process fixtures only. Keep live gates closed.
 ### M2-P2b-2m owner-held active-operation binding clarification
 
 Status: design clarification accepted offline after two independent Sol reviews on 2026-11-08,
-with no blockers. This design-contract-only clarification does not implement or authorize active
-cleanup, amend the accepted 2i authority contract, or change current startup. It resolves the
-source-level gap between that contract and the current owner-task pump interfaces before active
-cleanup guard issuance is implemented.
+with no blockers. This is a design-only clarification: it has no runtime cleanup or live behavior,
+does not amend the accepted 2i authority contract, and does not change current startup. It resolves
+the source-level gap between that contract and the current owner-task pump interfaces. The next
+implementation slices proceed as separately scoped and reviewed tasks under the approved M2 plan.
 
 Before any process-use intent or launcher action, the claimed `ProductRuntimeGeneration` coordinator
 creates an owner-held operation-binding object inside the exact ProductRunner asyncio task that
@@ -648,8 +648,8 @@ STOPPING. They must also cover admission ambiguity before placement; cancellatio
 observation, join and child drain; unresolved no-reply retention of lease/Task/owner locks,
 descriptors and unjoined work; and successful resource release only after resolved cleanup and
 required reply/join ordering.
-These implementation tests have not been run; each code slice requires its own authorization,
-focused failure tests and independent review before code changes begin.
+These implementation tests have not been run. The three implementation slices in the M2 plan
+remain the next work under separate scoped briefs, focused failure tests, and independent review.
 
 ## Problem
 
