@@ -558,6 +558,99 @@ in live cleanup. Prove that unresolved cleanup emits no terminal reply and canno
 Task lock, owner lock, parent duplicate, proof, Task/Run write, or `STOPPED` claim. Use offline fake
 systemd/profile/process fixtures only. Keep live gates closed.
 
+### M2-P2b-2m owner-held active-operation binding clarification
+
+Status: design clarification accepted offline after two independent Sol reviews on 2026-11-08,
+with no blockers. This is a design-only clarification: it has no runtime cleanup or live behavior,
+does not amend the accepted 2i authority contract, and does not change current startup. It resolves
+the source-level gap between that contract and the current owner-task pump interfaces. The next
+implementation slices proceed as separately scoped and reviewed tasks under the approved M2 plan.
+
+Before any process-use intent or launcher action, the claimed `ProductRuntimeGeneration` coordinator
+creates an owner-held operation-binding object inside the exact ProductRunner asyncio task that
+already owns the generation lease and Task-lock capability for that visit. Binding creation,
+revalidation, intent persistence/readback, bounded launcher creation/join, exact-unit observation,
+and `OBSERVED` append/readback all occur inside the bounded `lease.admission()` section. That
+section ends only after `OBSERVED` is verified; it does not remain open across provider runtime.
+The operation binding, lifetime lease, and Task lock remain held by the owner task through the
+provider operation and cleanup resolution. Creation validates and retains those exact lease and
+lock objects, their owner task, current owner identity/process, and `CODEX_PROCESS_BOUND_V1` basis.
+It snapshots the resource digest, provider-runtime/settings digest, retained RecoveryCapsuleV2 and
+digest, generation, exact TaskKey, and capsule-pinned manager-anchor identity. The object exposes no
+raw fd, Process, raw stream endpoints, or subprocess capability through child messages. The
+placement may expose only the accepted restricted stream wrappers; owner resources remain in the
+coordinator's private operation state. The retained manager-anchor identity is a pin only, not a
+live exact-stop capability.
+
+The binding identifies exactly one operation kind. A Task operation records the complete
+ProviderInvocationKey, exact Attempt ID, retained invocation plan digest, provider/profile and
+settings pins. The invocation scope's Project and Task must exactly equal both the enclosing
+TaskKey and the Task-lock capability's TaskKey. A quota operation records the exact
+quota-observation ID and the exact TaskKey of the enclosing admitted Task visit that owns its lease
+and Task lock. The child request schema need not be expanded with Task identity for quota: the
+owner-held binding supplies it, and a request or journal record registered against another TaskKey
+is refused. Quota evidence never satisfies Task proof. Task and quota identities are disjoint and
+cannot be substituted for one another.
+
+The owner-held object is created before intent persistence or spawn and advances only through
+owner-task methods that verify its current phase. It retains the exact launch request and
+supervisor association, process-use intent and full digest, durable `OBSERVED` append/readback,
+placement request/result IDs, exact stream identity, external-session join receipt state, and
+descriptor ownership/closure state. It validates that the process-use ID is unique in the exact
+generation journal and that the typed intent and `OBSERVED` event match the bound owner, operation,
+capsule, provider/profile/settings, unit, InvocationID, and ControlGroup. The capsule-pinned
+manager-anchor identity is revalidated separately; it is not an `OBSERVED` unit field. Missing,
+ambiguous, substituted, replayed, or changed facts keep the binding unresolved and authorize no stop.
+
+The active cleanup guard is issued only by the generation coordinator from this retained binding,
+in the same owner task, after exact `OBSERVED` readback and current owner/lease/Task-lock/pin/phase
+revalidation. A callback, launch request, pump message, placement, join receipt, process handle, or
+journal row cannot construct or recreate the binding or guard. The pump remains a bounded routing
+primitive: its child messages contain only protocol data and restricted streams, while resolution
+IDs and a matching join receipt route to the already-retained operation state and never reconstruct
+authority. Ambiguous admission remains in that owner-held state even if no placement reply exists.
+
+The binding and guard revalidate the exact owner, operation, lease, Task lock, pins, journal facts,
+manager anchor, and current phase immediately before and after each bounded stop action. Cleanup
+must acquire and use a live capsule-pinned `PinnedManagerAnchor` with the exact-unit stop capability,
+verify that anchor against the retained manager-anchor identity, and hold it through stop and
+revalidation. Never reuse a closed prelaunch anchor or derive stop authority from the retained
+identity alone. The live manager anchor is checked separately from the exact unit's `OBSERVED`
+identity. `RUNNING`
+permits only the exact already-admitted operation. `STOPPING` additionally requires the exact
+durable pending STOP command for this generation and the cancellation signal produced by its
+verified commit; generic cancellation cannot authorize cleanup. `RECOVERY_REQUIRED` requires the
+still-current owner/process, held owner lock, and verified transition by that generation, and
+permits cleanup of retained scopes only. No phase authorizes new Task/quota work. Phase changes
+revoke earlier permission except for the same admitted operation under its matching verified
+STOPPING or RECOVERY_REQUIRED transition.
+
+An unresolved operation must not unwind through ProductRunner's current unconditional
+`_with_process_use` lease-release `finally` or Task-lock context exit. The owner task remains alive
+and fenced, retaining the lease, Task lock, owner lock, parent profile-lock duplicates, and all
+unjoined cleanup work until cleanup resolves or the owner process dies and responsibility passes
+to prior-owner recovery. Cancellation and deadlines during cleanup record uncertainty; they do not
+cancel/detach the authoritative phase or release its resources. A dead owner cannot issue active
+authority; the prior-owner recovery coordinator applies its separate recovery-only contract.
+
+The current `ProcessScopeSupervisor` remains fail-closed `UNRESOLVED`; this design does not add
+its stop or empty-boundary proof implementation. Unresolved cleanup sends no terminal reply,
+performs no proof or Task/Run write, and cannot confirm `STOPPED`. This clarification claims no
+supervisor integration, terminal-reply integration, or Codex/Product launch wiring.
+Startup stays `FIXED_FAKE_V1`; no systemd, provider, model, account, paid, or live operation is
+authorized beyond the offline fake fixtures named above.
+
+Future implementation acceptance tests, using offline fake profile/systemd/process data, must
+reject foreign-task issuance and use, context reuse, wrong or inactive lease/Task lock, fixed-fake
+and recovery-only owners, stale/replayed/substituted Task or quota operation, cross-Task quota
+substitution, changed pins/phase, wrong or missing `OBSERVED` identity, and generic cancellation in
+STOPPING. They must also cover admission ambiguity before placement; cancellation during stop,
+observation, join and child drain; unresolved no-reply retention of lease/Task/owner locks,
+descriptors and unjoined work; and successful resource release only after resolved cleanup and
+required reply/join ordering.
+These implementation tests have not been run. The three implementation slices in the M2 plan
+remain the next work under separate scoped briefs, focused failure tests, and independent review.
+
 ## Problem
 
 The Product recovery coordinator currently accepts a `ProcessBoundary(profile_id)` callback, while
