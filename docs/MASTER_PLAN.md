@@ -2995,7 +2995,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   completes before STOP's admission close returns. A queued closed recovery returns `RECOVERING`;
   explicit reconcile raises `RunnerBlocked` without boundary invocation or writes. No-gate
   standalone ProductRunner behavior remains compatible.
-- Focused command passed 165 tests:
+- Cancellation during an admitted proof-dependent phase is deferred in the owning asyncio task.
+  Shielded store/workspace offloads drain, sequential writes finish under the Task lock, lease and
+  admission, and then the caller observes cancellation. An operation failure is surfaced instead
+  of being hidden by cancellation.
+- Focused command passed 168 tests:
 
   ```sh
   uv run --locked pytest -q tests/unit/test_product_runner_recovery.py tests/unit/test_product_runner.py

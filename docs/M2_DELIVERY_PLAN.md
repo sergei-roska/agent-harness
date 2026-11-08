@@ -518,12 +518,16 @@ revalidated after lease wait. Every process-bound `_recover_attempt` path carrie
 Typed boundary resolution remains outside the short admission section; inside admission the runner
 re-reads the exact invocation and journal facts, validates the resolved proof against them, and
 performs dependent Task/Run writes before STOP admission closure completes. If STOP closes first,
-the proof is discarded before dependent writes. Closed queued recovery returns `RECOVERING`, and
+the proof is discarded before dependent writes. Cancellation during the admitted write phase is
+deferred in the owning task until the bounded phase settles; write failures are surfaced before
+the cancellation is re-raised. Closed queued recovery returns `RECOVERING`, and
 closed explicit reconciliation raises `RunnerBlocked` without invoking the boundary or writing.
 No-gate standalone ProductRunner behavior remains compatible.
 
 Evidence: `uv run --locked pytest -q tests/unit/test_product_runner_recovery.py tests/unit/test_product_runner.py`
-passed 165 tests. Scoped Ruff lint, format and mypy passed for the three source/test paths; diff and
+passed 168 tests. Cancellation regressions cover automatic recovery, explicit reconciliation,
+Task-lock and lease retention, and write failure during cancellation. Scoped Ruff lint, format and
+mypy passed for the three source/test paths; diff and
 ASCII checks are recorded with this change. This does not implement the accepted active-owner
 cleanup guard, exact process cleanup, scope-emptiness proof, Codex/Product wiring, or Codex startup
 selection. Startup remains `FIXED_FAKE_V1`; S1/S2 and live gates remain closed. See

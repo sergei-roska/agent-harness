@@ -30,6 +30,7 @@ import os
 import stat
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -168,6 +169,16 @@ from agent_harness.state.tasks import receipt_is_settled, unknown_outcome_action
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+
+@dataclass
+class _DeferredCancellation:
+    cancellation: asyncio.CancelledError | None = None
+
+
+_DEFERRED_CANCELLATION: ContextVar[_DeferredCancellation | None] = ContextVar(
+    "product_runner_deferred_cancellation", default=None
+)
 
 
 class _ProcessUseLease(Protocol):
@@ -506,14 +517,16 @@ class ProductRunner:
             assert self._process_use_generation is not None
             try:
                 async with lease.admission(self._process_use_generation):
-                    return await self._reconcile_attempt_proven_locked(
-                        key,
-                        attempt_id,
-                        actor_kind=actor_kind,
-                        actor_id=actor_id,
-                        reason=reason,
-                        confining_rules=confining_rules,
-                        typed_proof=typed_proof,
+                    return await self._run_deferred_cancellation_phase(
+                        self._reconcile_attempt_proven_locked(
+                            key,
+                            attempt_id,
+                            actor_kind=actor_kind,
+                            actor_id=actor_id,
+                            reason=reason,
+                            confining_rules=confining_rules,
+                            typed_proof=typed_proof,
+                        )
                     )
             except ProductProcessUseGateError as error:
                 raise RunnerBlocked(
@@ -1589,8 +1602,10 @@ class ProductRunner:
             assert self._process_use_generation is not None
             try:
                 async with process_use_lease.admission(self._process_use_generation):
-                    return await self._recover_attempt_after_admission(
-                        key, head, scope, attempt_id, invocation, task_state, typed_proof
+                    return await self._run_deferred_cancellation_phase(
+                        self._recover_attempt_after_admission(
+                            key, head, scope, attempt_id, invocation, task_state, typed_proof
+                        )
                     )
             except ProductProcessUseGateError:
                 return _Next(
@@ -2270,11 +2285,34 @@ class ProductRunner:
         worker = asyncio.create_task(
             asyncio.to_thread(functools.partial(function, *args, **kwargs))
         )
+        deferred = _DEFERRED_CANCELLATION.get()
+        if deferred is not None:
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError as error:
+                    deferred.cancellation = error
+                    current = asyncio.current_task()
+                    if current is not None:
+                        current.uncancel()
+            return worker.result()
         try:
             return await asyncio.shield(worker)
         except asyncio.CancelledError:
             await _drain_offload(worker)
             raise
+
+    async def _run_deferred_cancellation_phase(self, operation: Awaitable[T]) -> T:
+        """Finish a bounded admitted phase in this task before propagating cancellation."""
+        deferred = _DeferredCancellation()
+        token = _DEFERRED_CANCELLATION.set(deferred)
+        try:
+            result = await operation
+        finally:
+            _DEFERRED_CANCELLATION.reset(token)
+        if deferred.cancellation is not None:
+            raise deferred.cancellation
+        return result
 
     def _now(self) -> datetime:
         value = self._clock() if self._clock is not None else datetime.now(UTC)

@@ -891,6 +891,188 @@ async def test_closed_admission_refuses_recovery_and_reconcile_before_proof_or_w
 
     assert calls == []
     assert (run_revision(env), env.head().storage_revision) == before
+
+
+async def test_run_recovery_finishes_admitted_writes_before_propagating_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from agent_harness.core.product_runner_types import RunnerBusy
+    from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+
+    env = make_env(tmp_path)
+    await killed_attempt(env, approvals=("make test",))
+    gate = ProductProcessUseGate("generation.test")
+    context = ProcessBoundaryContext("runtime.test", 1, "b" * 64)
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "b" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    runner = env.new_runner(
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=context,
+        process_use_gate=gate,
+        process_use_generation="generation.test",
+    )
+    started = threading.Event()
+    release = threading.Event()
+    write_run_bundle = env.execution_store.write_run_bundle
+
+    def blocked_write(request: Any) -> Any:
+        started.set()
+        assert release.wait(5)
+        return write_run_bundle(request)
+
+    monkeypatch.setattr(env.execution_store, "write_run_bundle", blocked_write)
+    owner = asyncio.create_task(runner.run(env.key()))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        owner.cancel()
+        await asyncio.sleep(0.05)
+        owner.cancel()
+        await asyncio.sleep(0.05)
+        assert not owner.done()
+        assert gate._active_lease is not None
+        assert gate._active_lease._owner_task is owner
+        assert gate._admission_lease is gate._active_lease
+        assert gate._admission_task is owner
+        with pytest.raises(RunnerBusy):
+            with runner._lock(env.key()):
+                pass
+    finally:
+        release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    assert gate._active_lease is None
+    assert gate._admission_lease is None
+    assert env.bundle().attempts[0].outcome == "FAILED"
+    assert env.bundle().actions[0].outcome == "UNKNOWN"
+    assert env.head().task.state == "RECOVERING"
+
+
+async def test_explicit_reconcile_finishes_admitted_writes_before_propagating_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from agent_harness.core.product_runner_types import RunnerBusy
+    from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+
+    env = make_env(tmp_path)
+    await killed_attempt(env, approvals=("make test",))
+    gate = ProductProcessUseGate("generation.test")
+    context = ProcessBoundaryContext("runtime.test", 1, "c" * 64)
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "c" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    runner = env.new_runner(
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=context,
+        process_use_gate=gate,
+        process_use_generation="generation.test",
+    )
+    started = threading.Event()
+    release = threading.Event()
+    checkpoint = env.workspaces.checkpoint
+
+    def blocked_checkpoint(*args: Any, **kwargs: Any) -> Any:
+        started.set()
+        assert release.wait(5)
+        return checkpoint(*args, **kwargs)
+
+    monkeypatch.setattr(env.workspaces, "checkpoint", blocked_checkpoint)
+    owner = asyncio.create_task(
+        runner.reconcile_attempt(
+            env.key(),
+            "attempt.1.1",
+            actor_kind="USER",
+            actor_id="user.owner",
+            reason="checked",
+        )
+    )
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        owner.cancel()
+        await asyncio.sleep(0.05)
+        assert not owner.done()
+        assert gate._active_lease is not None
+        assert gate._active_lease._owner_task is owner
+        assert gate._admission_lease is gate._active_lease
+        assert gate._admission_task is owner
+        with pytest.raises(RunnerBusy):
+            with runner._lock(env.key()):
+                pass
+    finally:
+        release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    assert gate._active_lease is None
+    assert gate._admission_lease is None
+    assert env.bundle().attempts[0].reconciliation is not None
+
+
+async def test_write_failure_during_deferred_cancellation_is_propagated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+
+    env = make_env(tmp_path)
+    await killed_attempt(env, approvals=("make test",))
+    gate = ProductProcessUseGate("generation.test")
+    context = ProcessBoundaryContext("runtime.test", 1, "d" * 64)
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "d" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    runner = env.new_runner(
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=context,
+        process_use_gate=gate,
+        process_use_generation="generation.test",
+    )
+    started = threading.Event()
+    release = threading.Event()
+
+    def failing_write(_request: Any) -> Any:
+        started.set()
+        assert release.wait(5)
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr(env.execution_store, "write_run_bundle", failing_write)
+    owner = asyncio.create_task(runner.run(env.key()))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        owner.cancel()
+        await asyncio.sleep(0.05)
+        assert not owner.done()
+    finally:
+        release.set()
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        await owner
+    assert gate._active_lease is None
+    assert gate._admission_lease is None
     assert gate._active_lease is None
 
 
