@@ -221,7 +221,10 @@ def make_attempt() -> AttemptRecord:
 
 
 @pytest.mark.asyncio
-async def test_owner_mode_launches_only_through_typed_fake_owner_port(tmp_path: Path) -> None:
+@pytest.mark.parametrize("pre_handler_cancel", [False, True])
+async def test_owner_mode_launches_only_through_typed_fake_owner_port(
+    tmp_path: Path, pre_handler_cancel: bool
+) -> None:
     capsule = _make_v2_capsule(tmp_path).model_copy(
         update={"project_profiles": ((SCOPE.project_id, "alpha"),)}
     )
@@ -250,6 +253,7 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(tmp_path: 
         request: TaskProcessUseLaunchRequest | None = None
         placement: ProcessUseLaunchPlacement | None = None
         process: asyncio.subprocess.Process | None = None
+        lock_source: ProfileLock | None = None
         argv: tuple[str, ...] = ()
         resolved: bool = False
 
@@ -261,7 +265,10 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(tmp_path: 
             assert type(request) is TaskProcessUseLaunchRequest
             assert getattr(lock_source, "held", False)
             self.request = request
+            self.lock_source = lock_source
             self.argv = tuple(request.argv)
+            if pre_handler_cancel:
+                raise ProductProcessUseRequestCancelled("owner canceled before launch handler")
             self.process = await asyncio.create_subprocess_exec(
                 *request.argv,
                 cwd=request.cwd,
@@ -316,6 +323,7 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(tmp_path: 
     snapshot = ConfigurationSnapshot.model_validate(snapshot_values)
     request = make_request(profile_id="alpha")
     attempt = make_attempt().model_copy(update={"profile_id": "alpha"})
+    observed_launch_errors: list[CodexLaunchBoundaryError] = []
 
     def make_adapter(owner_port: object) -> CodexAppServerAdapter:
         return CodexAppServerAdapter(
@@ -333,13 +341,29 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(tmp_path: 
         )
 
     async def execute_child(owner_port: object) -> ProviderAdapterResult:
-        return await make_adapter(owner_port).execute(request, snapshot, attempt)
+        try:
+            return await make_adapter(owner_port).execute(request, snapshot, attempt)
+        except CodexLaunchBoundaryError as error:
+            observed_launch_errors.append(error)
+            raise
 
     pump = ProductProcessUseRequestPump(
         request_kind="TASK",
         launch_handler=owner_port.launch_handler,
         resolution_handler=owner_port.resolution_handler,
     )
+    if pre_handler_cancel:
+        with pytest.raises(asyncio.CancelledError):
+            await pump.run_with_port(execute_child)
+        assert len(observed_launch_errors) == 1
+        assert observed_launch_errors[0].contained is True
+        assert owner_port.request is not None
+        assert owner_port.lock_source is not None and not owner_port.lock_source.held
+        assert owner_port.placement is None
+        assert owner_port.process is None
+        assert not pump.unresolved
+        return
+
     result = await pump.run_with_port(execute_child)
 
     assert owner_port.request is not None and owner_port.placement is not None

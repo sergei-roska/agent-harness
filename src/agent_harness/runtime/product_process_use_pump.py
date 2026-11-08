@@ -185,6 +185,7 @@ class ProductProcessUseRequestPump:
         self._placement: ProcessUseLaunchPlacement | None = None
         self._terminal_reply: ProcessUseTerminalReply | None = None
         self._unresolved: bool = False
+        self._cancel_after_child: bool = False
         self._active_message: _Message | None = None
         self._active_service_started: bool = False
 
@@ -511,6 +512,12 @@ class ProductProcessUseRequestPump:
 
     def _child_result(self) -> Any:
         assert self._child_task is not None
+        if self._cancel_after_child:
+            try:
+                self._child_task.result()
+            except BaseException:
+                pass
+            raise asyncio.CancelledError
         try:
             result = self._child_task.result()
         except BaseException as error:
@@ -542,11 +549,16 @@ class ProductProcessUseRequestPump:
                 self._active_message = None
                 self._active_service_started = False
                 return
-            except ProductProcessUseRequestCancelled:
-                message.reply.cancel()
+            except ProductProcessUseRequestCancelled as error:
+                # This exact callback result proves cancellation happened before external
+                # launch handling. Preserve that fact for the child instead of reducing it to
+                # an indistinguishable canceled Future.
+                self._cancel_after_child = True
+                if not message.reply.done():
+                    message.reply.set_exception(error)
                 self._active_message = None
                 self._active_service_started = False
-                raise
+                return
             except Exception as error:
                 self._unresolved = True
                 pump_error = ProductProcessUsePumpUnresolved("launch request routing failed")

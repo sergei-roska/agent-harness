@@ -19,6 +19,7 @@ from agent_harness.providers.codex.launch import ProfileLock
 from agent_harness.runtime.product_process_use_pump import (
     ProductProcessUsePumpError,
     ProductProcessUsePumpUnresolved,
+    ProductProcessUseRequestCancelled,
     ProductProcessUseRequestPump,
     _LaunchMessage,
     _ResolutionMessage,
@@ -286,6 +287,76 @@ async def test_canceled_queued_launch_future_is_rejected_before_routing() -> Non
     with pytest.raises(ProductProcessUsePumpError, match="abandoned a pending launch"):
         await pump._service(message)
     assert routed == []
+
+
+async def test_pre_handler_launch_cancellation_is_delivered_as_typed_refusal() -> None:
+    callback_calls: list[str] = []
+
+    async def launch_handler(_request: Any, _lock_source: Any) -> ProcessUseLaunchPlacement:
+        callback_calls.append("preflight")
+        raise ProductProcessUseRequestCancelled("owner canceled before handler entry")
+
+    pump = _pump(launch_handler=launch_handler)
+    observed: list[BaseException] = []
+
+    async def child() -> str:
+        try:
+            await pump.request_launch(_task_request(), lock_source=cast(ProfileLock, object()))
+        except ProductProcessUseRequestCancelled as error:
+            observed.append(error)
+            return "proven-prelaunch-cancel"
+        raise AssertionError("typed pre-handler cancellation was lost")
+
+    with pytest.raises(asyncio.CancelledError):
+        await pump.run(child())
+    assert len(callback_calls) == 1
+    assert len(observed) == 1
+    assert not pump.unresolved
+    assert pump._placement is None
+    _assert_no_pump_tasks()
+
+
+async def test_parent_cancel_propagates_after_child_processes_pre_handler_refusal() -> None:
+    handler_entered = asyncio.Event()
+    never_continue = asyncio.Event()
+    child_cleanup = asyncio.Event()
+
+    async def launch_handler(_request: Any, _lock_source: Any) -> ProcessUseLaunchPlacement:
+        handler_entered.set()
+        try:
+            await never_continue.wait()
+        except asyncio.CancelledError as error:
+            raise ProductProcessUseRequestCancelled(
+                "cancelled before launch handler entry"
+            ) from error
+        raise AssertionError("launch handler unexpectedly continued")
+
+    pump = _pump(launch_handler=launch_handler)
+
+    async def child() -> str:
+        try:
+            await pump.request_launch(_task_request(), lock_source=cast(ProfileLock, object()))
+        except ProductProcessUseRequestCancelled:
+            child_cleanup.set()
+            return "lock-cleanup-complete"
+        raise AssertionError("pre-handler cancellation proof was lost")
+
+    owner = asyncio.current_task()
+    assert owner is not None
+
+    async def cancel_owner() -> None:
+        await handler_entered.wait()
+        owner.cancel()
+
+    canceller = asyncio.create_task(cancel_owner())
+    with pytest.raises(asyncio.CancelledError):
+        await pump.run(child())
+    await canceller
+    assert child_cleanup.is_set()
+    assert pump._placement is None
+    assert not pump.unresolved
+    owner.uncancel()
+    _assert_no_pump_tasks()
 
 
 async def test_rejects_resolution_before_launch_and_queued_launch_after_child_exit() -> None:

@@ -1020,6 +1020,9 @@ class CodexAppServerAdapter:
                 raise
             except _Stopped:
                 raise
+            except ProductProcessUseRequestCancelled:
+                session.owner_launch_refused = True
+                raise CodexLaunchBoundaryError(request.profile_id, contained=True) from None
             except asyncio.CancelledError:
                 raise
             except Exception:
