@@ -101,6 +101,15 @@ streams. It verifies the correlated launch/resolution route and that unresolved 
 Task/profile locks and generation lease. It does not call `CodexAppServerAdapter.execute` or prove
 boundary emptiness, cleanup, host containment, or process-bound START. See [M2-P2b-2u](docs/M2_DELIVERY_PLAN.md#m2-p2b-2u-exercise-one-generation-task-through-the-owner-coordinator-offline)
 and [MASTER_PLAN section 207](docs/MASTER_PLAN.md#207-m2-p2b-2u-generation-task-coordinator-route-accepted-offline-2026-11-08).
+A separate M2-P2b-2v test now runs the generation-derived `CodexAppServerAdapter.execute` through
+the same owner coordinator against only the repository fake AppServer. It verifies the correlated
+FINISH request and joined-session receipt, then confirms unresolved settlement retains the
+Task/profile locks and generation lease. The fake processes are bounded and cleaned up. This does
+not prove successful cleanup, boundary emptiness, host containment or process-bound START; ordinary
+Product startup remains `FIXED_FAKE_V1`. No real provider or systemd process, live model turn, account
+action, paid operation or external write ran; the fixture simulates the provider turn locally. See
+[M2-P2b-2v](docs/M2_DELIVERY_PLAN.md#m2-p2b-2v-exercise-the-generation-derived-codex-task-adapter-offline)
+and [MASTER_PLAN section 208](docs/MASTER_PLAN.md#208-m2-p2b-2v-generation-derived-codex-task-adapter-accepted-offline-2026-11-08).
 A focused M2-R1 regression also verifies that a missing or unreadable quota-wait index causes a
 fresh quota observation; a still-exhausted profile restores the wait without dispatch. The bounded
 observer-retry slice is accepted offline. It adds a separate durable retry schedule, retry-aware
