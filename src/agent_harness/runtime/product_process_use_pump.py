@@ -93,6 +93,7 @@ class ProductProcessUseRequestPump:
         self._terminal_reply: ProcessUseTerminalReply | None = None
         self._unresolved: bool = False
         self._active_message: _Message | None = None
+        self._active_service_started: bool = False
 
     @property
     def unresolved(self) -> bool:
@@ -186,12 +187,20 @@ class ProductProcessUseRequestPump:
                     helper = None
             active_message = self._active_message
             if active_message is not None:
-                self._unresolved = True
-                self._fail_message(
-                    active_message,
-                    ProductProcessUsePumpUnresolved("owner request handling was interrupted"),
-                )
+                if isinstance(active_message, _ResolutionMessage) and not (
+                    self._active_service_started
+                ):
+                    cancellation_seen = (
+                        await self._handle_interrupted_message(active_message) or cancellation_seen
+                    )
+                else:
+                    self._unresolved = True
+                    self._fail_message(
+                        active_message,
+                        ProductProcessUsePumpUnresolved("owner request handling was interrupted"),
+                    )
                 self._active_message = None
+                self._active_service_started = False
             cancellation_seen = await self._cancel_child_and_drain() or cancellation_seen
             if cancellation_seen and not isinstance(error, asyncio.CancelledError):
                 raise asyncio.CancelledError from error
@@ -286,6 +295,8 @@ class ProductProcessUseRequestPump:
         return result
 
     async def _service(self, message: _Message) -> None:
+        if self._active_message is message:
+            self._active_service_started = True
         if isinstance(message, _LaunchMessage):
             if message.reply.cancelled():
                 raise ProductProcessUsePumpError("child abandoned a pending launch request")
@@ -391,7 +402,11 @@ class ProductProcessUseRequestPump:
         drained = 0
         cancellation_seen = False
         try:
-            while not child.done() or not self._queue.empty():
+            while (
+                not child.done()
+                or not self._queue.empty()
+                or (helper is not None and helper.done() and not helper.cancelled())
+            ):
                 if helper is None:
                     helper = asyncio.create_task(
                         self._queue.get(), name="product-process-use-cancel-drain"
@@ -423,8 +438,28 @@ class ProductProcessUseRequestPump:
                     self._unresolved = True
                     continue
                 if isinstance(message, _ResolutionMessage):
+                    self._active_message = message
+                    self._active_service_started = False
                     try:
-                        await self._service(message)
+                        while True:
+                            try:
+                                await self._service(message)
+                            except asyncio.CancelledError:
+                                cancellation_seen = True
+                                current = asyncio.current_task()
+                                if current is not None:
+                                    current.uncancel()
+                                if not self._active_service_started:
+                                    continue
+                                self._unresolved = True
+                                self._fail_message(
+                                    message,
+                                    ProductProcessUsePumpUnresolved(
+                                        "resolution drain was interrupted"
+                                    ),
+                                )
+                                break
+                            break
                     except BaseException as error:
                         self._unresolved = True
                         self._fail_message(
@@ -436,6 +471,9 @@ class ProductProcessUseRequestPump:
                             if current is not None:
                                 current.uncancel()
                             cancellation_seen = True
+                    finally:
+                        self._active_message = None
+                        self._active_service_started = False
                 else:
                     self._unresolved = True
                     self._fail_message(

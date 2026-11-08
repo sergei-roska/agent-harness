@@ -599,6 +599,73 @@ async def test_canceled_child_resolution_future_still_routes_abort_and_records_r
     _assert_no_pump_tasks()
 
 
+async def test_captured_abort_survives_child_and_owner_cancellation_before_service() -> None:
+    streams = _streams()
+    placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
+    terminal = ProcessUseTerminalReply("request.task", "result.one", "UNRESOLVED")
+    receipt = await _receipt(streams)
+    request = ProcessUseResolutionRequest("request.task", "result.one", "ABORT")
+    child_started = asyncio.Event()
+    child_cancelling = asyncio.Event()
+    message_dequeued = asyncio.Event()
+    resume_service = asyncio.Event()
+    routed: list[ProcessUseResolutionRequest] = []
+
+    async def resolution_handler(
+        value: ProcessUseResolutionRequest, _receipt: Any
+    ) -> ProcessUseTerminalReply:
+        routed.append(value)
+        return terminal
+
+    pump = _pump(placement=placement, terminal=terminal, resolution_handler=resolution_handler)
+    original_service = pump._service
+
+    async def delayed_service(message: Any) -> None:
+        if isinstance(message, _ResolutionMessage):
+            message_dequeued.set()
+            await resume_service.wait()
+        await original_service(message)
+
+    cast(Any, pump)._service = delayed_service
+
+    async def child() -> None:
+        await pump.request_launch(_task_request(), lock_source=cast(ProfileLock, object()))
+        try:
+            child_started.set()
+            await asyncio.Event().wait()
+        finally:
+            child_cancelling.set()
+            await asyncio.sleep(0)
+            await pump.request_resolution(request, session_join=receipt)
+
+    owner = asyncio.current_task()
+    assert owner is not None
+
+    async def cancel_owner_once() -> None:
+        await child_started.wait()
+        owner.cancel()
+
+    async def cancel_after_dequeue() -> None:
+        await message_dequeued.wait()
+        child_task = pump._child_task
+        assert child_task is not None
+        child_task.cancel()
+        owner.cancel()
+        resume_service.set()
+
+    first_cancel = asyncio.create_task(cancel_owner_once())
+    second_cancel = asyncio.create_task(cancel_after_dequeue())
+    with pytest.raises(asyncio.CancelledError):
+        await pump.run(child())
+    await first_cancel
+    await second_cancel
+    assert child_cancelling.is_set()
+    assert routed == [request]
+    assert cast(Any, pump)._terminal_reply is terminal
+    assert pump.unresolved
+    _assert_no_pump_tasks()
+
+
 async def test_launch_callback_failure_joins_child_and_marks_uncertain() -> None:
     child_finally = asyncio.Event()
 
