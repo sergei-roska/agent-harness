@@ -40,6 +40,8 @@ from agent_harness.providers.codex.launch import (
     acquire_profile,
 )
 from agent_harness.providers.codex.quota import (
+    CodexQuotaBoundaryError,
+    observe_codex_quota_owner,
     observe_codex_quota_scoped,
     scoped_quota_settings,
 )
@@ -159,7 +161,20 @@ def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerCompositio
             )
         )
 
-    async def observe_quota(profile_id: str) -> QuotaReading:
+    async def observe_quota(
+        profile_id: str,
+        *,
+        owner_process_use_port: OwnerProcessUsePort | None = None,
+        owner_process_use_observation_id: str | None = None,
+    ) -> QuotaReading:
+        owner_mode = (
+            owner_process_use_port is not None,
+            owner_process_use_observation_id is not None,
+        )
+        if owner_mode[0] != owner_mode[1]:
+            raise CodexQuotaBoundaryError(
+                "owner quota port and observation ID must be supplied together"
+            )
         quota_settings = scoped_quota_settings(
             settings.codex_binary,
             settings.profiles_root,
@@ -169,7 +184,17 @@ def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerCompositio
             process_use_capsule=settings.process_use_capsule,
             process_use_journal=settings.process_use_journal,
         )
-        result = await observe_codex_quota_scoped(quota_settings, profile_id)
+        if owner_mode[0]:
+            assert owner_process_use_port is not None
+            assert owner_process_use_observation_id is not None
+            result = await observe_codex_quota_owner(
+                quota_settings,
+                profile_id,
+                owner_process_use_observation_id,
+                owner_process_use_port,
+            )
+        else:
+            result = await observe_codex_quota_scoped(quota_settings, profile_id)
         if result.cli_version != settings.cli_version:
             return QuotaReading(
                 observation=QuotaObservation(

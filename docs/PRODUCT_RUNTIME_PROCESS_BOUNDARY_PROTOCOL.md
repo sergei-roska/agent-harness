@@ -1304,3 +1304,23 @@ mutated per operation. A missing membership refuses before child or launch-handl
 Single-pin coordinator callers remain supported. Independent Sol review accepted the implementation
 on 2026-11-08. This amendment does not wire ProductRuntimeGeneration, quota composition, startup,
 or live process-use authority.
+
+## Candidate: owner-mediated Codex quota observation
+
+When both owner arguments are absent, composition uses the existing standalone scoped quota path.
+When both are present, the observer uses the supplied profile, exact quota observation ID, and
+owner request port. Supplying exactly one argument refuses before profile lock, profile-home, or
+process side effects. The owner path validates its capsule/settings and profile lock, prepares the
+launch and verifies auth-file identity before `request_launch`, and binds the request to the exact
+observation ID and capsule/runtime/provider/settings/profile/lock metadata.
+
+The observer uses only the restricted streams returned by the owner, runs the existing read-only
+quota protocol, then closes and joins the external session before requesting exact FINISH or ABORT
+resolution with the matching request/result IDs and join receipt. Protocol failure and cancellation
+cannot produce a successful quota result: they request ABORT and propagate the failure after
+resolution. The profile lock is released only before launch entry, after a typed prelaunch
+refusal/cancellation, or after exact owner RESOLVED. Ambiguous placement, failed close/join,
+failed resolution, or unconfirmed terminal reply retains the lock with the unresolved owner state.
+The standalone scoped observer retains its existing launch and cleanup behavior. This is an
+implementation candidate pending independent review; it does not wire ProductRuntimeGeneration,
+startup, START, controller, or live process-use authority.

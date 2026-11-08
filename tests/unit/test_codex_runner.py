@@ -21,7 +21,11 @@ from agent_harness.providers.codex.adapter import (
 )
 from agent_harness.providers.codex.identity import PROVIDER_ID
 from agent_harness.providers.codex.launch import ProfileHolder, ProfileLock, ScopeSettings
-from agent_harness.providers.codex.quota import CodexQuotaError, CodexQuotaResult
+from agent_harness.providers.codex.quota import (
+    CodexQuotaBoundaryError,
+    CodexQuotaError,
+    CodexQuotaResult,
+)
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
 from agent_harness.providers.codex.runner import (
     CodexCompositionRefused,
@@ -183,6 +187,91 @@ async def test_composition_passes_explicit_process_use_context_to_quota(
     composition = compose_codex_runner(configured)
     reading = await composition.observe_quota("profile.codex")
     assert reading.observation.availability == "UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_composition_forwards_exact_owner_quota_identity_and_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    journal = cast(ProcessUseJournalStore, object())
+    configured = CodexRunnerSettings(
+        codex_binary=tmp_path / "codex",
+        profiles_root=tmp_path / "profiles",
+        path="/usr/bin:/bin",
+        cli_version="0.166.0",
+        scope=ScopeSettings(),
+        process_use_capsule=capsule,
+        process_use_journal=journal,
+    )
+    owner_port = cast(Any, object())
+    seen: list[tuple[Any, str, str, Any]] = []
+    expected = CodexQuotaResult(
+        observation=QuotaObservation(
+            availability="AVAILABLE",
+            observed_at=NOW,
+            quota_evidence=ProviderObservationEvidence(
+                source="READ_ONLY_SNAPSHOT", reference="fixture", observed_at=NOW
+            ),
+        ),
+        snapshot=None,
+        unknown_reason=None,
+        cli_version="0.166.0",
+        observed_at=NOW,
+    )
+
+    async def observe(
+        quota_settings: Any,
+        profile_id: str,
+        observation_id: str,
+        port: Any,
+    ) -> CodexQuotaResult:
+        seen.append((quota_settings, profile_id, observation_id, port))
+        return expected
+
+    monkeypatch.setattr(runner_module, "observe_codex_quota_owner", observe)
+    composition = compose_codex_runner(configured)
+    reading = await cast(Any, composition.observe_quota)(
+        "profile.codex",
+        owner_process_use_port=owner_port,
+        owner_process_use_observation_id="quota.observation.exact",
+    )
+    assert reading.observation == expected.observation
+    assert len(seen) == 1
+    quota_settings, profile_id, observation_id, port = seen[0]
+    assert quota_settings.process_use_capsule is capsule
+    assert quota_settings.process_use_journal is journal
+    assert (profile_id, observation_id, port) == (
+        "profile.codex",
+        "quota.observation.exact",
+        owner_port,
+    )
+
+
+@pytest.mark.parametrize("missing", ["port", "observation_id"])
+@pytest.mark.asyncio
+async def test_composition_refuses_partial_owner_quota_context_before_observer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    calls: list[bool] = []
+
+    async def scoped(*_args: Any, **_kwargs: Any) -> Any:
+        calls.append(True)
+        return None
+
+    monkeypatch.setattr(runner_module, "observe_codex_quota_scoped", scoped)
+    monkeypatch.setattr(runner_module, "observe_codex_quota_owner", scoped)
+    composition = compose_codex_runner(settings(tmp_path))
+    with pytest.raises(CodexQuotaBoundaryError, match="supplied together"):
+        if missing == "port":
+            await cast(Any, composition.observe_quota)(
+                "profile.codex", owner_process_use_observation_id="quota.observation.partial"
+            )
+        else:
+            await cast(Any, composition.observe_quota)(
+                "profile.codex", owner_process_use_port=cast(Any, object())
+            )
+    assert calls == []
 
 
 @pytest.mark.parametrize("version", ["0.165.0", "0.166.1", "unknown"])

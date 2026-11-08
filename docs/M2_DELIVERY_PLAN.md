@@ -708,6 +708,17 @@ must share owner/process/basis/resource/settings/provider and exact capsule iden
 passed 96 cases and independent Sol review added multi-mapping probes. This slice does not wire
 ProductRuntimeGeneration, Codex quota, START, or live process use.
 
+##### M2-P2b-2s. Route Codex quota observation through the owner process-use port
+
+Status: implementation candidate pending independent review. ProductRunner composition forwards
+the exact owner port and observation ID into a quota owner path. The path validates process-use
+capsule/settings and the held profile lock, prepares the launch and verifies auth identity, then
+requests placement only through the owner. It observes quota only through the returned restricted
+streams, closes and joins that protocol session, and sends exact FINISH/ABORT resolution. The lock
+is released only for a prelaunch refusal or exact owner RESOLVED; ambiguous or unresolved outcomes
+retain it. Standalone scoped quota observation remains unchanged when both owner arguments are
+absent. This candidate does not wire ProductRuntimeGeneration, START, controller or live actions.
+
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
 Status: independently reviewed and accepted offline on 2026-11-08. Baseline: `aa5e791`.
