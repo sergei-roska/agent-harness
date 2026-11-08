@@ -3719,3 +3719,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   Independent read-only review approved the test scope and assertions. No production source
   changed, and no live provider, account, model, or paid operation ran.
 - See the [P3k delivery card](M2_DELIVERY_PLAN.md#m2-p3k-recover-parent-death-before-start-intent-registration).
+
+## 212. M2-S1 current Codex authentication documentation checked (2026-11-09)
+
+- Checked the current official [Codex authentication documentation](https://developers.openai.com/codex/auth).
+  It documents the `file` credential store in `auth.json` under `CODEX_HOME`, alongside `keyring`,
+  `auto`, and `ephemeral` alternatives. Harness-generated profile configuration explicitly selects
+  `file`; it does not use the documented `auto` fallback.
+- The documentation describes `codex login status` as reporting the active authentication method.
+  It does not document this command as proving current remote session validity, account/workspace
+  identity, or billing. This is a limit of the source claim, not evidence that the command performs
+  no network activity.
+- Updated the proposed credential protocol, M2 live-admission inventory, and delivery map to
+  capture the source and limitation. S1 remains open: no eligibility lifecycle implementation,
+  current live authentication, billing evidence, provisioning flow, or live authorization was added.
+  No provider command, account, model, credential, or paid operation was used.
+- Documentation checks: `git diff --check`, ASCII scan, and local Markdown link checks passed. No
+  application tests were run.

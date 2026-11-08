@@ -208,7 +208,11 @@ establish live admission safety or close S1. S1a now checks present `auth.json` 
 reading bytes, binds the open root/profile/Codex directories to their current paths, and rechecks
 identity before adapter/quota process launch. Independent offline review approved this slice on
 2026-11-08, including replacement probes for root, profile and Codex paths with auth present and
-absent. It does not establish authentication or eligibility; see [S1a evidence](docs/MASTER_PLAN.md#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08).
+absent. Current official Codex authentication docs confirm file storage under `CODEX_HOME` and
+describe `codex login status` as reporting the active method; they do not establish remote session
+validity or billing. This source check does not change S1 status; see the [credential protocol
+source check](docs/CODEX_SECRET_PROVISIONING_PROTOCOL.md#current-upstream-documentation-check).
+S1a does not establish authentication or eligibility; see [S1a evidence](docs/MASTER_PLAN.md#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08).
 Full-repository mypy now passes on 269 source files after the `AppServerClient` close-result typing
 fix; see [MASTER_PLAN section 179](docs/MASTER_PLAN.md#179-m2-full-repository-mypy-restored-after-appserverclient-annotation-fix-2026-11-08).
 The related fake-server client, adapter and quota suites passed 364 tests; the S1a profile-home,

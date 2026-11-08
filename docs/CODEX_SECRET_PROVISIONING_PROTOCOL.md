@@ -33,6 +33,19 @@ These facts do not establish a credential lifecycle, secure auth-file metadata
 checks, current authentication, or provider-side revocation behavior. The rules
 below are proposed requirements unless specifically labeled unverified.
 
+## Current upstream documentation check
+
+Checked 2026-11-09 against the official [Codex authentication documentation](https://developers.openai.com/codex/auth).
+It documents `file` storage in `auth.json` under `CODEX_HOME`, as well as `keyring`, `auto`, and
+`ephemeral` alternatives. The Harness profile generator explicitly selects `file`; `auto` is not
+used, so its documented keyring-to-file fallback is outside the Harness configuration.
+
+The same documentation says `codex login status` reports the active authentication method. It does
+not establish that this command verifies a current remote session, workspace identity, billing
+classification, or eligibility for a Task or quota request. Treat it as an unimplemented local
+status observation unless a separate bounded provider test establishes stronger semantics. This
+documentation check does not authorize a login, status probe, credential use, or model turn.
+
 ## Reference and data boundaries
 
 Proposed requirements:

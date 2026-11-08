@@ -1089,7 +1089,10 @@ Accept: no native tool, approval path or subprocess bypasses mediation; changed/
 invalidate permission; logs/artifacts exclude secrets. The inventory records offline controls but
 keeps current-path live controls, auth/secret provisioning and billing/in-turn evidence open. Only
 paid-use scope and bounded live-check authorization are user decisions; resolve technical choices
-from source and supported evidence.
+from source and supported evidence. A 2026-11-09 check of the official Codex authentication docs
+confirms the documented `file` store under `CODEX_HOME` and that `codex login status` reports the
+active authentication method, but does not establish remote session validity or billing. See the
+[live-admission inventory](M2_LIVE_ADMISSION.md#evidence-matrix) and [credential protocol](CODEX_SECRET_PROVISIONING_PROTOCOL.md#current-upstream-documentation-check).
 
 #### M2-S1a. Check Codex auth-file metadata at launch preflight
 
