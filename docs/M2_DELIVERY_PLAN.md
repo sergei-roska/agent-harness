@@ -880,6 +880,14 @@ cause blind replay, duplicate dispatch, paid fallback or repeated uncontrolled r
 external effects remain parked. Cover both configured accounts and no-eligible-profile behavior.
 Checks: whole-owner fake-server recovery/wait/switch matrix plus focused scheduler tests and review.
 
+Offline evidence on 2026-11-08: a new ProductRunner regression covers unreadable and missing wait
+records. A missing record is due immediately, but the locked visit performs a fresh quota
+observation; when the profile remains EXHAUSTED, the Task receives a new wait record without an
+Attempt or provider dispatch, and it is not immediately rediscovered. The affected recovery, runner,
+and Runtime scheduler suites passed 183 tests; the fake-server Codex/ProductRunner suite passed 7.
+This closes only the missing-index recovery case;
+integrated owner-driven Codex resume and profile switching remain open.
+
 ### M2-T1. Expose the Product task and result path
 
 Depends on: P3 and accepted Product catalog/runner contracts. Boundary: `control_plane/` Product

@@ -484,11 +484,18 @@ async def test_product_runner_due_visit_carries_cancellation_to_locked_run() -> 
     runner._role_id = "role.dev"
     runner._tasks = TaskPort()
     runner._waits = WaitPort()
+    runner._process_use_gate = None
+    runner._process_use_generation = None
     runner._now = lambda: NOW
     runner._lock = lambda requested: nullcontext()
 
-    async def locked_run(requested: TaskKey, cancellation: asyncio.Event | None) -> RunnerOutcome:
+    async def locked_run(
+        requested: TaskKey,
+        cancellation: asyncio.Event | None,
+        process_use_lease: Any,
+    ) -> RunnerOutcome:
         assert requested == key
+        assert process_use_lease is None
         seen.append(cancellation)
         return RunnerOutcome(status="WAITING_FOR_QUOTA", task_state="WAITING_FOR_QUOTA")
 

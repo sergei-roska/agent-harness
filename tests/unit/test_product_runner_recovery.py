@@ -1603,7 +1603,9 @@ async def test_unresolved_observations_never_advance_an_attempt(tmp_path: Path) 
     assert await env.runner.quota_wait(env.key()) is None
 
 
-async def test_stale_and_unreadable_wait_records_are_handled_safely(tmp_path: Path) -> None:
+async def test_missing_and_unreadable_wait_records_are_due_and_recheck_quota(
+    tmp_path: Path,
+) -> None:
     env = make_env(tmp_path, profiles=("alpha",))
     hint = datetime.now(UTC) + timedelta(hours=1)
     env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=hint)}
@@ -1618,6 +1620,13 @@ async def test_stale_and_unreadable_wait_records_are_handled_safely(tmp_path: Pa
     assert (await env.runner.due_quota_waits(datetime.now(UTC))).task_keys == (env.key(),)
     record.unlink()
     assert (await env.runner.due_quota_waits(datetime.now(UTC))).task_keys == (env.key(),)
+    env.observer.calls.clear()
+    outcome = await env.runner.visit_due_quota_wait(env.key())
+    assert outcome is not None and outcome.status == "WAITING_FOR_QUOTA"
+    assert env.observer.calls == ["profile.alpha"]
+    assert attempts(env) == []
+    assert await env.runner.quota_wait(env.key()) is not None
+    assert (await env.runner.due_quota_waits(datetime.now(UTC))).task_keys == ()
     # a record of a Task that is not waiting is ignored
     stale = directory / "task.other.json"
     stale.write_text("{}")

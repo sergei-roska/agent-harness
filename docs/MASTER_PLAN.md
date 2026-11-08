@@ -3410,3 +3410,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   factory composition, startup, controller, command/control API and parent selection remain
   FIXED_FAKE_V1. This offline seam does not claim successful active cleanup, installed-child recovery,
   process-bound START or live execution.
+
+## 197. M2-R1 missing quota-wait index recovery regression accepted offline (2026-11-08)
+
+- Extended the ProductRunner recovery test to cover unreadable and missing quota-wait records.
+  Bounded discovery treats the missing record as due. The locked visit rechecks quota; when the
+  profile remains EXHAUSTED, it makes no Attempt, restores a future wait, and suppresses immediate
+  rediscovery. This verifies the lost-wait-index failure path without dispatching a provider.
+- Updated a hand-built scheduler test double to include the generation process-use gate fields and
+  current locked-run lease argument. The cancellation forwarding assertion remains in place.
+- Verification: the focused new recovery test and repaired scheduler test passed independently;
+  `test_product_runner_recovery.py`, `test_product_runner.py`, and
+  `test_product_runtime_scheduler.py` passed 183 tests, and the fake-server
+  `test_codex_product_runner.py` suite passed 7. Ruff lint/format on both changed tests and
+  `git diff --check` passed. Full repository pytest was not run.
+- Independent Sol review approved the test diff and confirmed the public runner calls and fail-closed
+  assertions. This closes only the lost-index recovery regression; M2-R1 integrated owner-driven
+  resume, profile switching, and M2 exit remain open.

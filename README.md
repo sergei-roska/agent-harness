@@ -95,6 +95,10 @@ release a Task/profile lock or generation lease without the concrete scope proof
 controller and commands remain FIXED_FAKE_V1. This seam does not establish successful active cleanup,
 installed-child recovery, process-bound START, or live execution. See [M2-P2b-2t](docs/M2_DELIVERY_PLAN.md#m2-p2b-2t-add-a-private-offline-productruntimegeneration-test-composition-seam)
 and [MASTER_PLAN section 196](docs/MASTER_PLAN.md#196-m2-p2b-2t-private-generation-composition-test-seam-accepted-offline-2026-11-08).
+A focused M2-R1 regression also verifies that a missing or unreadable quota-wait index causes a
+fresh quota observation; a still-exhausted profile restores the wait without dispatch. Integrated
+owner-driven resume and profile switching remain open. The fake-server Codex/ProductRunner suite
+also passes. See [M2-R1](docs/M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch).
 M2-P2b-2p adds exact unit and cgroup subtree emptiness proof, retained process/session/output
 settlement, and proof-gated terminal resolution. The owner validates two exact unit observations
 around a complete cgroup snapshot, revalidates the manager anchor and owner evidence, drains
