@@ -38,8 +38,9 @@ emptiness. The parent-owned supervisor scaffold is implemented and accepted offl
 resolution to its owner task, exact launch request, and joined-session receipt; retains the Process
 and profile-lock duplicate; and joins bounded cancellation/cleanup waiters. A standalone bounded
 owner-task request-pump primitive is also implemented and accepted offline; it is not integrated
-with ProductRunner or the supervisor. The supervisor still returns `UNRESOLVED` because active
-Product cleanup authority, exact-unit stop, and fresh cgroup emptiness evidence are not wired.
+with ProductRunner or the supervisor. The supervisor retains an internal `UNRESOLVED` result
+because active Product cleanup authority, exact-unit stop, and fresh cgroup emptiness evidence are
+not wired; it sends no child-facing terminal reply in that state.
 Product/Codex Task/quota, STOP and recovery wiring remain open. The lease is
 task-affine; full integration must account for adapter children, process lifecycle and descriptor
 release ordering. Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2 and
@@ -53,10 +54,13 @@ and launch pins, and exposes placement through exact restricted stream wrappers.
 requests and parent terminal
 replies are separate values; resolution also requires a receipt tied to the exact joined session and
 stream container. The pump services one tracked child inside the owner task, but does not create or
-stop provider processes, prove scope emptiness, or supply live cleanup authority. The parent-owned
-supervisor scaffold remains fail-closed pending exact live cleanup authority and emptiness evidence.
+stop provider processes, prove scope emptiness, or supply live cleanup authority. Its child-facing
+terminal reply is RESOLVED-only and is allowed only after proven cleanup; unresolved cleanup keeps
+the child waiting and the owner task/lease retained through cancellation or recovery. The
+parent-owned supervisor scaffold remains fail-closed pending exact live cleanup authority and
+emptiness evidence.
 ProductRunner/Codex wiring, Task/quota dispatch, STOP/recovery, and Codex startup selection remain
-open. Startup remains `FIXED_FAKE_V1`; see [MASTER_PLAN section 170](docs/MASTER_PLAN.md#170-m2-p2b-2d-typed-owner-process-use-request-boundary-implemented-and-accepted-offline-2026-11-07), [section 172](docs/MASTER_PLAN.md#172-m2-p2b-2f-exact-external-session-join-receipt-implemented-and-accepted-offline-2026-11-08), [section 173](docs/MASTER_PLAN.md#173-m2-p2b-2g-parent-owned-supervisor-scaffold-implemented-and-accepted-offline-2026-11-08), and [section 174](docs/MASTER_PLAN.md#174-m2-p2b-2h-owner-task-process-use-pump-implemented-and-accepted-offline-2026-11-08).
+open. Startup remains `FIXED_FAKE_V1`; see [MASTER_PLAN section 170](docs/MASTER_PLAN.md#170-m2-p2b-2d-typed-owner-process-use-request-boundary-implemented-and-accepted-offline-2026-11-07), [section 172](docs/MASTER_PLAN.md#172-m2-p2b-2f-exact-external-session-join-receipt-implemented-and-accepted-offline-2026-11-08), [section 173](docs/MASTER_PLAN.md#173-m2-p2b-2g-parent-owned-supervisor-scaffold-implemented-and-accepted-offline-2026-11-08), [section 174](docs/MASTER_PLAN.md#174-m2-p2b-2h-owner-task-process-use-pump-implemented-and-accepted-offline-2026-11-08), and [section 175](docs/MASTER_PLAN.md#175-m2-p2b-terminal-cleanup-replies-require-resolved-only-proof-2026-11-08).
 
 The P2b-2e lock bridge passes the child's witnessed `ProfileLock` separately from the immutable
 launch request. The owner validates it against supplied verified capsule pins and creates a

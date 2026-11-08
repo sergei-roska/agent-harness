@@ -301,7 +301,8 @@ provider/profile/settings, launch argv/environment/cwd and metadata-only profile
 Environment pairs are copied and duplicate or malformed entries are rejected. Generation uses the
 canonical positive decimal representation consumed by Product Runtime. Placement exposes only an
 `AppServerStreams` container with exact restricted stdin/reader wrappers. Child FINISH/ABORT requests
-and parent RESOLVED/UNRESOLVED replies are distinct; these values do not claim scope emptiness.
+are distinct from the parent terminal reply, which is RESOLVED-only and requires separate exact
+scope-empty and descriptor-order evidence. Unresolved cleanup produces no child-facing reply.
 
 The focused command `uv run --locked pytest -q tests/unit/test_product_process_use_requests.py`
 passed 25 tests. Scoped Ruff check/format, mypy for the source and test files, `git diff --check`,
@@ -394,13 +395,16 @@ and the [accepted coordinator contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCO
 
 Status: implemented and accepted offline after independent Sol review on 2026-11-08. Source commits:
 `8567d1f`, `09b622c`, `ce43f35`, `fb6f7c5`, `3fc0540`, and `569e66b`. Boundary:
-`runtime/product_process_use_pump.py` and `tests/unit/test_product_process_use_pump.py` only.
+`runtime/product_process_use_pump.py`, `runtime/product_process_use_requests.py`, and their focused
+unit tests. The resolved-only reply correction is recorded in [MASTER_PLAN section 175](MASTER_PLAN.md#175-m2-p2b-terminal-cleanup-replies-require-resolved-only-proof-2026-11-08).
 The one-shot pump runs one tracked Task or quota child and services a bounded typed request queue
 inline in the captured owner task. It validates exact launch placement, request/result identity,
-terminal reply identity, and a joined-session receipt for the exact placement streams. Cancellation
-drains and joins the child and queue waiter, including repeated cancellation and an already-captured
-resolution message; unfinished or uncertain resolution remains explicit. Completed teardown task
-exceptions are observed without changing their stored result.
+terminal reply identity, and a joined-session receipt for the exact placement streams. A
+child-facing terminal reply can only be RESOLVED after cleanup proof; unresolved cleanup produces
+an internal no-reply outcome, leaves the child waiting, and retains the owner until cancellation or
+recovery. Cancellation drains and joins the child and queue waiter, including repeated cancellation
+and an already-captured resolution message. Completed teardown task exceptions are observed without
+changing their stored result.
 
 This is a standalone runtime primitive, not ProductRunner, ProductRuntimeGeneration, Codex adapter,
 quota observer, supervisor, or STOP/recovery integration. It creates no provider process, has no

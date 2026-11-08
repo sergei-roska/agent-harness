@@ -266,12 +266,14 @@ release is allowed.
 The parent supervisor owns the `Process`, physical stream endpoints, process watcher, and the
 admission, abort, stop, teardown and exact-unit cleanup tasks. The owning coordinator tracks and
 joins the adapter child and every parent-owned helper task. Adapter-child completion is permitted
-only after the external session has joined its private task group and received the terminal cleanup
-reply. The terminal reply still requires the exact scope to be proven empty and the profile-lock
-descriptor ordering below to be satisfied. This is structured ownership through the session's
-close/join contract; the supervisor does not receive or manipulate the session's internal task
-handles. A close that blocks or fails to join keeps the operation unresolved and prevents lease or
-Task-lock release.
+only after the external session has joined its private task group and received a terminal cleanup
+reply. Terminal cleanup replies are RESOLVED-only: the exact scope must be proven empty and the
+profile-lock descriptor ordering below must be satisfied. If cleanup is uncertain, the owner keeps
+unresolved state internally and sends no terminal reply; the child remains waiting, and the owning
+coordinator retains its lease and Task lock until cancellation or recovery completes. This is
+structured ownership through the session's close/join contract; the supervisor does not receive or
+manipulate the session's internal task handles. A close that blocks or fails to join keeps the
+operation unresolved and prevents lease or Task-lock release.
 
 ### Accepted exact external session-join receipt
 
@@ -371,11 +373,12 @@ The parent supervisor owns the actual `asyncio.subprocess.Process`, physical str
 watcher, teardown, abort, exact-unit stop and final cleanup. It registers and joins every parent-owned
 task under the owning coordinator. A child cleanup request is sent through the typed port and
 awaited; the parent performs bounded process teardown, scope observation and task joins before
-replying. The terminal reply is forbidden until session tasks are joined, exact scope emptiness is
-proven, and the accepted descriptor ordering is satisfied. A blocked session join or any other
-unjoined task keeps admission closed and forbids lease release, proof consumption and Task/Run
-writes. This ownership boundary must be enforced by the interfaces, not by convention or by hiding
-a raw Process handle in an object.
+replying. The only terminal reply is RESOLVED, and it is forbidden until session tasks are joined,
+exact scope emptiness is proven, and the accepted descriptor ordering is satisfied. If these facts
+are uncertain, the owner records no-reply unresolved state; the child remains pending, and
+admission, lease release, proof consumption and Task/Run writes stay blocked. A blocked session
+join or any other unjoined task keeps admission closed. This ownership boundary must be enforced by
+the interfaces, not by convention or by hiding a raw Process handle in an object.
 
 The parent retains ownership of each scope/process handle and all admission, abort, stop and cleanup
 work. The child has no independent scope stop/abort authority; it requests and awaits parent
@@ -406,13 +409,18 @@ independent-lock fallback and every redundant duplicate.
 
 On cancellation before launch reply, the parent either rejects before intent or runs the exact
 bounded abort/observation path, closes its duplicate only after exact emptiness is proven, and then
-returns a terminal cleanup reply. The child closes its original only after that reply. Ambiguous
-intent/readback, launcher creation, unit observation, `OBSERVED` append/readback, or reply delivery
-closes admission and stays unresolved. Never retry with a fresh intent or claim that no scope
-exists. The owning coordinator retains the lifetime lease and owner lock until every local child,
+returns RESOLVED. The child closes its original only after that reply. Ambiguous intent/readback,
+launcher creation, unit observation, `OBSERVED` append/readback, or reply delivery closes admission
+and stays unresolved without a terminal reply. Never retry with a fresh intent or claim that no
+scope exists. The owning coordinator retains the lifetime lease and owner lock until every local child,
 launcher and cleanup task is joined; a recovery fence does not waive that drain. Unjoined work,
 unknown units, changed fd/path identity, or uncertain cancellation produces no proof, Task mutation,
 new launch, or owner `STOPPED` claim.
+
+The resolved-only terminal-reply clarification was implemented offline on 2026-11-08. The request
+value permits only `RESOLVED`; unresolved cleanup uses an internal no-reply outcome. Independent
+review of this clarification is pending. It changes no cleanup authority and does not claim that
+the current standalone pump proves scope emptiness or descriptor ordering.
 
 The request pump never holds `GenerationDispatchHandoff` while waiting for a child, profile lock,
 scope placement, or port reply. STOP closes admission under the same admission primitive; queued

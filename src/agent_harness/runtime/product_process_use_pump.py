@@ -26,7 +26,7 @@ LaunchRequest = TaskProcessUseLaunchRequest | QuotaProcessUseLaunchRequest
 LaunchHandler = Callable[[LaunchRequest, ProfileLock], Awaitable[ProcessUseLaunchPlacement]]
 ResolutionHandler = Callable[
     [ProcessUseResolutionRequest, ExternalAppServerJoinReceipt],
-    Awaitable[ProcessUseTerminalReply],
+    Awaitable[ProcessUseTerminalReply | None],
 ]
 _T = TypeVar("_T")
 
@@ -346,6 +346,9 @@ class ProductProcessUseRequestPump:
             pump_error = ProductProcessUsePumpUnresolved("resolution request routing failed")
             self._fail_message(message, pump_error)
             raise pump_error from error
+        if terminal is None:
+            self._unresolved = True
+            return
         if type(terminal) is not ProcessUseTerminalReply or (
             terminal.request_id != resolved_placement.request_id
             or terminal.result_id != resolved_placement.result_id
@@ -357,7 +360,7 @@ class ProductProcessUseRequestPump:
             self._fail_message(message, pump_error)
             raise pump_error
         self._terminal_reply = terminal
-        self._unresolved = terminal.resolution == "UNRESOLVED"
+        self._unresolved = False
         if not message.reply.done():
             message.reply.set_result(terminal)
 

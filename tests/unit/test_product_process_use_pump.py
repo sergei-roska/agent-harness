@@ -124,9 +124,11 @@ def _pump(
 
     async def resolve(
         request: ProcessUseResolutionRequest, _session_join: Any
-    ) -> ProcessUseTerminalReply:
+    ) -> ProcessUseTerminalReply | None:
         if resolution_handler is not None:
-            return cast(ProcessUseTerminalReply, await resolution_handler(request, _session_join))
+            return cast(
+                ProcessUseTerminalReply | None, await resolution_handler(request, _session_join)
+            )
         assert terminal is not None
         return terminal
 
@@ -156,7 +158,7 @@ async def test_routes_typed_launch_and_correlated_resolution_in_owner_task(kind:
     placement = ProcessUseLaunchPlacement(request.request_id, "result.one", streams)
     session_join = await _receipt(streams)
     resolution = ProcessUseResolutionRequest(request.request_id, "result.one", "FINISH")
-    terminal = ProcessUseTerminalReply(request.request_id, "result.one", "UNRESOLVED")
+    terminal = ProcessUseTerminalReply(request.request_id, "result.one", "RESOLVED")
     owner_task = asyncio.current_task()
     routed_launches: list[Any] = []
     routed_resolutions: list[Any] = []
@@ -190,7 +192,30 @@ async def test_routes_typed_launch_and_correlated_resolution_in_owner_task(kind:
     assert await pump.run(child()) == "child joined"
     assert routed_launches == [(request, lock_source)]
     assert routed_resolutions == [(resolution, session_join)]
-    assert pump.unresolved
+    assert not pump.unresolved
+    _assert_no_pump_tasks()
+
+
+async def test_resolved_cleanup_reply_is_separate_from_provider_task_failure() -> None:
+    streams = _streams()
+    placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
+    terminal = ProcessUseTerminalReply("request.task", "result.one", "RESOLVED")
+    receipt = await _receipt(streams)
+    pump = _pump(placement=placement, terminal=terminal)
+
+    async def child() -> None:
+        await pump.request_launch(_task_request(), lock_source=cast(ProfileLock, object()))
+        reply = await pump.request_resolution(
+            ProcessUseResolutionRequest("request.task", "result.one", "FINISH"),
+            session_join=receipt,
+        )
+        assert reply is terminal
+        raise RuntimeError("provider Task failed after cleanup")
+
+    with pytest.raises(RuntimeError, match="provider Task failed after cleanup"):
+        await pump.run(child())
+    assert cast(Any, pump)._terminal_reply is terminal
+    assert not pump.unresolved
     _assert_no_pump_tasks()
 
 
@@ -327,7 +352,7 @@ async def test_queued_resolution_is_serviced_before_simultaneous_child_exit() ->
     placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
     receipt = await _receipt(streams)
     request = ProcessUseResolutionRequest("request.task", "result.one", "FINISH")
-    terminal = ProcessUseTerminalReply("request.task", "result.one", "UNRESOLVED")
+    terminal = ProcessUseTerminalReply("request.task", "result.one", "RESOLVED")
     routed: list[ProcessUseResolutionRequest] = []
 
     async def resolution_handler(
@@ -415,6 +440,54 @@ async def test_child_exit_after_placement_is_explicitly_unresolved() -> None:
     _assert_no_pump_tasks()
 
 
+async def test_unresolved_cleanup_keeps_child_reply_pending_until_owner_cancellation() -> None:
+    streams = _streams()
+    placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
+    receipt = await _receipt(streams)
+    request = ProcessUseResolutionRequest("request.task", "result.one", "ABORT")
+    routed = asyncio.Event()
+    child_finally = asyncio.Event()
+    pump_holder: list[ProductProcessUseRequestPump] = []
+
+    async def resolution_handler(
+        _request: ProcessUseResolutionRequest, _receipt: Any
+    ) -> ProcessUseTerminalReply | None:
+        routed.set()
+        return None
+
+    async def owner_run() -> None:
+        pump = _pump(placement=placement, resolution_handler=resolution_handler)
+        pump_holder.append(pump)
+
+        async def child() -> None:
+            await pump.request_launch(_task_request(), lock_source=cast(ProfileLock, object()))
+            try:
+                await pump.request_resolution(request, session_join=receipt)
+            finally:
+                child_finally.set()
+
+        await pump.run(child())
+
+    owner = asyncio.create_task(owner_run(), name="unresolved-cleanup-owner")
+    await routed.wait()
+    pump = pump_holder[0]
+    child_task = cast(Any, pump)._child_task
+    assert child_task is not None
+    assert pump.unresolved
+    assert cast(Any, pump)._terminal_reply is None
+    assert not child_task.done()
+    assert not owner.done()
+
+    owner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    assert child_finally.is_set()
+    assert child_task.cancelled()
+    assert pump.unresolved
+    assert cast(Any, pump)._terminal_reply is None
+    _assert_no_pump_tasks()
+
+
 async def test_rejects_duplicate_launch_and_conflicting_resolution() -> None:
     streams = _streams()
     placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
@@ -495,7 +568,7 @@ async def test_child_failure_after_placement_is_joined_and_unresolved() -> None:
 async def test_owner_cancellation_drains_exact_child_resolution_and_joins_helpers() -> None:
     streams = _streams()
     placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
-    terminal = ProcessUseTerminalReply("request.task", "result.one", "UNRESOLVED")
+    terminal = ProcessUseTerminalReply("request.task", "result.one", "RESOLVED")
     child_cancelling = asyncio.Event()
     resolved: list[ProcessUseResolutionRequest] = []
 
@@ -547,14 +620,14 @@ async def test_owner_cancellation_drains_exact_child_resolution_and_joins_helper
     await canceller
     assert child_cancelling.is_set()
     assert resolved == [ProcessUseResolutionRequest("request.task", "result.one", "ABORT")]
-    assert pump.unresolved
+    assert not pump.unresolved
     _assert_no_pump_tasks()
 
 
 async def test_canceled_child_resolution_future_still_routes_abort_and_records_reply() -> None:
     streams = _streams()
     placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
-    terminal = ProcessUseTerminalReply("request.task", "result.one", "UNRESOLVED")
+    terminal = ProcessUseTerminalReply("request.task", "result.one", "RESOLVED")
     receipt = await _receipt(streams)
     request = ProcessUseResolutionRequest("request.task", "result.one", "ABORT")
     queued = asyncio.Event()
@@ -595,14 +668,14 @@ async def test_canceled_child_resolution_future_still_routes_abort_and_records_r
     await canceller
     assert routed == [request]
     assert cast(Any, pump)._terminal_reply is terminal
-    assert pump.unresolved
+    assert not pump.unresolved
     _assert_no_pump_tasks()
 
 
 async def test_captured_abort_survives_child_and_owner_cancellation_before_service() -> None:
     streams = _streams()
     placement = ProcessUseLaunchPlacement("request.task", "result.one", streams)
-    terminal = ProcessUseTerminalReply("request.task", "result.one", "UNRESOLVED")
+    terminal = ProcessUseTerminalReply("request.task", "result.one", "RESOLVED")
     receipt = await _receipt(streams)
     request = ProcessUseResolutionRequest("request.task", "result.one", "ABORT")
     child_started = asyncio.Event()
@@ -662,7 +735,7 @@ async def test_captured_abort_survives_child_and_owner_cancellation_before_servi
     assert child_cancelling.is_set()
     assert routed == [request]
     assert cast(Any, pump)._terminal_reply is terminal
-    assert pump.unresolved
+    assert not pump.unresolved
     _assert_no_pump_tasks()
 
 

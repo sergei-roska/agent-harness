@@ -200,7 +200,7 @@ class ProcessUseLaunchPlacement:
 
 
 ResolutionKind = Literal["FINISH", "ABORT"]
-TerminalResolution = Literal["RESOLVED", "UNRESOLVED"]
+TerminalResolution = Literal["RESOLVED"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +220,7 @@ class ProcessUseResolutionRequest:
 
 @dataclass(frozen=True, slots=True)
 class ProcessUseTerminalReply:
-    """Parent terminal result, separate from launch placement and without scope claims."""
+    """Parent terminal result sent only after cleanup is proven resolved."""
 
     request_id: str
     result_id: str
@@ -229,7 +229,7 @@ class ProcessUseTerminalReply:
     def __post_init__(self) -> None:
         _require_id(self.request_id, "request ID")
         _require_id(self.result_id, "result ID")
-        if self.resolution not in ("RESOLVED", "UNRESOLVED") or type(self.resolution) is not str:
+        if self.resolution != "RESOLVED" or type(self.resolution) is not str:
             raise ValueError("terminal process-use resolution is invalid")
 
 

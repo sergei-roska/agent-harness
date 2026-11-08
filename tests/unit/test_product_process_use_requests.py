@@ -211,6 +211,8 @@ def test_placement_and_terminal_resolution_expose_restricted_values_only() -> No
     assert not hasattr(terminal, "cleanup_completed")
     with pytest.raises(ValueError):
         ProcessUseResolutionRequest("request.one", "result.one", "SCOPE_EMPTY")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="terminal process-use resolution"):
+        ProcessUseTerminalReply("request.one", "result.one", "UNRESOLVED")  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         ProcessUseLaunchPlacement("request.one", "result.one", object())  # type: ignore[arg-type]
 

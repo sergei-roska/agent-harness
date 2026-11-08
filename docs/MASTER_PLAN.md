@@ -2715,7 +2715,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 ## 170. M2-P2b-2d typed owner process-use request boundary implemented and accepted offline (2026-11-07)
 
 - Added immutable typed values for Task and quota process-use launch requests, placement replies,
-  child finish/abort requests, and parent terminal results. Task requests bind the complete
+  child finish/abort requests, and parent terminal results. The parent terminal result is
+  RESOLVED-only; uncertain cleanup is owner-internal and sends no child-facing terminal reply. Task
+  requests bind the complete
   `ProviderInvocationKey`, its matching Attempt ID and a plan digest; quota requests bind a distinct
   observation ID. Both bind Runtime/generation, capsule, provider/profile/settings pins, launch
   argv/environment/cwd and metadata-only profile-lock identity. Product generation values use a
@@ -2811,7 +2813,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Added `ProductProcessUseRequestPump`, a one-shot owner-task primitive that runs one tracked Task
   or quota child and services its typed launch/resolution requests through a bounded queue. It
   validates request and result identities, exact placement streams, and the matching external
-  session-join receipt before returning a terminal process-use reply.
+  session-join receipt before a proven cleanup returns a RESOLVED-only process-use reply. Uncertain
+  cleanup remains owner-internal, sends no child reply, and keeps the child and owner pending until
+  cancellation or recovery.
 - Cancellation retains one queue waiter, defers repeated owner cancellation while draining, routes
   a resolution already captured by the waiter even if the child also exits, and joins child/helper
   tasks. Uncertain scope resolution remains explicit. Exceptions from completed teardown tasks are
@@ -2822,9 +2826,24 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This is a standalone primitive only. It is not integrated into ProductRunner, ProductRuntime
   generation, Codex adapter/quota observer, the parent supervisor, Task/quota dispatch, or
   STOP/recovery. It does not grant active cleanup authority, stop a unit, prove cgroup emptiness,
-  send terminal Product replies, or release a task lock or generation lease. Startup remains
+  send Product Task/Run terminal replies, or release a task lock or generation lease. Startup remains
   `FIXED_FAKE_V1`; M2-S1/S2 and live gates remain closed. No live systemd, provider, account, model,
   paid, or external action occurred. Source commits: `8567d1f`, `09b622c`, `ce43f35`, `fb6f7c5`,
   `3fc0540`, and `569e66b`. See the [P2b-2h delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child),
   [accepted coordinator contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-owner-task-coordinator-contract),
   and [README status](../README.md).
+  The resolved-only child reply correction is recorded in section 175.
+
+## 175. M2-P2b terminal cleanup replies require resolved-only proof (2026-11-08)
+
+- `ProcessUseTerminalReply` now accepts only `RESOLVED`. The resolution handler uses `None` as an
+  internal no-reply outcome when cleanup remains uncertain. The pump marks itself unresolved and
+  leaves the child's reply pending; the owning task remains in the pump until cancellation or
+  recovery, retaining its lock and lease. Proven-empty cleanup replies `RESOLVED` independently of
+  the provider Task's success, failure or cancellation result.
+- Focused request and pump tests reject `UNRESOLVED` terminal construction, verify a pending child
+  and owner after uncertain cleanup, exercise cancellation draining/joining, and preserve exact
+  receipt and captured-resolution race coverage. The focused request/pump command passed 45 tests;
+  Ruff lint/format, scoped mypy, `git diff --check`, and ASCII checks passed. No ProductRunner
+  integration, live startup, provider operation, systemd action or scope proof is added by this
+  contract correction.
