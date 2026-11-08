@@ -2981,3 +2981,36 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   new live check. The earlier ten-thread authorization is exhausted.
 - Verification: documentation link/structure, ASCII and `git diff --check` checks only. No tests,
   provider/model/account actions, or live probes were run.
+
+## 181. M2-P2b-2l Product recovery gated by generation lease implemented and accepted offline (2026-11-08)
+
+- Implemented on `develop` baseline `e03fc35` by source commits `1e0770d` and `d9eed8d`.
+  Independent Sol review approved on 2026-11-08 with no blockers. ProductRunner `recover()` and
+  `reconcile_attempt()` now
+  acquire the same generation lease while holding the exact task-affine Task-lock capability.
+  The lock is revalidated after waiting. The lease is propagated to process-bound recovery reached
+  from `run`, due quota visits, explicit recovery, and reconciliation.
+- For typed process-boundary proof, the resolver runs outside short admission. Under admission,
+  the runner re-reads the exact invocation and journal facts, validates the resolved proof against
+  current facts, and completes dependent writes while retaining the Task lock and lease. STOP that
+  closes first causes proof discard and no dependent writes; an already admitted proof consumption
+  completes before STOP's admission close returns. A queued closed recovery returns `RECOVERING`;
+  explicit reconcile raises `RunnerBlocked` without boundary invocation or writes. No-gate
+  standalone ProductRunner behavior remains compatible.
+- Cancellation during an admitted proof-dependent phase is deferred in the owning asyncio task.
+  Shielded store/workspace offloads drain, sequential writes finish under the Task lock, lease and
+  admission, and then the caller observes cancellation. An operation failure is surfaced instead
+  of being hidden by cancellation.
+- Focused command passed 168 tests:
+
+  ```sh
+  uv run --locked pytest -q tests/unit/test_product_runner_recovery.py tests/unit/test_product_runner.py
+  ```
+
+- Scoped Ruff lint, format and mypy passed for `src/agent_harness/core/product_runner.py`,
+  `tests/unit/test_product_runner.py`, and `tests/unit/test_product_runner_recovery.py`.
+  `git diff --check` and ASCII checks passed for the implementation. Documentation structure/link,
+  ASCII and `git diff --check` checks passed for this acceptance record.
+- This does not implement the active-owner cleanup guard, exact stop, scope emptiness, Codex
+  Product wiring, or startup selection. Startup remains `FIXED_FAKE_V1`; M2-S1/S2 and live gates
+  remain closed.
