@@ -1221,7 +1221,7 @@ from agent_harness.contracts.runtime import RuntimeCommand
 from agent_harness.core.product_projection import RunDecision, end_product_run
 from agent_harness.core.product_snapshot import build_product_snapshot
 from agent_harness.core.product_runner_types import QuotaReading
-from agent_harness.runtime.local import LocalOwnerLock
+from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
 from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
 
@@ -1464,6 +1464,35 @@ second = RuntimeCommand(
     deadline=datetime.now(UTC) + timedelta(seconds=60),
 )
 recovery_deadline = time.monotonic() + 30
+launch_count_before_unknown_observation = len(controller._candidates)
+actual_observer = controller._observe_owner
+controller._observe_owner = lambda _head: ProcessObservation(
+    requested_identity=old_owner.process,
+    observed_at=datetime.now(UTC),
+    status="UNKNOWN",
+    diagnostic="injected parent-side process observation uncertainty",
+)
+try:
+    uncertain_start = controller.start(second)
+    uncertain_inspection = controller.inspect(second.command_id)
+    uncertain_stop_record = resources.control.get_command(stop.command_id)
+    assert uncertain_start.wait_status == "TIMED_OUT"
+    assert uncertain_start.command is not None and uncertain_start.command.outcome == "PENDING"
+    assert uncertain_start.spawned_candidate is False
+    assert uncertain_inspection.status == "UNKNOWN"
+    assert uncertain_inspection.command is not None
+    assert uncertain_inspection.command.outcome == "PENDING"
+    assert uncertain_inspection.head is not None and uncertain_inspection.head.owner is not None
+    assert uncertain_inspection.head.owner.identity == old_owner.identity
+    assert uncertain_inspection.head.owner.state == "STOPPING"
+    assert uncertain_inspection.process is not None
+    assert uncertain_inspection.process.status == "UNKNOWN"
+    assert uncertain_inspection.lock_status == "AVAILABLE"
+    assert uncertain_stop_record is not None and uncertain_stop_record.outcome == "PENDING"
+    assert len(controller._candidates) == launch_count_before_unknown_observation
+finally:
+    controller._observe_owner = actual_observer
+
 launch_count_before_lock_hold = len(controller._candidates)
 owner_lock_hold = LocalOwnerLock(root, existing_only=True).acquire()
 try:
@@ -1533,6 +1562,18 @@ print(json.dumps({
     "old_owner_state_after_child_death": after_death.head.owner.state,
     "old_process_after_child_death": after_death.process.status,
     "old_owner_lock_after_child_death": after_death.lock_status,
+    "unknown_start_wait_status": uncertain_start.wait_status,
+    "unknown_start_pending": uncertain_start.command.outcome == "PENDING",
+    "unknown_start_spawned_candidate": uncertain_start.spawned_candidate,
+    "unknown_start_process_status": uncertain_inspection.process.status,
+    "unknown_start_inspection_status": uncertain_inspection.status,
+    "unknown_start_owner_state": uncertain_inspection.head.owner.state,
+    "unknown_start_owner_generation": uncertain_inspection.head.owner.identity.generation,
+    "unknown_start_lock_status": uncertain_inspection.lock_status,
+    "unknown_start_old_stop_outcome": uncertain_stop_record.outcome,
+    "unknown_start_candidate_count_unchanged": (
+        len(controller._candidates) == launch_count_before_unknown_observation
+    ),
     "delayed_start_wait_status": delayed_start.wait_status,
     "delayed_start_pending": delayed_start.command.outcome == "PENDING",
     "delayed_start_spawned_candidate": delayed_start.spawned_candidate,
@@ -1572,6 +1613,16 @@ print(json.dumps({
     assert report["old_owner_state_after_child_death"] == "STOPPING"
     assert report["old_process_after_child_death"] == "ABSENT"
     assert report["old_owner_lock_after_child_death"] == "AVAILABLE"
+    assert report["unknown_start_wait_status"] == "TIMED_OUT"
+    assert report["unknown_start_pending"] is True
+    assert report["unknown_start_spawned_candidate"] is False
+    assert report["unknown_start_process_status"] == "UNKNOWN"
+    assert report["unknown_start_inspection_status"] == "UNKNOWN"
+    assert report["unknown_start_owner_state"] == "STOPPING"
+    assert report["unknown_start_owner_generation"] == 1
+    assert report["unknown_start_lock_status"] == "AVAILABLE"
+    assert report["unknown_start_old_stop_outcome"] == "PENDING"
+    assert report["unknown_start_candidate_count_unchanged"] is True
     assert report["delayed_start_wait_status"] == "TIMED_OUT"
     assert report["delayed_start_pending"] is True
     assert report["delayed_start_spawned_candidate"] is False
