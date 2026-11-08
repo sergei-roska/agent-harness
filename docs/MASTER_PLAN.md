@@ -3592,20 +3592,25 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 
 ## 206. M2-P3h installed child recovers after ClaimStart-before-READY failure (2026-11-08)
 
-- Added an isolated installed-wheel subprocess that calls `start_product_runtime` with
-  `_apply_ready` injected to raise after `_apply_claim` succeeds. The handled bootstrap failure
-  records generation 1 as RECOVERY_REQUIRED, retains the exact first START as UNKNOWN and releases
-  the owner lock. A fresh public controller START recovers and claims generation 2.
-- The parked Task, Run, invocation and workspace facts remain unchanged across recovery; the Run
-  has zero Attempts and no invocation. Generation 2 reaches owner STOPPED through the final STOP.
+- The handled-failure fixture calls `start_product_runtime` from an isolated installed-wheel
+  subprocess with `_apply_ready` injected to raise after `_apply_claim` succeeds. It records
+  generation 1 as RECOVERY_REQUIRED, retains the exact first START as UNKNOWN and releases the
+  owner lock. A fresh public controller START recovers and claims generation 2.
+- Added a second fixture root and installed-wheel subprocess. At `_apply_ready`, it verifies durable
+  generation-1 STARTING state and the exact first START reference, then calls `os._exit(86)` to
+  bypass exception handling and cleanup. The parent observes the exit, durable STARTING/PENDING
+  state, ABSENT process and AVAILABLE lock. A fresh public controller START recovers and claims
+  generation 2.
+- Both paths preserve the parked Task, Run and workspace facts across recovery; the Run has zero
+  Attempts and no invocation. Generation 2 reaches owner STOPPED through the final STOP.
 - Verification: `uv run --locked pytest -q
   tests/unit/test_product_process_controller_recovery.py -k
-  installed_wheel_claim_before_ready_failure_recovers_next_generation` passed 1 test with 17
-  deselected. Ruff lint and format checks for the touched test, plus `git diff --check`, passed.
-  Independent read-only review approved the bounded evidence. No production source changed, and no
-  live provider, account, model or paid operation ran.
-- This is a handled bootstrap-failure test, not a hard kill between ClaimStart and READY. It does
-  not prove process-tree containment, cancellation or the full P3 crash matrix. See the [P3h
+  claim_before_ready` passed 1 test with 17 deselected. The full recovery module passed 18 tests.
+  Ruff lint, format, mypy, ASCII and `git diff --check` passed. Independent read-only review
+  approved the bounded evidence. No production source changed, and no live provider, account,
+  model or paid operation ran.
+- The hard exit covers one ClaimStart-before-READY crash point; it does not prove process-tree
+  containment, cancellation or the full P3 crash matrix. See the [P3h
   delivery card](M2_DELIVERY_PLAN.md#m2-p3h-recover-installed-child-failure-after-claimstart).
 
 ## 207. M2-P2b-2u generation Task coordinator route accepted offline (2026-11-08)

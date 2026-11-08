@@ -1695,6 +1695,11 @@ def test_installed_wheel_claim_before_ready_failure_recovers_next_generation(
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     root, first = _startup_root(tmp_path, command_id="command.p3h.first")
+    hard_exit_root_dir = tmp_path / "hard-exit"
+    hard_exit_root_dir.mkdir()
+    hard_exit_root, hard_exit_first = _startup_root(
+        hard_exit_root_dir, command_id="command.p3h.hard-exit-first"
+    )
     wheel_dir = tmp_path / "wheel"
     wheel_dir.mkdir()
     venv_dir = tmp_path / "external-venv"
@@ -1783,6 +1788,7 @@ from agent_harness.runtime.product_resources import ProductRuntimeResourceFactor
 root = Path(sys.argv[1])
 checkout = Path(sys.argv[2]).resolve()
 first_command_id = sys.argv[3]
+crash_mode = sys.argv[4]
 package_path = Path(agent_harness.__file__).resolve()
 external_root = Path(sys.prefix).resolve()
 assert sys.version_info[:3] == (3, 13, 12)
@@ -1852,6 +1858,7 @@ binding = service.pin_launch_binding(start_command_id=first_command_id)
 
 bootstrap_script = r'''
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -1861,8 +1868,17 @@ from agent_harness.runtime.product_startup import ProductRuntimeStartupError, st
 
 root = Path(sys.argv[1])
 command_id = sys.argv[2]
+crash_mode = sys.argv[4]
 binding = ProductRuntimeLaunchBinding(**json.loads(sys.argv[3]))
 def fail_ready(*_args, **_kwargs):
+    if crash_mode == "hard-exit":
+        resources = _args[0]
+        head = resources.control.get_head()
+        assert head.owner is not None and head.owner.state == "STARTING"
+        assert head.owner.identity.generation == 1
+        assert head.start_command is not None
+        assert head.start_command.command.command_id == command_id
+        os._exit(86)
     raise RuntimeError("injected failure after durable CLAIM_START")
 product_startup._apply_ready = fail_ready
 try:
@@ -1886,6 +1902,7 @@ bootstrap = subprocess.run(
         str(root),
         first_command_id,
         json.dumps(asdict(binding)),
+        crash_mode,
     ],
     cwd=root.parent,
     env=os.environ.copy(),
@@ -1894,27 +1911,35 @@ bootstrap = subprocess.run(
     text=True,
     timeout=30,
 )
-assert bootstrap.returncode == 17, (bootstrap.returncode, bootstrap.stdout, bootstrap.stderr)
-bootstrap_report = json.loads(bootstrap.stdout)
-assert bootstrap_report["error_type"] == "ProductRuntimeStartupError"
-assert bootstrap_report["error"] == "Product Runtime START bootstrap failed"
+if crash_mode == "hard-exit":
+    assert bootstrap.returncode == 86, (bootstrap.returncode, bootstrap.stdout, bootstrap.stderr)
+    assert bootstrap.stdout == ""
+    bootstrap_report = {"error_type": None, "error": None}
+    failed_owner_state = "STARTING"
+    first_start_outcome = "PENDING"
+else:
+    assert bootstrap.returncode == 17, (bootstrap.returncode, bootstrap.stdout, bootstrap.stderr)
+    bootstrap_report = json.loads(bootstrap.stdout)
+    assert bootstrap_report["error_type"] == "ProductRuntimeStartupError"
+    assert bootstrap_report["error"] == "Product Runtime START bootstrap failed"
+    failed_owner_state = "RECOVERY_REQUIRED"
+    first_start_outcome = "UNKNOWN"
 
 head_after_failure = resources.control.get_head()
 first_record_after_failure = resources.control.get_command(first_command_id)
 assert head_after_failure.owner is not None
 assert head_after_failure.owner.identity.generation == 1
-assert head_after_failure.owner.state == "RECOVERY_REQUIRED"
+assert head_after_failure.owner.state == failed_owner_state
 assert head_after_failure.start_command is not None
 assert head_after_failure.start_command.command.command_id == first_command_id
 assert first_record_after_failure is not None
 assert first_record_after_failure.command.command_id == first_command_id
 assert first_record_after_failure.command.execution_basis == "FIXED_FAKE_V1"
-assert first_record_after_failure.outcome == "UNKNOWN"
+assert first_record_after_failure.outcome == first_start_outcome
 LocalOwnerLock(root, existing_only=True).acquire().close()
 controller = ProductRuntimeProcessController(root, runtime_id)
 failed_inspection = controller.inspect(first_command_id)
-assert failed_inspection.head is not None and failed_inspection.head.owner is not None
-assert failed_inspection.head.owner.state == "RECOVERY_REQUIRED"
+assert failed_inspection.head.owner.state == failed_owner_state
 assert failed_inspection.process is not None and failed_inspection.process.status == "ABSENT"
 assert failed_inspection.lock_status == "AVAILABLE"
 
@@ -2023,7 +2048,16 @@ print(json.dumps({
 }))
 """
     smoke = subprocess.run(
-        [str(external_python), "-I", "-c", script, str(root), str(checkout), first.command_id],
+        [
+            str(external_python),
+            "-I",
+            "-c",
+            script,
+            str(root),
+            str(checkout),
+            first.command_id,
+            "handled",
+        ],
         cwd=tmp_path,
         env=environment,
         check=False,
@@ -2053,3 +2087,43 @@ print(json.dumps({
     assert report["final_stop_outcome"] == "SUCCEEDED"
     assert report["final_owner_state"] == "STOPPED"
     assert report["final_owner_lock"] == "AVAILABLE"
+
+    hard_exit_smoke = subprocess.run(
+        [
+            str(external_python),
+            "-I",
+            "-c",
+            script,
+            str(hard_exit_root),
+            str(checkout),
+            hard_exit_first.command_id,
+            "hard-exit",
+        ],
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert hard_exit_smoke.returncode == 0, (
+        f"installed hard-exit recovery failed:\n{hard_exit_smoke.stdout}\n{hard_exit_smoke.stderr}"
+    )
+    hard_exit_report = json.loads(hard_exit_smoke.stdout)
+    assert hard_exit_report["bootstrap_exit_code"] == 86
+    assert hard_exit_report["bootstrap_error_type"] is None
+    assert hard_exit_report["failed_generation"] == 1
+    assert hard_exit_report["failed_owner_state"] == "STARTING"
+    assert hard_exit_report["first_start_id_retained"] == hard_exit_first.command_id
+    assert hard_exit_report["first_start_outcome"] == "PENDING"
+    assert hard_exit_report["owner_lock_released_after_failure"] is True
+    assert hard_exit_report["recovered_generation"] == 2
+    assert hard_exit_report["recovered_owner_state"] == "RUNNING"
+    assert hard_exit_report["task_unchanged"] is True
+    assert hard_exit_report["run_unchanged"] is True
+    assert hard_exit_report["attempts"] == 0
+    assert hard_exit_report["invocation_absent"] is True
+    assert hard_exit_report["workspace_unchanged"] is True
+    assert hard_exit_report["final_stop_outcome"] == "SUCCEEDED"
+    assert hard_exit_report["final_owner_state"] == "STOPPED"
+    assert hard_exit_report["final_owner_lock"] == "AVAILABLE"
