@@ -3442,5 +3442,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Required follow-up: define and implement a durable retry schedule for observation failures on a
   waiting Task, separate from evidence that quota is exhausted. Discovery must respect the retry
   time before and after owner restart; the later visit must perform fresh observation before any
-  dispatch. M2-R1 remains open until this and the integrated owner-driven resume/switch path are
-  accepted.
+  dispatch. Verify missing and expired quota-wait records, Project/Task scope, monotonic failure
+  back-off, no Attempt/dispatch before retry, restoration of normal quota wait while still
+  exhausted, and retry-record removal after the Task leaves WAITING_FOR_QUOTA. M2-R1 remains open
+  until this and the integrated owner-driven resume/switch path are accepted.

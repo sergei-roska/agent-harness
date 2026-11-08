@@ -894,7 +894,11 @@ next owner discovery therefore selects it immediately again. The offline probe e
 missing-index case; source inspection confirms the same due condition for an expired record. Add a
 durable observation-retry schedule that does not represent the failure as confirmed quota
 exhaustion. Verify that discovery respects the retry time before and after owner restart, and that
-the later visit performs fresh observation before any dispatch.
+the later visit performs fresh observation before any dispatch. Cover both missing and expired
+quota-wait records, preserve Project/Task scope and monotonic failure back-off, and prove that
+repeated owner passes before the retry time create no Attempt or dispatch. On a fresh observation,
+restore the normal quota wait when the account is still exhausted; clear the retry schedule when
+the Task leaves `WAITING_FOR_QUOTA`.
 
 ### M2-T1. Expose the Product task and result path
 
