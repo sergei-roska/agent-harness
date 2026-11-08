@@ -5,6 +5,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import multiprocessing
 import os
 import shutil
 import sqlite3
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -22,8 +24,11 @@ from types import SimpleNamespace
 from typing import Any, Literal, TypedDict, cast
 
 import pytest
+from product_runner_support import reading
 from test_codex_process_use import _manager_root_identity, _observation_v2
 from test_codex_process_use_recovery import _manager_snapshot
+from test_product_owner_operation import _joined as _owner_operation_joined
+from test_product_owner_operation import _streams as _owner_operation_streams
 
 import agent_harness.providers.codex.unit_stopper as unit_stopper
 import agent_harness.runtime.product_owner as product_owner
@@ -35,7 +40,10 @@ import agent_harness.runtime.product_startup as product_startup
 from agent_harness.contracts import (
     AccountProfile,
     AgentDefinition,
+    AttemptRecord,
+    GlobalInstructionBundle,
     ProjectDefinition,
+    ProviderExecutionRequest,
     RoleDefinition,
     RunScope,
 )
@@ -53,8 +61,10 @@ from agent_harness.core.product_runner_types import (
     ProcessBoundaryProofV2,
     ProcessBoundaryRequest,
     QuotaReading,
+    RunnerBusy,
     RunnerRefused,
 )
+from agent_harness.core.product_snapshot import build_product_snapshot
 from agent_harness.core.workspaces import WorkspaceManager
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.base import DispatchHandoffResult
@@ -151,6 +161,7 @@ from agent_harness.runtime.product_startup import (
 from agent_harness.state.invocations import (
     InvocationStoreConflict,
     ProviderInvocationKey,
+    ProviderInvocationPlan,
     ProviderProcessUseEventInput,
 )
 from agent_harness.state.product_catalog import (
@@ -302,15 +313,20 @@ def _provision(
     control_mode: str = "PRODUCT_DISPATCH",
     control_runtime_id: str = RUNTIME,
     invocation_version: int = 2,
+    role_id: str = ROLE,
 ) -> None:
     configuration = SQLiteConfigurationStore(root / "configuration.sqlite")
     catalog = SQLiteProductCatalog(root / "product-catalog.sqlite")
-    role = RoleDefinition(role_id=ROLE, revision=1, name="Developer")
+    role = RoleDefinition(
+        role_id=role_id,
+        revision=1,
+        name="Developer" if role_id == ROLE else "Offline test fixture",
+    )
     catalog.put_role(CatalogRole(role=role, status="PRODUCT"), None)
     from datetime import UTC, datetime
 
     catalog.approve_role(
-        ROLE,
+        role_id,
         1,
         actor="user.owner",
         at=datetime(2026, 11, 6, tzinfo=UTC),
@@ -336,7 +352,7 @@ def _provision(
                 agent_id="agent.fake",
                 revision=1,
                 name="Offline Agent",
-                role_id=ROLE,
+                role_id=role_id,
                 role_revision=1,
                 provider_id=FakeProviderAdapter.identity.provider_id,
                 profile_id="profile.fake",
@@ -353,7 +369,7 @@ def _provision(
                 name=project_id,
                 workspace_ref="task-workspace",
                 project_type="software",
-                enabled_role_ids=(ROLE,),
+                enabled_role_ids=(role_id,),
                 enabled_agent_ids=("agent.fake",),
             ),
             None,
@@ -412,18 +428,20 @@ def _valid_root(
     control_mode: str = "PRODUCT_DISPATCH",
     control_runtime_id: str = RUNTIME,
     invocation_version: int = 2,
+    role_id: str = ROLE,
 ) -> Path:
     root = tmp_path / "state"
     root.mkdir(mode=0o700)
     root.chmod(0o700)
     repository = _repository(tmp_path)
-    _manifest(root)
+    _manifest(root, role_id=role_id)
     _provision(
         root,
         repository,
         control_mode=control_mode,
         control_runtime_id=control_runtime_id,
         invocation_version=invocation_version,
+        role_id=role_id,
     )
     return root
 
@@ -1197,7 +1215,9 @@ def _startup_root(
     return root, command
 
 
-def _configure_codex_capsule(root: Path, *, selected: bool = True) -> tuple[str, Path]:
+def _configure_codex_capsule(
+    root: Path, *, selected: bool = True, role_id: str = ROLE
+) -> tuple[str, Path]:
     profiles_root = root.parent / "codex-profiles"
     profiles_root.mkdir(mode=0o700)
     profile_root = profiles_root / "profile.codex"
@@ -1246,7 +1266,7 @@ def _configure_codex_capsule(root: Path, *, selected: bool = True) -> tuple[str,
                 agent_id="agent.codex",
                 revision=1,
                 name="Codex test agent",
-                role_id=ROLE,
+                role_id=role_id,
                 role_revision=1,
                 provider_id="provider.codex",
                 profile_id="profile.codex",
@@ -1274,6 +1294,8 @@ def _configure_codex_capsule(root: Path, *, selected: bool = True) -> tuple[str,
 
 def _process_bound_generation_inputs(
     root: Path,
+    *,
+    role_id: str = ROLE,
 ) -> tuple[
     ProductRuntimeResources,
     LocalOwnerLock,
@@ -1281,7 +1303,7 @@ def _process_bound_generation_inputs(
     ProductOwnerOperationPinSet,
     ProcessBoundaryContext,
 ]:
-    provider_digest, _profiles_root = _configure_codex_capsule(root)
+    provider_digest, _profiles_root = _configure_codex_capsule(root, role_id=role_id)
     resources = ProductRuntimeResourceFactory(
         root, RUNTIME, expected_provider_runtime_digest=provider_digest
     ).open_existing()
@@ -1541,6 +1563,374 @@ async def test_private_test_composition_is_shared_and_cannot_prove_cleanup(
                 generation.process_use_gate.release(lease)
     finally:
         owner_lock.close()
+
+
+@pytest.mark.asyncio
+async def test_generation_owner_coordinator_mediates_product_task_launch_and_resolution(
+    tmp_path: Path,
+) -> None:
+    fixture_role_id = "role.codex.test-fixture"
+    root = _valid_root(tmp_path, role_id=fixture_role_id)
+    context = multiprocessing.get_context("fork")
+    parent, child = context.Pipe(duplex=False)
+    process = context.Process(
+        target=_run_private_generation_task_owner_child,
+        args=(str(root), fixture_role_id, child),
+    )
+    process.start()
+    child.close()
+    try:
+        assert parent.poll(15), "offline owner child did not report its Task evidence"
+        result = parent.recv()
+        process.join(timeout=5)
+        assert not process.is_alive()
+        assert result[0] == "ok", result
+        assert result == ("ok", "unresolved", 1, 1)
+        assert process.exitcode == 0
+    finally:
+        parent.close()
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+
+
+def _run_private_generation_task_owner_child(
+    root: str,
+    fixture_role_id: str,
+    connection: Any,
+) -> None:
+    try:
+        asyncio.run(
+            _exercise_private_generation_task_owner_child(Path(root), fixture_role_id, connection)
+        )
+    except BaseException as error:
+        connection.send(("error", type(error).__name__, traceback.format_exc()))
+        connection.close()
+        os._exit(1)
+
+
+async def _exercise_private_generation_task_owner_child(
+    root: Path,
+    fixture_role_id: str,
+    connection: Any,
+) -> None:
+    resources, owner_lock, identity, pins, boundary_context = _process_bound_generation_inputs(
+        root, role_id=fixture_role_id
+    )
+    project_id, profile_id = pins.entries[0][:2]
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.codex",),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.private-composition",
+            revision=1,
+            text="Offline private composition test.",
+        ),
+        snapshot_id="snapshot.private-composition-task",
+        created_at=datetime.now(UTC),
+    )
+
+    streams = _owner_operation_streams()
+    launch_requests: list[TaskProcessUseLaunchRequest] = []
+    launch_locks: list[ProfileLock] = []
+    resolution_requests: list[ProcessUseResolutionRequest] = []
+    resolution_receipts: list[Any] = []
+    boundary_requests: list[ProcessBoundaryRequest] = []
+
+    async def launch_handler(
+        request: TaskProcessUseLaunchRequest, lock: ProfileLock
+    ) -> OwnerOperationLaunchEvidence:
+        launch_requests.append(request)
+        launch_locks.append(lock)
+        selected = pins.resolve(request.invocation_key.scope.project_id, request.profile_id)
+        recorded_at = datetime.now(UTC)
+        manager_root = (
+            f"/user.slice/user-{selected.capsule.runtime_uid}.slice/"
+            f"user@{selected.capsule.runtime_uid}.service"
+        )
+        typed_intent, parent_intent = build_process_use_intent_v2(
+            selected.capsule,
+            request.profile_id,
+            manager_root,
+            _manager_root_identity(selected.capsule, manager_root),
+            invocation_key=request.invocation_key,
+            intent_at=recorded_at,
+        )
+        resources.invocations.create_process_use_intent(parent_intent)
+        observed = _observation_v2(typed_intent, selected.capsule)
+        process_use_id = parent_intent.process_use_id
+        observed_event = resources.invocations.append_process_use_event(
+            ProviderProcessUseEventInput(
+                process_use_id=process_use_id,
+                sequence=1,
+                event_kind="OBSERVED",
+                event_payload=encode_observed_process_use_v2(
+                    observed, parent_intent, typed_intent, selected.capsule
+                ),
+                recorded_at=recorded_at,
+            )
+        )
+        process_use_record = resources.invocations.get_process_use(process_use_id)
+        assert process_use_record is not None
+        placement = ProcessUseLaunchPlacement(request.request_id, "result.one", streams)
+
+        class UnsettledSupervisor:
+            async def finish(self, *_args: Any, **_kwargs: Any) -> None:
+                return None
+
+            async def abort(self, *_args: Any, **_kwargs: Any) -> None:
+                return None
+
+        return OwnerOperationLaunchEvidence(
+            placement=placement,
+            supervisor=UnsettledSupervisor(),
+            supervisor_request_id=placement.request_id,
+            supervisor_result_id=placement.result_id,
+            typed_intent=typed_intent,
+            process_use_record=process_use_record,
+            observed_event=observed_event,
+            observed=observed,
+            manager_anchor_identity=_manager_snapshot(typed_intent, selected.capsule, recorded_at),
+        )
+
+    async def resolution_handler(
+        request: ProcessUseResolutionRequest, receipt: Any
+    ) -> ProcessUseTerminalReply:
+        resolution_requests.append(request)
+        resolution_receipts.append(receipt)
+        return ProcessUseTerminalReply(request.request_id, request.result_id, "RESOLVED")
+
+    async def positive_boundary(
+        request: ProcessBoundaryRequest,
+    ) -> ProcessBoundaryProofV2:
+        boundary_requests.append(request)
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="process.use.private-task",
+            unit_name="codex-profile-private-task.scope",
+            empty=True,
+        )
+
+    composition = _ProductRuntimeTestComposition(
+        pins=pins,
+        launch_handler=launch_handler,
+        resolution_handler=resolution_handler,
+        process_boundary_v2=positive_boundary,
+        process_boundary_context=boundary_context,
+    )
+    generation = ProductRuntimeGeneration(
+        resources,
+        owner_lock,
+        identity,
+        _test_composition=composition,
+    )
+    runner = cast(
+        ProductRunner,
+        next(binding.runner for binding in generation.bindings if binding.project_id == project_id),
+    )
+    coordinator = generation._owner_operation_coordinator
+    assert coordinator is not None
+    assert coordinator._pins is pins
+
+    async def available_quota(
+        _profile_id: str,
+        *,
+        owner_process_use_port: Any,
+        owner_process_use_observation_id: str,
+    ) -> QuotaReading:
+        assert owner_process_use_port is not None
+        assert owner_process_use_observation_id.startswith("quota.observation.")
+        return reading("AVAILABLE")
+
+    runner._observer = available_quota
+    codex_factory = runner._adapter_factory
+    adapters: list[Any] = []
+    adapter_ready = asyncio.Event()
+
+    class WaitingOwnerAdapter:
+        def __init__(self, context: AdapterContext) -> None:
+            self._context = context
+            self._codex_adapter = codex_factory(context)
+            assert self._codex_adapter.capabilities.provider.provider_id == "provider.codex"
+            self.capabilities = self._codex_adapter.capabilities
+            self.profile_lock: ProfileLock | None = None
+            self.request: ProviderExecutionRequest | None = None
+            self.attempt: AttemptRecord | None = None
+            self.launch_request: TaskProcessUseLaunchRequest | None = None
+            self.resolution_request: ProcessUseResolutionRequest | None = None
+            self.join_receipt: Any | None = None
+            self.retained_after_failed_resolution = asyncio.Event()
+            adapters.append(self)
+            adapter_ready.set()
+
+        async def execute(
+            self,
+            request: ProviderExecutionRequest,
+            _snapshot: Any,
+            attempt: AttemptRecord,
+            *,
+            cancellation: asyncio.Event | None = None,
+            authorizer: Any = None,
+            actions: tuple[Any, ...] = (),
+            action_journal: Any = None,
+            session_binding_journal: Any = None,
+            dispatch_handoff: Any = None,
+        ) -> Any:
+            del cancellation, authorizer, actions, action_journal
+            del session_binding_journal, dispatch_handoff
+            port = self._context.owner_process_use_port
+            assert port is not None
+            self.request = request
+            self.attempt = attempt
+            selected = pins.resolve(request.scope.project_id, request.profile_id)
+            lock = acquire_profile_lock_only(
+                Path(selected.capsule.profiles_root.path), request.profile_id
+            )
+            assert isinstance(lock, ProfileLock)
+            self.profile_lock = lock
+            lock_stat = os.fstat(lock.fd)
+            plan = ProviderInvocationPlan(request=request, live_actions="PROVIDER_REQUESTED")
+            codex_settings = self._codex_adapter._settings
+            self.launch_request = TaskProcessUseLaunchRequest(
+                request_id="owner.request.private-composition-task",
+                runtime_id=selected.owner_identity.runtime_id,
+                generation_id=str(selected.owner_identity.generation),
+                capsule_digest=selected.capsule_digest,
+                provider_id=selected.provider_id,
+                profile_id=request.profile_id,
+                settings_digest=selected.settings_digest,
+                argv=(str(codex_settings.codex_binary), "app-server"),
+                environment={"PATH": codex_settings.path},
+                cwd=str(self._context.workspace_resolver(request.workspace_ref)),
+                profile_lock=HeldProfileLockIdentity(
+                    profile_id=request.profile_id,
+                    device=lock_stat.st_dev,
+                    inode=lock_stat.st_ino,
+                    uid=lock_stat.st_uid,
+                    file_type=stat.S_IFMT(lock_stat.st_mode),
+                    mode=stat.S_IMODE(lock_stat.st_mode),
+                    link_count=lock_stat.st_nlink,
+                ),
+                invocation_key=ProviderInvocationKey(
+                    scope=request.scope,
+                    attempt_id=attempt.attempt_id,
+                    request_id=request.request_id,
+                ),
+                attempt_id=attempt.attempt_id,
+                plan_digest=hashlib.sha256(plan.model_dump_json().encode("ascii")).hexdigest(),
+            )
+            try:
+                placement = await port.request_launch(self.launch_request, lock_source=lock)
+                self.join_receipt = await _owner_operation_joined(placement.streams)
+                self.resolution_request = ProcessUseResolutionRequest(
+                    placement.request_id,
+                    placement.result_id,
+                    "ABORT",
+                )
+                await port.request_resolution(
+                    self.resolution_request,
+                    session_join=self.join_receipt,
+                )
+                raise AssertionError("nonempty test evidence unexpectedly resolved cleanup")
+            except asyncio.CancelledError:
+                self.retained_after_failed_resolution.set()
+                raise
+            except Exception:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    if lock.held:
+                        lock.release()
+
+    runner._adapter_factory = lambda context: WaitingOwnerAdapter(context)
+    key = await runner.submit(
+        task_id="task.private-composition-owner",
+        goal="Exercise one offline owner-mediated Task launch.",
+        acceptance_criteria=("The typed launch and resolution stay owner-bound.",),
+        snapshot_id="snapshot.private-composition-task",
+    )
+    visit = asyncio.create_task(runner.run(key), name="private-composition-owner-task")
+    try:
+        try:
+            await asyncio.wait_for(adapter_ready.wait(), timeout=5)
+        except TimeoutError:
+            if visit.done():
+                await visit
+            raise AssertionError("runner did not create an adapter") from None
+        try:
+            await asyncio.wait_for(adapters[0].retained_after_failed_resolution.wait(), timeout=5)
+        except TimeoutError:
+            raise AssertionError(
+                "owner coordinator did not retain the failed Task resolution"
+            ) from None
+        adapter = adapters[0]
+        request = adapter.request
+        attempt = adapter.attempt
+        launch_request = adapter.launch_request
+        resolution_request = adapter.resolution_request
+        assert request is not None and attempt is not None
+        assert launch_request is not None and resolution_request is not None
+        assert len(launch_requests) == len(launch_locks) == len(resolution_requests) == 1
+        assert request.scope.project_id == project_id
+        assert request.profile_id == profile_id
+        assert attempt.scope == request.scope
+        assert attempt.attempt_id == launch_request.attempt_id
+        assert launch_request.invocation_key == ProviderInvocationKey(
+            scope=request.scope,
+            attempt_id=attempt.attempt_id,
+            request_id=request.request_id,
+        )
+        selected = pins.resolve(project_id, profile_id)
+        settings = adapter._codex_adapter._settings
+        assert launch_request.runtime_id == identity.runtime_id
+        assert launch_request.generation_id == str(identity.generation)
+        assert launch_request.capsule_digest == selected.capsule_digest
+        assert launch_request.provider_id == selected.provider_id
+        assert launch_request.profile_id == selected.profile_id
+        assert launch_request.settings_digest == selected.settings_digest
+        assert launch_request.argv == (str(settings.codex_binary), "app-server")
+        assert dict(launch_request.environment) == {"PATH": settings.path}
+        assert launch_request.cwd == str(adapter._context.workspace_resolver(request.workspace_ref))
+        assert launch_request.profile_lock.inode == selected.capsule.profiles[0].lock.inode
+        expected_plan = ProviderInvocationPlan(request=request, live_actions="PROVIDER_REQUESTED")
+        assert (
+            launch_request.plan_digest
+            == hashlib.sha256(expected_plan.model_dump_json().encode("ascii")).hexdigest()
+        )
+        assert launch_requests[0] == launch_request
+        assert launch_locks[0] is adapter.profile_lock
+        assert resolution_requests[0] == resolution_request
+        assert resolution_request.request_id == launch_request.request_id
+        assert resolution_request.result_id == "result.one"
+        assert resolution_request.resolution == "ABORT"
+        assert resolution_receipts == [adapter.join_receipt]
+        assert boundary_requests == []
+        assert adapter.profile_lock is not None and adapter.profile_lock.held
+
+        binding = coordinator._active_binding
+        assert binding is not None and binding.unresolved
+        assert binding.task_key == key
+        assert binding.pins == pins.resolve(project_id, profile_id)
+        assert binding.launch_request == launch_request
+        assert binding.resolution_request == resolution_request
+        assert binding.session_join is adapter.join_receipt
+        assert binding.terminal_reply is None
+        assert binding.profile_lock is adapter.profile_lock
+        assert generation.process_use_gate._active_lease is binding.lease
+        assert binding.lease._owner_task is visit
+        with pytest.raises(RunnerBusy):
+            await runner.run(key)
+    finally:
+        error = sys.exc_info()[1]
+        if error is None:
+            connection.send(("ok", "unresolved", len(launch_requests), len(resolution_requests)))
+            connection.close()
+            os._exit(0)
+        connection.send(("error", type(error).__name__, traceback.format_exc()))
+        connection.close()
+        os._exit(1)
 
 
 @pytest.mark.parametrize(

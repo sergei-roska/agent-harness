@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status (2026-11-08; planning baseline `d5f7785`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3a/P3b recovery and P3c STOP/drain slices, S1a auth-file metadata preflight, and the Task-side P2b-2q owner-mediated Codex adapter. ProductRuntime Codex composition, full P2/P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
+Status (2026-11-08; planning baseline `d5f7785`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, and a narrow P2b-2u ProductRunner-to-owner-coordinator route probe using an instrumented adapter. ProductRuntime Codex composition, full P2/P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
 Current execution maps: [remaining M2](M2_DELIVERY_PLAN.md) and [M3-M7](POST_M2_DELIVERY_PLAN.md). These maps refine the backlog below without changing product requirements or accepting unimplemented behavior. Dated entries from section 11 onward preserve historical handoffs and evidence; their old next-step and quota status is not current operational authority.
 
@@ -3607,3 +3607,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This is a handled bootstrap-failure test, not a hard kill between ClaimStart and READY. It does
   not prove process-tree containment, cancellation or the full P3 crash matrix. See the [P3h
   delivery card](M2_DELIVERY_PLAN.md#m2-p3h-recover-installed-child-failure-after-claimstart).
+
+## 207. M2-P2b-2u generation Task coordinator route accepted offline (2026-11-08)
+
+- Added one offline Task visit through a `ProductRuntimeGeneration`-built ProductRunner and its
+  shared owner coordinator. An instrumented test adapter receives the ProductRunner request and
+  Attempt, sends a typed generation-pinned launch request and correlated ABORT resolution, and
+  joins inert streams. The owner handler persists synthetic `OBSERVED` evidence in the temporary
+  invocation store. Assertions bind the Project/profile, invocation/Attempt, launch plan digest,
+  generation/capsule pins and join receipt; the unresolved owner binding retains the Task/profile
+  locks and generation lease.
+- The test does not call `CodexAppServerAdapter.execute`. It does not exercise the injected boundary
+  callback or establish boundary proof, successful cleanup, unit/cgroup emptiness, host containment,
+  process-bound START selection or live execution. No provider process, model turn, account action
+  or external write ran.
+- Verification: `uv run --locked pytest -q
+  tests/unit/test_product_runtime_resource_factory.py` passed 158 tests; the focused regression
+  passed 1 test with 157 deselected. Ruff lint and format checks for the touched test, plus
+  `git diff --check`, passed. Full repository pytest and mypy were not run. Independent read-only
+  review approved the narrowed claim. No production source changed.
+- See the [2u delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2u-exercise-one-generation-task-through-the-owner-coordinator-offline).
