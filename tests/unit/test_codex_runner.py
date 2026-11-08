@@ -111,6 +111,45 @@ def test_composition_passes_explicit_process_use_context_to_task_adapter(tmp_pat
     assert adapter._settings.process_use_journal is journal
 
 
+def test_composition_passes_owner_process_use_port_to_task_adapter(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path).model_copy(update={"provider_runtime_digest": "a" * 64})
+    journal = cast(ProcessUseJournalStore, object())
+    owner_port = cast(Any, object())
+    configured = CodexRunnerSettings(
+        codex_binary=Path(capsule.executables[1].identity.physical.path),
+        profiles_root=Path(capsule.profiles_root.path),
+        path="/usr/bin:/bin",
+        cli_version="0.166.0",
+        scope=ScopeSettings(
+            systemd_run=Path(capsule.scope.systemd_run),
+            systemctl=Path(capsule.scope.systemctl),
+            env_binary=Path(capsule.scope.env_binary),
+            launcher_path=capsule.scope.launcher_path,
+            runtime_dir=Path(capsule.scope.runtime_dir),
+            cgroup_root=Path(capsule.scope.cgroup_root),
+            command_timeout=capsule.scope.command_timeout,
+            stop_timeout=capsule.scope.stop_timeout,
+            kill_wait=capsule.scope.kill_wait,
+            join_timeout=capsule.scope.join_timeout,
+            poll_interval=capsule.scope.poll_interval,
+        ),
+        process_use_capsule=capsule,
+        process_use_journal=journal,
+    )
+    base = context(tmp_path, role_id="role.codex")
+    adapter_context = AdapterContext(
+        task_key=base.task_key,
+        agent=base.agent,
+        profile=base.profile,
+        workspace_resolver=base.workspace_resolver,
+        snapshot=base.snapshot,
+        owner_process_use_port=owner_port,
+    )
+    adapter = compose_codex_runner(configured).adapter_factory(adapter_context)
+    assert isinstance(adapter, CodexAppServerAdapter)
+    assert adapter._settings.owner_process_use_port is owner_port
+
+
 @pytest.mark.asyncio
 async def test_composition_passes_explicit_process_use_context_to_quota(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

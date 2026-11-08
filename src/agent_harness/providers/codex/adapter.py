@@ -18,6 +18,8 @@ import hashlib
 import json
 import os
 import re
+import stat
+import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -69,9 +71,11 @@ from agent_harness.providers.codex.client import (
     AppServerError,
     CallTimeoutError,
     ClientLimits,
+    ExternalAppServerJoinReceipt,
     LaunchSpec,
     PolicyDeniedError,
     TerminationReport,
+    external_session_join_receipt_matches,
 )
 from agent_harness.providers.codex.developer import (
     DeveloperControlSettings,
@@ -114,9 +118,25 @@ from agent_harness.providers.codex.profile_home import (
     validate_config_read_layers,
 )
 from agent_harness.providers.codex.quota import subscription_guard_safe
-from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
+from agent_harness.providers.codex.recovery_capsule import (
+    RecoveryCapsuleV2,
+    capsule_sha256,
+    verify_capsule_physical_identities,
+)
 from agent_harness.roles.developer import DEVELOPER_REVISION
-from agent_harness.state.invocations import ProcessUseJournalStore, ProviderInvocationKey
+from agent_harness.runtime.product_process_use_requests import (
+    HeldProfileLockIdentity,
+    OwnerProcessUsePort,
+    ProcessUseLaunchPlacement,
+    ProcessUseResolutionRequest,
+    ProcessUseTerminalReply,
+    TaskProcessUseLaunchRequest,
+)
+from agent_harness.state.invocations import (
+    ProcessUseJournalStore,
+    ProviderInvocationKey,
+    ProviderInvocationPlan,
+)
 
 # Kick-off user text. The task itself travels as thread developerInstructions; the request
 # contract has no separate prompt field, so this fixed text only starts the turn.
@@ -249,6 +269,7 @@ class CodexAdapterSettings:
     developer_control: DeveloperControlSettings | None = None
     process_use_capsule: RecoveryCapsuleV2 | None = None
     process_use_journal: ProcessUseJournalStore | None = None
+    owner_process_use_port: OwnerProcessUsePort | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.codex_binary, Path) or not isinstance(self.profiles_root, Path):
@@ -265,6 +286,15 @@ class CodexAdapterSettings:
             raise ValueError("developer_control must be DeveloperControlSettings")
         if (self.process_use_capsule is None) != (self.process_use_journal is None):
             raise ValueError("process-use capsule and journal must be configured together")
+        if self.owner_process_use_port is not None:
+            capsule = self.process_use_capsule
+            if (
+                capsule is None
+                or self.process_use_journal is None
+                or type(capsule) is not RecoveryCapsuleV2
+                or capsule.provider_runtime_digest is None
+            ):
+                raise ValueError("owner-mediated Codex launch requires complete pinned settings")
         if self.interrupt_grace_seconds <= 0 or self.approval_timeout_seconds <= 0:
             raise ValueError("grace and approval timeouts must be positive")
         if self.max_progress_events < 2 or self.max_progress_text_bytes < 16:
@@ -340,7 +370,7 @@ class _Session:
         self.mediated_request_lock = asyncio.Lock()
         self.stop = asyncio.Event()
         self.stop_reason: Literal["TIMEOUT", "CANCELLATION"] | None = None
-        self.client: AppServerClient[TerminationReport] | None = None
+        self.client: AppServerClient[Any] | None = None
         self.lock: ProfileLock | None = None
         self.unit_full: str | None = None
         self.thread_id: str | None = None
@@ -367,6 +397,9 @@ class _Session:
         self.journal: ActionJournal | None = None
         self.dispatch_handoff: DispatchSubmit | None = None
         self.last_time = datetime.now(UTC)
+        self.owner_port: OwnerProcessUsePort | None = None
+        self.owner_placement: ProcessUseLaunchPlacement | None = None
+        self.owner_resolved = False
 
     def now(self) -> datetime:
         """Wall clock clamped to be nondecreasing within this session."""
@@ -554,6 +587,7 @@ class CodexAppServerAdapter:
             developer_policy=developer_policy,
             session_binding_journal=session_binding_journal,
         )
+        session.owner_port = self._settings.owner_process_use_port
         session.journal = action_journal
         session.dispatch_handoff = dispatch_handoff
         if developer_policy is not None:
@@ -563,11 +597,13 @@ class CodexAppServerAdapter:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + request.timeout_seconds
         watcher = asyncio.ensure_future(self._watch(session, cancellation, deadline))
+        resolution: Literal["FINISH", "ABORT"] = "ABORT"
         try:
             try:
                 outcome = await self._drive(session, workspace, authorizer)
+                resolution = self._owner_resolution(session, outcome)
             finally:
-                await self._shielded(self._cleanup(session, watcher))
+                await self._shielded(self._cleanup(session, watcher, resolution))
         except CodexSubscriptionGuardError as error:
             termination = (
                 session.client.termination if session.client is not None else _NOTHING_STARTED
@@ -578,12 +614,50 @@ class CodexAppServerAdapter:
         return self._finish(session, outcome, termination)
 
     @staticmethod
-    async def _cleanup(session: _Session, watcher: asyncio.Future[None]) -> None:
+    def _owner_resolution(session: _Session, outcome: _Outcome) -> Literal["FINISH", "ABORT"]:
+        if (
+            session.stop_reason is not None
+            or session.developer_ambiguous
+            or outcome.outcome == "UNKNOWN"
+            or outcome.forced
+        ):
+            return "ABORT"
+        return "FINISH"
+
+    @staticmethod
+    async def _cleanup(
+        session: _Session,
+        watcher: asyncio.Future[None],
+        resolution: Literal["FINISH", "ABORT"],
+    ) -> None:
         watcher.cancel()
         await asyncio.gather(watcher, return_exceptions=True)
         try:
             if session.client is not None:
-                await session.client.close()
+                close_result = await session.client.close()
+                placement = session.owner_placement
+                port = session.owner_port
+                if placement is not None and port is not None:
+                    if type(close_result) is not ExternalAppServerJoinReceipt or (
+                        not external_session_join_receipt_matches(placement.streams, close_result)
+                    ):
+                        raise CodexLaunchBoundaryError(session.request.profile_id, contained=False)
+                    resolution_request = ProcessUseResolutionRequest(
+                        request_id=placement.request_id,
+                        result_id=placement.result_id,
+                        resolution=resolution,
+                    )
+                    reply = await port.request_resolution(
+                        resolution_request, session_join=close_result
+                    )
+                    if (
+                        type(reply) is not ProcessUseTerminalReply
+                        or reply.request_id != resolution_request.request_id
+                        or reply.result_id != resolution_request.result_id
+                        or reply.resolution != "RESOLVED"
+                    ):
+                        raise CodexLaunchBoundaryError(session.request.profile_id, contained=False)
+                    session.owner_resolved = True
         finally:
             try:
                 if session.developer_tools is not None:
@@ -798,51 +872,155 @@ class CodexAppServerAdapter:
             )
         except (CodexProfileHomeError, OSError) as error:
             raise self._profile_refusal(error) from None
-        try:
+        if session.owner_port is not None:
+            capsule = settings.process_use_capsule
+            if capsule is None or capsule.provider_runtime_digest is None:
+                raise CodexLaunchBoundaryError(request.profile_id, contained=False)
+            profile_identity = next(
+                (item for item in capsule.profiles if item.profile_id == request.profile_id), None
+            )
+            codex_identity = next(
+                (item for item in capsule.executables if item.name == "codex"), None
+            )
             if (
-                settings.process_use_capsule is not None
-                and settings.process_use_journal is not None
+                profile_identity is None
+                or codex_identity is None
+                or (request.scope.project_id, request.profile_id) not in capsule.project_profiles
+                or str(settings.codex_binary) != codex_identity.identity.physical.path
+                or str(settings.profiles_root) != capsule.profiles_root.path
+                or settings.scope.systemd_run != Path(capsule.scope.systemd_run)
+                or settings.scope.systemctl != Path(capsule.scope.systemctl)
+                or settings.scope.env_binary != Path(capsule.scope.env_binary)
+                or settings.scope.launcher_path != capsule.scope.launcher_path
+                or settings.scope.runtime_dir != Path(capsule.scope.runtime_dir)
+                or settings.scope.cgroup_root != Path(capsule.scope.cgroup_root)
+                or settings.scope.command_timeout != capsule.scope.command_timeout
+                or settings.scope.stop_timeout != capsule.scope.stop_timeout
+                or settings.scope.kill_wait != capsule.scope.kill_wait
+                or settings.scope.join_timeout != capsule.scope.join_timeout
+                or settings.scope.poll_interval != capsule.scope.poll_interval
+                or settings.client_limits != ClientLimits(**capsule.client.model_dump())
             ):
-                process_use_context = new_task_launch_context(
-                    settings.process_use_capsule,
-                    settings.process_use_journal,
-                    ProviderInvocationKey(
+                raise CodexLaunchBoundaryError(request.profile_id, contained=False)
+            try:
+                verify_capsule_physical_identities(capsule)
+                lock_stat = os.fstat(lock.fd)
+                identity = HeldProfileLockIdentity(
+                    profile_id=lock.profile_id,
+                    device=lock_stat.st_dev,
+                    inode=lock_stat.st_ino,
+                    uid=lock_stat.st_uid,
+                    file_type=stat.S_IFMT(lock_stat.st_mode),
+                    mode=stat.S_IMODE(lock_stat.st_mode),
+                    link_count=lock_stat.st_nlink,
+                )
+                if (
+                    identity.device != profile_identity.lock.device
+                    or identity.inode != profile_identity.lock.inode
+                    or identity.uid != profile_identity.lock.owner_uid
+                    or identity.file_type != stat.S_IFREG
+                    or identity.mode != profile_identity.lock.mode
+                    or identity.link_count != 1
+                ):
+                    raise CodexLaunchBoundaryError(request.profile_id, contained=False)
+                plan = ProviderInvocationPlan(
+                    request=request,
+                    actions=(),
+                    live_actions="PROVIDER_REQUESTED",
+                )
+                launch_request = TaskProcessUseLaunchRequest(
+                    request_id=f"owner.request.{uuid.uuid4().hex}",
+                    runtime_id=capsule.runtime_id,
+                    generation_id=str(capsule.candidate_generation),
+                    capsule_digest=capsule_sha256(capsule),
+                    provider_id=IDENTITY.provider_id,
+                    profile_id=request.profile_id,
+                    settings_digest=capsule.provider_runtime_digest,
+                    argv=launch.argv,
+                    environment=launch.env,
+                    cwd=str(launch.layout.home),
+                    profile_lock=identity,
+                    invocation_key=ProviderInvocationKey(
                         scope=request.scope,
                         attempt_id=request.attempt_id,
                         request_id=request.request_id,
                     ),
-                    request.profile_id,
+                    attempt_id=session.request.attempt_id,
+                    plan_digest=hashlib.sha256(plan.model_dump_json().encode("ascii")).hexdigest(),
                 )
-                scope = ScopeLaunch(
-                    settings.scope,
-                    lock,
-                    process_use_context.identity.launch_token,
-                    process_use_context,
+                placement = await self._race(
+                    session,
+                    session.owner_port.request_launch(launch_request, lock_source=lock),
                 )
-            else:
-                scope = ScopeLaunch(settings.scope, lock, request.attempt_id)
-        except ValueError:
-            raise _Refused(
-                _Outcome(
-                    "FAILED",
-                    "INVALID_REQUEST",
-                    "profile or Attempt id cannot name a scope unit",
-                    "codex.scope_unit_invalid",
-                )
-            ) from None
-        session.unit_full = scope.unit_full
-        client: AppServerClient[TerminationReport] = AppServerClient(
-            self._launch_spec(launch, scope),
-            check_outgoing=(
-                method_policy.check_outgoing_developer_mediated
-                if session.developer_policy is not None
-                else method_policy.check_outgoing
-            ),
-            server_request_handler=self._make_handler(session, authorizer),
-            limits=settings.client_limits,
-            experimental_api=session.developer_policy is not None,
-        )
-        session.client = client
+                if type(placement) is not ProcessUseLaunchPlacement:
+                    raise CodexLaunchBoundaryError(request.profile_id, contained=False)
+                session.owner_placement = placement
+            except CodexLaunchBoundaryError:
+                raise
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                raise CodexLaunchBoundaryError(request.profile_id, contained=False) from None
+            client: AppServerClient[Any] = AppServerClient.from_streams(
+                placement.streams,
+                check_outgoing=(
+                    method_policy.check_outgoing_developer_mediated
+                    if session.developer_policy is not None
+                    else method_policy.check_outgoing
+                ),
+                server_request_handler=self._make_handler(session, authorizer),
+                limits=settings.client_limits,
+                experimental_api=session.developer_policy is not None,
+            )
+            session.client = client
+            if placement.request_id != launch_request.request_id:
+                raise CodexLaunchBoundaryError(request.profile_id, contained=False)
+        else:
+            try:
+                if (
+                    settings.process_use_capsule is not None
+                    and settings.process_use_journal is not None
+                ):
+                    process_use_context = new_task_launch_context(
+                        settings.process_use_capsule,
+                        settings.process_use_journal,
+                        ProviderInvocationKey(
+                            scope=request.scope,
+                            attempt_id=request.attempt_id,
+                            request_id=request.request_id,
+                        ),
+                        request.profile_id,
+                    )
+                    scope = ScopeLaunch(
+                        settings.scope,
+                        lock,
+                        process_use_context.identity.launch_token,
+                        process_use_context,
+                    )
+                else:
+                    scope = ScopeLaunch(settings.scope, lock, request.attempt_id)
+            except ValueError:
+                raise _Refused(
+                    _Outcome(
+                        "FAILED",
+                        "INVALID_REQUEST",
+                        "profile or Attempt id cannot name a scope unit",
+                        "codex.scope_unit_invalid",
+                    )
+                ) from None
+            session.unit_full = scope.unit_full
+            client = AppServerClient(
+                self._launch_spec(launch, scope),
+                check_outgoing=(
+                    method_policy.check_outgoing_developer_mediated
+                    if session.developer_policy is not None
+                    else method_policy.check_outgoing
+                ),
+                server_request_handler=self._make_handler(session, authorizer),
+                limits=settings.client_limits,
+                experimental_api=session.developer_policy is not None,
+            )
+            session.client = client
         initialized = await self._race(session, client.start())
         self._check_cli_version(initialized)
         account = await self._check_account(session, client)
@@ -1966,9 +2144,11 @@ class CodexAppServerAdapter:
     def _scope_empty(session: _Session, termination: TerminationReport | None) -> bool:
         """True only for the recorded fact "scope cgroup empty" (or no process ever started).
 
-        A client's report counts only when it names this execution's own scope unit, so a
-        process-group observation of an unscoped launch is never taken as containment.
+        Child reports count only for this execution's own scope. Owner-mediated sessions count
+        only after their exact joined session receives the owner's RESOLVED reply.
         """
+        if session.owner_placement is not None:
+            return session.owner_resolved
         if termination is None:
             return False
         if termination is _NOTHING_STARTED:

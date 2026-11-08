@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 from agent_harness.contracts.providers import QuotaObservation
 from agent_harness.core.product_runner_types import (
@@ -43,6 +44,7 @@ from agent_harness.providers.codex.quota import (
     scoped_quota_settings,
 )
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
+from agent_harness.runtime.product_process_use_requests import OwnerProcessUsePort
 from agent_harness.state.invocations import ProcessUseJournalStore
 
 LIVE_VERIFICATION = {
@@ -151,6 +153,9 @@ def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerCompositio
                 developer_control=settings.developer_control,
                 process_use_capsule=settings.process_use_capsule,
                 process_use_journal=settings.process_use_journal,
+                owner_process_use_port=cast(
+                    OwnerProcessUsePort | None, context.owner_process_use_port
+                ),
             )
         )
 
