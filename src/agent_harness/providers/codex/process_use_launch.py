@@ -22,6 +22,7 @@ from agent_harness.providers.codex.launch import (
     list_profile_units,
 )
 from agent_harness.providers.codex.manager_context import (
+    ManagerAnchorSnapshot,
     PrelaunchManagerRoot,
     prelaunch_manager_root,
 )
@@ -62,6 +63,7 @@ class ProcessUseLaunchContext:
     identity: ProcessUseUnitIdentity
     invocation_key: ProviderInvocationKey | None = None
     quota_observation_id: str | None = None
+    expected_manager_anchor_identity: ManagerAnchorSnapshot | None = None
     _used: bool = False
     _use_lock: LockType = field(init=False, repr=False)
 
@@ -71,6 +73,11 @@ class ProcessUseLaunchContext:
             raise ValueError("process-use launch requires an exact V2 capsule")
         if (self.invocation_key is None) == (self.quota_observation_id is None):
             raise ValueError("process-use launch needs exactly one Task or quota identity")
+        if (
+            self.expected_manager_anchor_identity is not None
+            and type(self.expected_manager_anchor_identity) is not ManagerAnchorSnapshot
+        ):
+            raise ValueError("expected manager anchor identity is invalid")
         if (
             not callable(getattr(self.journal, "create_process_use_intent", None))
             or not callable(getattr(self.journal, "append_process_use_event", None))
@@ -91,12 +98,15 @@ def new_task_launch_context(
     journal: ProcessUseJournalStore,
     invocation_key: ProviderInvocationKey,
     profile_id: str,
+    *,
+    expected_manager_anchor_identity: ManagerAnchorSnapshot | None = None,
 ) -> ProcessUseLaunchContext:
     return ProcessUseLaunchContext(
         capsule,
         journal,
         new_process_use_unit_identity(profile_id),
         invocation_key=invocation_key,
+        expected_manager_anchor_identity=expected_manager_anchor_identity,
     )
 
 
@@ -105,12 +115,15 @@ def new_quota_launch_context(
     journal: ProcessUseJournalStore,
     quota_observation_id: str,
     profile_id: str,
+    *,
+    expected_manager_anchor_identity: ManagerAnchorSnapshot | None = None,
 ) -> ProcessUseLaunchContext:
     return ProcessUseLaunchContext(
         capsule,
         journal,
         new_process_use_unit_identity(profile_id),
         quota_observation_id=quota_observation_id,
+        expected_manager_anchor_identity=expected_manager_anchor_identity,
     )
 
 
@@ -256,6 +269,15 @@ async def journaled_spawn_scoped(
     async with _manager_capture(capsule) as manager_root:
         if not isinstance(manager_root, PrelaunchManagerRoot):
             raise LaunchBoundaryUnavailableError("prelaunch manager capture returned invalid data")
+        expected_anchor = context.expected_manager_anchor_identity
+        if expected_anchor is not None:
+            captured_anchor = manager_root.anchor.before
+            if type(captured_anchor) is not ManagerAnchorSnapshot or captured_anchor.model_dump(
+                exclude={"observed_at"}
+            ) != expected_anchor.model_dump(exclude={"observed_at"}):
+                raise LaunchBoundaryUnavailableError(
+                    "prelaunch manager identity differs from the retained owner pin"
+                )
         if context.invocation_key is not None:
             typed_intent, parent = build_process_use_intent_v2(
                 capsule,

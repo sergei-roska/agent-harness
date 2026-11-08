@@ -1647,6 +1647,9 @@ async def test_code_owned_process_bound_composition_uses_closed_prelaunch_anchor
             scope = self.spec.scope
             launch_context = scope.process_use_context
             selected = composition.pins.resolve(project_id, profile_id)
+            assert (
+                launch_context.expected_manager_anchor_identity == selected.manager_anchor_identity
+            )
             manager_root = selected.manager_anchor_identity.manager_control_group
             typed, parent = build_process_use_intent_v2(
                 selected.capsule,

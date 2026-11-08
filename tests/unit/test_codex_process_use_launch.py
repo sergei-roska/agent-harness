@@ -30,6 +30,7 @@ from agent_harness.providers.codex.launch import (
     try_lock_profile,
 )
 from agent_harness.providers.codex.manager_context import (
+    PinnedManagerAnchor,
     PrelaunchManagerRoot,
     prelaunch_manager_root,
 )
@@ -298,10 +299,24 @@ async def test_journaled_scope_retains_intent_before_spawn_and_appends_observed(
     setup = _setup(tmp_path, capsule=capsule)
     base = _typed_intent_v2(capsule)
     journal = _sqlite_journal(tmp_path, capsule)
+    async with _root_context(capsule, setup)(capsule) as manager_root:
+        expected_manager_anchor = manager_root.anchor.before
     if lane == "task":
-        context = new_task_launch_context(capsule, journal, base.invocation_key, "alpha")
+        context = new_task_launch_context(
+            capsule,
+            journal,
+            base.invocation_key,
+            "alpha",
+            expected_manager_anchor_identity=expected_manager_anchor,
+        )
     else:
-        context = new_quota_launch_context(capsule, journal, "quota.observation.1", "alpha")
+        context = new_quota_launch_context(
+            capsule,
+            journal,
+            "quota.observation.1",
+            "alpha",
+            expected_manager_anchor_identity=expected_manager_anchor,
+        )
     scope, lock = _scope_and_lock(capsule, context)
     observer = _UnitObserver()
     spawn_calls: list[tuple[str, ...]] = []
@@ -357,6 +372,76 @@ async def test_journaled_scope_retains_intent_before_spawn_and_appends_observed(
         )
         assert retained.purpose == "QUOTA_OBSERVATION"
         assert retained.quota_observation_id == "quota.observation.1"
+
+
+@pytest.mark.asyncio
+async def test_changed_manager_anchor_refuses_before_intent_or_spawn(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    setup = _setup(tmp_path, capsule=capsule)
+    base = _typed_intent_v2(capsule)
+    journal = _sqlite_journal(tmp_path, capsule)
+    async with _root_context(capsule, setup)(capsule) as manager_root:
+        pinned_snapshot = manager_root.anchor.before
+        capsule_digest = manager_root.anchor.capsule_digest
+    changed_snapshot = pinned_snapshot.model_copy(
+        update={"user_service_main_pid": pinned_snapshot.user_service_main_pid + 1}
+    )
+
+    async def revalidate_changed_manager() -> Any:
+        return changed_snapshot
+
+    changed_anchor = PinnedManagerAnchor(
+        before=changed_snapshot,
+        _capsule_digest=capsule_digest,
+        _revalidator=revalidate_changed_manager,
+        _held_fds=(),
+    )
+
+    @asynccontextmanager
+    async def changed_manager_capture(_: RecoveryCapsuleV2) -> AsyncIterator[PrelaunchManagerRoot]:
+        try:
+            yield PrelaunchManagerRoot(
+                changed_snapshot.manager_control_group,
+                changed_snapshot.manager_control_group_root_identity,
+                changed_anchor,
+            )
+        finally:
+            changed_anchor._close()
+
+    context = new_task_launch_context(
+        capsule,
+        journal,
+        base.invocation_key,
+        "alpha",
+        expected_manager_anchor_identity=pinned_snapshot,
+    )
+    scope, lock = _scope_and_lock(capsule, context)
+    spawn_calls: list[str] = []
+
+    async def spawn(*_args: Any) -> Any:
+        spawn_calls.append("spawn")
+        return SimpleNamespace(pid=123)
+
+    try:
+        with pytest.raises(
+            LaunchBoundaryUnavailableError,
+            match="differs from the retained owner pin",
+        ):
+            await journaled_spawn_scoped(
+                scope,
+                _codex_argv(capsule),
+                {"PATH": "/usr/bin"},
+                "/tmp",
+                _manager_capture=changed_manager_capture,
+                _unit_inventory=_empty_inventory,
+                _unit_observer=_UnitObserver(),
+                _spawn=spawn,
+            )
+    finally:
+        lock.release()
+
+    assert journal.record is None
+    assert spawn_calls == []
 
 
 @pytest.mark.asyncio

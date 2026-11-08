@@ -539,6 +539,10 @@ class ProductRuntimeGeneration:
         assert provider is not None
 
         async def launch(request: LaunchRequest, lock: Any) -> OwnerOperationLaunchEvidence:
+            # The coordinator admits one operation at a time and keeps unresolved evidence active.
+            # A later launch therefore proves prior evidence was resolved before these maps reset.
+            supervisors.clear()
+            placements.clear()
             if type(request) not in (TaskProcessUseLaunchRequest, QuotaProcessUseLaunchRequest):
                 raise ProductRuntimeGenerationError("owner launch request type is invalid")
             selected = _resolve_owner_profile_pin(pins, request.profile_id)
@@ -583,6 +587,7 @@ class ProductRuntimeGeneration:
                     resources.invocations,
                     request.invocation_key,
                     request.profile_id,
+                    expected_manager_anchor_identity=selected.manager_anchor_identity,
                 )
             else:
                 launch_context = new_quota_launch_context(
@@ -590,6 +595,7 @@ class ProductRuntimeGeneration:
                     resources.invocations,
                     request.observation_id,
                     request.profile_id,
+                    expected_manager_anchor_identity=selected.manager_anchor_identity,
                 )
             duplicate = lock.duplicate_for_supervisor()
             scope = ScopeLaunch(
