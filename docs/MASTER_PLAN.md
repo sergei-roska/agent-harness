@@ -3342,3 +3342,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   recovery, S1/S2 and live authority remain open. Startup remains `FIXED_FAKE_V1`; M2 remains
   open. See the
   [2q delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2q-route-the-codex-task-adapter-through-owner-process-use-requests).
+
+## 194. M2-P2b profile-specific owner pins implementation candidate (2026-11-08)
+
+- The owner-operation coordinator now has an immutable pin-set form keyed by exact Project/profile
+  membership. Task and quota paths select by the enclosing Task Project and operation profile
+  before binding; each binding retains its selected pins and shared coordinator state is unchanged.
+  The legacy single-pin constructor remains supported.
+- Direct offline tests cover two Project/profile selections, Task and quota binding selection,
+  missing/wrong membership refusal before child or handler calls, and invalid duplicate/profile/
+  capsule entries. No process, account, model, paid, ProductRuntime wiring, START or live action was
+  used.
+- Verification: `uv run --locked pytest -q tests/unit/test_product_owner_operation.py
+  tests/unit/test_product_runner.py` passed 96 tests. Locked Ruff check and format check passed;
+  full `uv run --locked mypy src tests` passed for 270 source files. `git diff --check` and ASCII
+  checks passed. Full repository pytest was not run.
+- This is a candidate pending independent review, not accepted implementation status. See the
+  [2r delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2r-select-immutable-owner-pins-by-exact-projectprofile).

@@ -153,6 +153,63 @@ class ProductOwnerOperationPins:
 
 
 @dataclass(frozen=True, slots=True)
+class ProductOwnerOperationPinSet:
+    """Immutable pins selected by exact Project and profile within one generation."""
+
+    entries: tuple[tuple[str, str, ProductOwnerOperationPins], ...]
+
+    def __post_init__(self) -> None:
+        if type(self.entries) is not tuple or not self.entries:
+            raise ProductOwnerOperationError("operation pin set requires immutable entries")
+        seen: set[tuple[str, str]] = set()
+        common: ProductOwnerOperationPins | None = None
+        for entry in self.entries:
+            if type(entry) is not tuple or len(entry) != 3:
+                raise ProductOwnerOperationError("operation pin-set entry is invalid")
+            project_id, profile_id, pins = entry
+            if (
+                type(project_id) is not str
+                or not project_id
+                or type(profile_id) is not str
+                or not profile_id
+                or type(pins) is not ProductOwnerOperationPins
+            ):
+                raise ProductOwnerOperationError("operation pin-set entry is incomplete")
+            key = (project_id, profile_id)
+            if key in seen:
+                raise ProductOwnerOperationError("operation pin set contains a duplicate key")
+            seen.add(key)
+            if pins.profile_id != profile_id:
+                raise ProductOwnerOperationError("operation pin-set profile differs from its key")
+            if key not in pins.capsule.project_profiles:
+                raise ProductOwnerOperationError("operation pin-set key is absent from its capsule")
+            if common is None:
+                common = pins
+            elif (
+                pins.owner_identity != common.owner_identity
+                or pins.owner_process != common.owner_process
+                or pins.execution_basis != common.execution_basis
+                or pins.resource_digest != common.resource_digest
+                or pins.settings_digest != common.settings_digest
+                or pins.provider_id != common.provider_id
+                or pins.capsule is not common.capsule
+                or pins.capsule_digest != common.capsule_digest
+            ):
+                raise ProductOwnerOperationError("operation pin set mixes generation identities")
+        assert common is not None
+        if seen != set(common.capsule.project_profiles):
+            raise ProductOwnerOperationError(
+                "operation pin set omits capsule Project/profile entries"
+            )
+
+    def resolve(self, project_id: str, profile_id: str) -> ProductOwnerOperationPins:
+        for entry_project, entry_profile, pins in self.entries:
+            if entry_project == project_id and entry_profile == profile_id:
+                return pins
+        raise ProductOwnerOperationError("operation Project/profile is absent from owner pins")
+
+
+@dataclass(frozen=True, slots=True)
 class OwnerOperationLaunchEvidence:
     """Owner-only launcher result with durable intent and exact OBSERVED readback."""
 
@@ -484,7 +541,7 @@ class ProductOwnerOperationCoordinator:
     def __init__(
         self,
         generation: str,
-        pins: ProductOwnerOperationPins,
+        pins: ProductOwnerOperationPins | ProductOwnerOperationPinSet,
         launch_handler: LaunchHandler,
         resolution_handler: ResolutionHandler,
         *,
@@ -494,9 +551,10 @@ class ProductOwnerOperationCoordinator:
             raise ProductOwnerOperationError("generation identity is required")
         if not callable(launch_handler) or not callable(resolution_handler):
             raise ProductOwnerOperationError("owner routing handlers are required")
-        if type(pins) is not ProductOwnerOperationPins:
+        if type(pins) not in (ProductOwnerOperationPins, ProductOwnerOperationPinSet):
             raise ProductOwnerOperationError("owner operation requires exact immutable pins")
-        if str(pins.owner_identity.generation) != generation:
+        owner_pins = pins if isinstance(pins, ProductOwnerOperationPins) else pins.entries[0][2]
+        if str(owner_pins.owner_identity.generation) != generation:
             raise ProductOwnerOperationError("owner pins belong to another generation")
         self._generation = generation
         self._pins = pins
@@ -697,16 +755,15 @@ class ProductOwnerOperationCoordinator:
             raise ProductOwnerOperationError("lease and operation must share the owner task")
         if lease.generation != self._generation:
             raise ProductOwnerOperationError("lease belongs to another generation")
-        if self._pins.execution_basis != "CODEX_PROCESS_BOUND_V1":
-            raise ProductOwnerOperationError("fixed-fake owners cannot request Codex process use")
         if operation.task_key != key:
             raise ProductOwnerOperationError("operation Task differs from the held Task lock")
-        if operation.profile_id != self._pins.profile_id:
-            raise ProductOwnerOperationError("operation profile differs from owner pins")
-        if read_current_process_identity() != self._pins.owner_process:
-            raise ProductOwnerOperationError("owner process identity changed")
         if type(operation) is not (TaskOwnerOperation if kind == "TASK" else QuotaOwnerOperation):
             raise ProductOwnerOperationError("operation kind does not match its binding")
+        pins = self._resolve_pins(key.project_id, operation.profile_id)
+        if pins.execution_basis != "CODEX_PROCESS_BOUND_V1":
+            raise ProductOwnerOperationError("fixed-fake owners cannot request Codex process use")
+        if read_current_process_identity() != pins.owner_process:
+            raise ProductOwnerOperationError("owner process identity changed")
         task_lock.revalidate(key)
         binding = _OwnerOperationBinding(
             owner_task=owner,
@@ -714,7 +771,7 @@ class ProductOwnerOperationCoordinator:
             task_lock=task_lock,
             lease=lease,
             generation=self._generation,
-            pins=self._pins,
+            pins=pins,
             kind=kind,
             operation=operation,
         )
@@ -852,6 +909,20 @@ class ProductOwnerOperationCoordinator:
         finally:
             if not binding.unresolved and self._active_binding is binding:
                 self._active_binding = None
+
+    def _resolve_pins(self, project_id: str, profile_id: str) -> ProductOwnerOperationPins:
+        pins = self._pins
+        if isinstance(pins, ProductOwnerOperationPinSet):
+            selected = pins.resolve(project_id, profile_id)
+        else:
+            if pins.profile_id != profile_id:
+                raise ProductOwnerOperationError("operation profile differs from owner pins")
+            if (project_id, profile_id) not in pins.capsule.project_profiles:
+                raise ProductOwnerOperationError(
+                    "operation Project/profile is absent from owner pins"
+                )
+            selected = pins
+        return selected
 
     async def _settle_and_prove_scope_empty(
         self,
@@ -1174,6 +1245,7 @@ __all__ = [
     "OwnerOperationLaunchEvidence",
     "ProductOwnerOperationCoordinator",
     "ProductOwnerOperationError",
+    "ProductOwnerOperationPinSet",
     "ProductOwnerOperationPins",
     "QuotaOwnerOperation",
     "TaskOwnerOperation",
