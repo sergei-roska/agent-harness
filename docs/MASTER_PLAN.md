@@ -3447,3 +3447,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   exhausted, and retry-record removal after the Task leaves WAITING_FOR_QUOTA. M2-R1 remains open
   until the retry storage is also validated as an existing-only Product Runtime resource under the
   generation identity, and the integrated owner-driven resume/switch path is accepted.
+
+## 199. M2-R1 durable quota-observation retry implementation candidate (2026-11-08)
+
+- Added a separate atomic Project/Task-scoped observer retry record with failed time, positive
+  failure count and bounded next retry time. Retry back-off uses the quota base/cap and persists
+  across runner construction. A future retry suppresses discovery and locked visits independently
+  of missing or expired normal wait data; malformed retry data blocks rather than resetting the
+  schedule. Failed observations do not write quota-exhaustion evidence.
+- A successful exhausted observation restores the normal QuotaWait and clears the retry record.
+  Task transitions out of WAITING_FOR_QUOTA clear retry data. Retry directory validation is
+  existing-only and its identity is included in the Product Runtime fixed directory digest.
+- Focused tests cover missing and expired normal waits, fresh-runner persistence, repeated passes
+  before retry, due fresh observation, exhausted restoration, Task exit, scoped back-off, malformed
+  retry data and directory validation/identity. The focused runner and Runtime suites passed 360
+  tests; Ruff lint/format and repository mypy passed. Full repository pytest was not run.
+- Status: implementation candidate pending independent review. It does not establish integrated
+  owner-driven Codex resume/profile switching, live provider behavior, or M2 exit.

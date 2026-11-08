@@ -484,6 +484,13 @@ async def test_product_runner_due_visit_carries_cancellation_to_locked_run() -> 
     runner._role_id = "role.dev"
     runner._tasks = TaskPort()
     runner._waits = WaitPort()
+
+    class RetryPort:
+        def get(self, project_id: str, task_id: str) -> None:
+            assert (project_id, task_id) == (key.project_id, key.task_id)
+            return None
+
+    runner._observation_retries = RetryPort()
     runner._process_use_gate = None
     runner._process_use_generation = None
     runner._now = lambda: NOW

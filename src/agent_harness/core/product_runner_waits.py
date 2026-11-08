@@ -15,6 +15,7 @@ from agent_harness.core.product_runner_types import ProductRunnerSettings
 from agent_harness.state import TaskKey, TaskPageCursor
 
 _FORMAT = "agent-harness-product-runner-quota-wait-v1"
+_RETRY_FORMAT = "agent-harness-product-runner-quota-observation-retry-v1"
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _SUFFIX = ".json"
 
@@ -37,6 +38,17 @@ class QuotaWaitPage:
 
     task_keys: tuple[TaskKey, ...]
     next_cursor: TaskPageCursor | None
+
+
+@dataclass(frozen=True)
+class QuotaObservationRetry:
+    """A failed quota observation retry schedule, separate from confirmed exhaustion."""
+
+    project_id: str
+    task_id: str
+    failed_at: datetime
+    failure_count: int
+    next_retry_at: datetime
 
 
 def plan_next_check(
@@ -188,6 +200,127 @@ class QuotaWaitRegistry:
             os.close(descriptor)
 
 
+class QuotaObservationRetryRegistry:
+    """Atomic Project/Task-scoped retry schedules for failed quota observations."""
+
+    def __init__(self, directory: Path, *, existing_only: bool = False) -> None:
+        if type(existing_only) is not bool:
+            raise ValueError("existing_only must be a bool")
+        self._directory = directory
+        if existing_only:
+            _require_existing_private_directory(directory)
+        else:
+            directory.mkdir(mode=0o700, exist_ok=True)
+
+    def get(self, project_id: str, task_id: str) -> QuotaObservationRetry | None:
+        TaskKey(project_id=project_id, task_id=task_id)
+        path = self._path(project_id, task_id)
+        try:
+            return self._read(path, project_id, task_id)
+        except FileNotFoundError:
+            return None
+
+    def record_failure(
+        self,
+        project_id: str,
+        task_id: str,
+        failed_at: datetime,
+        settings: ProductRunnerSettings,
+    ) -> QuotaObservationRetry:
+        TaskKey(project_id=project_id, task_id=task_id)
+        _aware_utc(failed_at)
+        previous = self.get(project_id, task_id)
+        count = 1 if previous is None else previous.failure_count + 1
+        retry_base = (
+            failed_at.astimezone(UTC)
+            if previous is None
+            else max(failed_at.astimezone(UTC), previous.next_retry_at)
+        )
+        seconds = min(
+            settings.quota_backoff_seconds * (2 ** min(count - 1, 20)),
+            settings.quota_backoff_max_seconds,
+        )
+        retry = QuotaObservationRetry(
+            project_id=project_id,
+            task_id=task_id,
+            failed_at=failed_at.astimezone(UTC),
+            failure_count=count,
+            next_retry_at=retry_base + timedelta(seconds=seconds),
+        )
+        target = self._path(project_id, task_id)
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        payload = json.dumps(
+            {
+                "format": _RETRY_FORMAT,
+                "project_id": retry.project_id,
+                "task_id": retry.task_id,
+                "failed_at": retry.failed_at.isoformat(),
+                "failure_count": retry.failure_count,
+                "next_retry_at": retry.next_retry_at.isoformat(),
+            },
+            ensure_ascii=True,
+            sort_keys=True,
+        ).encode("ascii")
+        temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        flags = os.O_CREAT | os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(temporary, flags, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+            raise
+        QuotaWaitRegistry._sync_directory(target.parent)
+        return retry
+
+    def remove(self, project_id: str, task_id: str) -> None:
+        TaskKey(project_id=project_id, task_id=task_id)
+        target = self._path(project_id, task_id)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(target)
+        if target.parent.is_dir():
+            QuotaWaitRegistry._sync_directory(target.parent)
+
+    def _path(self, project_id: str, task_id: str) -> Path:
+        if not _NAME.fullmatch(project_id) or not _NAME.fullmatch(task_id):
+            raise ValueError("Task identity is not usable as a record name")
+        return self._directory / "projects" / project_id / f"{task_id}{_SUFFIX}"
+
+    def _read(self, path: Path, project_id: str, task_id: str) -> QuotaObservationRetry:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise ValueError("record is not a regular file")
+            raw = os.read(descriptor, 65536)
+        finally:
+            os.close(descriptor)
+        data = json.loads(raw.decode("ascii"))
+        if not isinstance(data, dict) or data["format"] != _RETRY_FORMAT:
+            raise ValueError("observation retry record format is invalid")
+        count = data["failure_count"]
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            raise ValueError("observation retry failure count is invalid")
+        retry = QuotaObservationRetry(
+            project_id=_text(data["project_id"]),
+            task_id=_text(data["task_id"]),
+            failed_at=_timestamp(data["failed_at"]),
+            failure_count=count,
+            next_retry_at=_timestamp(data["next_retry_at"]),
+        )
+        if (
+            retry.project_id != project_id
+            or retry.task_id != task_id
+            or retry.next_retry_at <= retry.failed_at
+        ):
+            raise ValueError("observation retry record identity or schedule is invalid")
+        return retry
+
+
 def _require_existing_private_directory(path: Path) -> None:
     try:
         info = os.lstat(path)
@@ -223,4 +356,17 @@ def _timestamp(value: object) -> datetime:
         raise ValueError("timestamp is outside the supported UTC range") from error
 
 
-__all__ = ["QuotaWait", "QuotaWaitPage", "QuotaWaitRegistry", "plan_next_check"]
+def _aware_utc(value: datetime) -> datetime:
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise ValueError("timestamp must be timezone-aware")
+    return value.astimezone(UTC)
+
+
+__all__ = [
+    "QuotaObservationRetry",
+    "QuotaObservationRetryRegistry",
+    "QuotaWait",
+    "QuotaWaitPage",
+    "QuotaWaitRegistry",
+    "plan_next_check",
+]

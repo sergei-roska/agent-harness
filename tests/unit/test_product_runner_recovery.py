@@ -1571,6 +1571,8 @@ async def test_two_exhausted_profiles_are_observed_once_each_on_resume(tmp_path:
 
 
 async def test_an_observation_failure_does_not_record_a_quota_wait(tmp_path: Path) -> None:
+    from agent_harness.core.product_runner_waits import QuotaObservationRetryRegistry
+
     env = make_env(tmp_path, profiles=("alpha",))
     env.observer.answers = {"profile.alpha": RuntimeError("observer down")}
     await submit(env)
@@ -1579,6 +1581,8 @@ async def test_an_observation_failure_does_not_record_a_quota_wait(tmp_path: Pat
     assert env.head().task.state == "RUNNING"
     assert env.bundle().steps == () and env.bundle().attempts == ()
     assert await env.runner.quota_wait(env.key()) is None
+    retries = QuotaObservationRetryRegistry(env.state_root / "runner-quota-observation-retries")
+    assert retries.get(env.key().project_id, env.key().task_id) is None
     assert (await env.runner.due_quota_waits(datetime.now(UTC) + timedelta(days=1))).task_keys == ()
     again = await env.runner.run(env.key())
     assert again.status == "OBSERVATION_FAILED"
@@ -1631,6 +1635,166 @@ async def test_missing_and_unreadable_wait_records_are_due_and_recheck_quota(
     stale = directory / "task.other.json"
     stale.write_text("{}")
     assert (await env.runner.due_quota_waits(far)).task_keys == (env.key(),)
+
+
+@pytest.mark.parametrize("lost_index", ["missing", "expired"])
+async def test_failed_observation_after_lost_wait_uses_durable_retry_schedule(
+    tmp_path: Path, lost_index: str
+) -> None:
+    import json
+
+    from agent_harness.core.product_runner_waits import QuotaObservationRetryRegistry
+
+    now = datetime.now(UTC)
+    settings = ProductRunnerSettings(
+        required_capability_ids=("execution.fake_fixture",),
+        quota_backoff_seconds=30,
+        quota_backoff_max_seconds=60,
+    )
+    env = make_env(tmp_path, profiles=("alpha",), settings=settings)
+    env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=now - timedelta(1))}
+    await submit(env)
+    await env.runner.run(env.key())
+    wait_path = (
+        env.state_root / "runner-quota-waits" / "projects" / env.key().project_id / "task.one.json"
+    )
+    if lost_index == "missing":
+        wait_path.unlink()
+    else:
+        data = json.loads(wait_path.read_text())
+        data["next_check_at"] = (now - timedelta(seconds=1)).isoformat()
+        wait_path.write_text(json.dumps(data))
+
+    env.observer.answers = {"profile.alpha": RuntimeError("observer unavailable")}
+    first = await env.runner.visit_due_quota_wait(env.key())
+    assert first is not None and first.status == "OBSERVATION_FAILED"
+    retries = QuotaObservationRetryRegistry(env.state_root / "runner-quota-observation-retries")
+    scheduled = retries.get(env.key().project_id, env.key().task_id)
+    assert scheduled is not None
+    assert scheduled.failure_count == 1 and scheduled.failed_at >= now
+    assert scheduled.next_retry_at == scheduled.failed_at + timedelta(seconds=30)
+    wait_after_failure = await env.runner.quota_wait(env.key())
+    if lost_index == "missing":
+        assert wait_after_failure is None
+    else:
+        assert wait_after_failure is not None
+        assert wait_after_failure.next_check_at < scheduled.failed_at
+    assert attempts(env) == []
+
+    env.observer.calls.clear()
+    restarted = env.new_runner()
+    for _ in range(3):
+        before_retry = await restarted.due_quota_waits(
+            scheduled.next_retry_at - timedelta(microseconds=1)
+        )
+        assert before_retry.task_keys == ()
+    assert await restarted.visit_due_quota_wait(env.key()) is None
+    assert env.observer.calls == []
+    assert attempts(env) == []
+
+    env.observer.answers = {
+        "profile.alpha": reading(
+            "EXHAUSTED", reset_at=scheduled.next_retry_at - timedelta(seconds=1)
+        )
+    }
+    outcome = await env.new_runner(
+        clock=lambda: max(scheduled.next_retry_at, datetime.now(UTC))
+    ).visit_due_quota_wait(env.key())
+    assert outcome is not None and outcome.status == "WAITING_FOR_QUOTA"
+    assert env.observer.calls == ["profile.alpha"]
+    assert attempts(env) == []
+    assert retries.get(env.key().project_id, env.key().task_id) is None
+    restored = await env.new_runner().quota_wait(env.key())
+    assert restored is not None and restored.next_check_at > scheduled.next_retry_at
+
+
+async def test_observation_retry_backoff_is_monotonic_and_project_task_scoped(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.core.product_runner_waits import QuotaObservationRetryRegistry
+
+    settings = ProductRunnerSettings(
+        required_capability_ids=("execution.fake_fixture",),
+        quota_backoff_seconds=10,
+        quota_backoff_max_seconds=15,
+    )
+    registry = QuotaObservationRetryRegistry(tmp_path / "retry-index")
+    first_at = datetime.now(UTC)
+    first = registry.record_failure("project.alpha", "task.same", first_at, settings)
+    second_at = first.next_retry_at
+    second = QuotaObservationRetryRegistry(tmp_path / "retry-index").record_failure(
+        "project.alpha", "task.same", second_at, settings
+    )
+    assert first.failure_count == 1
+    assert second.failure_count == 2
+    assert second.next_retry_at == second.failed_at + timedelta(seconds=15)
+    assert registry.get("project.beta", "task.same") is None
+    assert registry.get("project.alpha", "task.other") is None
+    assert registry.get("project.alpha", "task.same") == second
+    backward = registry.record_failure(
+        "project.alpha", "task.same", first_at - timedelta(seconds=1), settings
+    )
+    assert backward.failure_count == 3
+    assert backward.failed_at < second.failed_at
+    assert backward.next_retry_at > second.next_retry_at
+
+
+async def test_malformed_observation_retry_fails_closed_during_discovery(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.core.product_runner_waits import QuotaObservationRetryRegistry
+
+    env = make_env(tmp_path, profiles=("alpha",))
+    env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=later(-1))}
+    await submit(env)
+    await env.runner.run(env.key())
+    (env.state_root / "runner-quota-waits" / "projects" / PROJECT / "task.one.json").unlink()
+    env.observer.answers = {"profile.alpha": RuntimeError("observer unavailable")}
+    await env.runner.visit_due_quota_wait(env.key())
+    retries = QuotaObservationRetryRegistry(env.state_root / "runner-quota-observation-retries")
+    path = (
+        env.state_root / "runner-quota-observation-retries" / "projects" / PROJECT / "task.one.json"
+    )
+    assert retries.get(PROJECT, "task.one") is not None
+    path.write_text("{not json")
+    with pytest.raises(RunnerBlocked, match="retry schedule is unreadable"):
+        await env.runner.due_quota_waits(datetime.now(UTC) + timedelta(days=1))
+    with pytest.raises(RunnerBlocked, match="retry schedule is unreadable"):
+        await env.runner.visit_due_quota_wait(env.key())
+
+
+async def test_retry_record_is_cleared_when_waiting_task_leaves_quota_wait(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.core.product_runner_waits import QuotaObservationRetryRegistry
+
+    now = datetime.now(UTC)
+    settings = ProductRunnerSettings(
+        required_capability_ids=("execution.fake_fixture",),
+        quota_backoff_seconds=1,
+        quota_backoff_max_seconds=1,
+    )
+    env = make_env(tmp_path, profiles=("alpha",), settings=settings)
+    env.observer.answers = {"profile.alpha": reading("EXHAUSTED", reset_at=now - timedelta(1))}
+    await submit(env)
+    await env.runner.run(env.key())
+    wait_path = (
+        env.state_root / "runner-quota-waits" / "projects" / env.key().project_id / "task.one.json"
+    )
+    wait_path.unlink()
+    env.observer.answers = {"profile.alpha": RuntimeError("observer unavailable")}
+    await env.new_runner(
+        clock=lambda: datetime.now(UTC) - timedelta(seconds=2)
+    ).visit_due_quota_wait(env.key())
+    retries = QuotaObservationRetryRegistry(env.state_root / "runner-quota-observation-retries")
+    scheduled = retries.get(env.key().project_id, env.key().task_id)
+    assert scheduled is not None
+    env.observer.answers = {"profile.alpha": reading("AVAILABLE")}
+    env.factory_queue.append(env.fake("SUCCESS"))
+    outcome = await env.new_runner().visit_due_quota_wait(env.key())
+    assert outcome is not None and outcome.status == "WAITING_FOR_APPROVAL"
+    assert retries.get(env.key().project_id, env.key().task_id) is None
+    assert attempts(env) == [("attempt.1.1", "SUCCEEDED")]
 
 
 async def test_out_of_range_utc_wait_timestamp_is_due_during_scan_and_locked_visit(

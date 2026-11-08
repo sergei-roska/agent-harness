@@ -2,7 +2,8 @@
 
 Status: accepted contract. ProductRunner page discovery and locked due-visit revalidation are
 implemented. Runtime owner, scheduler, timer, provider dispatch and live quota action remain open.
-The TaskStore remains authoritative for Task identity and lifecycle.
+The TaskStore remains authoritative for Task identity and lifecycle. The separate durable
+observation-retry implementation is an M2-R1 candidate pending independent review.
 
 ## Product behavior this supports
 
@@ -47,11 +48,16 @@ provider, workspace, or adapter. Existing spending and execution gates remain au
   counts as due now. A valid matching record is due when `now >= next_check_at`; an earlier reset
   hint is never proof of quota availability. Non-waiting, non-Product, and other-Project Tasks are
   never returned, regardless of stale files.
+- A separate Project/Task-scoped observation-retry record takes precedence over normal wait timing.
+  A valid future retry time defers discovery even if the normal wait record is missing or expired.
+  A due retry permits fresh observation; it does not itself permit dispatch. A missing retry record
+  falls back to normal wait due rules. An unreadable or malformed retry record fails closed and
+  cannot silently reset back-off.
 - TaskStore page errors fail closed: no result or cursor is returned and no owner progress is
   committed. A retry uses the same input cursor. A wait-file read error follows the missing-file
   rule and cannot alter Task state.
 
-The page-size bound limits the number of Task records and wait files examined by one call. It
+The page-size bound limits the number of Task records and index files examined by one call. It
 does not promise a wall-clock or byte bound for validating each Task's complete receipt chain.
 
 ## Cursor and restart behavior
@@ -86,6 +92,17 @@ visit after an index loss or an ambiguous legacy entry. The visit must still rec
 state and wait timing under the Task lock, and all independent Spending Guard and execution
 permissions still apply. This protocol grants no live execution authorization.
 
+Observation failures have a different meaning from confirmed exhaustion and must not be written as
+`QuotaWait` evidence. For a Task already in `WAITING_FOR_QUOTA`, each failed fresh observation
+atomically increments a positive failure count and records `failed_at` and a bounded `next_retry_at`
+under `runner-quota-observation-retries/projects/<project_id>/<task_id>.json`. The back-off uses the
+quota back-off base and cap and survives runner restart. A failed observation for another Task
+state creates no retry record. On a later successful observation that still finds all eligible
+profiles exhausted, ProductRunner writes the normal quota wait and clears the observation retry.
+When the Task leaves `WAITING_FOR_QUOTA`, its retry record is removed. The retry directory is an
+existing-only Product Runtime resource and is included in opened directory pins and the fixed
+generation digest. This candidate does not establish owner-driven resume or profile switching.
+
 ## Candidate revalidation and state changes
 
 A page is advisory because a Task or wait record can change after it is read. The caller must not
@@ -99,8 +116,11 @@ runner calls:
    used by page discovery, then evaluates it against a fresh aware current time. A future matching
    legacy-only record must defer the visit just like a future Project-qualified record; a missing,
    malformed, unreadable, or identity-mismatched record is due now.
-3. Returns without provider activity when the Task is no longer waiting or a valid entry is not
-   due; otherwise advances the Task through the existing `_run_locked` path.
+3. Reads the separate retry record. A valid future `next_retry_at` defers the visit; a due retry
+   invokes `_run_locked` for fresh observation, and no retry record leaves the normal wait due rule
+   in effect. A malformed or unreadable retry record blocks the visit.
+4. Returns without provider activity when the Task is no longer waiting or the applicable schedule
+   is not due; otherwise advances the Task through the existing `_run_locked` path.
 
 This revalidation is separate from `run()`: an explicit `run()` call remains an explicit resume
 and is not blocked by the scheduling hint. Reconciliation does not rewrite or remove index files;

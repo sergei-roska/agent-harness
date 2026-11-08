@@ -387,6 +387,7 @@ def _provision(
     fixed_directories = [
         root / "runner-locks",
         root / "runner-quota-waits",
+        root / "runner-quota-observation-retries",
         root / "projects",
     ]
     for project_id in PROJECTS:
@@ -904,7 +905,10 @@ def test_existing_factory_refuses_unsafe_sqlite_companion(tmp_path: Path) -> Non
     assert _file_hashes(root) == before
 
 
-@pytest.mark.parametrize("directory_name", ["runner-locks", "runner-quota-waits", "projects"])
+@pytest.mark.parametrize(
+    "directory_name",
+    ["runner-locks", "runner-quota-waits", "runner-quota-observation-retries", "projects"],
+)
 def test_existing_factory_refuses_external_directory_symlinks_before_writes(
     tmp_path: Path, directory_name: str
 ) -> None:
@@ -980,7 +984,10 @@ def test_handle_validation_detects_state_root_replacement(tmp_path: Path) -> Non
         resources.validate()
 
 
-@pytest.mark.parametrize("directory_name", ["runner-locks", "runner-quota-waits", "projects"])
+@pytest.mark.parametrize(
+    "directory_name",
+    ["runner-locks", "runner-quota-waits", "runner-quota-observation-retries", "projects"],
+)
 def test_handle_validation_detects_resource_directory_replacement(
     tmp_path: Path, directory_name: str
 ) -> None:
@@ -4468,6 +4475,7 @@ def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
     directory_names = (
         "runner-locks",
         "runner-quota-waits",
+        "runner-quota-observation-retries",
         "projects",
         f"projects/{project_root}",
         f"projects/{project_root}/workspaces",
@@ -4523,6 +4531,7 @@ def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
     maximum_project_directory_names = (
         "runner-locks",
         "runner-quota-waits",
+        "runner-quota-observation-retries",
         "projects",
         f"projects/{maximum_project_root}",
         f"projects/{maximum_project_root}/workspaces",
@@ -4710,6 +4719,7 @@ _FIXED_REPLACEMENT_TARGETS = (
     *(f"store:{name}" for name in _FIXED_DATABASE_NAMES),
     "directory:runner-locks",
     "directory:runner-quota-waits",
+    "directory:runner-quota-observation-retries",
     "directory:projects",
     f"directory:projects/{_PROJECT_ROOT}",
     f"directory:projects/{_PROJECT_ROOT}/workspaces",
@@ -4810,6 +4820,7 @@ def test_process_controller_child_rejects_pinned_file_replacement_before_claim(
     (
         "runner-locks",
         "runner-quota-waits",
+        "runner-quota-observation-retries",
         "projects",
         f"projects/{_PROJECT_ROOT}",
         f"projects/{_PROJECT_ROOT}/workspaces",
