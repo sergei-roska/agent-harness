@@ -22,7 +22,10 @@ from agent_harness.providers.codex.client import AppServerClient, ClientLimits, 
 from agent_harness.providers.codex.launch import ScopeSettings, list_profile_units, try_lock_profile
 from agent_harness.providers.codex.profile_home import (
     CodexConfigLayerError,
+    CodexLaunchSpec,
+    CodexProfileHomeIntegrityError,
     CodexProfileHomeInvalidInput,
+    prepare_launch,
 )
 from agent_harness.providers.codex.quota import (
     CodexQuotaBoundaryError,
@@ -156,6 +159,35 @@ async def test_only_allowed_methods_are_sent(tmp_path: Path) -> None:
     params = [json.loads(x).get("params") for x in rig.log.read_text().splitlines()]
     assert params[3] == {"refreshToken": False}
     assert params[4] == {"supportsLunaReserve": False, "excludeResetCreditDetails": True}
+
+
+async def test_auth_file_replacement_after_preflight_prevents_quota_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = Rig(tmp_path)
+    settings = rig.settings({"account": CHATGPT, "rateLimits": body()})
+    original_prepare = prepare_launch
+
+    def prepare_then_add_auth_file(
+        root: Path,
+        profile_id: str,
+        codex_binary: Path,
+        **kwargs: Any,
+    ) -> CodexLaunchSpec:
+        launch = original_prepare(root, profile_id, codex_binary, **kwargs)
+        auth_file = launch.layout.codex_home / "auth.json"
+        auth_file.write_text("non-secret test marker", encoding="ascii")
+        auth_file.chmod(0o600)
+        return launch
+
+    monkeypatch.setattr(
+        "agent_harness.providers.codex.quota.prepare_launch", prepare_then_add_auth_file
+    )
+    with pytest.raises(CodexProfileHomeIntegrityError):
+        await observe_codex_quota(settings, "p1", clock=lambda: NOW)
+
+    assert not rig.pid_file.exists()
+    assert not rig.log.exists()
 
 
 async def test_exhausted_by_reached_type_uses_latest_full_window_reset(tmp_path: Path) -> None:

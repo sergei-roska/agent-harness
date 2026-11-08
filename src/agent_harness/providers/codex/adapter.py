@@ -112,6 +112,7 @@ from agent_harness.providers.codex.profile_home import (
     CodexProfileHomeInvalidInput,
     prepare_launch,
     validate_config_read_layers,
+    verify_auth_file_identity,
 )
 from agent_harness.providers.codex.quota import subscription_guard_safe
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
@@ -831,6 +832,10 @@ class CodexAppServerAdapter:
                 )
             ) from None
         session.unit_full = scope.unit_full
+        try:
+            verify_auth_file_identity(launch.layout, launch.auth_file_identity)
+        except (CodexProfileHomeError, OSError) as error:
+            raise self._profile_refusal(error) from None
         client: AppServerClient[TerminationReport] = AppServerClient(
             self._launch_spec(launch, scope),
             check_outgoing=(

@@ -103,9 +103,12 @@ Proposed requirements before any operation:
    absence of forbidden `.env` sources, and expected provider binary/version
    where relevant. Offline checks do not establish credential validity.
 
-The current adapter does not enforce all these checks. In particular, current
-home integrity scanning intentionally permits `auth.json` and does not inspect
-its metadata or contents.
+The current implementation candidate checks metadata for a present `auth.json`
+without reading its contents and rechecks the observed identity immediately
+before adapter or quota process launch. This does not authenticate the profile,
+enforce lifecycle eligibility, or prevent a later same-user file change. The
+profile-home implementation details are recorded in
+[CODEX_PROFILE_HOME.md](CODEX_PROFILE_HOME.md#credential-lifecycle-status).
 
 ### Provisioning preflight and transition
 

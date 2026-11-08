@@ -48,6 +48,7 @@ from agent_harness.providers.codex.profile_home import (
     CodexProfileLayout,
     prepare_launch,
     validate_config_read_layers,
+    verify_auth_file_identity,
 )
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
 from agent_harness.state.invocations import ProcessUseJournalStore
@@ -625,6 +626,7 @@ async def _observe_locked(
     launch = prepare_launch(
         settings.profiles_root, profile_id, settings.codex_binary, path=settings.path
     )
+    verify_auth_file_identity(launch.layout, launch.auth_file_identity)
     scope = None
     if lock is not None and settings.scope is not None:
         if settings.process_use_capsule is not None and settings.process_use_journal is not None:
