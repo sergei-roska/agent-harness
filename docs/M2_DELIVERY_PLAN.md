@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `5b592f5`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `b73c71f`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -473,7 +473,8 @@ or change fake-only startup. See [MASTER_PLAN section 177](MASTER_PLAN.md#177-m2
 
 ##### M2-P2b-2k. Co-hold the Product Task lock and generation process-use lease
 
-Status: implemented offline, pending independent review. Baseline: `5b592f5`. Boundary:
+Status: implemented and accepted offline after independent Sol review on 2026-11-08. Commit:
+`b73c71f`. Baseline: `5b592f5`. Boundary:
 `core/product_runner.py`, `core/product_runner_types.py`, `runtime/product_process_use_gate.py`,
 `runtime/product_generation.py`, and focused ProductRunner, gate, and generation tests. Each
 `ProductRuntimeGeneration` creates one generation-bound gate and shares it with all fake-only
@@ -498,10 +499,13 @@ Evidence: the combined focused command passed 216 tests:
 uv run --locked pytest -q tests/unit/test_product_process_use_gate.py tests/unit/test_product_runner.py tests/unit/test_product_runtime_resource_factory.py
 ```
 
-Scoped Ruff lint, format and mypy, `git diff --check`, and ASCII checks passed. Exact scoped static
-commands are recorded in MASTER_PLAN section 178. The full repository suite was not run.
-Independent review is pending. Evidence and review status are recorded in
-[MASTER_PLAN section 178](MASTER_PLAN.md#178-m2-p2b-2k-generation-lease-and-task-lock-coheld-pending-independent-review-2026-11-08).
+Scoped Ruff lint, format and mypy, `git diff --check`, and ASCII checks passed. The full repository
+suite was not run. A full repository mypy run reports 24 existing `AppServerClient`
+generic-annotation errors in 8 files; the same errors reproduce on baseline `5b592f5` and a separate
+correction is in progress. Sol independently approved the visit coordination with no blockers,
+confirming exact Task-lock/lease co-ownership, STOP closure and recovery fencing, and the documented
+recovery/reconciliation exclusion. Evidence and review are recorded in
+[MASTER_PLAN section 178](MASTER_PLAN.md#178-m2-p2b-2k-generation-lease-and-task-lock-coheld-implemented-and-accepted-offline-2026-11-08).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 

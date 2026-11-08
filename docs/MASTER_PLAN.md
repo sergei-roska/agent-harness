@@ -2897,7 +2897,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   remains `FIXED_FAKE_V1`. M2-P2b-2i active cleanup guard issuance and Product/Codex wiring remain
   open.
 
-## 178. M2-P2b-2k generation lease and Task lock co-held pending independent review (2026-11-08)
+## 178. M2-P2b-2k generation lease and Task lock co-held implemented and accepted offline (2026-11-08)
 
 - Based on develop baseline `5b592f5`, each `ProductRuntimeGeneration` creates one
   `ProductProcessUseGate` bound to its generation and shares it with every ProductRunner binding.
@@ -2934,6 +2934,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   uv run --locked mypy src/agent_harness/core/product_runner.py src/agent_harness/core/product_runner_types.py src/agent_harness/runtime/product_process_use_gate.py src/agent_harness/runtime/product_generation.py tests/unit/test_product_runner.py tests/unit/test_product_process_use_gate.py tests/unit/test_product_runtime_resource_factory.py
   ```
 
-- `git diff --check` and ASCII checks passed; the full repository suite was not run.
+- `git diff --check` and ASCII checks passed; the full repository suite was not run. A full repository
+  mypy run reports 24 `AppServerClient` generic-annotation errors in 8 files; the same errors were
+  reproduced on baseline `5b592f5`, and a separate correction is in progress.
 - This is offline fake-only visit coordination. It adds no Codex, systemd, provider, model, account,
-  paid, active cleanup, process-stop, or empty-scope authority. Independent review is pending.
+  paid, active cleanup, process-stop, or empty-scope authority. Sol independently approved the slice
+  with no blockers, confirming lease/Task-lock co-ownership, STOP closure, recovery admission fences,
+  and the explicitly excluded `recover()`/`reconcile_attempt()` paths.
