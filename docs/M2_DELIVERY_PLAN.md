@@ -125,9 +125,10 @@ P2b-2c acquisition-backed profile-lock duplication, P2b-2d typed owner request b
 P2b-2e owner profile-lock capability bridge are also implemented and accepted offline.
 The active owner-operation cleanup path now proves exact scope emptiness and gates terminal
 resolution through 2p. Task-side owner-mediated Codex adapter support is implemented and accepted
-offline in 2q; Product Runtime generation wiring and quota mediation remain open. Installed
-STOP/recovery lifecycle integration remains open; the current Product startup is still fixed-fake
-only. See the
+offline in 2q; exact Project/profile pin selection is accepted offline in 2r and owner-mediated
+quota observation is accepted offline in 2s. Product Runtime generation wiring, process-bound START,
+and installed STOP/recovery lifecycle integration remain open; current Product startup is still
+fixed-fake only. See the
 [accepted active-generation gate contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate),
 [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
 and [protocol-task ownership clarification](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-p2b-2-protocol-task-ownership-clarification).
