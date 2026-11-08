@@ -3148,7 +3148,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   START selection, P3 installed-child recovery acceptance, live systemd/provider, account, model or
   paid operation is enabled. M2 remains open. See the [2p delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2p-prove-exact-scope-emptiness-and-compose-terminal-resolution) and [README status](../README.md).
 
-## 187. M2-S1a Codex auth-file metadata preflight candidate (2026-11-08)
+## 187. M2-S1a Codex auth-file metadata preflight accepted offline (2026-11-08)
 
 - The profile-home integrity check now inspects a present `auth.json` through an open directory
   chain with no-follow opens. It requires a regular file owned by the Harness user, readable by
@@ -3159,9 +3159,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Unsafe metadata, symlinks, hardlinks, wrong type, and file appearance/replacement after preflight
   are refused without creating a child. A missing file produces no identity, not an authenticated
   or eligible state. The check cannot prevent a same-user file change after the final preflight.
-- Verification: profile-home 74 tests, adapter 183 tests and quota 114 tests passed (371 total).
+- Verification: profile-home 75 tests, adapter 183 tests and quota 114 tests passed (372 total).
   Full mypy passed on 269 source files; full Ruff lint/format and `git diff --check` passed. No live
   provider, authentication, account or model action was performed.
-- This implementation candidate is pending independent review. It does not implement credential
-  provisioning, a durable eligibility lifecycle, or per-use Task/quota eligibility gates. M2-S1
+- Independent review approved this S1a slice after rerunning all 75 profile-home tests and refusing
+  root, profile and Codex directory replacement probes with auth both present and absent. It does
+  not implement credential provisioning, a durable eligibility lifecycle, or per-use Task/quota
+  eligibility gates. M2-S1
   and live admission remain open. See the [S1a delivery card](M2_DELIVERY_PLAN.md#m2-s1a-check-codex-auth-file-metadata-at-launch-preflight) and [README status](../README.md).

@@ -699,7 +699,8 @@ from source and supported evidence.
 
 #### M2-S1a. Check Codex auth-file metadata at launch preflight
 
-Status: implementation candidate, pending independent review. The profile-home check opens an
+Status: independently reviewed and accepted offline for S1a on 2026-11-08.
+The profile-home check opens an
 existing `auth.json` without following symlinks or reading contents, then requires a regular file
 owned by the Harness user with owner-read permission, no group/other or execute access, no special
 mode bits, and one link. Its metadata identity is pinned in `CodexLaunchSpec` and rechecked under
@@ -709,10 +710,12 @@ wrong type, foreign owner, hardlink, or absence-to-present change refuses before
 present-unverified, or quarantined profiles to run Tasks or quota. It does not authenticate, read
 credential bytes, provision credentials, or prevent a same-user change after the last preflight.
 
-Evidence: the profile-home suite passed 74 tests, the Codex adapter suite 183 tests, and the Codex
-quota suite 114 tests (371 total). Full repository mypy passed on 269 source files; full Ruff,
-format and diff checks passed. The candidate remains separate from S1 acceptance, live
-authentication and authorization. See [MASTER_PLAN section 187](MASTER_PLAN.md#187-m2-s1a-codex-auth-file-metadata-preflight-candidate-2026-11-08).
+Evidence: the profile-home suite passed 75 tests, the Codex adapter suite 183 tests, and the Codex
+quota suite 114 tests (372 total). Full repository mypy passed on 269 source files; full Ruff,
+format and diff checks passed. Independent review reran all 75 profile-home tests and refused
+root, profile and Codex directory replacement probes with auth both present and absent. The slice
+remains separate from S1 acceptance, live authentication and authorization. See [MASTER_PLAN
+section 187](MASTER_PLAN.md#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08).
 
 ### M2-S2. Obtain bounded current-path live evidence
 

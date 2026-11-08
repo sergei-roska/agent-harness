@@ -86,12 +86,16 @@ live systemd/provider, account, model or paid behavior remain open. M2 remains i
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not
-establish live admission safety or close S1. An S1 candidate now checks present `auth.json`
-metadata without reading bytes and rechecks its identity before adapter/quota process launch. It
-does not establish authentication or eligibility and is pending independent review. Full-repository mypy now passes on 269 source files
-after the `AppServerClient` close-result typing fix; see [MASTER_PLAN section 179](docs/MASTER_PLAN.md#179-m2-full-repository-mypy-restored-after-appserverclient-annotation-fix-2026-11-08).
-The related fake-server client, adapter and quota suites passed 364 tests; the full repository test
-suite has not been run. See [MASTER_PLAN section 181](docs/MASTER_PLAN.md#181-m2-p2b-2l-product-recovery-gated-by-generation-lease-implemented-and-accepted-offline-2026-11-08), [section 178](docs/MASTER_PLAN.md#178-m2-p2b-2k-generation-lease-and-task-lock-co-held-implemented-and-accepted-offline-2026-11-08) and [M2
+establish live admission safety or close S1. S1a now checks present `auth.json` metadata without
+reading bytes, binds the open root/profile/Codex directories to their current paths, and rechecks
+identity before adapter/quota process launch. Independent offline review approved this slice on
+2026-11-08, including replacement probes for root, profile and Codex paths with auth present and
+absent. It does not establish authentication or eligibility; see [S1a evidence](docs/MASTER_PLAN.md#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08).
+Full-repository mypy now passes on 269 source files after the `AppServerClient` close-result typing
+fix; see [MASTER_PLAN section 179](docs/MASTER_PLAN.md#179-m2-full-repository-mypy-restored-after-appserverclient-annotation-fix-2026-11-08).
+The related fake-server client, adapter and quota suites passed 364 tests; the S1a profile-home,
+adapter and quota suites passed 372 tests. The full repository test suite has not been run. See
+[MASTER_PLAN section 181](docs/MASTER_PLAN.md#181-m2-p2b-2l-product-recovery-gated-by-generation-lease-implemented-and-accepted-offline-2026-11-08), [section 178](docs/MASTER_PLAN.md#178-m2-p2b-2k-generation-lease-and-task-lock-co-held-implemented-and-accepted-offline-2026-11-08) and [M2
 delivery plan](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child), [MASTER_PLAN section 162](docs/MASTER_PLAN.md#162-m2-product-start-execution-basis-bound-across-parent-and-child-2026-11-07), [section 163](docs/MASTER_PLAN.md#163-m2-p2b-active-generation-process-use-gate-contract-accepted-offline-2026-11-07), [section 164](docs/MASTER_PLAN.md#164-m2-p2b-1-standalone-process-use-gate-implemented-and-accepted-offline-2026-11-07), [section 165](docs/MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07), [section 166](docs/MASTER_PLAN.md#166-m2-p2b-2a-external-appserver-session-boundary-implemented-and-accepted-offline-2026-11-07), [section 167](docs/MASTER_PLAN.md#167-m2-p2b-2-protocol-task-ownership-clarification-accepted-offline-2026-11-07), [section 168](docs/MASTER_PLAN.md#168-m2-p2b-2b-exact-observed-append-and-readback-implemented-and-accepted-offline-2026-11-07), [section 169](docs/MASTER_PLAN.md#169-m2-p2b-2c-acquisition-backed-profilelock-duplication-implemented-and-accepted-offline-2026-11-07), the [accepted P2 design](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design), the [accepted P2b gate contract](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-active-generation-process-use-gate), the [accepted P2b-2 mediation contract](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation), and the [Codex app-server client](docs/CODEX_APP_SERVER_CLIENT.md).
 
 The standalone P2b-2d owner request boundary, P2b-2f joined-session receipt boundary, and P2b-2h
