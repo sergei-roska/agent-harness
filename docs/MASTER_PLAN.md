@@ -3439,14 +3439,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   when an existing wait record is already expired: observation failure does not advance its
   next_check_at value.
 - No provider, process, account, network, or model action was used. No source behavior changed.
-- Required follow-up: define and implement a durable retry schedule for observation failures on a
-  waiting Task, separate from evidence that quota is exhausted. Discovery must respect the retry
-  time before and after owner restart; the later visit must perform fresh observation before any
-  dispatch. Verify missing and expired quota-wait records, Project/Task scope, monotonic failure
-  back-off, no Attempt/dispatch before retry, restoration of normal quota wait while still
-  exhausted, and retry-record removal after the Task leaves WAITING_FOR_QUOTA. M2-R1 remains open
-  until the retry storage is also validated as an existing-only Product Runtime resource under the
-  generation identity, and the integrated owner-driven resume/switch path is accepted.
+- The durable retry schedule and existing-only resource binding described by this gap were
+  implemented and accepted offline in section 199. M2-R1 remains open for integrated owner-driven
+  resume and profile switching.
 
 ## 199. M2-R1 durable quota-observation retry implementation accepted offline (2026-11-08)
 
