@@ -3233,8 +3233,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   `uv run --locked ruff format --check .`, `uv run --locked mypy src tests`, and `git diff --check`
   passed. No live provider, model, account or external service was used. Independent review
   approved the slice with no blocking findings after reproducing the 16-test recovery module and
-  checking the full diff against the accepted P3a baseline. The reviewer noted that asserting the
-  partial Attempt outcome exactly as UNKNOWN would more precisely protect the documented claim.
+  checking the full diff against the accepted P3a baseline. A follow-up history assertion confirms
+  the partial Attempt has a durable UNKNOWN revision; its current head is FAILED after automatic
+  RUNNER reconciliation. See section 201.
 - Full P3 remains open: the complete crash matrix, process-tree containment, cancellation and
   broader STOP/drain requirements, unknown-effect parking and UNVERIFIED host handling are not
   established. The bounded Task-closure STOP/drain probe is separately accepted in section 200.
@@ -3489,3 +3490,19 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   containment, unknown-effect parking, UNVERIFIED host handling and the full P3 crash matrix remain
   open. No process-bound START selection or M2 exit is established. See the
   [P3c delivery card](M2_DELIVERY_PLAN.md#m2-p3c-drain-terminal-run-task-closure-during-stop).
+
+## 201. M2-P3b exact UNKNOWN revision history assertion accepted offline (2026-11-08)
+
+- Strengthened the installed-wheel partial-proof fixture to scan exact scoped Run revisions from
+  revision 1 through the observed failed-scan head. It finds the same Attempt ID with outcome
+  UNKNOWN in durable history at revision 4 of 5. The current Attempt head is FAILED because the
+  fixed-fake runner automatically reconciles it after the empty-boundary proof; the pending START
+  and complete Run head remain unchanged across the subsequent failed retry.
+- Verification: `uv run --locked pytest -q
+  tests/unit/test_product_process_controller_recovery.py -k
+  installed_wheel_controller_recovers_partial_proof_and_drains_stop` passed 1 test with 15
+  deselected. Ruff lint/format and `git diff --check` passed. Independent read-only review approved
+  that the bounded revision scan proves the durable UNKNOWN intermediate revision. No production
+  source changed, and no live provider, account, model or paid operation ran.
+- This tightens the P3b offline recovery evidence only. It does not close full P3, process
+  containment or M2. See the [P3b delivery card](M2_DELIVERY_PLAN.md#m2-p3b-retry-after-a-partial-recovery-proof).

@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `dc87b0d`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `620453f`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -788,12 +788,14 @@ recovery and sealing.
 Evidence: controller tests allow a recovery-only owner with a valid prior STOP and prior
 START reference and refuse MATCH, UNKNOWN, CONTENDED/UNKNOWN lock, and mismatched references. The
 external-wheel fixed-fake fixture creates a DISPATCHED Attempt, corrupts a Task receipt on page 2,
-and proves page-1 recovery changes the Attempt to UNKNOWN before page-2 failure. The same pending
-START remains PENDING and the owner remains RECOVERY_REQUIRED across a second failed scan; Task,
-Run and workspace facts stay unchanged across that retry. After repairing the disposable receipt,
-a fresh child resumes the proof idempotently, seals the old owner FAILED only after full scan success,
-and claims generation 2. The exact focused command and results are recorded in [MASTER_PLAN
-section 188](MASTER_PLAN.md#188-m2-p3b-partial-proof-restart-accepted-offline-2026-11-08).
+and records a durable UNKNOWN Attempt revision during page-1 recovery before the page-2 failure.
+Automatic RUNNER reconciliation later leaves the current Attempt FAILED. The bounded history
+assertion is recorded in [MASTER_PLAN section 201](MASTER_PLAN.md#201-m2-p3b-exact-unknown-revision-history-assertion-accepted-offline-2026-11-08).
+The same pending START remains PENDING and the owner remains RECOVERY_REQUIRED across a second
+failed scan; Task, Run and workspace facts stay unchanged across that retry. After repairing the
+disposable receipt, a fresh child resumes the proof idempotently, seals the old owner FAILED only
+after full scan success, and claims generation 2. The exact focused command and results are recorded
+in [MASTER_PLAN section 188](MASTER_PLAN.md#188-m2-p3b-partial-proof-restart-accepted-offline-2026-11-08).
 
 This evidence does not close the remaining P3 crash/containment matrix, cancellation or broader
 STOP/drain requirements, unknown-effect parking or UNVERIFIED host handling. No Codex process-bound START selection, live
