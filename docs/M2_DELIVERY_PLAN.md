@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `37b2f90`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `743bb27`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -865,14 +865,32 @@ claims. The lock is held by a separate parent-owned lease; this does not prove a
 descriptor, process-tree containment, or the remaining crash matrix. No live provider, account,
 model or paid operation ran. See [MASTER_PLAN section 203](MASTER_PLAN.md#203-m2-p3e-delayed-owner-lock-recovery-gate-accepted-offline-2026-11-08).
 
+### M2-P3f. Refuse recovery under unknown process observation
+
+Status: implemented and independently reviewed offline on 2026-11-08; full P3 remains open.
+Baseline: `743bb27`. Boundary: extend only the installed-wheel fixed-fake recovery fixture; no
+production source changes. After the generation-1 child dies during pending STOP, the fixture
+injects a typed UNKNOWN process observation into the parent controller and retries the same
+generation-2 START. START returns TIMED_OUT with the command PENDING and no spawned child; the
+inspection and process are UNKNOWN, the owner remains generation 1 STOPPING, the owner lock is
+AVAILABLE, and the old STOP remains PENDING. The real observer is restored in `finally` before
+the fixture continues the P3e parent-held lock gate and successful recovery.
+
+Evidence: `uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py -k
+installed_wheel_child_crash_during_stop_preserves_unknown_stop` passed 1 test with 16 deselected.
+Ruff lint, format and `git diff --check` passed; independent read-only review approved the bounded
+claims. The UNKNOWN observation is injected for the parent controller; this does not establish an
+actual host observation failure or process containment. No live provider, account, model or paid
+operation ran. See [MASTER_PLAN section 204](MASTER_PLAN.md#204-m2-p3f-unknown-process-observation-refusal-accepted-offline-2026-11-08).
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.
 Result: wheel-installed fixed child completes the full recovery/claim sequence using a fake
 app-server, with real disposable OS process containment where the supported host permits it.
 The bounded fixed-fake Task-closure STOP/drain probe in P3c, child-death-during-pending-STOP probe
-in P3d and delayed owner-lock gate in P3e are partial evidence; they do not satisfy the cancellation
-or process-containment requirements below.
+in P3d, delayed owner-lock gate in P3e and injected UNKNOWN observation gate in P3f are partial
+evidence; they do not satisfy the cancellation or process-containment requirements below.
 Accept crash points before intent commit, after intent/before spawn, after scope creation/before
 acknowledgement, after observation, at turn-start, during exact stop, during proof append, during
 Task-page scan, and before/after fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation

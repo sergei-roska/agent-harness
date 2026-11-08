@@ -147,6 +147,12 @@ the process ABSENT and lock CONTENDED, and leaves the old STOP PENDING. After re
 that START recovers generation 2 and the old STOP becomes UNKNOWN. Independent review approved the
 bounded gate on 2026-11-08. This does not prove an inherited descriptor or process-tree containment;
 the full P3 crash matrix remains open. See [P3e evidence](docs/MASTER_PLAN.md#203-m2-p3e-delayed-owner-lock-recovery-gate-accepted-offline-2026-11-08).
+P3f also injects a typed UNKNOWN process observation into the installed-wheel parent controller
+after generation 1 dies. The same generation-2 START remains PENDING without launching a child;
+generation 1 stays STOPPING and the old STOP stays PENDING while the owner lock is AVAILABLE. The
+test restores the real observer before continuing the P3e lock gate and recovery. Independent
+review approved this injected-observation gate on 2026-11-08; it does not establish an actual host
+observation failure. The full P3 matrix remains open. See [P3f evidence](docs/MASTER_PLAN.md#204-m2-p3f-unknown-process-observation-refusal-accepted-offline-2026-11-08).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not
