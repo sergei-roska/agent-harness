@@ -81,11 +81,11 @@ M2-P2b-2r is accepted offline after independent Sol review on 2026-11-08: owner 
 select immutable pins by exact Project/profile membership while retaining the existing single-pin
 API. ProductRuntimeGeneration, START and live process-use wiring remain open; see
 [MASTER_PLAN section 194](docs/MASTER_PLAN.md#194-m2-p2b-profile-specific-owner-pins-accepted-offline-2026-11-08).
-M2-P2b-2s is an implementation candidate pending independent review: the Codex quota observer
-can accept the owner port and exact observation ID, use only owner-returned external streams, and
-resolve through the coordinator while retaining the profile lock. The standalone scoped quota
-observer remains the fallback only when both owner arguments are absent; ProductRuntime wiring and
-live process use remain closed. See the [2s candidate evidence](docs/MASTER_PLAN.md#195-m2-p2b-2s-owner-mediated-codex-quota-observation-candidate-2026-11-08).
+M2-P2b-2s is accepted offline after independent Sol review on 2026-11-08: the Codex quota
+observer accepts the owner port and exact observation ID, uses only owner-returned external streams,
+and resolves through the coordinator while retaining the profile lock. The standalone scoped quota
+observer is used only when both owner arguments are absent. ProductRuntime wiring and live process
+use remain open. See [MASTER_PLAN section 195](docs/MASTER_PLAN.md#195-m2-p2b-2s-owner-mediated-codex-quota-observation-accepted-offline-2026-11-08).
 M2-P2b-2p adds exact unit and cgroup subtree emptiness proof, retained process/session/output
 settlement, and proof-gated terminal resolution. The owner validates two exact unit observations
 around a complete cgroup snapshot, revalidates the manager anchor and owner evidence, drains

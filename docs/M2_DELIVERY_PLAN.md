@@ -710,14 +710,17 @@ ProductRuntimeGeneration, Codex quota, START, or live process use.
 
 ##### M2-P2b-2s. Route Codex quota observation through the owner process-use port
 
-Status: implementation candidate pending independent review. ProductRunner composition forwards
-the exact owner port and observation ID into a quota owner path. The path validates process-use
-capsule/settings and the held profile lock, prepares the launch and verifies auth identity, then
-requests placement only through the owner. It observes quota only through the returned restricted
-streams, closes and joins that protocol session, and sends exact FINISH/ABORT resolution. The lock
-is released only for a prelaunch refusal or exact owner RESOLVED; ambiguous or unresolved outcomes
-retain it. Standalone scoped quota observation remains unchanged when both owner arguments are
-absent. This candidate does not wire ProductRuntimeGeneration, START, controller or live actions.
+Status: independently reviewed and accepted offline on 2026-11-08. ProductRunner composition
+forwards the exact owner port and observation ID into a quota owner path. The path validates
+process-use capsule/settings and the held profile lock, prepares the launch and verifies auth
+identity, then requests placement only through the owner. It observes quota only through the
+returned restricted streams, closes and joins that protocol session, and sends exact FINISH/ABORT
+resolution. The lock is released only for a prelaunch refusal or exact owner RESOLVED; ambiguous or
+unresolved outcomes retain it. Handler-entered reserved refusal/cancellation sentinels are treated
+as unresolved. Standalone scoped quota observation is used only when both owner arguments are
+absent. Focused quota, runner and owner-operation suites passed 173 tests; independent Sol review
+approved the path and sentinel handling. This slice does not wire ProductRuntimeGeneration, START,
+controller or live actions.
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 

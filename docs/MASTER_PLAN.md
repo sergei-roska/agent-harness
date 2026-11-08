@@ -3363,7 +3363,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   START and live process-use authority remain open. See the
   [2r delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2r-select-immutable-owner-pins-by-exact-projectprofile).
 
-## 195. M2-P2b-2s owner-mediated Codex quota observation candidate (2026-11-08)
+## 195. M2-P2b-2s owner-mediated Codex quota observation accepted offline (2026-11-08)
 
 - Codex runner composition accepts both owner quota arguments together and forwards the exact
   observation ID and owner port. The owner quota path validates capsule/settings/profile/ID before
@@ -3376,9 +3376,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   prelaunch refusal/cancellation, or exact RESOLVED release it. Ambiguous launch and failed close,
   join, resolution, or terminal reply retain the lock. Tests use fake owner ports and external
   client methods; no provider process, account, model, paid action, or live operation ran.
-- Verification: focused quota, Codex runner and owner-operation suites passed 169 tests. Locked
-  Ruff check, format check, full `uv run --locked mypy src tests` (270 source files),
-  `git diff --check`, ASCII and docs structure checks passed. Full repository pytest was not run.
-  This is an implementation candidate pending independent review; no ProductRuntime, startup,
-  START, controller, or live process-use authority was added. See the
-  [2s delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2s-route-codex-quota-observation-through-the-owner-process-use-port).
+- Handler-entered reserved rejection/cancellation sentinels become unresolved owner failures; only
+  exact coordinator pre-handler sentinels prove no launch entry. This preserves the profile lock on
+  ambiguous outcomes. Independent Sol review approved the implementation on 2026-11-08, reproduced
+  the pre-handler and handler-entered sentinel cases, and reran the focused suites: 173 passed.
+- Verification: locked Ruff check, format check, full `uv run --locked mypy src tests` (270 source
+  files), `git diff --check`, ASCII and docs structure checks passed. Full repository pytest was not
+  run. No ProductRuntime, startup, START, controller, or live process-use authority was added. See
+  the [2s delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2s-route-codex-quota-observation-through-the-owner-process-use-port).
