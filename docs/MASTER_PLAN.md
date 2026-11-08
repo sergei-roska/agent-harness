@@ -3445,4 +3445,5 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   dispatch. Verify missing and expired quota-wait records, Project/Task scope, monotonic failure
   back-off, no Attempt/dispatch before retry, restoration of normal quota wait while still
   exhausted, and retry-record removal after the Task leaves WAITING_FOR_QUOTA. M2-R1 remains open
-  until this and the integrated owner-driven resume/switch path are accepted.
+  until the retry storage is also validated as an existing-only Product Runtime resource under the
+  generation identity, and the integrated owner-driven resume/switch path is accepted.

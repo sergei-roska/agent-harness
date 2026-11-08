@@ -898,7 +898,8 @@ the later visit performs fresh observation before any dispatch. Cover both missi
 quota-wait records, preserve Project/Task scope and monotonic failure back-off, and prove that
 repeated owner passes before the retry time create no Attempt or dispatch. On a fresh observation,
 restore the normal quota wait when the account is still exhausted; clear the retry schedule when
-the Task leaves `WAITING_FOR_QUOTA`.
+the Task leaves `WAITING_FOR_QUOTA`. Bind the retry storage into the existing-only Product Runtime
+resource set and generation identity; a direct-runner-only fixture is insufficient.
 
 ### M2-T1. Expose the Product task and result path
 
