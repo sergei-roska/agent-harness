@@ -3427,3 +3427,16 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Independent Sol review approved the test diff and confirmed the public runner calls and fail-closed
   assertions. This closes only the lost-index recovery regression; M2-R1 integrated owner-driven
   resume, profile switching, and M2 exit remain open.
+
+## 198. M2-R1 observer failure after lost wait-index gap reproduced (2026-11-08)
+
+- A disposable offline ProductRunner probe first created a WAITING_FOR_QUOTA Task, removed its wait
+  index, then made both fresh quota observations fail. Two owner-style due visits returned
+  OBSERVATION_FAILED; discovery still returned the Task after the first failure, the observer ran
+  four times across the two visits, and the Task remained WAITING_FOR_QUOTA. This confirms an
+  immediate retry loop when the wait index is lost and observation is unavailable.
+- No provider, process, account, network, or model action was used. No source behavior changed.
+- Required follow-up: define and implement a durable retry schedule for observation failures on a
+  waiting Task, separate from evidence that quota is exhausted. The schedule must survive owner
+  restart and preserve a fresh quota check before dispatch. M2-R1 remains open until this and the
+  integrated owner-driven resume/switch path are accepted.

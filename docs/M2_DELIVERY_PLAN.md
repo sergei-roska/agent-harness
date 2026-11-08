@@ -888,6 +888,11 @@ and Runtime scheduler suites passed 183 tests; the fake-server Codex/ProductRunn
 This closes only the missing-index recovery case;
 integrated owner-driven Codex resume and profile switching remain open.
 
+Open follow-up: if the fresh observer fails after the wait index is missing, `OBSERVATION_FAILED`
+leaves the Task in `WAITING_FOR_QUOTA` without restoring any schedule. The next owner discovery
+therefore selects it immediately again. Add a durable observation-retry schedule that does not
+represent the failure as confirmed quota exhaustion, then verify it across owner restart.
+
 ### M2-T1. Expose the Product task and result path
 
 Depends on: P3 and accepted Product catalog/runner contracts. Boundary: `control_plane/` Product
