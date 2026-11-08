@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import secrets
 import stat
 import threading
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal, cast
 
 from agent_harness.contracts.runtime import RuntimeOwnerIdentity
 from agent_harness.core.product_dispatch import GenerationDispatchHandoff
@@ -20,8 +24,35 @@ from agent_harness.core.product_runner_types import (
     ProcessBoundaryV2,
 )
 from agent_harness.providers import FakeProviderAdapter
+from agent_harness.providers.codex.client import (
+    ExternalAppServerJoinReceipt,
+    LaunchSpec,
+    external_session_join_receipt_matches,
+)
+from agent_harness.providers.codex.launch import ProfileLock, ScopeLaunch
+from agent_harness.providers.codex.manager_context import (
+    ManagerAnchorSnapshot,
+    PrelaunchManagerRoot,
+    prelaunch_manager_root,
+)
+from agent_harness.providers.codex.process_supervisor import ProcessScopeSupervisor
+from agent_harness.providers.codex.process_use import (
+    decode_observed_process_use_v2,
+    decode_process_use_intent_v2,
+)
+from agent_harness.providers.codex.process_use_launch import (
+    new_quota_launch_context,
+    new_task_launch_context,
+)
+from agent_harness.providers.codex.profile_home import (
+    CodexProfileLayout,
+    build_app_server_argv,
+    build_child_environment,
+    verify_home_integrity,
+)
 from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsuleV2,
+    capsule_sha256,
     load_recovery_capsule,
     verify_capsule_physical_identities,
 )
@@ -33,11 +64,21 @@ from agent_harness.providers.codex.runner import (
 from agent_harness.runtime.local import LocalOwnerLock, read_current_process_identity
 from agent_harness.runtime.product_owner_operation import (
     LaunchHandler,
+    OwnerOperationLaunchEvidence,
     ProductOwnerOperationCoordinator,
+    ProductOwnerOperationPins,
     ProductOwnerOperationPinSet,
     ResolutionHandler,
 )
 from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+from agent_harness.runtime.product_process_use_pump import LaunchRequest
+from agent_harness.runtime.product_process_use_requests import (
+    ProcessUseLaunchPlacement,
+    ProcessUseResolutionRequest,
+    ProcessUseTerminalReply,
+    QuotaProcessUseLaunchRequest,
+    TaskProcessUseLaunchRequest,
+)
 from agent_harness.runtime.product_resources import (
     ProductManifestError,
     ProductProviderRuntimeConfigurationError,
@@ -57,6 +98,82 @@ class ProductRuntimeGenerationError(Exception):
     """The current Product Runtime generation is fenced or cannot stop safely."""
 
 
+def _resolve_owner_profile_pin(
+    pins: ProductOwnerOperationPinSet, profile_id: str
+) -> ProductOwnerOperationPins:
+    matches = [entry[2] for entry in pins.entries if entry[1] == profile_id]
+    if not matches or any(item != matches[0] for item in matches[1:]):
+        raise ProductRuntimeGenerationError("owner profile pin is missing or ambiguous")
+    return matches[0]
+
+
+def _environment_dict(value: Mapping[str, str] | Sequence[Sequence[str]]) -> dict[str, str]:
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, Sequence) and all(
+        isinstance(pair, Sequence)
+        and not isinstance(pair, (str, bytes))
+        and len(pair) == 2
+        and all(type(item) is str for item in pair)
+        for pair in value
+    ):
+        environment = dict((pair[0], pair[1]) for pair in value)
+        if len(environment) == len(value):
+            return environment
+    raise ProductRuntimeGenerationError("owner launch environment is invalid")
+
+
+def _validate_owner_launch_inputs(
+    request: LaunchRequest,
+    lock: ProfileLock,
+    pins: ProductOwnerOperationPins,
+) -> None:
+    if (
+        type(lock) is not ProfileLock
+        or not lock.held
+        or lock.profile_id != pins.profile_id
+        or lock.path
+        != Path(
+            next(
+                profile
+                for profile in pins.capsule.profiles
+                if profile.profile_id == pins.profile_id
+            ).lock.path
+        )
+    ):
+        raise ProductRuntimeGenerationError("owner launch lacks its exact held profile lock")
+    lock.validate_for_supervisor()
+    info = os.fstat(lock.fd)
+    profile = next(item for item in pins.capsule.profiles if item.profile_id == pins.profile_id)
+    if (
+        info.st_dev,
+        info.st_ino,
+        info.st_uid,
+        stat.S_IFMT(info.st_mode),
+        stat.S_IMODE(info.st_mode),
+    ) != (
+        profile.lock.device,
+        profile.lock.inode,
+        profile.lock.owner_uid,
+        stat.S_IFREG,
+        profile.lock.mode,
+    ) or info.st_nlink != 1:
+        raise ProductRuntimeGenerationError("owner launch lock identity differs from capsule")
+    codex = next((entry for entry in pins.capsule.executables if entry.name == "codex"), None)
+    if (
+        codex is None
+        or not request.argv
+        or request.argv[0] != codex.identity.physical.path
+        or request.runtime_id != pins.owner_identity.runtime_id
+        or request.generation_id != str(pins.owner_identity.generation)
+        or request.capsule_digest != pins.capsule_digest
+        or request.provider_id != pins.provider_id
+        or request.profile_id != pins.profile_id
+        or request.settings_digest != pins.settings_digest
+    ):
+        raise ProductRuntimeGenerationError("owner launch request differs from retained pins")
+
+
 @dataclass(frozen=True, slots=True)
 class _ProductRuntimeTestComposition:
     """Private direct-construction seam for offline fake owner-composition tests."""
@@ -67,6 +184,18 @@ class _ProductRuntimeTestComposition:
     process_boundary_v2: ProcessBoundaryV2
     process_boundary_context: ProcessBoundaryContext
     expected_codex_settings: CodexRunnerSettings | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _ProductRuntimeOwnerComposition:
+    """Code-owned process-bound composition derived from one verified owner."""
+
+    pins: ProductOwnerOperationPinSet
+    launch_handler: LaunchHandler
+    resolution_handler: ResolutionHandler
+    process_boundary_context: ProcessBoundaryContext
+    runner_composition: CodexRunnerComposition
+    supervisors: dict[tuple[str, str], ProcessScopeSupervisor]
 
 
 class _ProductGenerationOperationSource:
@@ -252,6 +381,7 @@ class ProductRuntimeGeneration:
         process_boundary: ProcessBoundary | None = None,
         cancellation: asyncio.Event | None = None,
         _test_composition: _ProductRuntimeTestComposition | None = None,
+        _owner_composition: _ProductRuntimeOwnerComposition | None = None,
     ) -> None:
         if not isinstance(resources, ProductRuntimeResources):
             raise ProductRuntimeGenerationError("Product Runtime resources are required")
@@ -270,6 +400,8 @@ class ProductRuntimeGeneration:
             raise ProductRuntimeGenerationError(
                 "private test composition cannot install legacy process cleanup"
             )
+        if _test_composition is not None and _owner_composition is not None:
+            raise ProductRuntimeGenerationError("test and owner compositions cannot be combined")
         if owner_identity.runtime_id != resources.manifest_observation.manifest.runtime_id:
             raise ProductRuntimeGenerationError("owner Runtime identity does not match resources")
         if resources.control.mode != "PRODUCT_DISPATCH":
@@ -290,20 +422,29 @@ class ProductRuntimeGeneration:
             resources, owner_lock, owner_identity, self.cancellation
         )
         self._test_composition = _test_composition
+        self._owner_composition = _owner_composition
         codex_composition = (
             self._validate_test_composition(_test_composition)
             if _test_composition is not None
+            else self._validate_owner_composition(_owner_composition)
+            if _owner_composition is not None
             else None
         )
         self._owner_operation_coordinator = (
             ProductOwnerOperationCoordinator(
                 self.generation,
-                _test_composition.pins,
-                _test_composition.launch_handler,
-                _test_composition.resolution_handler,
+                _test_composition.pins
+                if _test_composition is not None
+                else cast(_ProductRuntimeOwnerComposition, _owner_composition).pins,
+                _test_composition.launch_handler
+                if _test_composition is not None
+                else cast(_ProductRuntimeOwnerComposition, _owner_composition).launch_handler,
+                _test_composition.resolution_handler
+                if _test_composition is not None
+                else cast(_ProductRuntimeOwnerComposition, _owner_composition).resolution_handler,
                 generation_source=self._operation_source,
             )
-            if _test_composition is not None
+            if _test_composition is not None or _owner_composition is not None
             else None
         )
         self._owner_loop_claim_lock = threading.Lock()
@@ -348,11 +489,15 @@ class ProductRuntimeGeneration:
                     process_boundary_v2=(
                         self._test_boundary_for_project(base.project_id, _test_composition)
                         if _test_composition is not None
+                        else self._owner_boundary_for_project(base.project_id, _owner_composition)
+                        if _owner_composition is not None
                         else None
                     ),
                     process_boundary_context=(
                         _test_composition.process_boundary_context
                         if _test_composition is not None
+                        else _owner_composition.process_boundary_context
+                        if _owner_composition is not None
                         else None
                     ),
                     dispatch_handoff=self.handoff,
@@ -361,13 +506,384 @@ class ProductRuntimeGeneration:
                     process_use_generation=self.generation,
                     owner_operation_coordinator=(
                         self._owner_operation_coordinator
-                        if self._test_composition is not None
+                        if self._test_composition is not None or self._owner_composition is not None
                         else self._owner_operation_coordinator_for_runner()
                     ),
                 ),
             )
             for index, base in enumerate(resources.bindings)
         )
+
+    @classmethod
+    async def _prepare_process_bound_owner(
+        cls,
+        resources: ProductRuntimeResources,
+        owner_lock: LocalOwnerLock,
+        owner_identity: RuntimeOwnerIdentity,
+        *,
+        cancellation: asyncio.Event | None = None,
+        _manager_capture: Any = prelaunch_manager_root,
+        _supervisor_factory: Any = ProcessScopeSupervisor,
+    ) -> ProductRuntimeGeneration:
+        """Prepare code-owned process-bound runners for an already RUNNING owner."""
+        if _manager_capture is not prelaunch_manager_root and not callable(_manager_capture):
+            raise ProductRuntimeGenerationError("private manager capture is invalid")
+        if _supervisor_factory is not ProcessScopeSupervisor and not callable(_supervisor_factory):
+            raise ProductRuntimeGenerationError("private supervisor factory is invalid")
+        pins, context, runner_composition = await cls._derive_owner_composition(
+            resources, owner_lock, owner_identity, _manager_capture
+        )
+        supervisors: dict[tuple[str, str], ProcessScopeSupervisor] = {}
+        placements: dict[tuple[str, str], ProcessUseLaunchPlacement] = {}
+        provider = resources.provider_runtime_observation.settings
+        assert provider is not None
+
+        async def launch(request: LaunchRequest, lock: Any) -> OwnerOperationLaunchEvidence:
+            if type(request) not in (TaskProcessUseLaunchRequest, QuotaProcessUseLaunchRequest):
+                raise ProductRuntimeGenerationError("owner launch request type is invalid")
+            selected = _resolve_owner_profile_pin(pins, request.profile_id)
+            if (
+                isinstance(request, TaskProcessUseLaunchRequest)
+                and (
+                    request.invocation_key.scope.project_id,
+                    request.profile_id,
+                )
+                not in selected.capsule.project_profiles
+            ):
+                raise ProductRuntimeGenerationError(
+                    "Task Project/profile is absent from owner pins"
+                )
+            profile_root = provider.profiles_root / request.profile_id
+            layout = CodexProfileLayout(
+                profile_id=request.profile_id,
+                profile_dir=profile_root,
+                codex_home=profile_root / "codex",
+                home=profile_root / "home",
+                tmp=profile_root / "tmp",
+                xdg_config_home=profile_root / "home" / ".config",
+                xdg_data_home=profile_root / "home" / ".local" / "share",
+                xdg_cache_home=profile_root / "home" / ".cache",
+                xdg_state_home=profile_root / "home" / ".local" / "state",
+            )
+            expected_argv = build_app_server_argv(provider.codex_binary)
+            expected_environment = build_child_environment(layout, path=provider.path)
+            if (
+                tuple(request.argv) != expected_argv
+                or _environment_dict(request.environment) != dict(expected_environment)
+                or request.cwd != str(layout.home)
+            ):
+                raise ProductRuntimeGenerationError(
+                    "owner launch inputs differ from Codex settings"
+                )
+            verify_home_integrity(layout)
+            _validate_owner_launch_inputs(request, lock, selected)
+            if isinstance(request, TaskProcessUseLaunchRequest):
+                launch_context = new_task_launch_context(
+                    selected.capsule,
+                    resources.invocations,
+                    request.invocation_key,
+                    request.profile_id,
+                )
+            else:
+                launch_context = new_quota_launch_context(
+                    selected.capsule,
+                    resources.invocations,
+                    request.observation_id,
+                    request.profile_id,
+                )
+            duplicate = lock.duplicate_for_supervisor()
+            scope = ScopeLaunch(
+                provider.scope,
+                duplicate,
+                launch_context.identity.launch_token,
+                launch_context,
+            )
+            launch_spec = LaunchSpec(
+                argv=tuple(request.argv),
+                env=_environment_dict(request.environment),
+                cwd=request.cwd,
+                scope=scope,
+            )
+            result_id = f"owner.result.{secrets.token_hex(16)}"
+            supervisor = _supervisor_factory(
+                launch_spec, request_id=request.request_id, result_id=result_id
+            )
+            supervisors[(request.request_id, result_id)] = supervisor
+            try:
+                streams = await supervisor.start()
+                placement = ProcessUseLaunchPlacement(request.request_id, result_id, streams)
+                placements[(request.request_id, result_id)] = placement
+                record = resources.invocations.get_process_use(
+                    launch_context.identity.process_use_id
+                )
+                if record is None or len(record.events) != 1:
+                    raise ProductRuntimeGenerationError(
+                        "journaled process-use launch lacks exact OBSERVED readback"
+                    )
+                parent = record.intent
+                typed_intent = decode_process_use_intent_v2(
+                    parent.intent_payload, parent, selected.capsule
+                )
+                observed_event = record.events[0]
+                if observed_event.event_kind != "OBSERVED" or observed_event.sequence != 1:
+                    raise ProductRuntimeGenerationError(
+                        "journaled process-use launch history is not intent-to-OBSERVED"
+                    )
+                observed = decode_observed_process_use_v2(
+                    observed_event.event_payload, parent, typed_intent, selected.capsule
+                )
+                evidence = OwnerOperationLaunchEvidence(
+                    placement=placement,
+                    supervisor=supervisor,
+                    supervisor_request_id=request.request_id,
+                    supervisor_result_id=result_id,
+                    typed_intent=typed_intent,
+                    process_use_record=record,
+                    observed=observed,
+                    observed_event=observed_event,
+                    manager_anchor_identity=selected.manager_anchor_identity,
+                )
+                return evidence
+            except BaseException:
+                # Keep ambiguous launches and their lock descriptors reachable for diagnosis.
+                raise
+
+        async def resolve(
+            request: ProcessUseResolutionRequest,
+            receipt: ExternalAppServerJoinReceipt,
+        ) -> ProcessUseTerminalReply | None:
+            supervisor = supervisors.get((request.request_id, request.result_id))
+            placement = placements.get((request.request_id, request.result_id))
+            if supervisor is None or type(receipt) is not ExternalAppServerJoinReceipt:
+                raise ProductRuntimeGenerationError("owner resolution has no retained supervisor")
+            # ProductOwnerOperationCoordinator performs the accepted finish, exact stop and proof.
+            # This handler only confirms that the joined session belongs to the placed streams.
+            if placement is None or not external_session_join_receipt_matches(
+                placement.streams, receipt
+            ):
+                raise ProductRuntimeGenerationError("owner resolution join is mismatched")
+            return None
+
+        composition = _ProductRuntimeOwnerComposition(
+            pins=pins,
+            launch_handler=launch,
+            resolution_handler=resolve,
+            process_boundary_context=context,
+            runner_composition=runner_composition,
+            supervisors=supervisors,
+        )
+        return cls(
+            resources,
+            owner_lock,
+            owner_identity,
+            cancellation=cancellation,
+            _owner_composition=composition,
+        )
+
+    @classmethod
+    async def _derive_owner_composition(
+        cls,
+        resources: ProductRuntimeResources,
+        owner_lock: LocalOwnerLock,
+        owner_identity: RuntimeOwnerIdentity,
+        manager_capture: Any,
+    ) -> tuple[
+        ProductOwnerOperationPinSet,
+        ProcessBoundaryContext,
+        CodexRunnerComposition,
+    ]:
+        try:
+            owner_lock.validate_for_root(
+                resources.paths.state_root, (resources.root_device, resources.root_inode)
+            )
+            resources.validate()
+            head = resources.control.get_head()
+            owner = head.owner
+            if (
+                owner is None
+                or owner.identity != owner_identity
+                or owner.state != "RUNNING"
+                or owner.execution_basis != "CODEX_PROCESS_BOUND_V1"
+                or owner.process != read_current_process_identity()
+            ):
+                raise ProductRuntimeGenerationError("process-bound owner identity is not current")
+            lock_stat = (resources.paths.state_root / "runtime-owner.lock").stat()
+            resource_digest = resources.fixed_resource_digest(
+                (
+                    lock_stat.st_dev,
+                    lock_stat.st_ino,
+                    lock_stat.st_uid,
+                    stat.S_IMODE(lock_stat.st_mode),
+                )
+            )
+            if resource_digest != owner.resource_digest:
+                raise ProductRuntimeGenerationError("process-bound owner resource digest changed")
+            provider = resources.provider_runtime_observation
+            if provider.settings is None or provider.digest is None:
+                raise ProductRuntimeGenerationError("Codex provider settings are unavailable")
+            capsule = load_recovery_capsule(
+                resources.invocations,
+                owner_identity.runtime_id,
+                owner_identity.generation,
+                expected_sha256=owner.provider_recovery_capsule_digest,
+            )
+            if (
+                type(capsule) is not RecoveryCapsuleV2
+                or capsule.provider_runtime_digest != provider.digest
+                or capsule.provider_runtime_digest != provider.digest
+                or capsule.project_profiles is None
+                or set(project for project, _profile in capsule.project_profiles)
+                != {binding.project_id for binding in resources.bindings}
+                or {profile for _project, profile in capsule.project_profiles}
+                != {profile.profile_id for profile in capsule.profiles}
+            ):
+                raise ProductRuntimeGenerationError("retained capsule membership is incomplete")
+            verify_capsule_physical_identities(capsule)
+            async with manager_capture(capsule) as manager_root:
+                if (
+                    type(manager_root) is not PrelaunchManagerRoot
+                    or manager_root.anchor.capsule_digest != capsule_sha256(capsule)
+                    or manager_root.control_group
+                    != manager_root.anchor.before.manager_control_group
+                    or manager_root.physical_identity
+                    != manager_root.anchor.before.manager_control_group_root_identity
+                ):
+                    raise ProductRuntimeGenerationError("prelaunch manager anchor is mismatched")
+                snapshot = manager_root.anchor.before
+                if type(snapshot) is not ManagerAnchorSnapshot:
+                    raise ProductRuntimeGenerationError("prelaunch manager snapshot is invalid")
+                final_snapshot = await manager_root.anchor.revalidate()
+                if final_snapshot.model_dump(exclude={"observed_at"}) != snapshot.model_dump(
+                    exclude={"observed_at"}
+                ):
+                    raise ProductRuntimeGenerationError("prelaunch manager identity changed")
+            settings = CodexRunnerSettings(
+                codex_binary=provider.settings.codex_binary,
+                profiles_root=provider.settings.profiles_root,
+                path=provider.settings.path,
+                cli_version=provider.settings.cli_version,
+                scope=provider.settings.scope,
+                client_limits=provider.settings.client_limits,
+                process_use_capsule=capsule,
+                process_use_journal=resources.invocations,
+            )
+            pins = ProductOwnerOperationPinSet(
+                tuple(
+                    (
+                        project_id,
+                        profile_id,
+                        ProductOwnerOperationPins(
+                            owner_identity=owner_identity,
+                            owner_process=owner.process,
+                            execution_basis="CODEX_PROCESS_BOUND_V1",
+                            resource_digest=resource_digest,
+                            provider_id="provider.codex",
+                            profile_id=profile_id,
+                            settings_digest=provider.digest,
+                            capsule=capsule,
+                            capsule_digest=capsule_sha256(capsule),
+                            manager_anchor_identity=snapshot,
+                        ),
+                    )
+                    for project_id, profile_id in capsule.project_profiles
+                )
+            )
+            context = ProcessBoundaryContext(
+                runtime_id=owner_identity.runtime_id,
+                owner_generation=owner_identity.generation,
+                capsule_digest=capsule_sha256(capsule),
+            )
+            return pins, context, compose_codex_runner(settings)
+        except ProductRuntimeGenerationError:
+            raise
+        except Exception as error:
+            raise ProductRuntimeGenerationError(
+                "process-bound owner composition could not be verified"
+            ) from error
+
+    def _validate_owner_composition(
+        self, composition: _ProductRuntimeOwnerComposition
+    ) -> CodexRunnerComposition:
+        """Revalidate code-owned immutable pins immediately before binding runners."""
+        if type(composition.pins) is not ProductOwnerOperationPinSet:
+            raise ProductRuntimeGenerationError("owner composition pins are invalid")
+        self._validate_owner_lock()
+        self.resources.validate()
+        self.resources.revalidate_manifest()
+        self.resources.revalidate_provider_runtime_configuration()
+        head = self.resources.control.get_head()
+        owner = head.owner
+        first = composition.pins.entries[0][2]
+        if (
+            owner is None
+            or owner.identity != self.owner_identity
+            or owner.state != "RUNNING"
+            or owner.execution_basis != "CODEX_PROCESS_BOUND_V1"
+            or owner.process != read_current_process_identity()
+            or owner.provider_recovery_capsule_digest != first.capsule_digest
+            or owner.resource_digest != first.resource_digest
+            or self.resources.provider_runtime_observation.digest != first.settings_digest
+            or composition.process_boundary_context.runtime_id != self.owner_identity.runtime_id
+            or composition.process_boundary_context.owner_generation
+            != self.owner_identity.generation
+            or composition.process_boundary_context.capsule_digest != first.capsule_digest
+            or not callable(composition.runner_composition.adapter_factory)
+            or not callable(composition.runner_composition.observe_quota)
+        ):
+            raise ProductRuntimeGenerationError("code-owned process-bound pins changed")
+        capsule = load_recovery_capsule(
+            self.resources.invocations,
+            self.owner_identity.runtime_id,
+            self.owner_identity.generation,
+            expected_sha256=owner.provider_recovery_capsule_digest,
+        )
+        if type(capsule) is not RecoveryCapsuleV2 or capsule != first.capsule:
+            raise ProductRuntimeGenerationError("retained owner capsule changed")
+        verify_capsule_physical_identities(capsule)
+        if any(
+            pin.owner_identity != self.owner_identity
+            or pin.owner_process != owner.process
+            or pin.execution_basis != "CODEX_PROCESS_BOUND_V1"
+            or pin.resource_digest != owner.resource_digest
+            or pin.settings_digest != self.resources.provider_runtime_observation.digest
+            or pin.capsule is not capsule
+            and pin.capsule != capsule
+            or pin.capsule_digest != owner.provider_recovery_capsule_digest
+            for _project, _profile, pin in composition.pins.entries
+        ):
+            raise ProductRuntimeGenerationError("owner pin set contains changed evidence")
+        if set((project, profile) for project, profile, _pin in composition.pins.entries) != set(
+            capsule.project_profiles
+        ):
+            raise ProductRuntimeGenerationError("owner pin set membership differs from capsule")
+        if {base.project_id for base in self.resources.bindings} != {
+            project for project, _profile, _pins in composition.pins.entries
+        }:
+            raise ProductRuntimeGenerationError("owner Project/profile membership changed")
+        return composition.runner_composition
+
+    @staticmethod
+    def _owner_boundary_for_project(
+        project_id: str,
+        composition: _ProductRuntimeOwnerComposition,
+    ) -> ProcessBoundaryV2:
+        """Fail closed until current-pass active-owner recovery evidence is available."""
+
+        async def resolve(request: ProcessBoundaryRequest) -> ProcessBoundaryProofV2:
+            if (
+                type(request) is not ProcessBoundaryRequest
+                or request.context != composition.process_boundary_context
+                or request.provider_id != "provider.codex"
+                or request.invocation_key.scope.project_id != project_id
+                or (project_id, request.profile_id)
+                not in {(project, profile) for project, profile, _pins in composition.pins.entries}
+            ):
+                raise ProductRuntimeGenerationError("typed Task boundary request is mismatched")
+            raise ProductRuntimeGenerationError(
+                "current-generation Task boundary requires accepted recovery evidence"
+            )
+
+        return resolve
 
     def _validate_test_composition(
         self, composition: _ProductRuntimeTestComposition
