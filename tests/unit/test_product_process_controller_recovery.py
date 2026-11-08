@@ -1688,3 +1688,368 @@ print(json.dumps({
     assert report["retained_stop_after_recovery"] == "UNKNOWN"
     assert report["recovered_generation"] == 2
     assert report["final_owner_state"] == "STOPPED"
+
+
+def test_installed_wheel_claim_before_ready_failure_recovers_next_generation(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    root, first = _startup_root(tmp_path, command_id="command.p3h.first")
+    wheel_dir = tmp_path / "wheel"
+    wheel_dir.mkdir()
+    venv_dir = tmp_path / "external-venv"
+    requirements = tmp_path / "requirements.txt"
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    environment.pop("PYTHONHOME", None)
+
+    subprocess.run(
+        ["uv", "build", "--wheel", "--out-dir", str(wheel_dir)],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        [
+            "uv",
+            "export",
+            "--locked",
+            "--no-dev",
+            "--no-emit-project",
+            "--format",
+            "requirements.txt",
+            "--output-file",
+            str(requirements),
+        ],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["uv", "venv", "--python", "3.13.12", str(venv_dir)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    external_python = venv_dir / "bin" / "python"
+    subprocess.run(
+        ["uv", "pip", "sync", "--python", str(external_python), str(requirements)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheel = next(wheel_dir.glob("agent_harness-*.whl"))
+    subprocess.run(
+        ["uv", "pip", "install", "--python", str(external_python), "--no-deps", str(wheel)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    script = r"""
+import asyncio
+import atexit
+import json
+import os
+import subprocess
+import sys
+import time
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+from importlib.metadata import distribution
+from pathlib import Path
+
+import agent_harness
+from agent_harness.contracts import GlobalInstructionBundle, RunScope
+from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
+from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.core.product_runner_types import QuotaReading
+from agent_harness.core.product_snapshot import build_product_snapshot
+from agent_harness.runtime.local import LocalOwnerLock
+from agent_harness.runtime.product_control import ProductRuntimeCommandService
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+
+root = Path(sys.argv[1])
+checkout = Path(sys.argv[2]).resolve()
+first_command_id = sys.argv[3]
+package_path = Path(agent_harness.__file__).resolve()
+external_root = Path(sys.prefix).resolve()
+assert sys.version_info[:3] == (3, 13, 12)
+assert external_root in package_path.parents
+assert checkout not in package_path.parents
+distribution_path = Path(distribution("agent-harness").locate_file("agent_harness")).resolve()
+assert external_root in distribution_path.parents
+
+runtime_id = "runtime.local"
+service = ProductRuntimeCommandService(root, runtime_id)
+resources = ProductRuntimeResourceFactory(root, runtime_id).open_existing()
+build_product_snapshot(
+    resources.catalog,
+    resources.configuration,
+    project_id="project.alpha",
+    agent_ids=("agent.fake",),
+    global_instructions=GlobalInstructionBundle(
+        bundle_id="instructions.p3h", revision=1, text="Offline claim-before-ready fixture."
+    ),
+    snapshot_id="snapshot.p3h",
+    created_at=datetime.now(UTC),
+)
+runner = resources.bindings[0].runner
+async def available_fake_quota(_profile_id):
+    observed_at = datetime.now(UTC)
+    evidence = ProviderObservationEvidence(
+        source="TEST_FIXTURE",
+        reference="fixed fake claim-before-ready fixture",
+        observed_at=observed_at,
+        test_only=True,
+    )
+    return QuotaReading(
+        observation=QuotaObservation(
+            availability="AVAILABLE",
+            billing="SUBSCRIPTION_INCLUDED",
+            observed_at=observed_at,
+            quota_evidence=evidence,
+            billing_evidence=evidence,
+        ),
+        max_used_percent=10,
+    )
+runner._observer = available_fake_quota
+task_key = asyncio.run(
+    runner.submit(
+        task_id="task.p3h.parked",
+        goal="Remain parked during the fixed-fake recovery check.",
+        acceptance_criteria=("The durable Task and Run remain readable.",),
+        snapshot_id="snapshot.p3h",
+    )
+)
+async def park_task():
+    with runner._lock(task_key):
+        head = await runner._head(task_key)
+        return await runner._set_task_state(
+            head, "WAITING_FOR_APPROVAL", "Keep this recovery fixture parked."
+        )
+parked = asyncio.run(park_task())
+assert parked.task.state == "WAITING_FOR_APPROVAL"
+scope = RunScope(project_id=task_key.project_id, task_id=task_key.task_id, run_id="run.1")
+before_task = resources.tasks.get_task(task_key)
+before_run = resources.execution.get_run_bundle(scope)
+before_workspace = resources.workspace_managers[0].validate_binding(task_key.task_id)
+assert before_task is not None and before_task.task.state == "WAITING_FOR_APPROVAL"
+assert before_run is not None and before_run.bundle.attempts == ()
+assert before_workspace.workspace_path.is_dir()
+binding = service.pin_launch_binding(start_command_id=first_command_id)
+
+bootstrap_script = r'''
+import json
+import sys
+from pathlib import Path
+
+from agent_harness.runtime.product_launch_binding import ProductRuntimeLaunchBinding
+import agent_harness.runtime.product_startup as product_startup
+from agent_harness.runtime.product_startup import ProductRuntimeStartupError, start_product_runtime
+
+root = Path(sys.argv[1])
+command_id = sys.argv[2]
+binding = ProductRuntimeLaunchBinding(**json.loads(sys.argv[3]))
+def fail_ready(*_args, **_kwargs):
+    raise RuntimeError("injected failure after durable CLAIM_START")
+product_startup._apply_ready = fail_ready
+try:
+    start_product_runtime(
+        root,
+        "runtime.local",
+        command_id,
+        expected_launch_binding=binding,
+    )
+except ProductRuntimeStartupError as error:
+    print(json.dumps({"error_type": type(error).__name__, "error": str(error)}))
+    raise SystemExit(17)
+raise SystemExit("startup unexpectedly returned a generation")
+'''
+bootstrap = subprocess.run(
+    [
+        sys.executable,
+        "-I",
+        "-c",
+        bootstrap_script,
+        str(root),
+        first_command_id,
+        json.dumps(asdict(binding)),
+    ],
+    cwd=root.parent,
+    env=os.environ.copy(),
+    check=False,
+    capture_output=True,
+    text=True,
+    timeout=30,
+)
+assert bootstrap.returncode == 17, (bootstrap.returncode, bootstrap.stdout, bootstrap.stderr)
+bootstrap_report = json.loads(bootstrap.stdout)
+assert bootstrap_report["error_type"] == "ProductRuntimeStartupError"
+assert bootstrap_report["error"] == "Product Runtime START bootstrap failed"
+
+head_after_failure = resources.control.get_head()
+first_record_after_failure = resources.control.get_command(first_command_id)
+assert head_after_failure.owner is not None
+assert head_after_failure.owner.identity.generation == 1
+assert head_after_failure.owner.state == "RECOVERY_REQUIRED"
+assert head_after_failure.start_command is not None
+assert head_after_failure.start_command.command.command_id == first_command_id
+assert first_record_after_failure is not None
+assert first_record_after_failure.command.command_id == first_command_id
+assert first_record_after_failure.command.execution_basis == "FIXED_FAKE_V1"
+assert first_record_after_failure.outcome == "UNKNOWN"
+LocalOwnerLock(root, existing_only=True).acquire().close()
+controller = ProductRuntimeProcessController(root, runtime_id)
+failed_inspection = controller.inspect(first_command_id)
+assert failed_inspection.head is not None and failed_inspection.head.owner is not None
+assert failed_inspection.head.owner.state == "RECOVERY_REQUIRED"
+assert failed_inspection.process is not None and failed_inspection.process.status == "ABSENT"
+assert failed_inspection.lock_status == "AVAILABLE"
+
+def cleanup():
+    try:
+        current = controller.inspect()
+        owner = None if current.head is None else current.head.owner
+        if owner is not None and owner.state == "RUNNING":
+            cleanup_stop = RuntimeCommand(
+                command_id="command.p3h.cleanup-stop",
+                runtime_id=runtime_id,
+                actor_ref="user.owner",
+                operation="STOP",
+                target_generation=owner.identity.generation,
+                requested_at=datetime.now(UTC),
+                deadline=datetime.now(UTC) + timedelta(seconds=5),
+            )
+            controller.stop(cleanup_stop)
+    except Exception:
+        pass
+    for candidate in controller._candidates:
+        if candidate.process.poll() is None:
+            candidate.process.kill()
+            candidate.process.wait(timeout=5)
+atexit.register(cleanup)
+
+second = RuntimeCommand(
+    command_id="command.p3h.recovery",
+    runtime_id=runtime_id,
+    actor_ref="user.owner",
+    operation="START",
+    target_generation=1,
+    requested_at=datetime.now(UTC),
+    deadline=datetime.now(UTC) + timedelta(seconds=60),
+)
+service.register(second)
+recovery_deadline = time.monotonic() + 30
+recovered = controller.start(second)
+launch_count = len(controller._candidates)
+while (
+    recovered.command is not None
+    and recovered.command.outcome == "PENDING"
+    and time.monotonic() < recovery_deadline
+):
+    recovered = controller.start(second)
+    assert len(controller._candidates) == launch_count
+assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED", (
+    recovered.wait_status,
+    recovered.command,
+    recovered.inspection.head,
+)
+assert recovered.command.command.command_id == second.command_id
+assert recovered.command.command.execution_basis == "FIXED_FAKE_V1"
+assert recovered.inspection.head is not None and recovered.inspection.head.owner is not None
+assert recovered.inspection.head.owner.identity.generation == 2
+assert recovered.inspection.head.owner.state == "RUNNING"
+task_after_recovery = resources.tasks.get_task(task_key)
+run_after_recovery = resources.execution.get_run_bundle(scope)
+workspace_after_recovery = resources.workspace_managers[0].validate_binding(task_key.task_id)
+assert task_after_recovery == before_task
+assert run_after_recovery == before_run
+assert workspace_after_recovery == before_workspace
+assert run_after_recovery.bundle.attempts == ()
+assert resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1") is None
+
+stop = RuntimeCommand(
+    command_id="command.p3h.final-stop",
+    runtime_id=runtime_id,
+    actor_ref="user.owner",
+    operation="STOP",
+    target_generation=2,
+    requested_at=datetime.now(UTC),
+    deadline=datetime.now(UTC) + timedelta(seconds=20),
+)
+stopped = controller.stop(stop)
+assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+assert stopped.inspection.head is not None and stopped.inspection.head.owner is not None
+assert stopped.inspection.head.owner.state == "STOPPED"
+assert stopped.inspection.process is not None
+assert stopped.inspection.lock_status == "AVAILABLE"
+print(json.dumps({
+    "package_path": str(package_path),
+    "bootstrap_exit_code": bootstrap.returncode,
+    "bootstrap_error_type": bootstrap_report["error_type"],
+    "bootstrap_error": bootstrap_report["error"],
+    "failed_generation": head_after_failure.owner.identity.generation,
+    "failed_owner_state": head_after_failure.owner.state,
+    "first_start_id_retained": head_after_failure.start_command.command.command_id,
+    "first_start_outcome": first_record_after_failure.outcome,
+    "owner_lock_released_after_failure": failed_inspection.lock_status == "AVAILABLE",
+    "recovered_generation": recovered.inspection.head.owner.identity.generation,
+    "recovered_owner_state": recovered.inspection.head.owner.state,
+    "task_unchanged": task_after_recovery == before_task,
+    "task_state": task_after_recovery.task.state,
+    "run_unchanged": run_after_recovery == before_run,
+    "run_state": run_after_recovery.bundle.run.state,
+    "attempts": len(run_after_recovery.bundle.attempts),
+    "invocation_absent": (
+        resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1") is None
+    ),
+    "workspace_unchanged": workspace_after_recovery == before_workspace,
+    "final_stop_outcome": stopped.command.outcome,
+    "final_owner_state": stopped.inspection.head.owner.state,
+    "final_process_status": stopped.inspection.process.status,
+    "final_owner_lock": stopped.inspection.lock_status,
+}))
+"""
+    smoke = subprocess.run(
+        [str(external_python), "-I", "-c", script, str(root), str(checkout), first.command_id],
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert smoke.returncode == 0, (
+        f"installed bootstrap recovery failed:\n{smoke.stdout}\n{smoke.stderr}"
+    )
+    report = json.loads(smoke.stdout)
+    assert report["bootstrap_exit_code"] == 17
+    assert report["bootstrap_error_type"] == "ProductRuntimeStartupError"
+    assert report["bootstrap_error"] == "Product Runtime START bootstrap failed"
+    assert report["failed_generation"] == 1
+    assert report["failed_owner_state"] == "RECOVERY_REQUIRED"
+    assert report["first_start_id_retained"] == first.command_id
+    assert report["first_start_outcome"] == "UNKNOWN"
+    assert report["owner_lock_released_after_failure"] is True
+    assert report["recovered_generation"] == 2
+    assert report["recovered_owner_state"] == "RUNNING"
+    assert report["task_unchanged"] is True
+    assert report["run_unchanged"] is True
+    assert report["attempts"] == 0
+    assert report["invocation_absent"] is True
+    assert report["workspace_unchanged"] is True
+    assert report["final_stop_outcome"] == "SUCCEEDED"
+    assert report["final_owner_state"] == "STOPPED"
+    assert report["final_owner_lock"] == "AVAILABLE"

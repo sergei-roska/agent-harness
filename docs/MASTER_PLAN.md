@@ -3589,3 +3589,21 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This is partial P3 evidence only. Process-tree containment, cancellation, unknown-effect
   parking, UNVERIFIED host handling and the full P3 crash matrix remain open. See the [P3g delivery
   card](M2_DELIVERY_PLAN.md#m2-p3g-refuse-recovery-under-unknown-owner-lock-observation).
+
+## 206. M2-P3h installed child recovers after ClaimStart-before-READY failure (2026-11-08)
+
+- Added an isolated installed-wheel subprocess that calls `start_product_runtime` with
+  `_apply_ready` injected to raise after `_apply_claim` succeeds. The handled bootstrap failure
+  records generation 1 as RECOVERY_REQUIRED, retains the exact first START as UNKNOWN and releases
+  the owner lock. A fresh public controller START recovers and claims generation 2.
+- The parked Task, Run, invocation and workspace facts remain unchanged across recovery; the Run
+  has zero Attempts and no invocation. Generation 2 reaches owner STOPPED through the final STOP.
+- Verification: `uv run --locked pytest -q
+  tests/unit/test_product_process_controller_recovery.py -k
+  installed_wheel_claim_before_ready_failure_recovers_next_generation` passed 1 test with 17
+  deselected. Ruff lint and format checks for the touched test, plus `git diff --check`, passed.
+  Independent read-only review approved the bounded evidence. No production source changed, and no
+  live provider, account, model or paid operation ran.
+- This is a handled bootstrap-failure test, not a hard kill between ClaimStart and READY. It does
+  not prove process-tree containment, cancellation or the full P3 crash matrix. See the [P3h
+  delivery card](M2_DELIVERY_PLAN.md#m2-p3h-recover-installed-child-failure-after-claimstart).

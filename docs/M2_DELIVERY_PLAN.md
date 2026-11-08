@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `e6d97bb`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `b73aa73`, 2026-11-08. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -901,15 +901,34 @@ claims. The UNKNOWN lock observation is injected for the parent controller; it d
 an actual host lock failure or process containment. No live provider, account, model or paid
 operation ran. See [MASTER_PLAN section 205](MASTER_PLAN.md#205-m2-p3g-unknown-owner-lock-observation-refusal-accepted-offline-2026-11-08).
 
+### M2-P3h. Recover installed child failure after ClaimStart
+
+Status: implemented and independently reviewed offline on 2026-11-08; full P3 remains open.
+Baseline: `b73aa73`. Boundary: add an installed-wheel fixture for Product startup failure; no
+production source changes. The fixture registers a fixed-fake generation-1 START and pins its
+launch binding. A nested isolated subprocess imports the installed wheel, calls
+`start_product_runtime`, and injects an exception at `_apply_ready` after `_apply_claim` succeeds.
+The child records generation 1 as RECOVERY_REQUIRED, retains the exact first START as UNKNOWN,
+and releases the owner lock. The public process controller then starts generation 2 and recovers
+the old generation. The parked Task, Run, invocation and workspace facts remain unchanged; there
+are zero Attempts and no invocation.
+
+Evidence: `uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py -k
+installed_wheel_claim_before_ready_failure_recovers_next_generation` passed 1 test with 17
+deselected. Ruff lint, format and `git diff --check` passed; independent read-only review approved
+the bounded claims. This is an injected handled bootstrap failure, not a hard kill between the two
+durable writes; it does not establish process containment or Codex/systemd behavior. No live
+provider, account, model or paid operation ran. See [MASTER_PLAN section 206](MASTER_PLAN.md#206-m2-p3h-installed-child-recovers-after-claimstart-before-ready-failure-2026-11-08).
+
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.
 Result: wheel-installed fixed child completes the full recovery/claim sequence using a fake
 app-server, with real disposable OS process containment where the supported host permits it.
 The bounded fixed-fake Task-closure STOP/drain probe in P3c, child-death-during-pending-STOP probe
-in P3d, delayed owner-lock gate in P3e, injected process-observation gate in P3f and injected
-owner-lock-observation gate in P3g are partial evidence; they do not satisfy the cancellation or
-process-containment requirements below.
+in P3d, delayed owner-lock gate in P3e, injected process-observation gate in P3f, injected
+owner-lock-observation gate in P3g and installed ClaimStart-before-READY recovery in P3h are
+partial evidence; they do not satisfy the cancellation or process-containment requirements below.
 Accept crash points before intent commit, after intent/before spawn, after scope creation/before
 acknowledgement, after observation, at turn-start, during exact stop, during proof append, during
 Task-page scan, and before/after fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation
