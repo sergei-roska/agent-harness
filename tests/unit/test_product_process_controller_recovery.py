@@ -431,7 +431,7 @@ def test_controller_does_not_launch_when_pending_start_is_expired(tmp_path: Path
     assert controller._candidates == []
 
 
-def test_installed_wheel_controller_retries_partial_recovery_proof(
+def test_installed_wheel_controller_recovers_partial_proof_and_drains_stop(
     tmp_path: Path,
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
@@ -500,22 +500,28 @@ def test_installed_wheel_controller_retries_partial_recovery_proof(
     script = r"""
 import asyncio
 import atexit
+import fcntl
 import json
+import os
 import sqlite3
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import distribution
 from pathlib import Path
 
 import agent_harness
 from agent_harness.contracts import GlobalInstructionBundle, RunScope
-from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.contracts.runtime import RuntimeCommand, RuntimeCommandRecord
 from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
+from agent_harness.core.product_projection import RunDecision, end_product_run
 from agent_harness.core.product_snapshot import build_product_snapshot
 from agent_harness.core.product_runner_types import QuotaReading
 from agent_harness.runtime.local import LocalOwnerLock
 from agent_harness.providers import FakeProviderAdapter
-from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+from agent_harness.runtime.product_process_controller import (
+    ProductRuntimeProcessController,
+)
 from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
 
 root = Path(sys.argv[1])
@@ -571,6 +577,37 @@ key = asyncio.run(
         snapshot_id="snapshot.p3a",
     )
 )
+stop_key = asyncio.run(
+    runner.submit(
+        task_id="task.p3b.stop-drain",
+        goal="Hold a fixed-fake owner recovery visit across STOP.",
+        acceptance_criteria=("The Task remains unchanged while its visit drains.",),
+        snapshot_id="snapshot.p3a",
+    )
+)
+stop_scope = RunScope(
+    project_id=stop_key.project_id, task_id=stop_key.task_id, run_id="run.1"
+)
+end_product_run(
+    stop_scope,
+    RunDecision(state="FAILED", decided_at=datetime.now(UTC)),
+    execution_store=resources.execution,
+    task_store=resources.tasks,
+)
+stop_run_before = resources.execution.get_run_bundle(stop_scope)
+stop_task_before = resources.tasks.get_task(stop_key)
+assert stop_run_before is not None and stop_run_before.bundle.run.state == "FAILED"
+assert stop_run_before.bundle.steps == () and stop_run_before.bundle.attempts == ()
+assert stop_task_before is not None and stop_task_before.task.state == "RUNNING"
+async def park_task(task_key):
+    with runner._lock(task_key):
+        task_head = await runner._head(task_key)
+        return await runner._set_task_state(
+            task_head, "WAITING_FOR_APPROVAL", "Parked for the installed STOP drain fixture."
+        )
+
+awaiting_stop_task = asyncio.run(park_task(stop_key))
+assert awaiting_stop_task.task.state == "WAITING_FOR_APPROVAL"
 scope = RunScope(project_id=key.project_id, task_id=key.task_id, run_id="run.1")
 before_task = resources.tasks.get_task(key)
 before_run = resources.execution.get_run_bundle(scope)
@@ -579,7 +616,7 @@ assert before_task is not None and before_run is not None
 assert before_task.task.task_id == key.task_id
 assert before_run.bundle.run.scope == scope
 assert before_run.bundle.attempts == ()
-task_keys = [key]
+task_keys = [key, stop_key]
 for index in range(128):
     task_keys.append(asyncio.run(
         runner.submit(
@@ -755,18 +792,203 @@ retry_workspace = resources.workspace_managers[0].validate_binding(key.task_id)
 assert retry_task == first_partial
 assert retry_run == first_partial_run
 assert retry_workspace == first_partial_workspace
+partial_proof_retry_unchanged = (
+    retry_task == first_partial
+    and retry_run == first_partial_run
+    and retry_workspace == first_partial_workspace
+)
+assert partial_proof_retry_unchanged
+
+asyncio.run(park_task(key))
+first_partial = resources.tasks.get_task(key)
+assert first_partial is not None and first_partial.task.state == "WAITING_FOR_APPROVAL"
+before_task = first_partial
 with sqlite3.connect(resources.tasks._path) as connection:
     connection.execute(
         "UPDATE write_receipts SET receipt_json=? WHERE project_id=? AND task_id=? AND write_id=?",
         (damaged_receipt[1], damaged_key.project_id, damaged_key.task_id, damaged_receipt[0]),
     )
-recovered = asyncio.run(asyncio.to_thread(controller.start, second))
-assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
-assert recovered.command.command.command_id == second.command_id
-assert recovered.command.command.execution_basis == "FIXED_FAKE_V1"
-assert recovered.command.runtime_state == "RUNNING"
-assert recovered.inspection.head is not None and recovered.inspection.head.owner is not None
-assert recovered.inspection.head.owner.identity.generation == 2
+async def park_pending_fixture_tasks():
+    for pending_key in task_keys[2:]:
+        await park_task(pending_key)
+
+asyncio.run(park_pending_fixture_tasks())
+assert all(
+    resources.tasks.get_task(pending_key).task.state == "WAITING_FOR_APPROVAL"
+    for pending_key in task_keys[2:]
+)
+task_lock_path = runner._lock_dir / stop_key.project_id / f"{stop_key.task_id}.lock"
+lock_fd = -1
+task_write_hold = None
+try:
+    recovery_deadline = time.monotonic() + 30.0
+    recovered = asyncio.run(asyncio.to_thread(controller.start, second))
+    recovery_launch_count = len(launches)
+    while (
+        recovered.command is not None
+        and recovered.command.outcome == "PENDING"
+        and time.monotonic() < recovery_deadline
+    ):
+        recovered = asyncio.run(asyncio.to_thread(controller.start, second))
+        assert len(launches) == recovery_launch_count
+    assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
+    assert recovered.command.command.command_id == second.command_id
+    assert recovered.command.command.execution_basis == "FIXED_FAKE_V1"
+    assert recovered.command.runtime_state == "RUNNING"
+    assert recovered.inspection.head is not None and recovered.inspection.head.owner is not None
+    assert recovered.inspection.head.owner.identity.generation == 2
+    assert recovered.inspection.head.owner.state == "RUNNING"
+    launch_count_before_drain = len(launches)
+
+    async def hold_failed_run_closure_write():
+        with runner._lock(stop_key):
+            task_head = await runner._head(stop_key)
+            assert task_head.task.state == "WAITING_FOR_APPROVAL"
+            stored_run = await runner._bundle(stop_scope)
+            assert stored_run.bundle.run.state == "FAILED"
+            assert stored_run.bundle.steps == () and stored_run.bundle.attempts == ()
+            await runner._set_task_state(
+                task_head, "RUNNING", "Exercise the fixed-child STOP drain."
+            )
+            connection = sqlite3.connect(resources.tasks._path, timeout=0.1)
+            connection.execute("BEGIN IMMEDIATE")
+            return connection
+
+    task_write_hold = asyncio.run(hold_failed_run_closure_write())
+
+    lock_fd = os.open(task_lock_path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    lock_deadline = time.monotonic() + 15.0
+    task_lock_contended = False
+    while time.monotonic() < lock_deadline:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            task_lock_contended = True
+            break
+        else:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            time.sleep(0.01)
+    if not task_lock_contended:
+        diagnostic_inspection = controller.inspect(second.command_id)
+        diagnostic_task = resources.tasks.get_task(stop_key)
+        diagnostic_owner = (
+            None if diagnostic_inspection.head is None else diagnostic_inspection.head.owner
+        )
+        raise AssertionError(
+            "installed child did not acquire the terminal-Run Task lock: "
+            + json.dumps(
+                {
+                    "owner_state": (
+                        None if diagnostic_owner is None else diagnostic_owner.state
+                    ),
+                    "process_status": (
+                        None
+                        if diagnostic_inspection.process is None
+                        else diagnostic_inspection.process.status
+                    ),
+                    "lock_status": diagnostic_inspection.lock_status,
+                    "task_state": (
+                        None if diagnostic_task is None else diagnostic_task.task.state
+                    ),
+                    "candidates": [
+                        {
+                            "command_id": candidate.command_id,
+                            "pid": candidate.process.pid,
+                            "returncode": candidate.process.poll(),
+                        }
+                        for candidate in controller._candidates
+                    ],
+                },
+                sort_keys=True,
+            )
+        )
+    held_task = resources.tasks.get_task(stop_key)
+    assert held_task is not None and held_task.task.state == "RUNNING"
+    held_run = resources.execution.get_run_bundle(stop_scope)
+    assert held_run is not None and held_run.bundle.run.state == "FAILED"
+
+    stop = RuntimeCommand(
+        command_id="command.p3b.stop-drain",
+        runtime_id=runtime_id,
+        actor_ref="user.owner",
+        operation="STOP",
+        target_generation=2,
+        requested_at=datetime.now(UTC),
+        deadline=datetime.now(UTC) + timedelta(milliseconds=250),
+    )
+    timed_out_stop = controller.stop(stop)
+    assert timed_out_stop.wait_status == "TIMED_OUT"
+    assert timed_out_stop.command is not None and timed_out_stop.command.outcome == "PENDING"
+    assert timed_out_stop.inspection.head is not None
+    assert timed_out_stop.inspection.head.owner is not None
+    assert timed_out_stop.inspection.head.owner.state == "STOPPING"
+    assert timed_out_stop.inspection.process is not None
+    assert timed_out_stop.inspection.process.status == "MATCH"
+    assert timed_out_stop.inspection.lock_status == "CONTENDED"
+
+    replacement = RuntimeCommand(
+        command_id="command.p3b.replacement-during-drain",
+        runtime_id=runtime_id,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=2,
+        requested_at=datetime.now(UTC),
+        deadline=datetime.now(UTC) + timedelta(milliseconds=250),
+        execution_basis="FIXED_FAKE_V1",
+    )
+    replacement_inspection = controller.inspect("command.p3b.stop-drain")
+    assert replacement_inspection.status == "KNOWN"
+    assert replacement_inspection.head is not None
+    assert replacement_inspection.head.owner is not None
+    assert replacement_inspection.head.owner.state == "STOPPING"
+    assert replacement_inspection.process is not None
+    assert replacement_inspection.process.status == "MATCH"
+    assert replacement_inspection.lock_status == "CONTENDED"
+    replacement_record = RuntimeCommandRecord(command=replacement, outcome="PENDING")
+    replacement_probe = replacement_inspection.model_copy(update={"command": replacement_record})
+    replacement_launch_refused = not controller._can_launch(
+        replacement, replacement_record, replacement_probe
+    )
+    assert replacement_launch_refused
+    assert len(launches) == launch_count_before_drain
+finally:
+    if task_write_hold is not None:
+        task_write_hold.rollback()
+        task_write_hold.close()
+    if lock_fd >= 0:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+drain_deadline = time.monotonic() + 5.0
+drained = controller.inspect("command.p3b.stop-drain")
+while time.monotonic() < drain_deadline:
+    command_record = drained.command
+    owner = None if drained.head is None else drained.head.owner
+    if (
+        command_record is not None
+        and command_record.outcome == "SUCCEEDED"
+        and owner is not None
+        and owner.state == "STOPPED"
+        and drained.process is not None
+        and drained.process.status == "ABSENT"
+        and drained.lock_status == "AVAILABLE"
+    ):
+        break
+    time.sleep(0.02)
+    drained = controller.inspect("command.p3b.stop-drain")
+assert drained.command is not None and drained.command.outcome == "SUCCEEDED"
+assert drained.head is not None and drained.head.owner is not None
+assert drained.head.owner.identity.generation == 2
+assert drained.head.owner.state == "STOPPED"
+assert drained.process is not None and drained.process.status == "ABSENT"
+assert drained.lock_status == "AVAILABLE"
+drained_task = resources.tasks.get_task(stop_key)
+drained_run = resources.execution.get_run_bundle(stop_scope)
+assert drained_task is not None and drained_task.task.state == "FAILED"
+assert drained_task.closure is not None
+assert drained_run is not None and drained_run.bundle.run.state == "FAILED"
+assert drained_run.bundle.attempts == ()
+assert resources.invocations.get_invocation_for_attempt(stop_scope, "attempt.1.1") is None
 final_partial_task = resources.tasks.get_task(key)
 final_partial_run = resources.execution.get_run_bundle(scope)
 final_partial_workspace = resources.workspace_managers[0].validate_binding(key.task_id)
@@ -816,7 +1038,7 @@ print(json.dumps({
     "owner_history": history,
     "owner_history_before_final": history_before_final,
     "pending_start_unchanged_after_retry": pending_after_retry == pending_after_first_failure,
-    "partial_proof_retry_unchanged": retry_task == first_partial and retry_run == first_partial_run,
+    "partial_proof_retry_unchanged": partial_proof_retry_unchanged,
     "partial_proof_final_idempotent": (
         final_partial_task == first_partial and final_partial_run == first_partial_run
     ),
@@ -835,18 +1057,19 @@ print(json.dumps({
     "invocations_after": len([item for item in invocations if item is not None]),
     "workspace_path": str(workspace.workspace_path),
     "workspace_exists": workspace.workspace_path.is_dir(),
+    "stop_drain_timeout": timed_out_stop.wait_status,
+    "replacement_launch_gate_refused_during_drain": replacement_launch_refused,
+    "stop_drain_owner_state": drained.head.owner.state,
+    "stop_drain_process_absent": drained.process.status == "ABSENT",
+    "stop_drain_lock_available": drained.lock_status == "AVAILABLE",
+    "stop_drain_task_state": drained_task.task.state,
+    "stop_drain_task_closed": drained_task.closure is not None,
+    "stop_drain_run_state": drained_run.bundle.run.state,
+    "stop_drain_attempts": len(drained_run.bundle.attempts),
+    "stop_drain_invocation_absent": (
+        resources.invocations.get_invocation_for_attempt(stop_scope, "attempt.1.1") is None
+    ),
 }))
-stop = RuntimeCommand(
-    command_id="command.p3a.stop",
-    runtime_id=runtime_id,
-    actor_ref="user.owner",
-    operation="STOP",
-    target_generation=2,
-    requested_at=datetime.now(UTC),
-    deadline=datetime.now(UTC) + timedelta(hours=1),
-)
-stopped = asyncio.run(asyncio.to_thread(controller.stop, stop))
-assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
 """
     smoke = subprocess.run(
         [str(external_python), "-I", "-c", script, str(root), str(checkout)],
@@ -875,4 +1098,14 @@ assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
     assert report["attempts_after"] == 1
     assert report["invocations_after"] == 1
     assert report["attempts_after"] == report["invocations_after"]
+    assert report["stop_drain_timeout"] == "TIMED_OUT"
+    assert report["replacement_launch_gate_refused_during_drain"] is True
+    assert report["stop_drain_owner_state"] == "STOPPED"
+    assert report["stop_drain_process_absent"] is True
+    assert report["stop_drain_lock_available"] is True
+    assert report["stop_drain_task_state"] == "FAILED"
+    assert report["stop_drain_task_closed"] is True
+    assert report["stop_drain_run_state"] == "FAILED"
+    assert report["stop_drain_attempts"] == 0
+    assert report["stop_drain_invocation_absent"] is True
     print(json.dumps(report, sort_keys=True))

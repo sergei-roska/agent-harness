@@ -122,9 +122,17 @@ The P3 partial-proof restart is now an accepted offline slice: an installed-whee
 injects an interrupted dispatch, persists partial Task recovery, fences a later-page receipt error,
 retries without changing the pending START or partial Task/Run/workspace facts, then resumes recovery
 and claims the next generation after repair. Independent review approved the slice on 2026-11-08.
-This does not close full P3; STOP/cancellation
-drain, the remaining crash matrix, unknown-effect parking, UNVERIFIED host handling, and broader
-containment remain open. See [P3b evidence](docs/MASTER_PLAN.md#188-m2-p3b-partial-proof-restart-accepted-offline-2026-11-08).
+This does not close full P3; cancellation and broader STOP/drain requirements, the remaining crash
+matrix, unknown-effect parking, UNVERIFIED host handling, and broader containment remain open. See
+[P3b evidence](docs/MASTER_PLAN.md#188-m2-p3b-partial-proof-restart-accepted-offline-2026-11-08).
+A bounded P3c slice now exercises STOP drain in the installed fixed-fake child: while a terminal
+FAILED Run's Task closure is held behind a parent SQLite write transaction, STOP remains pending
+with the owner STOPPING and the child, Task lock and Runtime lock retained. After the transaction
+is released, the child closes the Task, confirms STOPPED, exits and releases the Runtime lock. The
+fixture has zero Attempts and provider invocations. A synthetic pending START is rejected by the
+private launch gate during STOPPING; public START registration is not exercised. Independent
+read-only review approved this test-only evidence on 2026-11-08. Full P3, including cancellation,
+containment and the remaining crash matrix, remains open. See [P3c evidence](docs/MASTER_PLAN.md#200-m2-p3c-installed-fixed-fake-stop-drains-terminal-run-task-closure-2026-11-08).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status (2026-11-08; planning baseline `d5f7785`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3a/P3b recovery slices, S1a auth-file metadata preflight, and the Task-side P2b-2q owner-mediated Codex adapter. ProductRuntime Codex composition, full P2/P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
+Status (2026-11-08; planning baseline `d5f7785`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3a/P3b recovery and P3c STOP/drain slices, S1a auth-file metadata preflight, and the Task-side P2b-2q owner-mediated Codex adapter. ProductRuntime Codex composition, full P2/P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
 Current execution maps: [remaining M2](M2_DELIVERY_PLAN.md) and [M3-M7](POST_M2_DELIVERY_PLAN.md). These maps refine the backlog below without changing product requirements or accepting unimplemented behavior. Dated entries from section 11 onward preserve historical handoffs and evidence; their old next-step and quota status is not current operational authority.
 
@@ -3181,9 +3181,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   proof retry is separately implemented and accepted in section 188; the rest of full P3 remains
   open.
 - This is accepted offline for P3a only. It does not establish process-tree
-  containment, live behavior or full P3 acceptance. The full P3 crash matrix, STOP/cancellation
-  drain, unknown-effect parking and UNVERIFIED host handling remain open; see the separately
-  accepted partial-proof retry in section 188.
+  containment, live behavior or full P3 acceptance. The full P3 crash matrix, cancellation and
+  broader STOP/drain requirements, unknown-effect parking and UNVERIFIED host handling remain
+  open; see the separately accepted partial-proof retry in section 188 and bounded Task-closure
+  STOP/drain probe in section 200.
   Startup remains FIXED_FAKE_V1. Codex, systemd, provider, account, model, paid and M3 behavior are
   excluded. See the [P3a delivery card](M2_DELIVERY_PLAN.md#m2-p3a-relaunch-after-fresh-abandoned-owner-inspection) and [README status](../README.md).
 ## 187. M2-S1a Codex auth-file metadata preflight accepted offline (2026-11-08)
@@ -3234,10 +3235,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   approved the slice with no blocking findings after reproducing the 16-test recovery module and
   checking the full diff against the accepted P3a baseline. The reviewer noted that asserting the
   partial Attempt outcome exactly as UNKNOWN would more precisely protect the documented claim.
-- Full P3 remains open: the complete crash matrix, process-tree containment, STOP/cancellation
-  drain, unknown-effect parking and UNVERIFIED host handling are not established. Startup remains
-  FIXED_FAKE_V1. Codex process-bound START, systemd, live providers/accounts/models, paid actions
-  and M3 remain out of scope. See [P3b delivery card](M2_DELIVERY_PLAN.md#m2-p3b-retry-after-a-partial-recovery-proof), [README](../README.md), and the separate [M2-S1a auth preflight evidence](#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08).
+- Full P3 remains open: the complete crash matrix, process-tree containment, cancellation and
+  broader STOP/drain requirements, unknown-effect parking and UNVERIFIED host handling are not
+  established. The bounded Task-closure STOP/drain probe is separately accepted in section 200.
+  Startup remains FIXED_FAKE_V1. Codex process-bound START, systemd, live providers/accounts/models,
+  paid actions and M3 remain out of scope. See [P3b delivery card](M2_DELIVERY_PLAN.md#m2-p3b-retry-after-a-partial-recovery-proof), [README](../README.md), and the separate [M2-S1a auth preflight evidence](#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08).
 
 ## 189. M2-P2b-2q Task-side owner-mediated Codex adapter candidate (2026-11-08)
 
@@ -3461,3 +3463,29 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Independent read-only review approved the implementation. No live provider, process, model turn,
   account or paid operation was used. This does not establish integrated owner-driven Codex
   resume/profile switching or M2 exit.
+
+## 200. M2-P3c installed fixed-fake STOP drains terminal-Run Task closure (2026-11-08)
+
+- Extended the installed-wheel fixed-fake recovery smoke with a STOP/drain visit. Generation 2
+  starts while the target Task is parked. The parent holds the Task lock while moving a Task with
+  a terminal FAILED Run to RUNNING and opening a TaskStore SQLite write transaction, then releases
+  the Task lock while retaining the transaction. The installed child selects the Task and retains
+  its Task lock while the closure write is blocked.
+- A 250 ms STOP returns TIMED_OUT with the durable command still PENDING, the owner STOPPING, the
+  child process MATCH and the Runtime owner lock CONTENDED. A synthetic pending START record fails
+  the private controller launch predicate against that inspection; this verifies only the launch
+  gate, not public START registration or an end-to-end refusal. No candidate is launched.
+- Releasing the SQLite transaction lets the child close the Task as FAILED, confirm STOP and exit.
+  The STOP command is SUCCEEDED, the owner is STOPPED, the process is ABSENT and the Runtime lock
+  is AVAILABLE. The Run remains FAILED with zero Attempts, the Task has closure evidence, and no
+  provider invocation exists.
+- Verification: `uv run --locked pytest -q
+  tests/unit/test_product_process_controller_recovery.py -k
+  installed_wheel_controller_recovers_partial_proof_and_drains_stop` passed 1 test with 15
+  deselected. Ruff lint and format checks for the touched test, plus `git diff --check`, passed.
+  Independent read-only review approved this bounded offline evidence. Production source was not
+  changed; no live provider, account, model or paid operation ran.
+- This closes only the installed fixed-fake Task-closure STOP/drain probe. Cancellation, process
+  containment, unknown-effect parking, UNVERIFIED host handling and the full P3 crash matrix remain
+  open. No process-bound START selection or M2 exit is established. See the
+  [P3c delivery card](M2_DELIVERY_PLAN.md#m2-p3c-drain-terminal-run-task-closure-during-stop).

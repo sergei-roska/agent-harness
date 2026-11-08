@@ -770,9 +770,10 @@ including the external-wheel smoke, plus Ruff, mypy and diff checks. At the P3a 
 partial-proof retry is now separately accepted in P3b; the rest of full P3 remains open.
 
 This is only the abandoned-owner relaunch/claim slice. The complete P3 crash/containment matrix,
-STOP/cancellation drain, unknown-effect parking and UNVERIFIED host handling remain open. The
-partial-proof retry is separately accepted in P3b. No process-bound START selection, Codex,
-systemd, provider, account, model, paid action or M3 behavior is enabled.
+cancellation and broader STOP/drain requirements, unknown-effect parking and UNVERIFIED host
+handling remain open. The partial-proof retry is separately accepted in P3b and the bounded
+Task-closure STOP/drain probe in P3c. No process-bound START selection, Codex, systemd, provider,
+account, model, paid action or M3 behavior is enabled.
 
 ### M2-P3b. Retry after a partial recovery proof
 
@@ -794,17 +795,40 @@ a fresh child resumes the proof idempotently, seals the old owner FAILED only af
 and claims generation 2. The exact focused command and results are recorded in [MASTER_PLAN
 section 188](MASTER_PLAN.md#188-m2-p3b-partial-proof-restart-accepted-offline-2026-11-08).
 
-This evidence does not close the remaining P3 crash/containment matrix, STOP/cancellation drain,
-unknown-effect parking or UNVERIFIED host handling. No Codex process-bound START selection, live
+This evidence does not close the remaining P3 crash/containment matrix, cancellation or broader
+STOP/drain requirements, unknown-effect parking or UNVERIFIED host handling. No Codex process-bound START selection, live
 systemd/provider, account, model, paid action or M3 behavior is enabled. The current [M2-S1a
 evidence](MASTER_PLAN.md#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08)
 remains separate from this fixed-fake P3 slice.
+
+### M2-P3c. Drain terminal-Run Task closure during STOP
+
+Status: implemented and independently reviewed offline on 2026-11-08; full P3 remains open.
+Boundary: extend only the installed-wheel fixed-fake smoke; production source is unchanged. After
+generation 2 is RUNNING, the fixture holds the target Task lock while changing a Task with a
+terminal FAILED Run from WAITING_FOR_APPROVAL to RUNNING and opening a SQLite write transaction.
+It releases the Task lock while retaining the transaction. The installed child selects that Task
+and holds its Task lock while the closure cannot write. A 250 ms STOP times out with the command
+PENDING, owner STOPPING, matching child process and contended Runtime lock. A synthetic pending
+START record is rejected by the private controller launch predicate under that inspection; this
+does not exercise public START registration or claim an end-to-end refusal. After the transaction
+is released, the child closes the Task as FAILED, confirms STOP, exits and releases the Runtime
+lock. The fixture verifies zero Attempts and provider invocations.
+
+Evidence: `uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py -k
+installed_wheel_controller_recovers_partial_proof_and_drains_stop` passed 1 test with 15
+deselected. Ruff lint, format and `git diff --check` passed. Independent read-only review approved
+the bounded STOP/drain evidence and the narrowed launch-predicate claim. No live provider, account,
+model or paid operation ran. This does not cover cancellation, process containment, unknown-effect
+parking, UNVERIFIED host handling or the complete crash matrix. See [MASTER_PLAN section 200](MASTER_PLAN.md#200-m2-p3c-installed-fixed-fake-stop-drains-terminal-run-task-closure-2026-11-08).
 
 ### M2-P3. Accept installed process recovery and STOP/drain
 
 Depends on: P2. Boundary: installed-child integration fixtures/tests and a dated evidence report.
 Result: wheel-installed fixed child completes the full recovery/claim sequence using a fake
 app-server, with real disposable OS process containment where the supported host permits it.
+The bounded fixed-fake Task-closure STOP/drain probe is accepted as partial evidence in P3c; it
+does not satisfy the cancellation or process-containment requirements below.
 Accept crash points before intent commit, after intent/before spawn, after scope creation/before
 acknowledgement, after observation, at turn-start, during exact stop, during proof append, during
 Task-page scan, and before/after fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation
