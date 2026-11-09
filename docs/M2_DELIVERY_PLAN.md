@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `1cd2071`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `9f38077`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1274,6 +1274,16 @@ before/after fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation 
 after a partial proof. Unknown units remain untouched; unknown effects park the Task; globally
 uncertain process evidence blocks the generation. Check exact durable facts, not just exit codes.
 Unsupported host facilities produce UNVERIFIED, not a containment claim.
+
+Partial current-host scope evidence: all 11 `requires_user_manager` tests in
+`tests/unit/test_codex_scope_launch.py` passed across three explicit locked-uv runs using the fake
+AppServer or small helper processes. The checks cover exact child environment, inherited profile
+lock lifetime, empty-scope cleanup, escaped descendants and nested cgroup cleanup, unknown/duplicate
+unit refusal, and crash-held lock release. This verifies the existing Codex scope-launch layer on
+the current host, not installed-wheel Product owner composition using real scopes. The complete P3
+matrix and owner STOP/cancellation/restart integration remain open. See
+[MASTER_PLAN section 226](MASTER_PLAN.md#226-m2-codex-systemd-scope-integration-evidence-2026-11-09).
+
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps

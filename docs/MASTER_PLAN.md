@@ -4053,3 +4053,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   and full M2 acceptance remain open.
 - See the [M2-S1 delivery card](M2_DELIVERY_PLAN.md#m2-s1-close-live-admission-contracts-enforcement-and-evidence-gaps)
   and the prior [credential-reference gate](MASTER_PLAN.md#224-m2-s1b-refuse-unsupported-codex-credential-references-offline-2026-11-09).
+
+## 226. M2 Codex systemd scope integration evidence (2026-11-09)
+
+- The host's user systemd manager is reachable for disposable transient-scope tests. Three explicit
+  locked-uv runs of `tests/unit/test_codex_scope_launch.py` passed 3, 3, and 5
+  `requires_user_manager` cases respectively (11 total; the remaining cases were deselected).
+- The real-scope cases use only the fake AppServer or small helper processes. They verify the exact
+  allowlisted child environment, inherited profile-lock retention after runner release/death,
+  exact scope-empty cleanup, termination of a session-escaping descendant and a nested-cgroup child,
+  refusal when cgroup emptiness is unproven, duplicate-unit refusal without stopping the existing
+  unit, and cleanup limited to the selected profile while leaving another profile's unit untouched.
+- This provides current-host evidence for the Codex scope-launch layer. It does not run real Codex,
+  a model turn, account mutation, or paid action. It does not connect real systemd scopes to the
+  installed-wheel Product owner recovery/STOP path. Full P3 cancellation, crash/refusal and owner
+  integration acceptance remain open; do not infer it from these component tests.
+- See the [M2-P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain)
+  and the [scope-launch tests](../tests/unit/test_codex_scope_launch.py).
