@@ -31,7 +31,7 @@ process detachment, not process-tree containment.
 
 Before START, the control-only parent pins the exact state-root device/inode, manifest device/inode
 and SHA-256 digest, control database device/inode, and the canonical digest of all fixed resources.
-It obtains the six non-control database identities and fixed directory identities through safe
+It obtains the seven non-control database identities and fixed directory identities through safe
 metadata reads only; it never opens those stores. It passes the bounded values to the child. The
 child compares the full digest with the resources it actually opened before `CLAIM_START`; mismatch
 refuses startup without allocating a generation. The binding is only a

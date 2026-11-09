@@ -4326,3 +4326,30 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [queue protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md),
   [reconciler](../src/agent_harness/runtime/product_submission_reconciliation.py), and
   [focused tests](../tests/unit/test_product_submission_reconciliation.py).
+
+## 242. M2-T1 Product Runtime pins the existing submission queue (2026-11-09)
+
+- Added the fixed `product-submissions.sqlite` path and an existing-only
+  `SQLiteProductSubmissionStore` handle to Product Runtime resources. The parent pins its file
+  identity through metadata-only checks; the child includes it in supported-format preflight,
+  opens it without initialization, and validates the same identity before ClaimStart.
+- Bumped the Product-only canonical fixed-resource digest to format v2 / binding version 2 and
+  added the eighth database. The Runtime control-store format and EMPTY_OWNER_ONLY and
+  FIXTURE_DISPATCH bytes are unchanged. Queue provisioning remains an explicit setup operation;
+  owner-loop consumption, queue reconciliation wiring, and API routes are not added.
+- Upgrade boundary: a cleanly STOPPED v1 owner may start a new v2 generation after explicit queue
+  provisioning. An abandoned or recovery-fenced v1 owner must be recovered with the original
+  seven-store implementation before provisioning; after the queue exists, the v2 digest refuses
+  automatic v1 abandoned-owner recovery. No digest migration or inference is implemented.
+- Verification: the focused Product resource and command-service suites passed 34 tests; the
+  parent/child, setup, missing/foreign/replaced queue, and canonical digest selection passed 7 tests;
+  the fixed-file replacement refusal matrix passed 26 tests; the Runtime control suite passed 67
+  tests. Two upgrade-boundary tests also passed: a cleanly STOPPED owner with a retained prior
+  digest claims the v2 digest, and an abandoned owner with a prior digest is refused without
+  control-state mutation. Scoped Ruff, format, mypy, ASCII, local Markdown-link, and diff checks
+  passed.
+- See the [Product Runtime resource protocol](PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md),
+  [recovery protocol](PRODUCT_RUNTIME_RECOVERY_PROTOCOL.md),
+  [process-controller protocol](PRODUCT_RUNTIME_PROCESS_CONTROLLER_PROTOCOL.md),
+  [submission storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), and
+  [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).

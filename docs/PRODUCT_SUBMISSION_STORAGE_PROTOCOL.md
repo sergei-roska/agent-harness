@@ -24,6 +24,12 @@ not extend or reuse the fixture submission database or payload. Runtime/API comp
 an existing configured store. Missing-store creation belongs to a future explicit Product setup
 operation; import, health, GET/list, and request handling never create it.
 
+The fixed Product Runtime path is `product-submissions.sqlite` beneath the configured Runtime state
+root. Runtime resource composition includes its device/inode in the versioned Product fixed-resource
+digest and opens it only after supported-format preflight. Provisioning remains an explicit setup
+operation using `SQLiteProductSubmissionStore.initialize(path)`; Runtime open does not initialize or
+consume the queue.
+
 ## Immutable request identity
 
 The request key is `(project_id, client_request_id)`. Persist the complete normalized canonical JSON

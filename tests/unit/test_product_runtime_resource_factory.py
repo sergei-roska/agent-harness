@@ -180,6 +180,7 @@ from agent_harness.state.product_catalog import (
 from agent_harness.state.runtime_control import (
     BeginStop,
     ClaimStart,
+    ConfirmStop,
     Ready,
     RegisterCommand,
     RequireRecovery,
@@ -194,6 +195,7 @@ from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
 from agent_harness.state.sqlite_execution import SQLiteExecutionStore
 from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
 from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
+from agent_harness.state.sqlite_product_submissions import SQLiteProductSubmissionStore
 from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
 from agent_harness.state.sqlite_tasks import SQLiteTaskStore
 from agent_harness.state.tasks import TaskKey
@@ -395,6 +397,7 @@ def _provision(
         root / "invocations.sqlite", execution, format_version=invocation_version
     )
     artifacts = SQLiteArtifactContentStore(root / "artifacts.sqlite")
+    SQLiteProductSubmissionStore.initialize(root / "product-submissions.sqlite")
     SQLiteTaskStore(
         root / "tasks.sqlite",
         configuration,
@@ -567,12 +570,78 @@ def test_parent_launch_binding_uses_metadata_without_opening_other_stores(
         "SQLiteExecutionStore",
         "SQLiteProviderInvocationStore",
         "SQLiteArtifactContentStore",
+        "SQLiteProductSubmissionStore",
     ):
         monkeypatch.setattr(product_resources, name, refused)
 
     binding = service.pin_launch_binding()
     assert len(binding.resource_digest) == 64
     assert binding.provider_runtime_digest == "ABSENT"
+
+
+def test_parent_and_child_compute_the_same_digest_with_submission_store(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding()
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    lock = (root / "runtime-owner.lock").stat()
+
+    assert binding.resource_digest == resources.fixed_resource_digest(
+        (lock.st_dev, lock.st_ino, lock.st_uid, stat.S_IMODE(lock.st_mode))
+    )
+    assert isinstance(resources.submissions, SQLiteProductSubmissionStore)
+    assert resources.paths.product_submissions == root / "product-submissions.sqlite"
+
+
+def test_missing_submission_store_is_not_created_and_explicit_setup_reopens(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    path = root / "product-submissions.sqlite"
+    path.unlink()
+
+    with pytest.raises(ProductResourceStoreError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert not path.exists()
+
+    SQLiteProductSubmissionStore.initialize(path)
+    path.chmod(0o600)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert isinstance(resources.submissions, SQLiteProductSubmissionStore)
+
+
+@pytest.mark.parametrize("failure", ["wrong-format", "symlink"])
+def test_submission_store_preflight_refuses_foreign_or_symlinked_file_without_mutation(
+    tmp_path: Path, failure: str
+) -> None:
+    root = _valid_root(tmp_path)
+    path = root / "product-submissions.sqlite"
+    if failure == "wrong-format":
+        with sqlite3.connect(path) as connection:
+            connection.execute("PRAGMA application_id=0")
+    else:
+        path.unlink()
+        path.symlink_to(root / "execution.sqlite")
+    before = _file_hashes(root)
+
+    with pytest.raises(ProductResourceStoreError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+
+    assert _file_hashes(root) == before
+
+
+def test_replaced_submission_store_is_detected_by_open_resource_pins(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    path = resources.paths.product_submissions
+    replacement = tmp_path / "product-submissions.replacement.sqlite"
+    SQLiteProductSubmissionStore.initialize(replacement)
+    replacement.chmod(0o600)
+    os.replace(replacement, path)
+
+    with pytest.raises(ProductResourceStoreError):
+        resources.validate_storage()
 
 
 def test_provider_runtime_config_is_pinned_separately_and_stays_fake_only(
@@ -1152,6 +1221,7 @@ def _start_product_runtime(
         "execution.sqlite": paths.execution,
         "invocations.sqlite": paths.invocations,
         "artifacts.sqlite": paths.artifacts,
+        "product-submissions.sqlite": paths.product_submissions,
     }
     directory_identities = product_resources._check_resource_directories(
         paths, project_ids, allow_missing=False
@@ -3082,6 +3152,111 @@ def test_startup_refuses_nonterminal_previous_owner_without_mutation(tmp_path: P
     before = control.get_head()
     with pytest.raises(ProductRuntimeStartupError):
         _start_product_runtime(root, RUNTIME, second.command_id)
+    assert control.get_head() == before
+
+
+def test_cleanly_stopped_v1_owner_can_claim_a_new_v2_resource_digest(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    now = datetime.now(UTC)
+    first = RuntimeCommand(
+        command_id="command.start.v1",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=0,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+    )
+    _apply_control(control, RegisterCommand(command=first))
+    old_identity = RuntimeOwnerIdentity(runtime_id=RUNTIME, generation=1, owner_token="b" * 64)
+    _apply_control(
+        control,
+        ClaimStart(
+            command_id=first.command_id,
+            owner_identity=old_identity,
+            process_identity=read_current_process_identity(),
+            resource_digest=_TEST_RESOURCE_DIGEST,
+            execution_basis="FIXED_FAKE_V1",
+        ),
+    )
+    _apply_control(control, Ready(command_id=first.command_id, owner_identity=old_identity))
+    stop = RuntimeCommand(
+        command_id="command.stop.v1",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="STOP",
+        target_generation=1,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+    )
+    _apply_control(control, RegisterCommand(command=stop))
+    _apply_control(control, BeginStop(command_id=stop.command_id, owner_identity=old_identity))
+    _apply_control(control, ConfirmStop(command_id=stop.command_id, owner_identity=old_identity))
+    second = RuntimeCommand(
+        command_id="command.start.v2",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=1,
+        requested_at=now,
+        deadline=now + timedelta(hours=1),
+    )
+    ProductRuntimeCommandService(root, RUNTIME).register(second)
+
+    generation = _start_product_runtime(root, RUNTIME, second.command_id)
+    try:
+        head = generation.resources.control.get_head()
+        lock = (root / "runtime-owner.lock").stat()
+        assert head.owner is not None
+        assert head.owner.state == "RUNNING"
+        assert head.owner.identity.generation == 2
+        assert head.owner.resource_digest == generation.resources.fixed_resource_digest(
+            (lock.st_dev, lock.st_ino, lock.st_uid, stat.S_IMODE(lock.st_mode))
+        )
+        assert head.owner.resource_digest != _TEST_RESOURCE_DIGEST
+    finally:
+        generation._owner_lock.close()
+
+
+def test_abandoned_v1_owner_is_refused_after_submission_store_provisioning(
+    tmp_path: Path,
+) -> None:
+    root, first = _startup_root(tmp_path)
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
+    )
+    old_identity = RuntimeOwnerIdentity(runtime_id=RUNTIME, generation=1, owner_token="c" * 64)
+    _apply_control(
+        control,
+        ClaimStart(
+            command_id=first.command_id,
+            owner_identity=old_identity,
+            process_identity=read_current_process_identity(),
+            resource_digest=_TEST_RESOURCE_DIGEST,
+            execution_basis="FIXED_FAKE_V1",
+        ),
+    )
+    _apply_control(control, Ready(command_id=first.command_id, owner_identity=old_identity))
+    second = RuntimeCommand(
+        command_id="command.start.after-v1-owner",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=1,
+        requested_at=datetime.now(UTC),
+        deadline=datetime.now(UTC) + timedelta(hours=1),
+    )
+    ProductRuntimeCommandService(root, RUNTIME).register(second)
+    before = control.get_head()
+
+    with pytest.raises(ProductRuntimeStartupError):
+        _start_product_runtime(root, RUNTIME, second.command_id)
+
     assert control.get_head() == before
 
 
@@ -5367,6 +5542,7 @@ def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
         "execution.sqlite",
         "invocations.sqlite",
         "product-catalog.sqlite",
+        "product-submissions.sqlite",
         "runtime-control.sqlite",
         "tasks.sqlite",
     )
@@ -5583,6 +5759,7 @@ _FIXED_DATABASE_NAMES = (
     "execution.sqlite",
     "invocations.sqlite",
     "product-catalog.sqlite",
+    "product-submissions.sqlite",
     "runtime-control.sqlite",
     "tasks.sqlite",
 )

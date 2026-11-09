@@ -22,7 +22,7 @@ Add a bounded immutable fixed-resource binding for each Product generation. Its 
 
 - the state-root device and inode;
 - the exact manifest device, inode, and SHA-256 of its bytes;
-- the device and inode of all seven fixed SQLite stores: control, configuration, Product catalog, Tasks, execution, provider invocations, and artifacts;
+- the device and inode of all eight fixed SQLite stores: control, configuration, Product catalog, Tasks, execution, provider invocations, artifacts, and `product-submissions.sqlite`;
 - the device, inode, owner, and mode of the fixed `runtime-owner.lock` file and every pre-provisioned fixed resource directory: runner locks, quota waits, projects, each configured Project workspace root, and the fixed per-Project workspace, workspace-record, Git-home, and runner-lock directories; and
 - the Product Runtime identity, explicit Project set, binding-format version, and the mode `PRODUCT_DISPATCH`.
 
@@ -53,6 +53,17 @@ Per-Task runner lock files are dynamic and are not members of the fixed digest. 
 9. Only after the applicable complete scan may the child prepare a new candidate-generation provider capsule when settings are configured and atomically claim the pending START as the next generation. `CLAIM_START` stores the current full-resource digest, the code-owned `FIXED_FAKE_V1` basis, and the capsule digest when one was captured; absent settings retain no capsule digest. It clears `recovery_only` and publishes READY. The prior owner's history retains its own basis and capsule digest. Before each later Task forward visit, the scheduler must validate that Task's workspace binding as well as call the recovery-ready check. It must still validate current Role/profile restrictions and normal action boundaries before any Task dispatch. The ordinary scheduler starts from the first page; each candidate goes through the existing recovery-ready check before normal forward progress.
 
 For a clean STOPPED prior generation, the owner protocol's verified drain remains authoritative and no abandoned-owner transition is needed. Each Task still goes through normal recovery before forward progress. An expired or otherwise unresolved START remains governed by the existing command deadline and receipt protocol; recovery never extends it.
+
+## Fixed-resource digest upgrade boundary
+
+The Product fixed-resource digest v2 includes the existing-only submission queue. It does not
+change the Runtime control-store schema or format. A v1 generation that reached verified STOPPED
+may move to v2 after explicit queue provisioning; the new START pins the v2 set and does not enter
+abandoned-owner recovery for the cleanly stopped owner. An abandoned, nonterminal, or
+recovery-fenced v1 owner must be recovered or cleanly stopped with the v1 implementation while its
+original seven-store set remains intact. After provisioning `product-submissions.sqlite`, v2
+recovery computes a different digest and refuses the retained v1 owner. There is no compatibility
+migration or safe digest inference in this slice.
 
 ## Failure behavior
 

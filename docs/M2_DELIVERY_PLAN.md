@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `5c84342`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `0902ce8`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -14,7 +14,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
 | Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222 | Ordinary startup remains fixed-fake; an installed-wheel regression covers one active fake Task STOP/drain and one interrupted-owner recovery with both `PROVEN_EMPTY` records; full recovery, refusal, and end-to-end acceptance remain open |
-| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-241 | Standalone request storage and a one-record owner reconciliation helper are independently accepted offline; Runtime/owner/API wiring, cancellation/review persistence, UI, and end-to-end Task delivery remain open |
+| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-242 | Standalone request storage and one-record reconciliation are independently accepted offline; the existing-only queue is now a pinned fixed Product Runtime resource. Queue consumption, owner-loop/API wiring, cancellation/review persistence, UI, and end-to-end Task delivery remain open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence |
@@ -1473,9 +1473,13 @@ dispatch in the stopping generation. The [durable queue protocol](PRODUCT_SUBMIS
 independently reviewed and accepted. The pure submission request envelope, standalone SQLite
 Product submission store, and one-record owner reconciliation helper are implemented and
 independently accepted offline. The helper uses the generation admission gate, idempotent submit,
-and authoritative Task/initial Run verification before writing the reconciliation receipt. It is not
-wired to Product Runtime resources, the owner loop, or HTTP routes. Cancellation storage, review
-actor mapping, UI, and integrated Task delivery remain open.
+and authoritative Task/initial Run verification before writing the reconciliation receipt. Product
+Runtime resources now open the explicitly provisioned existing queue and pin its file identity in
+the parent/child fixed-resource digest v2. The helper is not wired to the owner loop or HTTP routes.
+Queue initialization remains separate from Runtime open. A cleanly STOPPED v1 owner may start with
+the v2 resource set; an abandoned or recovery-fenced v1 owner must be recovered with the original
+seven-store implementation before provisioning the queue. Cancellation storage, review actor
+mapping, UI, and integrated Task delivery remain open.
 Depends on: P3 and accepted Product catalog/runner contracts. Boundary: `control_plane/` Product
 service/API/operator surface, using existing catalog, Task/Run journals and Runtime command service.
 Implement the accepted additive request/status/cancellation/review contract. Keep fixture routes

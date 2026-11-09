@@ -121,11 +121,17 @@ supports bounded Project pages, and records caller-verified `QUEUED` to `RECONCI
 does not create Tasks or Runs by itself or connect to the owner/API. A one-record owner-side
 reconciler is implemented and independently accepted offline. It calls idempotent `submit`, verifies
 the authoritative Task and initial Run, and writes the reconciliation receipt while generation
-admission is open; it does not dispatch. The reconciler is not wired to Product Runtime resources,
-the owner loop, or HTTP routes. The accepted
+admission is open; it does not dispatch. Product Runtime resources now derive and open the queue at
+the fixed `product-submissions.sqlite` path, and the parent/child fixed-resource digest pins it.
+Queue consumption is still not wired to the owner loop or HTTP routes. The accepted
 [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines its boundary.
+Queue provisioning remains an explicit setup operation; Runtime open never creates it. A cleanly
+STOPPED v1 owner can start on the new v2 resource digest after provisioning. An abandoned or
+recovery-fenced v1 owner must be recovered with the old seven-store implementation before the new
+queue is provisioned; the v2 digest intentionally refuses old abandoned-owner recovery.
 Runtime/API integration, cancellation and review persistence, and end-to-end Task delivery remain
-open. The user approved Reviewer/Tester
+open. See [MASTER_PLAN section 242](docs/MASTER_PLAN.md#242-m2-t1-product-runtime-pins-the-existing-submission-queue-2026-11-09).
+The user approved Reviewer/Tester
 definition v1 in [docs/roles/reviewer-tester.md](docs/roles/reviewer-tester.md); its passive source
 is independently reviewed but has no catalog entry or active permissions. M2 remains in progress.
 

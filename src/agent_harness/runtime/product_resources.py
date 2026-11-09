@@ -98,6 +98,16 @@ from agent_harness.state.sqlite_product_catalog import (
 from agent_harness.state.sqlite_product_catalog import (
     SQLiteProductCatalog,
 )
+from agent_harness.state.sqlite_product_submissions import (
+    _APPLICATION_ID as _SUBMISSIONS_APP_ID,
+)
+from agent_harness.state.sqlite_product_submissions import (
+    _FORMAT_ID as _SUBMISSIONS_FORMAT_ID,
+)
+from agent_harness.state.sqlite_product_submissions import (
+    _FORMAT_VERSION as _SUBMISSIONS_VERSION,
+)
+from agent_harness.state.sqlite_product_submissions import SQLiteProductSubmissionStore
 from agent_harness.state.sqlite_runtime_control import (
     _APPLICATION_ID as _CONTROL_APP_ID,
 )
@@ -685,6 +695,7 @@ class ProductRuntimePaths:
     execution: Path
     invocations: Path
     artifacts: Path
+    product_submissions: Path
     runner_locks: Path
     runner_quota_waits: Path
     runner_quota_observation_retries: Path
@@ -710,6 +721,7 @@ def derive_product_runtime_paths(state_root: Path) -> ProductRuntimePaths:
         execution=state_root / "execution.sqlite",
         invocations=state_root / "invocations.sqlite",
         artifacts=state_root / "artifacts.sqlite",
+        product_submissions=state_root / "product-submissions.sqlite",
         runner_locks=state_root / "runner-locks",
         runner_quota_waits=state_root / "runner-quota-waits",
         runner_quota_observation_retries=state_root / "runner-quota-observation-retries",
@@ -733,6 +745,12 @@ _STORE_FORMATS = (
     _StoreFormat("execution.sqlite", _EXECUTION_APP_ID, _EXECUTION_VERSION, _EXECUTION_FORMAT_ID),
     _StoreFormat("invocations.sqlite", _INVOCATIONS_APP_ID, 4, _INVOCATIONS_FORMAT_ID),
     _StoreFormat("artifacts.sqlite", _ARTIFACTS_APP_ID, _ARTIFACTS_VERSION, _ARTIFACTS_FORMAT_ID),
+    _StoreFormat(
+        "product-submissions.sqlite",
+        _SUBMISSIONS_APP_ID,
+        _SUBMISSIONS_VERSION,
+        _SUBMISSIONS_FORMAT_ID,
+    ),
 )
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 _SQLITE_HEADER_SIZE = 100
@@ -901,6 +919,7 @@ class ProductRuntimeResources:
     execution: SQLiteExecutionStore
     invocations: SQLiteProviderInvocationStore
     artifacts: SQLiteArtifactContentStore
+    submissions: SQLiteProductSubmissionStore
 
     def revalidate_manifest(self) -> None:
         self.manifest_loader.revalidate(self.manifest_observation)
@@ -1261,6 +1280,7 @@ class ProductRuntimeResourceFactory:
                 )
             )
             artifacts = construct(lambda: SQLiteArtifactContentStore(paths.artifacts))
+            submissions = construct(lambda: SQLiteProductSubmissionStore(paths.product_submissions))
             tasks = construct(
                 lambda: SQLiteTaskStore(
                     paths.tasks,
@@ -1359,6 +1379,7 @@ class ProductRuntimeResourceFactory:
             execution=execution,
             invocations=invocations,
             artifacts=artifacts,
+            submissions=submissions,
         )
         resources.validate()
         return resources

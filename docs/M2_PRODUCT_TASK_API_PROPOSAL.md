@@ -3,10 +3,12 @@
 Status: T1 API behavior contract accepted after independent read-only review and user approval on
 2026-11-09. The user approved durable queueing until the next START for submissions received while
 Runtime is STOPPED or STOPPING and for Task-scoped resume requests received while Runtime is STOPPED
-or STOPPING. Neither request type may dispatch in the stopping generation. No Product HTTP route,
-owner reconciliation, cancellation storage, review actor mapping or UI action is implemented yet. A
-separate SQLite Product submission queue is implemented and independently accepted offline. The
-existing fixture API remains test-only and is not a Product Task interface.
+or STOPPING. Neither request type may dispatch in the stopping generation. The standalone SQLite
+Product submission queue and one-record owner reconciler are implemented and independently accepted
+offline; the existing-only queue is also pinned as a fixed Product Runtime resource. Owner-loop
+queue consumption, Product HTTP routes, cancellation storage, review actor mapping and UI actions
+remain unimplemented. The existing fixture API remains test-only and is not a Product Task
+interface.
 
 ## Scope
 
@@ -153,8 +155,9 @@ the accepted Task, Run, artifact, owner and loopback API contracts.
 | Project authorization | Preserve the current trusted local loopback model and HTTP write guards. Scope every route by Project and return the same not-found result for foreign Task identifiers. Do not accept caller-selected Role, profile, model or workspace values. | Approved scope is one trusted local operator. It adds no multi-user authentication or per-Project ACLs. |
 | Resume while stopped | Durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; it is delivered through the next generation's admission and Task lock. | User decision on 2026-11-09. The owner generation fence and STOP drain remain authoritative. |
 
-All defaults in this table are user-approved. Their durable storage, owner reconciliation and
-HTTP behavior remain unimplemented.
+All defaults in this table are user-approved. Standalone submission storage and a bounded owner
+reconciliation helper are implemented offline, but Runtime owner-loop delivery, HTTP behavior,
+cancellation storage, review actor mapping, and UI actions remain unimplemented.
 
 ## Acceptance gates
 
