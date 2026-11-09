@@ -1363,3 +1363,18 @@ or control API, parent controller, CLI, or environment variable. These remain FI
 does not claim successful active cleanup, installed-child recovery, process-bound START, or live
 execution. Independent Sol review accepted this offline seam on 2026-11-08; verification evidence is
 recorded in [MASTER_PLAN section 196](MASTER_PLAN.md#196-m2-p2b-2t-private-generation-composition-test-seam-accepted-offline-2026-11-08).
+
+## Accepted private offline process-bound START test path
+
+The child startup implementation can exercise `CODEX_PROCESS_BOUND_V1` only when its private
+manager-capture dependency is explicitly injected. Before ClaimStart, it validates the exact
+pending command and launch binding, recaptures the immutable V2 capsule with the retained digest,
+and checks complete Project/profile membership. It then composes the child from the opened Product
+resources after READY. A composition failure records `RECOVERY_REQUIRED` and releases the local
+owner lock.
+
+The ordinary command service remains fixed-fake. The existing owner-process CLI accepts an
+execution-basis argument but cannot supply this private injection, so it refuses Codex startup
+before ClaimStart. This path is an offline composition test seam, not parent/controller selection,
+production Codex startup, successful recovery-backed Task closure, or live provider authority.
+Independent review accepted the implementation on 2026-11-09; see [MASTER_PLAN section 214](MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09).

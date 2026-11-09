@@ -3770,3 +3770,27 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This remains partial P2 evidence. Process-bound START selection, a recovery-backed typed Task
   boundary, installed-child recovery and full P2/P3 acceptance remain open. See the [M2-P2b-2w
   delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2w-prepare-code-owned-process-bound-productruntime-composition).
+
+## 214. M2-P2b-2x private offline process-bound child startup accepted (2026-11-09)
+
+- `start_product_runtime` now accepts a process-bound basis only when the exact durable pending
+  START and launch binding match, the immutable RecoveryCapsuleV2 can be recaptured with the same
+  digest and complete Project/profile membership, and a private manager-capture injection is
+  supplied. It claims and readies the generation before composing the child from opened Product
+  resources, retaining the owner lock on success.
+- The private injection is required because the existing owner-process CLI accepts a basis argument.
+  The CLI and ordinary command service provide no injection, so a Codex basis through the CLI
+  refuses before ClaimStart. The fixed-fake path is unchanged. An injected composition failure
+  after READY records `RECOVERY_REQUIRED` and releases the local owner lock. This is offline test
+  composition, not production Codex startup or parent/controller selection.
+- Four added tests exercise success, missing injection, invalid Project/profile membership, and
+  post-claim composition failure. The focused selector passed 5 tests with 160 deselected using the
+  existing Python 3.13.12 project environment. Independent review approved the private-injection
+  boundary. Scoped Ruff/format, full mypy (271 files), `git diff --check`, and ASCII checks passed
+  before the final test-only consolidation; the focused selector passed after that consolidation.
+- The full resource-factory module was not run to completion because its known
+  `test_runner_refuses_missing_snapshot_pin_before_workspace_creation` hang reproduces on unchanged
+  `develop`. No systemd/provider process, live model turn, account action, paid operation or
+  external write ran.
+- Recovery-backed typed Task boundary, installed-child recovery, parent/controller selection, full
+  P2/P3 acceptance and M2 live gates remain open. See the [2x delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2x-exercise-private-offline-process-bound-child-startup).

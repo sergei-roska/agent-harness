@@ -1597,7 +1597,9 @@ def test_process_bound_start_refuses_invalid_project_profile_membership_before_c
     root, command, _digest, binding = _process_bound_start_inputs(
         tmp_path,
         selected=selected,
-        command_id=("command.start.codex-pair-change" if change_pair else "command.start.codex-empty"),
+        command_id=(
+            "command.start.codex-pair-change" if change_pair else "command.start.codex-empty"
+        ),
     )
     original_capture = ProductRuntimeResources.capture_provider_recovery_capsule
     capture_calls = 0
