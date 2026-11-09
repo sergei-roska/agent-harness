@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `b92c1a1`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `3e277e7`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -987,6 +987,22 @@ or external write ran.
 This is private offline composition evidence. It does not add process-bound START selection, enable
 the Codex basis through the CLI, complete installed-child recovery, or close P2/P3 and M2 live gates.
 See [MASTER_PLAN section 219](MASTER_PLAN.md#219-m2-p2b-active-task-boundary-recovery-wired-offline-2026-11-09).
+
+#### M2-P2b-2ab. Refuse unknown process inventory and retry the same recovery START
+
+Status: implemented in a source-external installed-wheel regression; independent recovery review
+pending. Test-only boundary: `tests/unit/test_product_process_controller_recovery.py`.
+After a fake Task reaches `WAITING_FOR_APPROVAL` in generation 2, the owner process is terminated
+and an unknown entry is added to its profile process inventory. The exact recovery START remains
+PENDING, generation 2 remains `RECOVERY_REQUIRED`, the owner lock is AVAILABLE, and the Task and
+quota process-use histories retain their exact `OBSERVED` events without `PROVEN_EMPTY`. After the
+unknown entry is removed, retrying the same START recovers generation 3, appends exact empty proofs
+for both records, preserves both Task states, and stops cleanly.
+
+Verification on 2026-11-09: the installed-wheel selector passed once outside the managed sandbox
+(`1 passed, 19 deselected`); scoped Ruff check/format, mypy, and `git diff --check` passed. The test
+does not add production behavior or establish host containment. Independent review is required
+before integration, and P2/P3 acceptance remains open. See [MASTER_PLAN section 223](MASTER_PLAN.md#223-m2-p2b-2ab-unknown-profile-inventory-refusal-and-retry-tested-offline-2026-11-09).
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 

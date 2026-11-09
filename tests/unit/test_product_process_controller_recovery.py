@@ -517,7 +517,7 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
     support_binary.chmod(0o755)
     fake_codex = tmp_path / "offline-fake-codex"
     prepare_fake_app_server(fake_codex)
-    provider_digest, _profiles_root = _configure_codex_capsule(
+    provider_digest, profiles_root = _configure_codex_capsule(
         root,
         role_id=fixture_role_id,
         codex_binary=str(fake_codex),
@@ -626,9 +626,34 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
         second_process.terminate()
         assert second_process.wait(timeout=10) is not None
 
-        recovered = controller.start(
-            _runtime_command("command.installed-active-recovery.retry", "START", 2)
+        inventory = profiles_root / "profile.codex" / ".offline-process-use"
+        unknown_entry = inventory / "unknown.txt"
+        unknown_entry.write_text("unknown process inventory entry", encoding="ascii")
+        retry = _runtime_command("command.installed-active-recovery.retry", "START", 2)
+        refused = controller.start(retry)
+        assert refused.command is not None and refused.command.outcome == "PENDING"
+        assert refused.wait_status != "RESOLVED"
+        refused_head = refused.inspection.head
+        assert refused_head is not None
+        assert refused_head.owner is not None
+        assert refused_head.owner.state == "RECOVERY_REQUIRED"
+        assert refused_head.owner.identity.generation == 2
+        assert refused_head.last_generation == 2
+        assert refused.inspection.lock_status == "AVAILABLE"
+        refused_page = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
+        assert refused_page.next_cursor is None
+        assert len(refused_page.records) == 2
+        assert all(
+            len(record.events) == 1 and record.events[0].event_kind == "OBSERVED"
+            for record in refused_page.records
         )
+        for task_id in (task_key, second_task_key):
+            task_after_refusal = resources.tasks.get_task(task_id)
+            assert task_after_refusal is not None
+            assert task_after_refusal.task.state == "WAITING_FOR_APPROVAL"
+        unknown_entry.unlink()
+
+        recovered = controller.start(retry)
         assert recovered.wait_status == "RESOLVED"
         assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
         third_owner = (

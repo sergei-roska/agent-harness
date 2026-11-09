@@ -26,6 +26,13 @@ P2/P3 acceptance remain open. See [MASTER_PLAN section 222](docs/MASTER_PLAN.md#
 the [accepted transport amendment](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
 and the [M2 delivery map](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
 
+An additional installed-wheel recovery check injects an unknown profile-inventory entry after
+generation 2 owner death. Recovery leaves the START pending, retains generation 2 as
+`RECOVERY_REQUIRED`, keeps the owner lock available, and leaves both process-use journals at
+`OBSERVED`. Removing the entry and retrying the same START recovers generation 3. This test-only
+slice awaits independent review; it does not close P2 or P3 acceptance. See [MASTER_PLAN section
+223](docs/MASTER_PLAN.md#223-m2-p2b-2ab-unknown-profile-inventory-refusal-and-retry-tested-offline-2026-11-09).
+
 The offline child-composition contract now also requires a complete code-owned set of fake process
 ports before abandoned recovery or ClaimStart: manager/anchor capture, exact-unit stop and
 observation, subtree and inventory observation, and fake AppServer spawn. The concrete supervisor,

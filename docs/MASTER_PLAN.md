@@ -3983,3 +3983,21 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - See the accepted [transport amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
   [OS-port amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-os-port-completeness-amendment),
   and [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
+
+## 223. M2-P2b-2ab unknown profile inventory refusal and retry tested offline (2026-11-09)
+
+- Extended the source-external installed-wheel fake Task recovery regression. After the generation 2
+  owner is terminated, the test adds an unknown entry to the profile's process inventory and retries
+  the exact pending START.
+- Recovery fails closed: START remains PENDING, owner generation 2 remains RECOVERY_REQUIRED, the
+  owner lock is AVAILABLE, and both Task and quota process-use histories remain at exact OBSERVED
+  without PROVEN_EMPTY. After removal of the unknown entry, the same START recovers generation 3,
+  appends exact PROVEN_EMPTY events for both process uses, preserves both Tasks at
+  WAITING_FOR_APPROVAL, and stops generation 3 successfully.
+- The installed-wheel selector passed once outside the managed sandbox on 2026-11-09
+  (`1 passed, 19 deselected`). Scoped locked Ruff check/format and mypy passed, as did diff checks.
+  No production source changed; the regression uses disposable state and the fixed fake AppServer.
+- Independent recovery review remains pending. This is partial offline evidence only; it does not
+  prove host process containment or complete P2/P3/M2 acceptance.
+- See [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child)
+  and [the test](../tests/unit/test_product_process_controller_recovery.py).
