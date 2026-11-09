@@ -47,6 +47,11 @@ disposable systemd user scopes, including artifact publication and review closur
 exercise installed-wheel Product owner recovery or real Codex execution. See [MASTER_PLAN section
 229](docs/MASTER_PLAN.md#229-m2-productrunner-fake-appserver-path-passed-with-real-scopes-2026-11-09).
 
+The P3 design now separates the complete fake process-port composition from a test-only owner path
+that will use real systemd observations with a digest-pinned fake AppServer and its own persisted
+execution basis. This is an accepted design only; implementation and installed-owner evidence remain
+open. See [MASTER_PLAN section 231](docs/MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09).
+
 An additional installed-wheel recovery check injects an unknown profile-inventory entry after
 generation 2 owner death. Recovery leaves the START pending, retains generation 2 as
 `RECOVERY_REQUIRED`, keeps the owner lock available, and leaves both process-use journals at

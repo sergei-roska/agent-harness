@@ -1534,3 +1534,46 @@ This is only the under-admission consumer port. It does not implement the opaque
 active-generation profile recovery-lock pass, fresh `PROVEN_EMPTY` evidence, or any
 ProductRuntimeGeneration wiring. Independent review accepted the isolated slice on 2026-11-09; see
 [MASTER_PLAN section 216](MASTER_PLAN.md#216-m2-p2b-2z-productrunner-proof-consumer-gate-implemented-offline-2026-11-09).
+
+## Accepted offline design: M2-P3 systemd-backed fake-owner test composition
+
+Status: independently reviewed and accepted on 2026-11-09. This design does not implement the
+process path or close P3.
+
+The installed owner tests currently inject `ProductOfflineComposition`, which replaces manager
+capture, process inventory, exact-unit observation and provider spawn with a complete fake set. Keep
+that composition unchanged. A second exact code-owned `ProductSystemdFakeComposition` may be added
+only for installed-wheel P3 integration tests. Its separate private child entrypoint uses the
+code-owned fake AppServer executable; process-use launch, manager capture, profile-unit inventory,
+exact-unit and cgroup observation, STOP, active cleanup and abandoned-owner recovery use the real
+production systemd/process-use functions. It must not use synthetic manager snapshots, fake unit
+inventories, PID-only fixture stop, or fake recovery observations.
+
+Persist the composition mode as a new `RuntimeExecutionBasis` value:
+`CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1`. Only the exact systemd-test composition's private START
+registration may stamp it. The ordinary command service, user CLI, environment, configuration,
+Control Plane API and Product resources cannot select it. The existing
+`CODEX_PROCESS_BOUND_V1` remains bound to the complete fake-port composition, and ordinary Product
+startup remains `FIXED_FAKE_V1`.
+
+Before any host manager or cgroup query, require exact agreement among the private composition type,
+pending START basis, child launch binding, retained owner basis, Runtime/generation recovery context
+and capsule/journal lineage. A cross-mode retry or recovery refuses without Task scan, ClaimStart,
+process-use mutation, process stop or fallback to the other composition. Never infer the mode from
+the current settings, capsule shape or whether a systemd service happens to be available. Unknown
+process, unit, cgroup, lock or journal facts keep the generation unresolved and retain its ownership
+fence.
+
+The integration fixture uses disposable state, a pinned digest-checked fake AppServer and the
+installed package in Python isolated mode. Where the host supports a disposable systemd user
+manager, tests must observe the exact transient unit and cgroup membership, exercise owner STOP/drain
+and same-mode restart recovery, and verify the unit is empty before releasing Task/generation
+resources. Cross-mode startup and recovery must refuse before host observations. Missing host support
+is a skip/UNVERIFIED result, never a reason to use `ProductOfflineComposition` for the same case.
+No real Codex CLI, provider account, credentials, model turn, account mutation or paid action is
+allowed.
+
+Independent design review must confirm the basis-to-composition checks and failure ordering before
+implementation. The design review approved this proposal on 2026-11-09. Separate code review and
+failure-path tests are required before this path contributes P3 acceptance; see [MASTER_PLAN section
+231](MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09).

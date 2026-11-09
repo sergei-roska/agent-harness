@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `b155b1e`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `728b39c`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1289,6 +1289,14 @@ AppServer and actual disposable systemd user scopes. It covers quota and thread 
 artifacts and review closure, same-profile continuation, generation handoff, and refusal paths.
 This is direct ProductRunner evidence, not the installed-wheel Product owner recovery/STOP path or
 real Codex execution. See [MASTER_PLAN section 229](MASTER_PLAN.md#229-m2-productrunner-fake-appserver-path-passed-with-real-scopes-2026-11-09).
+
+P3 design accepted offline on 2026-11-09: keep the complete fake-port composition separate from a
+second exact test-only composition that uses real systemd process-use launch, observation, cleanup
+and recovery with a digest-pinned fake AppServer. The systemd test mode uses its own persisted
+`RuntimeExecutionBasis` so a restart cannot reinterpret fake process evidence as host observations.
+Implementation, cross-mode refusal tests, and installed-wheel owner integration remain open. See
+[MASTER_PLAN section 231](MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09)
+and the [accepted P3 test-composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-design-m2-p3-systemd-backed-fake-owner-test-composition).
 
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 

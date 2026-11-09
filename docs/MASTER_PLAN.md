@@ -4098,6 +4098,20 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - See the [M2 live-admission inventory](M2_LIVE_ADMISSION.md#evidence-matrix), [runner pin](CODEX_RUNNER.md)
   and [S2 delivery card](M2_DELIVERY_PLAN.md#m2-s2-obtain-bounded-current-path-live-evidence).
 
+## 231. M2-P3 systemd-backed fake-owner test composition design accepted offline (2026-11-09)
+
+- Independent architecture review approved a separate exact test-only composition for the installed
+  Product owner path. It preserves `ProductOfflineComposition` as the complete fake process-port
+  path and uses the pinned fake AppServer with real systemd manager, unit and cgroup operations.
+- The proposed persisted basis `CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1` binds the selected composition
+  across START and recovery. Cross-mode owner, command, capsule and journal mismatch must refuse
+  before host observation, Task scan, ClaimStart, process-use mutation or stop.
+- The ordinary Product startup selector remains `FIXED_FAKE_V1`; this design grants no real Codex,
+  account, credential, model, paid or external-write authority. No implementation or process test
+  ran in this slice. Full P3 acceptance remains open.
+- See the [process-boundary protocol amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-design-m2-p3-systemd-backed-fake-owner-test-composition),
+  and [P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain).
+
 ## 229. M2 ProductRunner fake-AppServer path passed with real scopes (2026-11-09)
 
 - `/home/sr/.local/bin/uv run --locked pytest -q tests/unit/test_codex_product_runner.py` passed
