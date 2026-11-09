@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status (2026-11-09; planning baseline `08d10ce`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices including a hard-crash check after ClaimStart, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, and private P2b-2w ProductRuntime composition preparation with fresh manager-anchor pin validation. Ordinary Product startup remains `FIXED_FAKE_V1`; complete P2 composition and START selection, full P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
+Status (2026-11-09; planning baseline `8c05c55`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices including a hard-crash check after ClaimStart, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, private P2b-2w ProductRuntime composition preparation with fresh manager-anchor pin validation, and the P2b-2x private-injection child startup test path. Ordinary Product startup remains `FIXED_FAKE_V1`; production parent/controller START selection, recovery-backed typed Task boundary, full P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
 Current execution maps: [remaining M2](M2_DELIVERY_PLAN.md) and [M3-M7](POST_M2_DELIVERY_PLAN.md). These maps refine the backlog below without changing product requirements or accepting unimplemented behavior. Dated entries from section 11 onward preserve historical handoffs and evidence; their old next-step and quota status is not current operational authority.
 
@@ -3794,3 +3794,18 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   external write ran.
 - Recovery-backed typed Task boundary, installed-child recovery, parent/controller selection, full
   P2/P3 acceptance and M2 live gates remain open. See the [2x delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2x-exercise-private-offline-process-bound-child-startup).
+
+## 215. M2-P2b-2y active-generation Task-boundary recovery-pass contract accepted offline (2026-11-09)
+
+- Proposed contract amendment: keep ordinary live cleanup distinct from active Task/Attempt
+  recovery. After exact cleanup, descriptor closure, `RESOLVED`, and child/helper joins, the active
+  recovery pass acquires the capsule-pinned profile recovery lock and gathers fresh final evidence
+  before appending and reading back the exact `PROVEN_EMPTY` event.
+- A private one-use capability binds that event to the exact request, owner visit, Task lock and
+  generation lease. Retain the profile recovery lock through the final boundary decision and
+  issuer-backed consumption under admission before Task writes. Ordinary success/abort cleanup
+  gains no journal or Task proof authority, and process restart still requires fenced prior-generation
+  recovery.
+- Independent contract review accepted the protocol. No implementation or startup selector is
+  accepted; the current-generation Task boundary remains fail-closed. See the [2y delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2y-accept-the-active-generation-task-boundary-recovery-pass-contract)
+  and [accepted protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-active-generation-task-boundary-recovery-pass-contract).

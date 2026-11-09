@@ -23,6 +23,10 @@ injection, so a Codex START through the CLI refuses before claim. Parent/control
 recovery-backed typed Task boundary, installed recovery, and full P2/P3 acceptance remain open. See
 [MASTER_PLAN section 214](docs/MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09).
 
+An offline contract for active-generation Task-boundary recovery is accepted. It requires a fresh
+profile recovery-lock pass, stable journal proof, and issuer-backed one-use consumption under
+admission; the implementation remains fail-closed. See [MASTER_PLAN section 215](docs/MASTER_PLAN.md#215-m2-p2b-2y-active-generation-task-boundary-recovery-pass-contract-accepted-offline-2026-11-09).
+
 An M2 UI extension proposal is available at
 [docs/ui-review/m2-proposal/README.md](docs/ui-review/m2-proposal/README.md) for user review. It
 remains a static fixture; the account, Task, and Runtime screens are not product controls.

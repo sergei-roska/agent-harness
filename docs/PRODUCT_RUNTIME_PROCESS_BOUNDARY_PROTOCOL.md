@@ -1378,3 +1378,55 @@ execution-basis argument but cannot supply this private injection, so it refuses
 before ClaimStart. This path is an offline composition test seam, not parent/controller selection,
 production Codex startup, successful recovery-backed Task closure, or live provider authority.
 Independent review accepted the implementation on 2026-11-09; see [MASTER_PLAN section 214](MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09).
+
+## Accepted active-generation Task-boundary recovery-pass contract
+
+The current-generation boundary remains fail-closed. Ordinary live cleanup alone cannot mint a
+Task proof. A separate active Task/Attempt recovery pass may do so only with the existing Task lock,
+generation lease, and a fresh capsule-pinned profile recovery lock:
+
+1. Bind the recovery request to the exact owner generation, process, resource/settings/capsule pins,
+   Project/profile, `TaskKey`, Attempt, and `ProviderInvocationKey`. Freeze new provider launches for
+   this exact recovery phase.
+2. Complete ordinary live cleanup in the accepted order: exact-unit stop/process exit, empty-scope
+   observations, and parent-helper joins; close parent-owned profile-lock descriptors; send the
+   exact `RESOLVED` reply; then have the child close its original descriptor and exit; finally join
+   that child and remaining local helpers. `RESOLVED` means cleanup completion only.
+3. After all descriptors and joins are complete, acquire the distinct capsule-pinned profile
+   recovery lock and retain it through final boundary decision and capability consumption. Hold the
+   Task lock and generation lease. Revalidate the exact RUNNING owner and unset cancellation, take
+   fresh manager/exact-unit/cgroup observations and profile inventory, and require a complete
+   stable current-generation journal with unique exact Task/Attempt identity.
+4. From this fresh pass, prepare and append the exact target record's `PROVEN_EMPTY` event. Verify
+   the full append acknowledgement, canonical payload and digest, sequence, and exact durable
+   readback. Revalidate owner and journal membership before append and after readback. Uncertain or
+   ambiguous append produces no Task proof.
+5. Issue a private one-use capability bound to the exact proof event, request, owner visit, Task
+   lock, and generation lease. The generation's typed boundary callback may present a candidate
+   proof to ProductRunner but must not consume the capability.
+6. ProductRunner acquires generation admission and calls an issuer-backed consumer before the first
+   proof-dependent Task write. The consumer verifies the candidate object and one-use capability,
+   revalidates owner, journal, Task lock, lease and exact invocation, then atomically consumes it.
+   Admission denial or failed validation produces no proof-dependent write. Release the retained
+   profile recovery lock only after consume or invalidation. Discard an unconsumed capability and
+   release its lock when the owner visit or lease ends.
+
+**Accepted amendment to the cleanup rule:** ordinary live cleanup does not append or
+consume `PROVEN_EMPTY`; this event remains unavailable to normal success/abort cleanup. A separately
+authorized active Task/Attempt recovery pass, after cleanup and under the fresh profile recovery
+lock, may append it as described above. This active pass does not infer Task success from `RESOLVED`;
+provider outcome and action reconciliation remain separate. Process death discards in-memory
+capabilities; an owner restart must use fenced prior-generation recovery.
+
+Do not issue a capability for quota observation, wrong or substituted identity, unjoined work,
+failed or ambiguous cleanup, changed journal or resource pins, STOP-closed admission, or a stale
+lease/Task lock. If STOP closes admission first, invalidate the capability and leave the Attempt for
+recovery without Task writes. If consumption wins first, defer cancellation through the bounded
+write phase while retaining required locks. A later implementation and independent review must
+prove lock ordering, fresh evidence, append/readback, single use, same-visit binding, STOP/cancellation
+races, journal substitution, admission denial, and restart fallback before enabling a positive
+current-generation boundary.
+
+Independent contract review accepted this protocol amendment on 2026-11-09. It changes no runtime
+behavior or startup selector; the current-generation Task boundary remains fail-closed until an
+implementation passes the listed failure-path review.
