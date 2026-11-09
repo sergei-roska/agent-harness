@@ -13,13 +13,56 @@ import pytest
 from test_codex_process_use import _parent_v2, _typed_intent_v2
 from test_codex_recovery_capsule import _make_v2_capsule
 
+from agent_harness.providers.codex.adapter import CodexAppServerAdapter
 from agent_harness.providers.codex.process_use import (
     expected_unit_description,
     new_process_use_unit_identity,
 )
 from agent_harness.providers.codex.recovery_capsule import capsule_sha256
+from agent_harness.runtime import product_fake_app_server
 from agent_harness.runtime import product_offline_composition as offline
 from agent_harness.runtime.product_offline_composition import prepare_fake_app_server
+
+
+@pytest.mark.parametrize(
+    ("requested", "developer_mediated", "accepted"),
+    (
+        ("workspace-write", False, True),
+        ("read-only", True, True),
+        ("unrecognized", False, False),
+    ),
+)
+def test_fake_app_server_reports_effective_thread_sandbox(
+    requested: str,
+    developer_mediated: bool,
+    accepted: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted: list[dict[str, Any]] = []
+    monkeypatch.setattr(product_fake_app_server, "_emit", emitted.append)
+    workspace = tmp_path / "workspace"
+    request = {
+        "id": 1,
+        "method": "thread/start",
+        "params": {
+            "cwd": str(workspace),
+            "sandbox": requested,
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+        },
+    }
+
+    product_fake_app_server._handle(request)
+
+    assert emitted[0]["id"] == 1
+    result = emitted[0]["result"]
+    assert (
+        CodexAppServerAdapter._effective_settings_ok(
+            result, workspace, developer_mediated=developer_mediated
+        )
+        is accepted
+    )
 
 
 def test_exact_process_observation_rejects_invalid_pid_and_unknown_proc(

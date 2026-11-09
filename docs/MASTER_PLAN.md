@@ -3957,17 +3957,18 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   inventory, plus the fixed offline launch's intent-before-spawn and exact `OBSERVED` readback. No
   live provider, host systemd, model, account, paid, or external action was run.
 - A source-external Python 3.13.12 installed-wheel `-I` test proves process-bound child START,
-  empty child environment, and idle-owner STOP/drain. Two later active-Task probes remain diagnostic
-  only. The first recorded one `TASK_ATTEMPT` plus two `QUOTA_OBSERVATION` intents, each with only
-  an exact `OBSERVED` event; the Task remained RUNNING and active STOP timed out. The later probe
-  recorded three settled `NOT_STARTED` / `NEVER_DISPATCHED` Attempt receipts and a FAILED Task, with
-  three `TASK_ATTEMPT` plus four `QUOTA_OBSERVATION` intents ending only in `OBSERVED`. That probe
-  was interrupted before STOP, so it provides no STOP/drain evidence; the owner record remained
-  RUNNING although its process was absent. Neither probe recorded `PROVEN_EMPTY`. Successful fake
-  Task dispatch, active-Task STOP/drain, interrupted-owner recovery, and full refusal coverage remain
-  unverified. The wheel was built offline with the exact locked
-  Hatchling; no dependency substitution was made. This is partial evidence and closes no M2/P2/P3
-  acceptance criterion.
+  empty child environment, and idle-owner STOP/drain. Initial active-Task probes found that the fake
+  AppServer echoed a request sandbox string where the adapter requires normalized effective
+  settings. The fixture now maps its two supported sandbox modes into those settings and rejects
+  unknown modes; nine focused composition tests pass, as do scoped Ruff, mypy, and diff checks.
+  With this candidate fix installed, a fake Codex Task reached `WAITING_FOR_APPROVAL` and its
+  invocation receipt was `SUCCEEDED`. However, active STOP committed owner state `STOPPED` but
+  timed out waiting for process exit and lock release. A thread dump places the owner in
+  `asyncio.run()` default-executor shutdown; the exact blocking thread/callback is unresolved. The
+  probe provides no `PROVEN_EMPTY` evidence. Successful active-Task STOP/drain, interrupted-owner
+  recovery, and full refusal coverage remain unverified. The wheel was built offline with the exact
+  locked Hatchling; no dependency substitution was made. This is partial evidence and closes no
+  M2/P2/P3 acceptance criterion.
 - See the accepted [transport amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
   [OS-port amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-os-port-completeness-amendment),
   and [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).

@@ -40,6 +40,20 @@ def _layers() -> list[dict[str, Any]]:
     ]
 
 
+def _effective_sandbox(requested: Any, cwd: str) -> dict[str, Any]:
+    if requested == "workspace-write":
+        return {
+            "type": "workspaceWrite",
+            "networkAccess": False,
+            "excludeSlashTmp": True,
+            "excludeTmpdirEnvVar": True,
+            "writableRoots": [cwd],
+        }
+    if requested == "read-only":
+        return {"type": "readOnly", "networkAccess": False}
+    return {"type": "unsupported"}
+
+
 def _handle(request: dict[str, Any]) -> None:
     request_id = request.get("id")
     method = request.get("method")
@@ -89,10 +103,7 @@ def _handle(request: dict[str, Any]) -> None:
                 "cwd": cwd,
                 "model": params.get("model") or "fake-model",
                 "modelProvider": "openai",
-                "sandbox": params.get(
-                    "sandbox",
-                    {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [cwd]},
-                ),
+                "sandbox": _effective_sandbox(params.get("sandbox"), cwd),
                 "thread": {
                     "cliVersion": "0.166.0",
                     "createdAt": 1,

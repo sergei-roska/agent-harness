@@ -354,13 +354,16 @@ and `PROVEN_EMPTY` appends. The caller must hold the Runtime recovery fence; thi
 Runtime authority. Recovery-only Product wiring now runs this coordinator for an existing
 `CODEX_PROCESS_BOUND_V1` owner before Project scans, validates every generation journal page against
 the retained capsule's profile set, and fails closed if any capsule profile has no record. New
-startup claims still select only `FIXED_FAKE_V1`; provider dispatch, live recovery and M2 exit remain
-open. Product passes the exact typed resolver to Task reconciliation after every profile coordinator
-succeeds; the resolver revalidates the owner fence, complete generation journal and full invocation
+ordinary startup claims still select only `FIXED_FAKE_V1`; provider dispatch, live recovery and M2
+exit remain open. Product passes the exact typed resolver to Task reconciliation after every
+profile coordinator succeeds; the resolver revalidates the owner fence, complete generation journal and full invocation
 key, and only proves a unique terminal Task intent returned by the current recovery pass. A Product
 resolver test invokes that port with a mocked scan, while a separate test checks `_scan_projects`
-routes the port into ProductRunner. Fixed-child Codex launch wiring and end-to-end Codex Task restart
-remain open. See [MASTER_PLAN sections 157, 160 and 161](docs/MASTER_PLAN.md#161-m2-typed-taskattempt-process-boundary-binding-implemented-offline-2026-11-07).
+routes the port into ProductRunner. Ordinary process-bound startup selection and end-to-end Codex
+Task restart remain open. The process-bound private child candidate dispatched one fixed fake Task
+to `WAITING_FOR_APPROVAL`, but active STOP committed `STOPPED` without releasing the child process lock;
+active STOP/drain and recovery acceptance remain open. See [MASTER_PLAN sections 157, 160, 161 and
+222](docs/MASTER_PLAN.md#222-m2-p2-offline-child-composition-implementation-in-progress).
 
 The accepted [Product provider-runtime configuration design](docs/PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md)
 now has a strict offline loader, separate ABSENT-or-SHA-256 parent-child launch binding, required
