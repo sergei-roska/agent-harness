@@ -3997,8 +3997,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The installed-wheel selector passed once outside the managed sandbox on 2026-11-09
   (`1 passed, 19 deselected`). Scoped locked Ruff check/format and mypy passed, as did diff checks.
   No production source changed; the regression uses disposable state and the fixed fake AppServer.
-- Independent recovery review remains pending. This is partial offline evidence only; it does not
-  prove host process containment or complete P2/P3/M2 acceptance.
+- Independent recovery review approved this refusal/retry scope on 2026-11-09. This is partial
+  offline evidence only; it does not prove host process containment or complete P2/P3/M2 acceptance.
 - See [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child)
   and [the test](../tests/unit/test_product_process_controller_recovery.py).
 

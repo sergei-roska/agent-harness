@@ -990,8 +990,8 @@ See [MASTER_PLAN section 219](MASTER_PLAN.md#219-m2-p2b-active-task-boundary-rec
 
 #### M2-P2b-2ab. Refuse unknown process inventory and retry the same recovery START
 
-Status: implemented in a source-external installed-wheel regression; independent recovery review
-pending. Test-only boundary: `tests/unit/test_product_process_controller_recovery.py`.
+Status: implemented and independently approved offline on 2026-11-09. Test-only boundary:
+`tests/unit/test_product_process_controller_recovery.py`.
 After a fake Task reaches `WAITING_FOR_APPROVAL` in generation 2, the owner process is terminated
 and an unknown entry is added to its profile process inventory. The exact recovery START remains
 PENDING, generation 2 remains `RECOVERY_REQUIRED`, the owner lock is AVAILABLE, and the Task and
@@ -1001,8 +1001,9 @@ for both records, preserves both Task states, and stops cleanly.
 
 Verification on 2026-11-09: the installed-wheel selector passed once outside the managed sandbox
 (`1 passed, 19 deselected`); scoped Ruff check/format, mypy, and `git diff --check` passed. The test
-does not add production behavior or establish host containment. Independent review is required
-before integration, and P2/P3 acceptance remains open. See [MASTER_PLAN section 223](MASTER_PLAN.md#223-m2-p2b-2ab-unknown-profile-inventory-refusal-and-retry-tested-offline-2026-11-09).
+does not add production behavior or establish host containment. This closes only the unknown
+profile-inventory refusal/retry evidence; P2/P3 acceptance remains open. See [MASTER_PLAN section
+223](MASTER_PLAN.md#223-m2-p2b-2ab-unknown-profile-inventory-refusal-and-retry-tested-offline-2026-11-09).
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
