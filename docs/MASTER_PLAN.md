@@ -3980,6 +3980,13 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   coverage and independent acceptance remain open. The wheel was built offline with the exact locked
   Hatchling; no dependency substitution was made. This is partial evidence and closes no M2/P2/P3
   acceptance criterion.
+- Revalidated on 2026-11-09 from a wheel built from current `develop`: the process-bound child
+  START/STOP selector and active-Task STOP/interrupted-recovery selector both passed in a temporary
+  Python 3.13.12 environment containing the installed wheel and test dependencies copied from the
+  repository venv, with the editable source finder removed. The outer test process and its isolated
+  `-I` child imported the package from that environment. Result: 2 passed in 38.23 seconds. This
+  recheck does not cover the separate unknown-inventory retry selector, process-tree containment, or
+  the complete P3 matrix.
 - See the accepted [transport amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
   [OS-port amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-os-port-completeness-amendment),
   and [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
