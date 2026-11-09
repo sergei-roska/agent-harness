@@ -3957,12 +3957,15 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   inventory, plus the fixed offline launch's intent-before-spawn and exact `OBSERVED` readback. No
   live provider, host systemd, model, account, paid, or external action was run.
 - A source-external Python 3.13.12 installed-wheel `-I` test proves process-bound child START,
-  empty child environment, and idle-owner STOP/drain. A newer active-Task probe inserted a valid
-  test-only Codex fixture Task after READY and recorded one `TASK_ATTEMPT` plus two
-  `QUOTA_OBSERVATION` intents, each with only an exact `OBSERVED` event. The Task remained RUNNING
-  without a settled Attempt; no `PROVEN_EMPTY` event was observed for it, and active STOP timed out.
-  Successful fake Task dispatch, active-Task STOP/drain, interrupted-owner recovery, and full refusal
-  coverage remain unverified. The wheel was built offline with the exact locked
+  empty child environment, and idle-owner STOP/drain. Two later active-Task probes remain diagnostic
+  only. The first recorded one `TASK_ATTEMPT` plus two `QUOTA_OBSERVATION` intents, each with only
+  an exact `OBSERVED` event; the Task remained RUNNING and active STOP timed out. The later probe
+  recorded three settled `NOT_STARTED` / `NEVER_DISPATCHED` Attempt receipts and a FAILED Task, with
+  three `TASK_ATTEMPT` plus four `QUOTA_OBSERVATION` intents ending only in `OBSERVED`. That probe
+  was interrupted before STOP, so it provides no STOP/drain evidence; the owner record remained
+  RUNNING although its process was absent. Neither probe recorded `PROVEN_EMPTY`. Successful fake
+  Task dispatch, active-Task STOP/drain, interrupted-owner recovery, and full refusal coverage remain
+  unverified. The wheel was built offline with the exact locked
   Hatchling; no dependency substitution was made. This is partial evidence and closes no M2/P2/P3
   acceptance criterion.
 - See the accepted [transport amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),

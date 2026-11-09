@@ -29,11 +29,15 @@ composition and compatible private ports, and configured fake executable before 
 recovery then checks the interrupted owner's retained V2 capsule before its first recovery write.
 Launch, cleanup and inventory use the pinned fake ports with the concrete process supervisor and
 durable proof path. A source-external Python 3.13.12 installed-wheel `-I` test proves private START,
-empty child environment, and idle-owner STOP/drain. A newer active-Task probe recorded one
-`TASK_ATTEMPT` and two `QUOTA_OBSERVATION` intents with only exact `OBSERVED` events; the Task
-remained RUNNING without a settled Attempt, and active STOP timed out. No `PROVEN_EMPTY` event was
-observed for that Task. Successful Task dispatch/drain and interrupted-owner recovery remain
-unproven. Scoped Ruff, mypy, and focused composition/startup tests pass.
+empty child environment, and idle-owner STOP/drain. Two active-Task probes remain diagnostic only.
+The first recorded one `TASK_ATTEMPT` and two `QUOTA_OBSERVATION` intents with only exact
+`OBSERVED` events; the Task remained RUNNING and STOP timed out. The later probe recorded three
+settled `NOT_STARTED` / `NEVER_DISPATCHED` Attempt receipts and a FAILED Task, with three
+`TASK_ATTEMPT` and four `QUOTA_OBSERVATION` intents ending only in `OBSERVED`. It was interrupted
+before STOP, so it provides no STOP/drain evidence; the owner record remained RUNNING although its
+process was absent. Neither probe recorded `PROVEN_EMPTY`. Successful fake Task dispatch, active
+Task STOP/drain, interrupted-owner recovery, and full refusal coverage remain unverified. Scoped
+Ruff, mypy, and focused composition/startup tests pass.
 Ordinary command service and CLI remain `FIXED_FAKE_V1`. See the
 [accepted amendment](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment)
 and [M2 delivery map](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
