@@ -1205,7 +1205,11 @@ def _start_product_runtime(
 
 
 def _startup_root(
-    tmp_path: Path, *, command_id: str = "command.startup", target_generation: int = 0
+    tmp_path: Path,
+    *,
+    command_id: str = "command.startup",
+    target_generation: int = 0,
+    execution_basis: RuntimeExecutionBasis | None = None,
 ) -> tuple[Path, RuntimeCommand]:
     root = _valid_root(tmp_path)
     lease = LocalOwnerLock(root).acquire()
@@ -1219,38 +1223,30 @@ def _startup_root(
         target_generation=target_generation,
         requested_at=now,
         deadline=now + timedelta(hours=1),
+        execution_basis=execution_basis,
     )
-    ProductRuntimeCommandService(root, RUNTIME).register(command)
+    if execution_basis == "CODEX_PROCESS_BOUND_V1":
+        control = SQLiteRuntimeControlStore(
+            root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+        )
+        _apply_control(control, RegisterCommand(command=command))
+    else:
+        ProductRuntimeCommandService(root, RUNTIME).register(command)
     return root, command
 
 
 def _process_bound_start_inputs(
     tmp_path: Path, *, selected: bool = True, command_id: str = "command.start.codex"
 ) -> tuple[Path, RuntimeCommand, str, ProductRuntimeLaunchBinding]:
-    root = _valid_root(tmp_path)
-    lease = LocalOwnerLock(root).acquire()
-    lease.close()
+    root, command = _startup_root(
+        tmp_path, command_id=command_id, execution_basis="CODEX_PROCESS_BOUND_V1"
+    )
     support_binary = tmp_path / "fake-owner-executable"
     shutil.copyfile(Path(sys.executable).resolve(), support_binary)
     support_binary.chmod(0o755)
     digest, _profiles_root = _configure_codex_capsule(
         root, selected=selected, support_binary=str(support_binary)
     )
-    now = datetime.now(UTC)
-    command = RuntimeCommand(
-        command_id=command_id,
-        runtime_id=RUNTIME,
-        actor_ref="user.owner",
-        operation="START",
-        target_generation=0,
-        requested_at=now,
-        deadline=now + timedelta(hours=1),
-        execution_basis="CODEX_PROCESS_BOUND_V1",
-    )
-    control = SQLiteRuntimeControlStore(
-        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
-    )
-    _apply_control(control, RegisterCommand(command=command))
     service = ProductRuntimeCommandService(root, RUNTIME)
     binding = service.pin_launch_binding(start_command_id=command_id)
     assert binding.execution_basis == "CODEX_PROCESS_BOUND_V1"
@@ -1565,29 +1561,6 @@ def test_process_bound_start_composes_after_ready_and_retains_owner_lock(
         generation._owner_lock.close()
 
 
-def test_process_bound_start_without_codex_membership_refuses_before_claim(
-    tmp_path: Path,
-) -> None:
-    root, command, _digest, binding = _process_bound_start_inputs(
-        tmp_path, selected=False, command_id="command.start.codex-empty-membership"
-    )
-    control = SQLiteRuntimeControlStore(
-        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
-    )
-    before = control.get_head()
-    with pytest.raises(ProductRuntimeStartupError):
-        start_product_runtime(
-            root,
-            RUNTIME,
-            command.command_id,
-            expected_launch_binding=binding,
-            _manager_capture=_fake_manager_capture(),
-        )
-    assert control.get_head() == before
-    record = control.get_command(command.command_id)
-    assert record is not None and record.outcome == "PENDING"
-
-
 def test_process_bound_start_without_private_manager_injection_refuses_before_claim(
     tmp_path: Path,
 ) -> None:
@@ -1612,11 +1585,19 @@ def test_process_bound_start_without_private_manager_injection_refuses_before_cl
     assert record is not None and record.outcome == "PENDING"
 
 
-def test_process_bound_start_refuses_changed_project_profile_pair_before_claim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("selected", "change_pair"), [(False, False), (True, True)], ids=["missing", "changed-pair"]
+)
+def test_process_bound_start_refuses_invalid_project_profile_membership_before_claim(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    selected: bool,
+    change_pair: bool,
 ) -> None:
     root, command, _digest, binding = _process_bound_start_inputs(
-        tmp_path, command_id="command.start.codex-pair-change"
+        tmp_path,
+        selected=selected,
+        command_id=("command.start.codex-pair-change" if change_pair else "command.start.codex-empty"),
     )
     original_capture = ProductRuntimeResources.capture_provider_recovery_capsule
     capture_calls = 0
@@ -1625,7 +1606,7 @@ def test_process_bound_start_refuses_changed_project_profile_pair_before_claim(
         nonlocal capture_calls
         result = original_capture(resources, generation)
         capture_calls += 1
-        if capture_calls == 1:
+        if change_pair and capture_calls == 1:
             project = resources.configuration.get_latest_project("project.alpha")
             assert project is not None
             resources.configuration.save_project_revision(
@@ -1634,9 +1615,10 @@ def test_process_bound_start_refuses_changed_project_profile_pair_before_claim(
             )
         return result
 
-    monkeypatch.setattr(
-        ProductRuntimeResources, "capture_provider_recovery_capsule", capture_then_change_pair
-    )
+    if change_pair:
+        monkeypatch.setattr(
+            ProductRuntimeResources, "capture_provider_recovery_capsule", capture_then_change_pair
+        )
     control = SQLiteRuntimeControlStore(
         root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
     )
@@ -1649,7 +1631,7 @@ def test_process_bound_start_refuses_changed_project_profile_pair_before_claim(
             expected_launch_binding=binding,
             _manager_capture=_fake_manager_capture(),
         )
-    assert capture_calls == 1
+    assert capture_calls == (1 if change_pair else 0)
     assert control.get_head() == before
     record = control.get_command(command.command_id)
     assert record is not None and record.outcome == "PENDING"
