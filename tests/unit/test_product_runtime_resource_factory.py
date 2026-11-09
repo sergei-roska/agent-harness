@@ -112,6 +112,7 @@ from agent_harness.providers.codex.profile_home import (
 )
 from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsuleV2,
+    capsule_sha256,
     load_recovery_capsule,
 )
 from agent_harness.providers.codex.runner import CodexRunnerSettings
@@ -1204,7 +1205,11 @@ def _start_product_runtime(
 
 
 def _startup_root(
-    tmp_path: Path, *, command_id: str = "command.startup", target_generation: int = 0
+    tmp_path: Path,
+    *,
+    command_id: str = "command.startup",
+    target_generation: int = 0,
+    execution_basis: RuntimeExecutionBasis | None = None,
 ) -> tuple[Path, RuntimeCommand]:
     root = _valid_root(tmp_path)
     lease = LocalOwnerLock(root).acquire()
@@ -1218,9 +1223,71 @@ def _startup_root(
         target_generation=target_generation,
         requested_at=now,
         deadline=now + timedelta(hours=1),
+        execution_basis=execution_basis,
     )
-    ProductRuntimeCommandService(root, RUNTIME).register(command)
+    if execution_basis == "CODEX_PROCESS_BOUND_V1":
+        control = SQLiteRuntimeControlStore(
+            root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+        )
+        _apply_control(control, RegisterCommand(command=command))
+    else:
+        ProductRuntimeCommandService(root, RUNTIME).register(command)
     return root, command
+
+
+def _process_bound_start_inputs(
+    tmp_path: Path, *, selected: bool = True, command_id: str = "command.start.codex"
+) -> tuple[Path, RuntimeCommand, str, ProductRuntimeLaunchBinding]:
+    root, command = _startup_root(
+        tmp_path, command_id=command_id, execution_basis="CODEX_PROCESS_BOUND_V1"
+    )
+    support_binary = tmp_path / "fake-owner-executable"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    digest, _profiles_root = _configure_codex_capsule(
+        root, selected=selected, support_binary=str(support_binary)
+    )
+    service = ProductRuntimeCommandService(root, RUNTIME)
+    binding = service.pin_launch_binding(start_command_id=command_id)
+    assert binding.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    return root, command, digest, binding
+
+
+def _fake_manager_capture() -> Any:
+    @contextlib.asynccontextmanager
+    async def capture(capsule: RecoveryCapsuleV2) -> Any:
+        manager_root = (
+            f"/user.slice/user-{capsule.runtime_uid}.slice/user@{capsule.runtime_uid}.service"
+        )
+        physical_identity = _manager_root_identity(capsule, manager_root)
+        snapshot = _manager_snapshot(
+            SimpleNamespace(
+                manager_control_group_root=manager_root,
+                manager_control_group_root_identity=physical_identity,
+            ),
+            capsule,
+            datetime.now(UTC),
+        )
+
+        async def revalidate() -> ManagerAnchorSnapshot:
+            return snapshot.model_copy(update={"observed_at": datetime.now(UTC)})
+
+        anchor = PinnedManagerAnchor(
+            before=snapshot,
+            _capsule_digest=capsule_sha256(capsule),
+            _revalidator=revalidate,
+            _held_fds=(),
+        )
+        try:
+            yield PrelaunchManagerRoot(manager_root, physical_identity, anchor)
+        except BaseException:
+            raise
+        else:
+            await anchor.revalidate()
+        finally:
+            anchor._close()
+
+    return capture
 
 
 def _configure_codex_capsule(
@@ -1229,7 +1296,7 @@ def _configure_codex_capsule(
     selected: bool = True,
     role_id: str = ROLE,
     codex_binary: str | None = None,
-    support_binary: str = "/usr/bin/bash",
+    support_binary: str | None = None,
     client_limits: dict[str, object] | None = None,
 ) -> tuple[str, Path]:
     profiles_root = root.parent / "codex-profiles"
@@ -1247,6 +1314,11 @@ def _configure_codex_capsule(
     value = _provider_runtime_config()
     settings = cast(dict[str, object], value["settings"])
     settings["profiles_root"] = str(profiles_root)
+    if support_binary is None:
+        executable_path = root.parent / "fake-codex-support-executable"
+        shutil.copyfile(Path(sys.executable).resolve(), executable_path)
+        executable_path.chmod(0o755)
+        support_binary = str(executable_path)
     executable = support_binary
     settings["codex_binary"] = codex_binary or executable
     if client_limits is not None:
@@ -1313,7 +1385,7 @@ def _process_bound_generation_inputs(
     *,
     role_id: str = ROLE,
     codex_binary: str | None = None,
-    support_binary: str = "/usr/bin/bash",
+    support_binary: str | None = None,
     client_limits: dict[str, object] | None = None,
 ) -> tuple[
     ProductRuntimeResources,
@@ -1453,6 +1525,152 @@ def test_startup_claims_exact_pending_command_and_returns_locked_generation(
         assert head.owner.provider_recovery_capsule_digest is None
     finally:
         generation._owner_lock.close()
+
+
+def test_process_bound_start_composes_after_ready_and_retains_owner_lock(
+    tmp_path: Path,
+) -> None:
+    root, command, digest, binding = _process_bound_start_inputs(tmp_path)
+    generation = start_product_runtime(
+        root,
+        RUNTIME,
+        command.command_id,
+        expected_launch_binding=binding,
+        _manager_capture=_fake_manager_capture(),
+    )
+    try:
+        head = generation.resources.control.get_head()
+        record = generation.resources.control.get_command(command.command_id)
+        assert head.owner is not None
+        assert head.owner.state == "RUNNING"
+        assert head.owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+        assert head.owner.provider_recovery_capsule_digest is not None
+        assert record is not None and record.outcome == "SUCCEEDED"
+        assert generation._owner_composition is not None
+        assert generation._owner_composition.runner_composition is not None
+        assert generation._owner_operation_coordinator is not None
+        assert all(
+            cast(ProductRunner, binding.runner)._owner_operation_coordinator
+            is generation._owner_operation_coordinator
+            for binding in generation.bindings
+        )
+        contender = LocalOwnerLock(root, existing_only=True)
+        with pytest.raises(LocalOwnerLockContended):
+            contender.acquire()
+    finally:
+        generation._owner_lock.close()
+
+
+def test_process_bound_start_without_private_manager_injection_refuses_before_claim(
+    tmp_path: Path,
+) -> None:
+    root, command, _digest, binding = _process_bound_start_inputs(
+        tmp_path, command_id="command.start.codex-no-private-injection"
+    )
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+    )
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError, match="bootstrap failed") as error:
+        start_product_runtime(
+            root,
+            RUNTIME,
+            command.command_id,
+            expected_launch_binding=binding,
+        )
+    assert isinstance(error.value.__cause__, ProductRuntimeStartupError)
+    assert "private offline manager capture" in str(error.value.__cause__)
+    assert control.get_head() == before
+    record = control.get_command(command.command_id)
+    assert record is not None and record.outcome == "PENDING"
+
+
+@pytest.mark.parametrize(
+    ("selected", "change_pair"), [(False, False), (True, True)], ids=["missing", "changed-pair"]
+)
+def test_process_bound_start_refuses_invalid_project_profile_membership_before_claim(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    selected: bool,
+    change_pair: bool,
+) -> None:
+    root, command, _digest, binding = _process_bound_start_inputs(
+        tmp_path,
+        selected=selected,
+        command_id=(
+            "command.start.codex-pair-change" if change_pair else "command.start.codex-empty"
+        ),
+    )
+    original_capture = ProductRuntimeResources.capture_provider_recovery_capsule
+    capture_calls = 0
+
+    def capture_then_change_pair(resources: ProductRuntimeResources, generation: int) -> str | None:
+        nonlocal capture_calls
+        result = original_capture(resources, generation)
+        capture_calls += 1
+        if change_pair and capture_calls == 1:
+            project = resources.configuration.get_latest_project("project.alpha")
+            assert project is not None
+            resources.configuration.save_project_revision(
+                project.model_copy(update={"enabled_agent_ids": ("agent.fake",)}),
+                project.config_revision,
+            )
+        return result
+
+    if change_pair:
+        monkeypatch.setattr(
+            ProductRuntimeResources, "capture_provider_recovery_capsule", capture_then_change_pair
+        )
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+    )
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(
+            root,
+            RUNTIME,
+            command.command_id,
+            expected_launch_binding=binding,
+            _manager_capture=_fake_manager_capture(),
+        )
+    assert capture_calls == (1 if change_pair else 0)
+    assert control.get_head() == before
+    record = control.get_command(command.command_id)
+    assert record is not None and record.outcome == "PENDING"
+
+
+def test_process_bound_composition_failure_recovers_and_releases_child_resources(
+    tmp_path: Path,
+) -> None:
+    root, command, digest, binding = _process_bound_start_inputs(
+        tmp_path, command_id="command.start.codex-compose-failure"
+    )
+
+    @contextlib.asynccontextmanager
+    async def unavailable_manager(_capsule: RecoveryCapsuleV2) -> Any:
+        raise RuntimeError("injected fake manager observation failure")
+        yield cast(Any, None)
+
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(
+            root,
+            RUNTIME,
+            command.command_id,
+            expected_launch_binding=binding,
+            _manager_capture=unavailable_manager,
+        )
+
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+    )
+    head = control.get_head()
+    assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
+    contender = LocalOwnerLock(root, existing_only=True).acquire()
+    contender.close()
+    reopened = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=digest
+    ).open_existing()
+    reopened.validate()
 
 
 @pytest.mark.asyncio

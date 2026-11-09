@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from pathlib import Path
+from typing import Any
 
 from agent_harness.contracts.runtime import (
     LocalProcessIdentity,
@@ -11,6 +13,7 @@ from agent_harness.contracts.runtime import (
     RuntimeOwnerIdentity,
 )
 from agent_harness.core.product_runner_types import ProcessBoundary
+from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2, load_recovery_capsule
 from agent_harness.runtime.local import (
     LocalOwnerLock,
     read_current_process_identity,
@@ -45,6 +48,7 @@ def start_product_runtime(
     *,
     expected_launch_binding: ProductRuntimeLaunchBinding,
     process_boundary: ProcessBoundary | None = None,
+    _manager_capture: Any = None,
 ) -> ProductRuntimeGeneration:
     """Claim one pending START, acknowledge READY, and retain its owner lock."""
     owner_lock = LocalOwnerLock(state_root, existing_only=True)
@@ -76,6 +80,26 @@ def start_product_runtime(
                     "abandoned Product generation remains recovery-fenced"
                 )
         _validate_pending_start(resources, runtime_id, start_command_id, expected_launch_binding)
+        if (
+            expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1"
+            and process_boundary is not None
+        ):
+            raise ProductRuntimeStartupError(
+                "legacy process boundary cannot be combined with Codex process-bound startup"
+            )
+        if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
+            if not callable(_manager_capture):
+                raise ProductRuntimeStartupError(
+                    "process-bound START requires a private offline manager capture injection"
+                )
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                raise ProductRuntimeStartupError(
+                    "synchronous process-bound START cannot run inside an active event loop"
+                )
         head = resources.control.get_head()
         owner_identity = RuntimeOwnerIdentity(
             runtime_id=runtime_id,
@@ -104,12 +128,22 @@ def start_product_runtime(
             expected_launch_binding,
             capsule_digest,
         )
-        generation = ProductRuntimeGeneration(
-            resources,
-            owner_lock,
-            owner_identity,
-            process_boundary=process_boundary,
-        )
+        if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
+            generation = asyncio.run(
+                ProductRuntimeGeneration._prepare_process_bound_owner(
+                    resources,
+                    owner_lock,
+                    owner_identity,
+                    _manager_capture=_manager_capture,
+                )
+            )
+        else:
+            generation = ProductRuntimeGeneration(
+                resources,
+                owner_lock,
+                owner_identity,
+                process_boundary=process_boundary,
+            )
         returned = True
         return generation
     except Exception as error:
@@ -150,10 +184,6 @@ def _validate_pending_start(
         or command.command.execution_basis != expected_launch_binding.execution_basis
     ):
         raise ProductRuntimeStartupError("START command is not pending for the next generation")
-    if command.command.execution_basis != "FIXED_FAKE_V1":
-        raise ProductRuntimeStartupError(
-            "Codex process-bound startup is unavailable in the fixed Product child"
-        )
     if allow_claimed:
         if (
             head.owner is None
@@ -282,6 +312,36 @@ def _validate_owner_prerequisites(
     )
     resources.validate()
     resources.validate_provider_recovery_capsule(owner_identity.generation, capsule_digest)
+    if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
+        if capsule_digest is None:
+            raise ProductRuntimeStartupError("process-bound START requires a retained V2 capsule")
+        recaptured_digest = resources.capture_provider_recovery_capsule(owner_identity.generation)
+        if recaptured_digest != capsule_digest:
+            raise ProductRuntimeStartupError(
+                "process-bound START Project/profile bindings changed before claim"
+            )
+        capsule = load_recovery_capsule(
+            resources.invocations,
+            owner_identity.runtime_id,
+            owner_identity.generation,
+            expected_sha256=capsule_digest,
+        )
+        project_ids = {binding.project_id for binding in resources.bindings}
+        capsule_pairs = (
+            tuple(sorted(capsule.project_profiles)) if type(capsule) is RecoveryCapsuleV2 else ()
+        )
+        if (
+            type(capsule) is not RecoveryCapsuleV2
+            or not capsule_pairs
+            or (
+                {project for project, _profile in capsule_pairs} != project_ids
+                or {profile for _project, profile in capsule_pairs}
+                != {item.profile_id for item in capsule.profiles}
+            )
+        ):
+            raise ProductRuntimeStartupError(
+                "process-bound START capsule membership is incomplete or invalid"
+            )
     _require_launch_binding(resources, owner_lock, expected_launch_binding)
     if read_current_process_identity() != process_identity:
         raise ProductRuntimeStartupError("current process identity changed during START")

@@ -12,9 +12,16 @@ milestone acceptance still require the evidence recorded below and in MASTER_PLA
 M2-P2b-2w adds a private async ProductRuntime composition preparer from the retained V2 capsule,
 provider digest and a closed, revalidated manager snapshot. Journaled Task/quota launches compare
 the fresh manager snapshot with that pin before persisting intent or spawning. This remains partial
-offline evidence: startup still selects `FIXED_FAKE_V1`, the typed Task boundary refuses without
-accepted current-pass recovery evidence, and START selection and installed recovery remain open.
+offline evidence: ordinary startup still selects `FIXED_FAKE_V1`, the typed Task boundary refuses
+without accepted current-pass recovery evidence, and parent/controller START selection and installed
+recovery remain open.
 See [MASTER_PLAN section 213](docs/MASTER_PLAN.md#213-m2-p2b-2w-private-process-bound-owner-composition-accepted-offline-2026-11-09).
+
+M2-P2b-2x now exercises process-bound child startup only with an explicit private offline manager
+capture injection. The ordinary command service remains fixed-fake, and the CLI cannot supply the
+injection, so a Codex START through the CLI refuses before claim. Parent/controller selection,
+recovery-backed typed Task boundary, installed recovery, and full P2/P3 acceptance remain open. See
+[MASTER_PLAN section 214](docs/MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09).
 
 An M2 UI extension proposal is available at
 [docs/ui-review/m2-proposal/README.md](docs/ui-review/m2-proposal/README.md) for user review. It

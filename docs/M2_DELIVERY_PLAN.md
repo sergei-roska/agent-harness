@@ -76,9 +76,10 @@ pin selection, owner-mediated quota observation, and the private generation test
 are also accepted; 2u adds one offline ProductRunner Task-to-coordinator route probe using an
 instrumented adapter, and 2v exercises the generation-derived Codex adapter against the repository
 fake AppServer through the owner coordinator, ending unresolved. Overall composition remains
-incomplete: the private code-owned ProductRuntime composition preparer is now accepted offline;
-process-bound START selection, recovery-backed typed Task boundary, and installed recovery
-integration remain open. Startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed.
+incomplete: the private code-owned ProductRuntime composition preparer and its private-injection
+offline child startup test path are now accepted; parent/controller START selection,
+recovery-backed typed Task boundary, and installed recovery integration remain open. Ordinary CLI
+startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed.
 See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
 [section 185](MASTER_PLAN.md#185-m2-p2b-2p-exact-scope-empty-proof-and-terminal-resolution-accepted-offline-2026-11-08),
 [section 213](MASTER_PLAN.md#213-m2-p2b-2w-private-process-bound-owner-composition-accepted-offline-2026-11-09),
@@ -839,6 +840,30 @@ action, paid operation or external write ran.
 
 This is partial P2 evidence only. Process-bound START selection, recovery-backed typed Task boundary,
 installed-child recovery, and full P2/P3 acceptance remain open. See [MASTER_PLAN section 213](MASTER_PLAN.md#213-m2-p2b-2w-private-process-bound-owner-composition-accepted-offline-2026-11-09).
+
+#### M2-P2b-2x. Exercise private offline process-bound child startup
+
+Status: implemented and independently approved offline on 2026-11-09. Commits: `ec47def`,
+`3fbeffe`, and `9b27d22` on `feat/m2-p2-startup-selection`.
+Boundary: `runtime/product_startup.py` and focused resource-factory/startup tests. For a durable
+pending START, startup verifies the launch binding and immutable V2 capsule membership before
+ClaimStart. After READY it composes the child from opened Product resources and retains the owner
+lock. This path requires an explicit private offline manager-capture injection; the ordinary
+command service and CLI do not provide one. A Codex basis arriving through the CLI therefore
+refuses before claim. The existing FIXED_FAKE_V1 startup path remains unchanged.
+
+Evidence: five focused startup/composition tests passed, including missing-injection and invalid
+membership refusal before claim, successful offline composition after READY, and post-claim
+composition failure entering RECOVERY_REQUIRED while releasing local resources. The test manager
+is injected and does not observe or act on the host. Independent review approved the private
+injection boundary. No systemd/provider process, live model turn, account action, paid operation, or
+external write ran. Scoped Ruff/format, full mypy (271 files), `git diff --check`, and ASCII checks
+passed before the final test-only consolidation; the focused five-test selector passed after it.
+
+This is not parent/controller selection or production Codex startup. Recovery-backed typed Task
+boundary, installed-child recovery, full P2/P3 acceptance, and M2 live gates remain open. See
+[MASTER_PLAN section 214](MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09)
+and the [startup protocol note](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-private-offline-process-bound-startup-test-path).
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
