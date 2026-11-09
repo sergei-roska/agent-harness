@@ -4160,8 +4160,12 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   `test_product_offline_composition.py` cases passed 26 tests; 8 focused owner-operation tests also
   passed. A branch wheel built with cached locked Hatchling 1.27.0 was installed in a disposable
   `/tmp` virtual environment. Two systemd-basis registration/recovery refusal tests passed from that
-  installed wheel. The installed-wheel systemd Task/STOP test explicitly skipped because no user
-  manager is reachable. Ruff lint/format and scoped mypy passed. `uv sync --locked` could not finish
+  installed wheel. The installed-wheel systemd Task/STOP test was initially blocked because its
+  fixture pinned a copy of Python as each systemd tool. The fixture now pins private copies of the
+  actual local tools plus the actual user-manager/cgroup roots. The user manager is reachable, but
+  the supported Python 3.13.12 runtime has no `os.pidfd_open`; the test now skips at this
+  prerequisite. No host Product owner scope result is claimed. See section 235. Ruff lint/format
+  and scoped mypy passed. `uv sync --locked` could not finish
   because DNS was unavailable for cached-missing `idna==3.20`. The full generation-active recovery
   module was blocked by a baseline test fixture that omits required
   `_ProductRuntimeOwnerComposition.offline_composition`; existing installed fixed-fake tests could
@@ -4200,3 +4204,17 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The user has already chosen to retain submissions until the next START and include a Task-scoped
   resume route. Delivery of an explicit resume request while Runtime is STOPPED or STOPPING remains
   pending user review. T1 implementation and independent contract acceptance remain open.
+
+## 235. M2-P3 host gate reports Python pidfd prerequisite (2026-11-09)
+
+- The installed-wheel systemd fixture now pins private copies of the actual `systemctl`,
+  `systemd-run`, `busctl` and `env` binaries plus the actual user runtime and cgroup roots. This fixes
+  the earlier fixture that used a copied Python executable as each systemd command.
+- The host user manager is reachable, but the supported Python 3.13.12 runtime lacks
+  `os.pidfd_open`, required by the pinned manager-anchor path. The test now skips explicitly at this
+  prerequisite; no host Product owner scope, STOP proof or restart result is claimed.
+- The P3 host containment and recovery matrix remains open. Offline composition evidence does not
+  close P3. No real Codex CLI, credentials, provider, model turn, paid operation or external write
+  was used.
+- See the [P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain)
+  and [host fixture test](../tests/unit/test_product_process_controller_recovery.py).
