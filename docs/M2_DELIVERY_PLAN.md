@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `3db2431`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `9a2a360`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -14,7 +14,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
 | Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222 | Ordinary startup remains fixed-fake; an installed-wheel regression covers one active fake Task STOP/drain and one interrupted-owner recovery with both `PROVEN_EMPTY` records; full recovery, refusal, and end-to-end acceptance remain open |
-| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-239 | Standalone request storage is accepted offline; owner reconciliation, STOPPING submission policy, HTTP routes, cancellation/review persistence, UI, and end-to-end Task delivery remain open |
+| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-239 | Standalone request storage is accepted offline; owner reconciliation, HTTP routes, cancellation/review persistence, UI, and end-to-end Task delivery remain open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence |
@@ -1467,9 +1467,9 @@ open. See the [quota-wait reconciliation protocol](QUOTA_WAIT_RECONCILIATION_PRO
 
 Status: the Product Task API behavior contract is independently reviewed and user-approved on
 2026-11-09; see [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md). Accepted
-submissions received while Runtime is STOPPED and Task-scoped resume requests received while Runtime
-is STOPPED or STOPPING are durably queued until the next START. Handling new submissions during
-STOPPING remains undecided. The [durable queue protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) is
+submissions received while Runtime is STOPPED or STOPPING and Task-scoped resume requests received
+while Runtime is STOPPED or STOPPING are durably queued until the next START. Neither request may
+dispatch in the stopping generation. The [durable queue protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) is
 independently reviewed and accepted. The pure submission request envelope and standalone SQLite
 Product submission store are implemented and independently accepted offline. The store is not
 wired to the Product owner or HTTP routes. Cancellation storage, review actor mapping and UI are not

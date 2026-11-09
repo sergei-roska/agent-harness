@@ -4224,8 +4224,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Independent read-only review and user approval closed the T1 behavior decisions in section 234.
   The user approved the recommended request identity and canonical comparison, exact-revision
   snapshot selection, durable delivery, status, cancellation, review, artifact access and local
-  operator defaults. The user separately decided that Task-scoped resume requests received while
-  Runtime is STOPPED or STOPPING are durably queued until the next START.
+  operator defaults. The user decided that submissions received while Runtime is STOPPED or
+  STOPPING, and Task-scoped resume requests received while Runtime is STOPPED or STOPPING, are
+  durably queued until the next START and cannot dispatch in the stopping generation.
 - The pure `ProductTaskSubmissionRequest` contract is implemented. It validates the Project and
   caller request IDs, expected revision, goal, acceptance criteria and constraints; emits bounded
   canonical JSON and an index SHA-256. It creates no Task, storage record, route or dispatch
@@ -4261,9 +4262,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - It preserves owner-only Task reconciliation and active-generation dispatch admission. Runtime/API
   composition may open only an existing configured store. The fixture submission catalog remains
   separate. The standalone SQLite queue implementation is recorded in section 239.
-- User-selected STOPPED submission retention and STOPPED/STOPPING resume queueing are recorded.
-  Whether a new submission during STOPPING is queued or receives a stable retryable refusal remains
-  undecided before route implementation.
+- User-selected STOPPED/STOPPING submission retention and STOPPED/STOPPING resume queueing are
+  recorded. New submissions received during STOPPING cannot dispatch until a later START.
 - See the [M2-T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path)
   and [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md).
 
@@ -4279,10 +4279,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   duplicate registration, and process exit before and after registration/reconciliation commits.
 - The Product store, request contract and fixture submission storage suites passed together: 59
   tests. Scoped Ruff lint/format, mypy, ASCII, local Markdown-target and diff checks passed.
-- The Product API, owner reconciliation, STOPPING submission behavior, cancellation/review storage,
-  cross-store Task/Run crash ordering, and UI remain open. The user-approved STOPPED submission and
-  STOPPED/STOPPING resume queueing choices remain distinct from the unresolved STOPPING submission
-  choice.
+- The Product API, owner reconciliation, cancellation/review storage, cross-store Task/Run crash
+  ordering, and UI remain open. User-approved submissions received while Runtime is STOPPED or
+  STOPPING remain distinct from the separately queued Task-scoped resume requests.
 - See the [storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [state contracts](CONTRACTS.md),
   [focused tests](../tests/unit/test_sqlite_product_submissions.py), and [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
 

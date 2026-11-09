@@ -111,9 +111,10 @@ An M2 UI extension proposal is available at
 [docs/ui-review/m2-proposal/README.md](docs/ui-review/m2-proposal/README.md) for user review. It
 remains a static fixture; the account, Task, and Runtime screens are not product controls.
 The Product Task API behavior contract is independently reviewed and user-approved in
-[docs/M2_PRODUCT_TASK_API_PROPOSAL.md](docs/M2_PRODUCT_TASK_API_PROPOSAL.md). Accepted submissions
-received while Runtime is STOPPED and Task-scoped resume requests received while Runtime is STOPPED
-or STOPPING wait durably for the next START. Handling new submissions during STOPPING remains open.
+[docs/M2_PRODUCT_TASK_API_PROPOSAL.md](docs/M2_PRODUCT_TASK_API_PROPOSAL.md). Submissions received
+while Runtime is STOPPED or STOPPING and Task-scoped resume requests received while Runtime is
+STOPPED or STOPPING wait durably for the next START. Neither request may dispatch in the stopping
+generation.
 The pure submission request envelope and a separate SQLite Product submission queue are implemented
 and independently accepted offline. The queue pins canonical request data, snapshot and Task ID,
 supports bounded Project pages, and records caller-verified `QUEUED` to `RECONCILED` evidence. It

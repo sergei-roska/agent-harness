@@ -139,10 +139,10 @@ The separate Task/Run and submission-store writes are never assumed atomic:
 
 Never mark a request reconciled before verifying its Task and initial Run. Never clear a provider
 invocation, replay an unresolved effect, signal a PID, or dispatch outside the active generation.
-Submissions accepted while Runtime is STOPPED remain queued for the next START. If the API accepts a
-new submission during STOPPING, the store retains it and it cannot dispatch in that generation; the
-API's accept-or-retryable-refusal choice remains open. Task-scoped resume requests accepted while
-Runtime is STOPPED or STOPPING queue for the next START as the user decided.
+Submissions accepted while Runtime is STOPPED or STOPPING remain queued for the next START and
+cannot dispatch in the stopping generation. The user selected this durable STOPPING behavior on
+2026-11-09. Task-scoped resume requests accepted while Runtime is STOPPED or STOPPING also queue for
+the next START as the user decided.
 
 ## Reads, retention, and status
 
