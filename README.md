@@ -117,8 +117,9 @@ STOPPED or STOPPING wait durably for the next START. Neither request may dispatc
 generation. Task-scoped resume storage and delivery are separate from the implemented submission
 queue path. The pure `ProductTaskResumeRequest` envelope and standalone SQLite resume store are
 implemented and independently accepted offline. The resume database is now an explicitly
-provisioned ninth fixed Product Runtime resource pinned by digest v3. It still has no HTTP route
-schemas or owner-delivery integration. See the accepted
+provisioned ninth fixed Product Runtime resource pinned by digest v3. A queue-only Task resume route
+records an exact Project/Task/request identity and returns its durable receipt; owner-delivery
+integration remains open. See the accepted
 [resume-store protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
 The pure submission request envelope and a separate SQLite Product submission queue are implemented
 and independently accepted offline. The queue pins canonical request data, snapshot and Task ID,
@@ -135,12 +136,15 @@ resources open the queue at the fixed
 `product-submissions.sqlite` path, and the parent/child fixed-resource digest pins it. The separate
 `product-task-resumes.sqlite` store is also pinned by the v3 digest. Product HTTP integration remains
 partial; cancellation/review persistence and end-to-end API delivery remain open.
-Four protected Product Task routes are implemented in
+Five protected Product Task routes are implemented in
 [control_plane/product_api.py](src/agent_harness/control_plane/product_api.py):
 `POST /api/v1/product/projects/{project_id}/tasks` and
 `GET /api/v1/product/projects/{project_id}/tasks`,
 `GET /api/v1/product/projects/{project_id}/tasks/{task_id}`, and
-`GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}`. POST queues only. The list reads a
+`GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}`, plus
+`POST /api/v1/product/projects/{project_id}/tasks/{task_id}/resume`. Submission and resume POSTs
+queue only. The resume body accepts only `client_request_id`, resolves the exact Project-scoped
+PRODUCT Task, and returns a 202 no-store receipt. It does not call ProductRunner or dispatch. The list reads a
 bounded page of current Product Task journal records and omits queued submissions without a Task
 record. Detail returns the exact Task journal snapshot ID, inputs, state, revision, and timestamps;
 it returns the exact current Run summary when its scoped execution bundle resolves, and bounded
@@ -156,7 +160,8 @@ snapshot selector. The launcher
 exposes these routes only in an explicit Product mode configured with an existing state root,
 Runtime ID and exact Project-revision snapshot bindings. Startup refuses missing resources and
 invocation-store migration; it does not start Runtime. The default launcher and fixture mode do not
-compose Product resources. Cancel, review, resume, and Product UI routes are not implemented.
+compose Product resources. Cancel, review, resume owner delivery, and Product UI routes are not
+implemented.
 The accepted [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines
 its boundary.
 Submission and resume store provisioning remain explicit setup operations; Runtime open never
@@ -165,9 +170,9 @@ resume store is provisioned. An abandoned or recovery-fenced v2 owner must be re
 implementation while its original eight stores remain intact; the v3 digest intentionally refuses
 old abandoned-owner recovery. A v1 owner must first complete the earlier v1-to-v2 submission-store
 transition.
-Cancellation/review persistence and end-to-end Task delivery remain open; the pure resume request
-envelope, standalone SQLite resume store, and v3 fixed-resource binding are implemented, but route
-schemas and owner delivery remain open. See the
+Cancellation/review persistence, resume owner delivery, and end-to-end Task delivery remain open.
+The pure resume request envelope, standalone SQLite resume store, v3 fixed-resource binding, and
+queue-only resume route are implemented. See the
 [Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
 [MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09),
 [section 244](docs/MASTER_PLAN.md#244-m2-t1-queue-only-product-submission-http-route-implemented-2026-11-09),
@@ -633,7 +638,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Product Runtime owner protocol](docs/PRODUCT_RUNTIME_OWNER_PROTOCOL.md) | Accepted offline owner design; child START and fake-only scheduler/STOP drain are implemented; existing process-bound owners use typed Task/Attempt recovery binding, while fixed-child launch wiring and restart acceptance remain open |
 | [Product Runtime control protocol](docs/PRODUCT_RUNTIME_CONTROL_PROTOCOL.md) | Accepted immutable PRODUCT_DISPATCH mode; command registration, fake-only child START/READY, STOP/ConfirmStop coordination, fixed-resource digest, execution-basis and optional capsule-digest history are implemented |
 | [Product Runtime resource and binding protocol](docs/PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md) | Accepted fake-only manifest/resource boundary and generation-persisted digest; Task workspace identity, recovery scan and typed Task/Attempt binding for existing process-bound owners are implemented, while fixed-child launch wiring and restart acceptance remain open |
-| [Product Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) | Standalone SQLite request/claim store and v3 fixed-resource binding independently accepted offline; route schemas and owner delivery remain open |
+| [Product Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) | Standalone SQLite request/claim store and v3 fixed-resource binding independently accepted offline; queue-only Task resume route implemented; owner delivery remains open |
 | [Task closure evidence](docs/TASK_CLOSURE.md) | Post-Run terminal Task states bound to an exact terminal Run revision, the retained receipt and a decoded verified report; journal-side validation on every read |
 | [Task closure coordinator](docs/TASK_CLOSURE_COORDINATOR.md) | Fixture-gated derivation of closure evidence, report selection and recomputation, idempotent terminal Task write |
 | [Fixture Task graph](docs/FIXTURE_TASK_RUNNER.md) | Re-entrant LangGraph task graph over the accepted steps, runner lock, read-only preflight and whole-path crash matrix; fixture only |

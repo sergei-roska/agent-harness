@@ -4625,3 +4625,32 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - See the [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
   [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), and
   [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
+
+## 253. M2-T1 Product Task resume request API implemented offline (2026-11-09)
+
+- Added the strict `ProductTaskResumeBody` with only `client_request_id` and the protected
+  `POST /api/v1/product/projects/{project_id}/tasks/{task_id}/resume` route. It validates the exact
+  current Project binding and existing Project-scoped PRODUCT Task before registering canonical
+  request JSON in the separate fixed-resource resume store. Missing and fixture Tasks use the same
+  not-found response.
+- The HTTP 202 no-store response returns the retained Project, Task and request identity, queue
+  sequence, current delivery state and timestamp. Exact replay returns the same retained receipt.
+  Store and Task read failures are sanitized. The route does not create Task or Run records, read Run
+  history, write the submission store, call `ProductRunner.run()` or `recover()`, or dispatch.
+- User-approved STOPPED/STOPPING policy is queue-until-next-START. This HTTP slice only records the
+  request; owner delivery and its generation admission, Task lock, crash reconciliation and
+  STOP/drain behavior remain separate T1 implementation work.
+- Verification: all 62 focused Product API and explicit-composition tests passed, including direct
+  SQLite-through-HTTP persistence/replay, caller identity scoped independently by Task,
+  missing/fixture refusal, strict OpenAPI request and response schemas, sanitized store failure,
+  and absence of Run reads and submission writes. Scoped Ruff lint/format and mypy passed on the API
+  and test modules. `git diff --check`, 7-bit ASCII and local Markdown-link checks passed.
+  Independent API contract review returned PASS, including a response-schema delta re-review with
+  no blockers. No Runtime owner, provider, model turn, account or paid operation was used.
+- This route does not complete T1 or M2. Resume owner delivery, cancellation/review persistence,
+  Product UI, installed API/owner integration, broader recovery acceptance, live-provider
+  boundaries and M2 exit remain open.
+- See the [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
+  [resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
+  [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
+  [focused API tests](../tests/unit/test_product_task_submission_api.py).

@@ -7,12 +7,14 @@ or STOPPING. Neither request type may dispatch in the stopping generation. The s
 Product submission queue and one-record owner reconciler are implemented and independently accepted
 offline; the existing-only queue is pinned as a fixed Product Runtime resource, and tracked owner-loop
 submission delivery is implemented offline. The protected submission POST, bounded Task list GET,
-read-only Task detail GET, and verified artifact-byte GET are implemented.
+read-only Task detail GET, verified artifact-byte GET, and queue-only Task resume POST are
+implemented.
 `POST /api/v1/product/projects/{project_id}/tasks`
 queues a request; `GET /api/v1/product/projects/{project_id}/tasks` reads current TaskStore heads;
 `GET /api/v1/product/projects/{project_id}/tasks/{task_id}` reads one exact Product Task;
 `GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}` reads a declared
-artifact. The list
+artifact; `POST /api/v1/product/projects/{project_id}/tasks/{task_id}/resume` records a durable
+Task-scoped resume request without dispatch. The list
 omits queued submissions without a Task record and does not expose goal text. Detail returns the
 Task's pinned snapshot ID and exact journal inputs, state, revision and timestamps; it resolves a
 current Run only by its exact scope and returns at most 128 Task-declared artifact metadata records found by exact
@@ -29,7 +31,8 @@ Missing/corrupt content fails closed without partial bytes. Media types must be 
 type/subtype tokens; absent media type becomes `application/octet-stream`. The response sets
 Content-Type, Content-Length, X-Content-SHA256, no-store, nosniff, and a safe attachment filename.
 It never exposes a path. Range headers are ignored and receive the complete response. These direct
-ASGI tests do not claim SQLite-through-HTTP integration. Foreign and fixture Tasks use the same
+ASGI artifact tests do not claim SQLite-through-HTTP integration; the resume route has a focused
+SQLite-through-HTTP integration check. Foreign and fixture Tasks use the same
 not-found response. Snapshot ID and journal revisions are limited evidence, not complete
 configuration, review, or closure provenance. The routes are available only when an application is
 explicitly composed with existing Product Runtime resources; POST also requires a server-owned
@@ -37,10 +40,12 @@ Project-revision snapshot selector. They do not create Product resources, Tasks 
 Runtime, or dispatch.
 The launcher exposes them only through explicit Product flags and refuses missing resources or
 invocation-store migration. Its default and fixture modes do not compose Product resources.
-Cancellation storage, review actor mapping, fixed-resource resume provisioning, resume routes and
-owner delivery, and UI actions remain unimplemented. The standalone resume store is independently
-accepted offline. The existing fixture API remains test-only
-and is not a Product Task interface.
+The fixed-resource resume database and queue-only Task resume route are implemented. The route
+accepts only `client_request_id`, resolves the exact Project-scoped PRODUCT Task, stores the
+request, and returns a `202` no-store receipt with the current delivery state. It never creates a
+Task or Run, calls `ProductRunner.run` or `recover`, or dispatches. Owner delivery, cancellation
+storage, review actor mapping, and UI actions remain unimplemented. The existing fixture API remains
+test-only and is not a Product Task interface.
 
 ## Scope
 
@@ -82,16 +87,24 @@ These additive routes live under `/api/v1/product/`; they do not reuse fixture r
 | `POST /projects/{project_id}/tasks/{task_id}/review` | Record the user's decision over the exact published result, then allow existing Product closure to finish. |
 | `POST /projects/{project_id}/tasks/{task_id}/resume` | Ask the existing owner path to recover or continue this Task; never retry an unresolved provider invocation. |
 
-The Task-scoped resume route and its stopped-owner delivery reflect the 2026-11-09 user decisions.
+The Task-scoped resume route reflects the 2026-11-09 decisions about stopped-owner delivery.
 The pure `ProductTaskResumeRequest` identity envelope and standalone SQLite request/claim store are
 implemented and independently accepted offline. Its existing-only database is pinned by Product
-fixed-resource digest v3. HTTP request/response schemas and owner delivery still need implementation
-and tests. Product and fixture stores, responses and provenance remain distinct.
+fixed-resource digest v3. The queue-only HTTP request/response schemas and route are implemented and
+covered by a direct SQLite-through-HTTP test; Product and fixture stores, responses and provenance
+remain distinct. Owner delivery remains open.
 The separate resume-store and crash-delivery design is independently reviewed and accepted as an
 offline implementation protocol in [Task resume storage](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
 Its standalone SQLite store and v3 fixed-resource binding are implemented and independently
-reviewed; API schemas and owner delivery remain open. It preserves the accepted STOPPED/STOPPING
-behavior.
+reviewed. The route stores requests received while Runtime is STOPPED or STOPPING for the next
+START; it does not make them dispatchable in the stopping generation. Owner delivery remains open.
+
+The resume POST body contains only `client_request_id`; Project and Task IDs come from the path.
+Before registration the API resolves the exact Project-scoped Task and refuses missing or fixture
+Tasks with the same not-found response. The `202` no-store response contains the immutable request
+identity, global queue sequence, current `delivery_state`, and record timestamp. An exact replay
+returns the retained receipt, including its current delivery projection. These receipt fields do
+not represent Task state or prove that a provider visit occurred.
 
 ## Submission and retry
 
@@ -199,22 +212,25 @@ the accepted Task, Run, artifact, owner and loopback API contracts.
 | Review identity and replay | Derive the actor from a Harness-owned local operator identity, never the request body. Bind the first decision to the exact artifact ID, digest and workspace head. Exact replay after commit resumes fixed-point closure; a changed decision or artifact conflicts. | `ProductRunner.record_review` already serializes review and Task closure. If the API cannot obtain an authenticated local operator identity, keep review writes unavailable until that boundary is defined. |
 | Result bytes | Return only Task-declared, digest-verified bytes with media type, content length and SHA-256 metadata. Apply the artifact store's 16 MiB hard ceiling and do not produce range responses. | The route uses the shared byte-verification function, validates media types before header construction, and never exposes its storage path. A missing media type defaults to `application/octet-stream`. |
 | Project authorization | Preserve the current trusted local loopback model and HTTP write guards. Scope every route by Project and return the same not-found result for foreign Task identifiers. Do not accept caller-selected Role, profile, model or workspace values. | Approved scope is one trusted local operator. It adds no multi-user authentication or per-Project ACLs. |
-| Resume while stopped | Future API work must durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. A separate standalone resume store is implemented; it is not part of the Product submission queue and is not yet bound to Runtime or an API. |
+| Resume while stopped | Durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. The separate resume store is bound as a fixed resource and the HTTP route records the request; owner delivery remains open. |
 
-All defaults in this table are user-approved. Standalone submission storage, a bounded owner
-reconciliation helper, tracked owner-loop submission delivery, and the explicitly composed Product
-submission POST, Task list GET, Task detail GET, and verified artifact-byte GET routes are implemented offline. The launcher can
-explicitly compose existing Product resources with fixed Project-revision snapshot bindings; the
-default and fixture modes do not enable these routes. Fixed-resource resume provisioning, resume
-route schemas and owner delivery, cancellation storage, review actor mapping, and UI actions remain
-unimplemented.
+All defaults in this table are user-approved. Standalone submission and resume storage, bounded
+owner reconciliation, tracked submission delivery, the fixed-resource resume binding, and the
+explicitly composed Product submission POST, Task list GET, Task detail GET, verified artifact-byte
+GET, and queue-only Task resume POST routes are implemented offline. The launcher can explicitly
+compose existing Product resources with fixed Project-revision snapshot bindings; the default and
+fixture modes do not enable these routes. Resume owner delivery, cancellation storage, review actor
+mapping, and UI actions remain unimplemented.
 
 ## Acceptance gates
 
 These are the complete T1 acceptance gates. The current POST and list slices establish bounded queue
 submission, request replay/conflict handling, exact-revision snapshot validation, bounded
 Project-scoped TaskStore paging, loopback protection, owner/fixture separation, and explicit
-existing-resource launcher composition. The detail slice establishes exact Task identity and
+existing-resource launcher composition. The resume slice establishes a strict body and receipt
+schema, exact Product Task lookup before persistence, idempotent Task-scoped SQLite registration,
+sanitized storage failure, and no Task/Run creation or dispatch by the HTTP process. It does not
+establish owner delivery or START/STOPPING integration. The detail slice establishes exact Task identity and
 immutable Run binding, bounded Task-declared artifact metadata lookup, and fail-closed history
 handling. The artifact-byte slice verifies only exact declared references, refuses ambiguity, unsafe
 headers, missing/corrupt content and over-bound records, and returns bytes only after digest

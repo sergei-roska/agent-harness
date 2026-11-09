@@ -3,8 +3,8 @@
 Status: storage/delivery design independently reviewed and accepted on 2026-11-09. The pure
 `ProductTaskResumeRequest` envelope and standalone SQLite request/claim store are implemented and
 independently accepted offline. Fixed Product Runtime resource v3 binding is implemented and
-independently accepted offline. Route schemas and owner delivery are not implemented. The
-user-approved API behavior remains in
+independently accepted offline. The queue-only Product HTTP schema and Task-scoped resume POST are
+implemented offline; owner delivery is not implemented. The user-approved API behavior remains in
 [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md): a Task-scoped resume accepted
 while Runtime is STOPPED or STOPPING is durably retained until the next START, and it cannot be
 dispatched in the stopping generation. Standalone storage acceptance does not claim Runtime or API
@@ -22,6 +22,14 @@ contains only that request ID; an exact replay returns the retained receipt, and
 represents a new explicit resume request. The request row and identity index are retained at least
 as long as the Task and its history. If a later contract adds request fields, canonical content
 equality and changed-content conflict must be defined before those fields are accepted.
+
+The implemented route is `POST /api/v1/product/projects/{project_id}/tasks/{task_id}/resume`. It
+resolves the exact Project-scoped PRODUCT Task before registration, persists the canonical request
+through the existing-only resume store, and returns HTTP 202 with `Cache-Control: no-store`. The
+receipt contains Project, Task and caller request IDs, the queue sequence, current delivery state,
+and record timestamp. Replays return the retained receipt. The route does not create Task/Run data,
+call `ProductRunner.run()` or `recover()`, or dispatch. Requests received while Runtime is STOPPED
+or STOPPING remain queued until the next START; the route itself does not deliver them.
 
 The queue is separate from Task and Run journals. Its delivery marker does not establish Task
 state, provider outcome, review, closure, or safe retry. Task, Run, invocation, action, authorization,
@@ -200,10 +208,12 @@ Task state. Store initialization and format migration remain explicit provisioni
 
 Standalone SQLite acceptance covers exact request/claim retry, Project and Task scope, recovery-only
 delivery, bounded queue and history pages, corruption and busy storage, concurrent registration,
-and subprocess exits before and after request, claim, and terminal-event commits. It does not verify
-caller-supplied Task/provider evidence, provision the Runtime resource, expose an API, or dispatch.
+and subprocess exits before and after request, claim, and terminal-event commits. Route tests also
+cover direct SQLite-through-HTTP persistence and replay, exact Task scoping, fixture/missing Task
+refusal, strict body schema, sanitized store failures, and absence of Run reads or submission writes.
+These tests do not verify owner-supplied Task/provider evidence or dispatch.
 
-Full implementation requires focused pure-contract, SQLite, API and owner-loop suites. Cover exact retry,
+Full implementation still requires focused pure-contract, SQLite and owner-loop suites. Cover exact retry,
 stable request identity, Task and Project scoping, bounded pagination, retention, malformed schema
 and digests, store busy/unavailable behavior, every crash boundary above, START/STOPPING races,
 queue-before-scheduler ordering, admission closure, same-Task scheduler/review serialization,

@@ -6,7 +6,7 @@ import json
 from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from fastapi import FastAPI
@@ -26,6 +26,7 @@ from agent_harness.contracts import (
     TaskRecord,
 )
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
+from agent_harness.contracts.product_task_resume import ProductTaskResumeRequest
 from agent_harness.control_plane import product_api
 from agent_harness.control_plane.app import create_app
 from agent_harness.control_plane.product_api import ProductTaskSubmissionService
@@ -44,6 +45,7 @@ from agent_harness.state.product_submissions import (
     ProductSubmissionReceipt,
     StoredProductSubmission,
 )
+from agent_harness.state.sqlite_product_task_resumes import SQLiteProductTaskResumeStore
 from agent_harness.state.tasks import StoredTaskRecord, TaskPage, TaskPageCursor
 
 PORT = 8766
@@ -237,6 +239,7 @@ class FakeResources:
         self.configuration = FakeConfiguration(selected_project, selected_snapshot)
         self.catalog = FakeCatalog(selected_snapshot)
         self.submissions = FakeSubmissions()
+        self.task_resumes: Any = FakeTaskResumes()
         self.tasks = FakeTasks()
         self.execution = FakeExecution()
         self.artifacts = FakeArtifactContentStore()
@@ -245,6 +248,18 @@ class FakeResources:
 
     def validate(self) -> None:
         self.validate_calls += 1
+
+
+class FakeTaskResumes:
+    def __init__(self) -> None:
+        self.register_calls: list[bytes] = []
+        self.error: Exception | None = None
+
+    def register(self, request_json: bytes) -> Any:
+        self.register_calls.append(request_json)
+        if self.error is not None:
+            raise self.error
+        raise AssertionError("resume test must install an explicit store")
 
 
 @dataclass(frozen=True)
@@ -410,6 +425,15 @@ def submit(app: FastAPI, **overrides: Any) -> LocalResponse:
     return request(app, "POST", f"/api/v1/product/projects/{PROJECT_ID}/tasks", body)
 
 
+def resume(app: FastAPI, task_id: str, client_request_id: str) -> LocalResponse:
+    return request(
+        app,
+        "POST",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{task_id}/resume",
+        {"client_request_id": client_request_id},
+    )
+
+
 @pytest.fixture(autouse=True)
 def use_direct_async_service_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
     async def invoke_directly(function: Any, *args: Any, **kwargs: Any) -> Any:
@@ -440,6 +464,7 @@ def _stored_task(
     *,
     storage_revision: int = 1,
     current_run_id: str | None = None,
+    runner_kind: Literal["FIXTURE", "PRODUCT"] = "PRODUCT",
 ) -> StoredTaskRecord:
     task = TaskRecord(
         project_id=PROJECT_ID,
@@ -447,7 +472,7 @@ def _stored_task(
         snapshot_id=SNAPSHOT_ID,
         goal="The private Task goal is not part of a list summary.",
         acceptance_criteria=("The Task journal is retained.",),
-        runner_kind="PRODUCT",
+        runner_kind=runner_kind,
         created_at=created_at,
         updated_at=created_at,
     )
@@ -465,6 +490,132 @@ def _stored_task(
         task=task,
         current_run=current_run,
     )
+
+
+def test_product_task_resume_route_records_sqlite_receipt_and_exact_retry(
+    tmp_path: Any,
+) -> None:
+    service, resources, _ = make_service()
+    task = _stored_task("task.product-api.resume", NOW, current_run_id="run.product-api.resume")
+    second_task = _stored_task("task.product-api.resume-second", NOW + timedelta(seconds=1))
+    resources.tasks.records[(PROJECT_ID, task.task.task_id)] = task
+    resources.tasks.records[(PROJECT_ID, second_task.task.task_id)] = second_task
+    store = SQLiteProductTaskResumeStore.initialize(tmp_path / "product-task-resumes.sqlite")
+    resources.task_resumes = store
+    app = make_app(service)
+
+    first = resume(app, task.task.task_id, "request.product-api.resume")
+    second_scope = resume(app, second_task.task.task_id, "request.product-api.resume")
+    retry = resume(app, task.task.task_id, "request.product-api.resume")
+
+    assert first.status_code == 202
+    assert first.headers["cache-control"] == "no-store"
+    assert first.json() == retry.json()
+    assert first.json()["resume"]["delivery_state"] == "QUEUED"
+    assert first.json()["resume"]["sequence"] == 1
+    assert second_scope.status_code == 202
+    assert second_scope.json()["resume"]["sequence"] == 2
+    retained = store.get_by_identity(PROJECT_ID, task.task.task_id, "request.product-api.resume")
+    retained_second_scope = store.get_by_identity(
+        PROJECT_ID, second_task.task.task_id, "request.product-api.resume"
+    )
+    assert retained is not None
+    assert retained_second_scope is not None
+    assert retained_second_scope.request.task_id == second_task.task.task_id
+    assert retained.request == ProductTaskResumeRequest(
+        project_id=PROJECT_ID,
+        task_id=task.task.task_id,
+        client_request_id="request.product-api.resume",
+    )
+    assert store.list_queued(PROJECT_ID).items == (retained, retained_second_scope)
+    assert resources.tasks.get_calls == [
+        (PROJECT_ID, task.task.task_id),
+        (PROJECT_ID, second_task.task.task_id),
+        (PROJECT_ID, task.task.task_id),
+    ]
+    assert resources.execution.run_calls == []
+    assert resources.submissions.register_calls == 0
+
+
+def test_product_task_resume_route_refuses_missing_and_fixture_tasks_without_registration(
+    tmp_path: Any,
+) -> None:
+    service, resources, _ = make_service()
+    fixture = _stored_task("task.fixture.resume", NOW, runner_kind="FIXTURE")
+    resources.tasks.records[(PROJECT_ID, fixture.task.task_id)] = fixture
+    store = SQLiteProductTaskResumeStore.initialize(tmp_path / "product-task-resumes.sqlite")
+    resources.task_resumes = store
+    app = make_app(service)
+
+    missing = resume(app, "task.product-api.missing", "request.product-api.missing")
+    foreign_kind = resume(app, fixture.task.task_id, "request.product-api.fixture")
+
+    assert missing.status_code == foreign_kind.status_code == 404
+    assert missing.json() == foreign_kind.json()
+    assert store.list_queued(PROJECT_ID).items == ()
+    assert resources.tasks.get_calls == [
+        (PROJECT_ID, "task.product-api.missing"),
+        (PROJECT_ID, fixture.task.task_id),
+    ]
+
+
+def test_product_task_resume_route_has_strict_body_and_sanitized_store_failure() -> None:
+    service, resources, _ = make_service()
+    task = _stored_task("task.product-api.resume", NOW)
+    resources.tasks.records[(PROJECT_ID, task.task.task_id)] = task
+    resources.task_resumes.error = RuntimeError("private database detail")
+    app = make_app(service)
+    schema = app.openapi()
+    route = schema["paths"]["/api/v1/product/projects/{project_id}/tasks/{task_id}/resume"]["post"]
+    body_schema = schema["components"]["schemas"]["ProductTaskResumeBody"]
+    response_schema = schema["components"]["schemas"]["ProductTaskResumeResponseBody"]
+    receipt_schema = schema["components"]["schemas"]["ProductTaskResumeReceiptBody"]
+
+    assert route["responses"]["202"]["description"] == "Successful Response"
+    assert route["responses"]["202"]["content"]["application/json"]["schema"]["$ref"] == (
+        "#/components/schemas/ProductTaskResumeResponseBody"
+    )
+    assert body_schema["required"] == ["client_request_id"]
+    assert body_schema["additionalProperties"] is False
+    assert set(body_schema["properties"]) == {"client_request_id"}
+    assert response_schema["additionalProperties"] is False
+    assert response_schema["required"] == ["resume"]
+    assert receipt_schema["additionalProperties"] is False
+    expected_receipt_fields = {
+        "project_id",
+        "task_id",
+        "client_request_id",
+        "sequence",
+        "delivery_state",
+        "recorded_at",
+    }
+    assert set(receipt_schema["properties"]) == expected_receipt_fields
+    assert set(receipt_schema["required"]) == expected_receipt_fields
+    invalid = request(
+        app,
+        "POST",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{task.task.task_id}/resume",
+        {"client_request_id": "request.product-api.resume", "private": "secret-value"},
+    )
+    response = resume(app, task.task.task_id, "request.product-api.resume")
+
+    assert invalid.status_code == 422
+    assert "secret-value" not in invalid.content.decode("utf-8")
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": {
+            "code": "product_resume_unavailable",
+            "message": "the Product Task resume request could not be recorded",
+        }
+    }
+    assert "private database detail" not in response.content.decode("utf-8")
+    assert resources.task_resumes.register_calls == [
+        ProductTaskResumeRequest(
+            project_id=PROJECT_ID,
+            task_id=task.task.task_id,
+            client_request_id="request.product-api.resume",
+        ).canonical_request_json.encode("ascii")
+    ]
 
 
 def test_product_task_list_returns_bounded_project_pages_and_scoped_cursor() -> None:
