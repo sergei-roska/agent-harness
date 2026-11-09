@@ -54,7 +54,9 @@ startup still selects `FIXED_FAKE_V1`. Cross-mode START/recovery checks refuse b
 observations or Task scans. A host-gated installed-wheel test covers fake Task scope observation,
 STOP empty proof and same-mode clean restart. This sandbox lacks a reachable systemd user manager,
 so the installed-wheel test was explicitly skipped and no real Product owner scope result is claimed.
-Full P3 recovery, crash/refusal and cancellation acceptance remain open. See [MASTER_PLAN section
+The SQLite Product control reducer and shared ClaimStart/RecoverAbandoned validators now retain and
+require the systemd-test basis capsule digest; an offline registration/claim/ready/reopen regression
+passes. Full P3 recovery, crash/refusal and cancellation acceptance remain open. See [MASTER_PLAN section
 231](docs/MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09)
 and [section 232](docs/MASTER_PLAN.md#232-m2-p3-systemd-fake-owner-composition-implemented-with-host-gate-2026-11-09).
 

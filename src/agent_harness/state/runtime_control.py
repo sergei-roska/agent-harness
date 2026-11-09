@@ -62,10 +62,11 @@ class ClaimStart(ContractModel):
 
     @model_validator(mode="after")
     def validate_execution_basis(self) -> ClaimStart:
-        if self.execution_basis == "CODEX_PROCESS_BOUND_V1" and (
-            self.provider_recovery_capsule_digest is None
-        ):
-            raise ValueError("CODEX_PROCESS_BOUND_V1 requires a recovery capsule digest")
+        if self.execution_basis in (
+            "CODEX_PROCESS_BOUND_V1",
+            "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+        ) and (self.provider_recovery_capsule_digest is None):
+            raise ValueError(f"{self.execution_basis} requires a recovery capsule digest")
         return self
 
 
@@ -139,10 +140,11 @@ class RecoverAbandoned(ContractModel):
 
     @model_validator(mode="after")
     def validate_execution_basis(self) -> RecoverAbandoned:
-        if self.execution_basis == "CODEX_PROCESS_BOUND_V1" and (
-            self.provider_recovery_capsule_digest is None
-        ):
-            raise ValueError("CODEX_PROCESS_BOUND_V1 requires a recovery capsule digest")
+        if self.execution_basis in (
+            "CODEX_PROCESS_BOUND_V1",
+            "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+        ) and (self.provider_recovery_capsule_digest is None):
+            raise ValueError(f"{self.execution_basis} requires a recovery capsule digest")
         return self
 
 
