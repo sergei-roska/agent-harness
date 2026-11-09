@@ -133,6 +133,51 @@ def test_profile_inventory_accounts_for_every_live_fixture_unit(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_closed_manager_anchor_context_does_not_revalidate_after_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager_root = "/manager/root"
+    manager_identity = SimpleNamespace(device=1, inode=2)
+    checked = SimpleNamespace(
+        manager_control_group_root=manager_root,
+        manager_control_group_root_identity=manager_identity,
+        unit_name="unit.fixture",
+    )
+    calls = 0
+
+    class Snapshot:
+        def model_dump(self, **_kwargs: object) -> dict[str, str]:
+            return {"manager_root": manager_root}
+
+        def model_copy(self, **_kwargs: object) -> Snapshot:
+            nonlocal calls
+            calls += 1
+            return self
+
+    snapshot = Snapshot()
+
+    monkeypatch.setattr(offline, "validate_process_use_intent", lambda *_args: checked)
+    monkeypatch.setattr(
+        offline, "_manager_identity", lambda _capsule: (manager_root, manager_identity)
+    )
+    monkeypatch.setattr(offline, "_snapshot", lambda *_args: snapshot)
+    monkeypatch.setattr(offline, "capsule_sha256", lambda _capsule: "a" * 64)
+    composition = offline.ProductOfflineComposition()
+    context = composition.open_manager_anchor(
+        cast(Any, object()), cast(Any, object()), cast(Any, object())
+    )
+
+    anchor = await context.__aenter__()
+    assert calls == 1
+    await anchor.revalidate()
+    anchor.close_after_revalidation()
+    await context.__aexit__(None, None, None)
+
+    assert calls == 2
+    assert anchor._closed
+
+
+@pytest.mark.asyncio
 async def test_failed_state_persistence_cleanup_survives_cancellation_and_drains_pipes(
     tmp_path: Path,
 ) -> None:

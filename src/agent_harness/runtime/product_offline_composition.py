@@ -243,11 +243,12 @@ class ProductOfflineComposition:
         try:
             await anchor.revalidate()
             yield anchor
-            await anchor.revalidate()
-            anchor.close_after_revalidation()
+            if not anchor._closed:
+                await anchor.revalidate()
+        except BaseException:
+            raise
         finally:
-            if not anchor._closed and anchor._close_ready:
-                anchor._close()
+            anchor._close()
 
     async def observe_exact_unit(
         self,
