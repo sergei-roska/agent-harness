@@ -1,6 +1,8 @@
 # M2 Product Task API proposal
 
-Status: draft for user review. Independent read-only contract review passed on 2026-11-09. No
+Status: draft for user review. Independent read-only contract review passed on 2026-11-09. User
+decision on 2026-11-09: persist accepted submissions while Runtime is stopped and wait for the next
+START; include a Task-scoped `POST .../resume` route. Other contract decisions remain open. No
 Product HTTP route or UI action is implemented by this document. The existing fixture API remains
 test-only and is not a Product Task interface.
 
@@ -43,8 +45,10 @@ These additive routes live under `/api/v1/product/`; they do not reuse fixture r
 | `POST /projects/{project_id}/tasks/{task_id}/review` | Record the user's decision over the exact published result, then allow existing Product closure to finish. |
 | `POST /projects/{project_id}/tasks/{task_id}/resume` | Ask the existing owner path to recover or continue this Task; never retry an unresolved provider invocation. |
 
-The precise paths and whether resume belongs in this API or the Runtime operator surface are open
-review points. Product and fixture stores, responses and provenance remain distinct.
+The Task-scoped resume route reflects the 2026-11-09 user decision. Its exact path, request and
+response contract, and delivery behavior when Runtime is stopped or STOPPING remain open review
+points. Other paths remain proposals. Product and fixture stores, responses and provenance remain
+distinct.
 
 ## Submission and retry
 
@@ -63,8 +67,9 @@ An unavailable catalog, stale revision, missing approved Role, unsafe workspace 
 write returns an error without claiming submission.
 
 Submission may persist a Task and initial Run before owner dispatch. The HTTP request never performs
-the first provider visit inline. Whether an accepted submission is queued for an already-running
-owner, retained until START, or refused without an active owner is an open admission decision.
+the first provider visit inline. User decision: when Runtime is stopped, persist the accepted
+submission and wait for the next START. The owner, not the HTTP handler, later admits its visit.
+Delivery of a resume request while Runtime is stopped or STOPPING remains open.
 
 The idempotency record and Task creation must have a defined crash/reconciliation protocol before
 implementation. Separate Task and submission writes cannot be assumed atomic. Response loss after
@@ -131,10 +136,10 @@ Before implementation, decide and independently review: request ID scope and ret
 digest canonicalization; snapshot selection and stale-revision behavior; submission commit/recovery
 ordering; cancellation storage and owner delivery; status vocabulary and partial-read projection;
 review actor identity and replay rules; result-byte access; exact Project authorization; and whether
-an accepted submission queues for an active/stopped owner; resume is a Task API operation or an
-owner operator command; and how queued control requests interact with START, STOPPING, STOP and a
-concurrent scheduler visit. Preserve the owner's generation fence and drain rule for every path
-that can dispatch or reconcile.
+the Task-scoped resume request is delivered when the owner is stopped or STOPPING, and how queued
+control requests interact with START, STOPPING, STOP and a concurrent scheduler visit. Runtime-stopped
+submission retention until START is already decided. Preserve the owner's generation fence and drain
+rule for every path that can dispatch or reconcile.
 
 Implementation acceptance should cover same-key/same-normalized-request retry,
 same-key/different-normalized-request refusal, cross-Project reads/writes, artifact digest and
