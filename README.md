@@ -41,9 +41,12 @@ slice awaits independent review; it does not close P2 or P3 acceptance. See [MAS
 The offline child-composition contract now also requires a complete code-owned set of fake process
 ports before abandoned recovery or ClaimStart: manager/anchor capture, exact-unit stop and
 observation, subtree and inventory observation, and fake AppServer spawn. The concrete supervisor,
-process/journal witnesses, and durable recovery proof writer remain in control. This is contract-only
-acceptance; the implementation and installed-child evidence remain open. See [MASTER_PLAN section
-221](docs/MASTER_PLAN.md#221-m2-p2-offline-child-composition-os-port-completeness-amendment-accepted-2026-11-09).
+process/journal witnesses, and durable recovery proof writer remain in control. The private fake-only
+composition is implemented across parent START registration, fixed child bootstrap, startup
+validation, active cleanup and abandoned recovery. Installed-wheel evidence covers one active Task
+STOP/drain, one interrupted-owner recovery and unknown inventory refusal followed by retry. The full
+P2/P3 failure matrix and ordinary Codex startup selection remain open. See [MASTER_PLAN sections
+221-223](docs/MASTER_PLAN.md#221-m2-p2-offline-child-composition-os-port-completeness-amendment-accepted-2026-11-09).
 
 An offline contract for active-generation Task-boundary recovery is accepted. It requires a fresh
 profile recovery-lock pass, stable journal proof, and issuer-backed one-use consumption under

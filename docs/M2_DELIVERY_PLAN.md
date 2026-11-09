@@ -75,12 +75,13 @@ and 2p exact-scope proof/terminal resolution are independently accepted by Sol. 
 pin selection, owner-mediated quota observation, and the private generation test-composition seam
 are also accepted; 2u adds one offline ProductRunner Task-to-coordinator route probe using an
 instrumented adapter, and 2v exercises the generation-derived Codex adapter against the repository
-fake AppServer through the owner coordinator, ending unresolved. Overall composition remains
-incomplete: the private code-owned ProductRuntime composition preparer and its private-injection
-offline child startup test path and private active Task-boundary recovery wiring are now accepted;
-parent/controller START selection and installed recovery integration remain open. Ordinary CLI
-startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See [MASTER_PLAN section
-219](MASTER_PLAN.md#219-m2-p2b-active-task-boundary-recovery-wired-offline-2026-11-09).
+fake AppServer through the owner coordinator, ending unresolved. The private code-owned composition
+now spans parent START registration, fixed child bootstrap, pre-recovery/pre-claim validation,
+generation launch, active cleanup and abandoned recovery. Installed-wheel evidence covers one
+active Task STOP/drain, one interrupted-owner recovery and unknown profile-inventory refusal followed
+by retry. This remains partial offline evidence: the full P2/P3 failure matrix is open, and ordinary
+Product startup stays `FIXED_FAKE_V1` until separate live-admission gates allow any production Codex
+selection. See [MASTER_PLAN sections 219 and 222-223](MASTER_PLAN.md#219-m2-p2b-active-task-boundary-recovery-wired-offline-2026-11-09).
 See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
 [section 185](MASTER_PLAN.md#185-m2-p2b-2p-exact-scope-empty-proof-and-terminal-resolution-accepted-offline-2026-11-08),
 [section 213](MASTER_PLAN.md#213-m2-p2b-2w-private-process-bound-owner-composition-accepted-offline-2026-11-09),
@@ -89,10 +90,10 @@ and [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-m
 
 The accepted design requires parent-owned durable START selection, but did not define how the child
 obtains private fake manager-capture and process-use-supervisor injections across the subprocess
-boundary. An offline transport amendment was independently accepted on 2026-11-09 in the [provider
-process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment).
-No implementation exists yet; startup behavior is unchanged and no acceptance item is closed.
-Parent/controller implementation must follow this exact test-only boundary.
+boundary. The offline transport amendment was independently accepted on 2026-11-09 and implemented
+for the private fake-only test composition, including complete fake OS-port injection. The normal
+command service and CLI remain fixed-fake; the test composition does not close P2, P3 or live
+admission. See [MASTER_PLAN sections 220-223](MASTER_PLAN.md#220-m2-p2-offline-child-composition-transport-contract-accepted-2026-11-09).
 
 Depends on: P1 accepted and the accepted [fixed-child composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design).
 Boundary: `runtime/product_resources.py`, `product_startup.py`,
