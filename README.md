@@ -122,10 +122,12 @@ supports bounded Project pages, and records caller-verified `QUEUED` to `RECONCI
 does not create Tasks or Runs by itself. A one-record owner-side reconciler calls idempotent
 `submit`, verifies the authoritative Task and initial Run, and writes the reconciliation receipt
 while generation admission is open; it does not dispatch. The tracked Product owner turn now checks
-Project queues fairly before scheduler discovery, reconciles at most one record per turn, and admits
-no scheduler visit until the durable marker exists. Abandoned startup recovery skips only the exact
-pristine QUEUED Task/Run states from `ProductRunner.submit`; mismatched, advanced, cross-kind, or
-unreadable queue evidence fails closed. Product Runtime resources open the queue at the fixed
+the exact active generation, owner lock, resources, manifest and provider configuration before
+reading Project queues. It checks queues fairly before scheduler discovery, reconciles at most one
+record per turn, and admits no scheduler visit until the durable marker exists. Abandoned startup
+recovery skips only the exact pristine QUEUED Task/Run states from `ProductRunner.submit`;
+mismatched, advanced, cross-kind, or unreadable queue evidence fails closed. Product Runtime
+resources open the queue at the fixed
 `product-submissions.sqlite` path, and the parent/child fixed-resource digest pins it. HTTP routes,
 cancellation/review persistence, and end-to-end API delivery remain open. The accepted
 [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines its boundary.

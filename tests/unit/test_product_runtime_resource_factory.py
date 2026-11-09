@@ -47,6 +47,7 @@ from agent_harness.contracts import (
     RoleDefinition,
     RunScope,
 )
+from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
 from agent_harness.contracts.runtime import (
     RuntimeCommand,
     RuntimeExecutionBasis,
@@ -5180,6 +5181,90 @@ async def test_owner_turn_reconciles_one_project_before_scheduler_and_rotates_fa
     third = await owner._run_owner_turn()
     assert third.status == "IDLE"
     assert events[-3:] == [f"queue.{PROJECTS[0]}", f"queue.{PROJECTS[1]}", "scheduler"]
+
+
+@pytest.mark.asyncio
+async def test_owner_turn_fences_before_queue_read_when_manifest_is_invalidated(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, resources, _, _, generation = running_generation
+    project_id = PROJECTS[0]
+    snapshot_id = "snapshot.owner-inactive-fence"
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.fake",),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.owner-inactive-fence",
+            revision=1,
+            text="Offline owner admission test.",
+        ),
+        snapshot_id=snapshot_id,
+        created_at=datetime.now(UTC),
+    )
+    request = ProductTaskSubmissionRequest(
+        project_id=project_id,
+        client_request_id="request.owner-inactive-fence",
+        expected_project_revision=1,
+        goal="Ensure a fenced owner does not reconcile queued work.",
+        acceptance_criteria=("No queue read or Task write follows failed owner validation.",),
+    )
+    registered = resources.submissions.register(
+        request.canonical_request_json.encode("ascii"), snapshot_id
+    )
+    queue_reads = 0
+    original_list_queued = resources.submissions.list_queued
+
+    def count_queue_reads(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal queue_reads
+        queue_reads += 1
+        return original_list_queued(*_args, **_kwargs)
+
+    monkeypatch.setattr(resources.submissions, "list_queued", count_queue_reads)
+    scheduler_calls = 0
+
+    class RecordingScheduler:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def run_one(self, *_args: object, **_kwargs: object) -> object:
+            nonlocal scheduler_calls
+            scheduler_calls += 1
+            return type("Turn", (), {"status": "IDLE"})()
+
+    monkeypatch.setattr(product_owner, "ProductRuntimeScheduler", RecordingScheduler)
+    owner = product_owner.ProductRuntimeOwnerLoop(generation)
+    manifest = root / "product-runtime.json"
+    manifest.write_bytes(manifest.read_bytes() + b" ")
+
+    turn = await owner._run_owner_turn()
+
+    assert turn.status == "FENCED"
+    assert queue_reads == 0
+    assert scheduler_calls == 0
+    assert (
+        resources.tasks.get_task(TaskKey(project_id=project_id, task_id=registered.receipt.task_id))
+        is None
+    )
+    assert (
+        resources.execution.get_run_bundle(
+            RunScope(project_id=project_id, task_id=registered.receipt.task_id, run_id="run.1")
+        )
+        is None
+    )
+    delivery = resources.submissions.get_by_task(project_id, registered.receipt.task_id)
+    assert delivery is not None and delivery.receipt.delivery_state == "QUEUED"
+    head = resources.control.get_head()
+    assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
+    assert generation.cancellation.is_set()
 
 
 @pytest.mark.asyncio

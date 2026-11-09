@@ -4358,21 +4358,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 
 - The tracked Product owner turn now checks the configured Project submission queues in bounded
   fair rotation before scheduler discovery. It reconciles at most one record per turn and returns
-  after the marker; a later tracked turn may visit the Task. Deferred admission or reconciliation
-  failure prevents scheduler work for that turn. No detached queue worker or HTTP route was added.
+  after the marker; a later tracked turn may visit the Task. It first validates the exact active
+  generation, owner lock, resource identity, manifest and provider configuration; a failed check
+  returns FENCED before queue access. Deferred admission or reconciliation failure prevents
+  scheduler work for that turn. No detached queue worker or HTTP route was added.
 - Abandoned-generation recovery reads queue evidence before recovery for every Task. It skips only
   exact pristine `ProductRunner.submit` crash states: PENDING with no current Run and either no
   `run.1` bundle or its exact initial bundle, or RUNNING with the exact initial `run.1` bundle.
   Queue scope and immutable inputs, snapshot Project revision, evaluation-plan digest, Task journal
   revision, timestamps and empty Run contents are checked. Cross-kind, terminal-QUEUED, mismatched,
   advanced, malformed or unreadable evidence yields `GLOBAL_UNSAFE`.
-- Focused owner delivery, reconciliation and recovery tests passed 25 tests; the existing recovery
+- Focused owner delivery, reconciliation and recovery tests passed 26 tests; the existing recovery
   scan checks passed 3 tests. The tests establish one-record fair rotation, queue-before-scheduler
-  ordering, real generation-gate drain through marker, no dispatch during reconciliation, and
-  refusal of forged partial submissions. Scoped Ruff lint/format and mypy on the two source and
-  three test files, plus ASCII, local Markdown-link
-  and diff checks passed. The full recovery module, host-gated P3 integration and HTTP routes were
-  not verified by this slice.
+  ordering, real generation-gate drain through marker, no dispatch during reconciliation, refusal
+  of forged partial submissions, and durable fencing with zero queue reads after manifest
+  invalidation. Scoped Ruff lint/format and mypy on the two source and three test files, plus ASCII,
+  local Markdown-link and diff checks passed. The full recovery module did not produce an exit
+  result in this sandbox; host-gated P3 integration and HTTP routes were not verified by this slice.
 - User-approved STOPPING behavior remains explicit: submissions and Task-scoped resumes queue until
   the next START and cannot dispatch in the stopping generation. Owner-loop queue delivery does not
   implement cancellation or review persistence.

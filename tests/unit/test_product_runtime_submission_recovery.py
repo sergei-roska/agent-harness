@@ -262,7 +262,7 @@ def test_recovery_fails_closed_when_submission_evidence_cannot_be_read() -> None
 def test_recovery_fails_closed_when_initial_run_evidence_is_unreadable() -> None:
     queued = _queue()
     scope = RunScope(project_id=PROJECT, task_id=TASK, run_id="run.1")
-    head = _head(queued, current_run=scope)
+    head = _head(queued, state="RUNNING", current_run=scope)
     result, runner = _scan(head, queued, OSError("unavailable"))
     assert result.status == "GLOBAL_UNSAFE"
     assert runner.recovered == []

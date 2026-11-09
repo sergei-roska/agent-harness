@@ -147,11 +147,13 @@ The separate Task/Run and submission-store writes are never assumed atomic:
 ## Owner delivery and abandoned-generation recovery
 
 Each tracked owner turn visits the configured Project queues in bounded fair rotation before
-scheduler discovery. It reconciles at most one queued record. The reconciler holds the generation
-lifetime lease and admission section from queue read through Task/Run verification and the durable
-marker. After writing the marker, it returns without visiting the Task; a later tracked turn may let
-the scheduler discover it. A deferred admission or reconciliation failure fails the owner closed
-for that turn and does not run the scheduler. No detached queue worker is created.
+scheduler discovery, after validating the exact active generation, owner lock, fixed-resource
+identity, manifest, and provider configuration. Failed validation returns FENCED before queue access.
+It reconciles at most one queued record. The reconciler holds the generation lifetime lease and
+admission section from queue read through Task/Run verification and the durable marker. After
+writing the marker, it returns without visiting the Task; a later tracked turn may let the scheduler
+discover it. A deferred admission or reconciliation failure fails the owner closed for that turn
+and does not run the scheduler. No detached queue worker is created.
 
 Abandoned-generation recovery queries the Product queue for every current Task before normal Task
 recovery. A QUEUED row is excluded from recovery only when it exactly matches a pristine

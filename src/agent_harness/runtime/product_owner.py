@@ -116,6 +116,8 @@ class ProductRuntimeOwnerLoop:
         self,
     ) -> ProductSchedulerTurn | ProductSubmissionReconciliationOutcome:
         """Check every Project queue fairly before allowing one scheduler discovery/visit."""
+        if not await self._generation._generation_is_active(self._generation.generation):
+            return ProductSchedulerTurn(status="FENCED")
         count = len(self._submission_reconcilers)
         start = self._next_submission_project
         self._next_submission_project = (start + 1) % count
