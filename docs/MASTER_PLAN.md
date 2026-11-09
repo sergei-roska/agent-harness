@@ -4706,3 +4706,30 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
   [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
   [focused reconciliation tests](../tests/unit/test_product_runner_resume.py).
+
+## 256. M2-T1 standalone Product Task cancellation intent storage accepted offline (2026-11-10)
+
+- Source commit: 6ff3deb.
+- Added a pure Product cancellation request envelope and an existing-only SQLite intent store.
+  The identity is Project, Task and client request ID; exact replay returns the original immutable
+  REQUESTED receipt. The store is separate from fixture cancellation storage and has no API route,
+  fixed-resource binding, owner delivery, cancellation token or Task outcome authority.
+- Requests and the global head commit atomically. The store uses explicit provisioning, immutable
+  rows, canonical request digests, bounded Task pages and high-water cursors. Reads validate the
+  head and latest row, plus each returned row; they do not scan the full historical chain on every
+  call, so corruption in an older unqueried row may remain undetected until read.
+- Verification: 16 focused cancellation and format-identity tests and 39 Product contract/resume
+  contract tests passed. Scoped Ruff lint and formatting, mypy on the changed contracts/store
+  modules, and git diff checks passed. Independent storage review approved the scope and
+  implementation. The whole format-identity module and full repository suite were not run. The
+  locked uv environment could not download missing packages
+  because network DNS was unavailable; checks used the existing Python 3.13.12 environment with
+  PYTHONPATH set to this worktree's source. No Runtime owner, provider, model turn, account or paid
+  operation was used.
+- This does not implement cancellation API/resource integration, owner polling or notification,
+  provider cancellation, STOP drain, Task outcome projection, or M2 acceptance. The approved
+  STOPPED/STOPPING policy for submissions and Task-scoped resumes remains queue-until-next-START;
+  neither dispatches in the stopping generation.
+- See the [Product cancellation storage protocol](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md),
+  [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), and
+  [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
