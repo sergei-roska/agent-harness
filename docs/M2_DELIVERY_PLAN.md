@@ -1489,12 +1489,12 @@ authorized scope. Claim only the behavior actually observed, with remaining gaps
 
 ### M2-W1. Agree Reviewer/Tester individually
 
-Status: the user accepted the proposed Reviewer/Tester boundaries on 2026-11-09. The accepted draft
-is recorded at [docs/roles/reviewer-tester.md](roles/reviewer-tester.md); it has not yet been
-converted into a versioned Role definition or active catalog entry.
-Depends on: the user participating in R0; discussion can proceed alongside infrastructure.
-Boundary: one versioned Reviewer/Tester Role change based on the accepted draft.
-Result: implement a versioned Role definition from the user's accepted draft, covering purpose,
+Status: Reviewer/Tester Definition v1 is implemented as a passive source and independently reviewed
+offline. The user approved the definition on 2026-11-09. It has no catalog entry, active permissions
+or Task workflow.
+Depends on: accepted W1 definition; product activation remains separately gated.
+Boundary: one versioned Reviewer/Tester Role source definition based on the accepted draft.
+Result: a versioned passive Role source definition from the user's accepted draft, covering purpose,
 inputs/output verdict and findings, instructions, tools, permissions, skills, limits and read-only
 inspection of Developer artifacts. Do not derive it from the development-session critic. Record the
 accepted version before activation.
