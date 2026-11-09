@@ -109,7 +109,7 @@ class ProductOwnerOperationPins:
 
     owner_identity: RuntimeOwnerIdentity
     owner_process: LocalProcessIdentity
-    execution_basis: Literal["CODEX_PROCESS_BOUND_V1"]
+    execution_basis: Literal["CODEX_PROCESS_BOUND_V1", "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"]
     resource_digest: str
     provider_id: str
     profile_id: str
@@ -123,7 +123,10 @@ class ProductOwnerOperationPins:
             raise ProductOwnerOperationError("operation pins require an exact owner identity")
         if type(self.owner_process) is not LocalProcessIdentity:
             raise ProductOwnerOperationError("operation pins require an exact owner process")
-        if self.execution_basis != "CODEX_PROCESS_BOUND_V1":
+        if self.execution_basis not in (
+            "CODEX_PROCESS_BOUND_V1",
+            "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+        ):
             raise ProductOwnerOperationError("operation pins require the process-bound basis")
         if type(self.capsule) is not RecoveryCapsuleV2:
             raise ProductOwnerOperationError("operation pins require an exact V2 capsule")
@@ -577,10 +580,36 @@ class ProductOwnerOperationCoordinator:
             from agent_harness.runtime.product_offline_composition import (
                 ProductOfflineComposition,
             )
+            from agent_harness.runtime.product_systemd_fake_composition import (
+                ProductSystemdFakeComposition,
+            )
 
-            if type(offline_composition) is not ProductOfflineComposition:
+            if type(offline_composition) not in (
+                ProductOfflineComposition,
+                ProductSystemdFakeComposition,
+            ):
                 raise ProductOwnerOperationError("offline process-use composition is invalid")
         self._offline_composition = offline_composition
+        from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+
+        self._fake_composition = (
+            offline_composition if type(offline_composition) is ProductOfflineComposition else None
+        )
+        self._fake_composition_selected = self._fake_composition is not None
+        if offline_composition is not None:
+            expected_basis = (
+                "CODEX_PROCESS_BOUND_V1"
+                if self._fake_composition_selected
+                else "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+            )
+            pins_to_check = pins.entries if type(pins) is ProductOwnerOperationPinSet else ()
+            selected_pins = (
+                tuple(item[2] for item in pins_to_check) if pins_to_check else (owner_pins,)
+            )
+            if any(pin.execution_basis != expected_basis for pin in selected_pins):
+                raise ProductOwnerOperationError(
+                    "composition differs from retained execution basis"
+                )
         self._active_binding: _OwnerOperationBinding | None = None
         self._completed_task_cleanup: _OwnerOperationBinding | None = None
         self._owner_visit_finalizers: list[
@@ -884,8 +913,8 @@ class ProductOwnerOperationCoordinator:
         parent = evidence.process_use_record.intent
         context = (
             pinned_manager_anchor(evidence.typed_intent, parent, guard._binding.pins.capsule)
-            if self._offline_composition is None
-            else self._offline_composition.open_manager_anchor(
+            if self._fake_composition is None
+            else self._fake_composition.open_manager_anchor(
                 evidence.typed_intent, parent, guard._binding.pins.capsule
             )
         )
@@ -898,8 +927,8 @@ class ProductOwnerOperationCoordinator:
                 anchor,
                 _unit_observer=(
                     observe_exact_unit
-                    if self._offline_composition is None
-                    else self._offline_composition.observe_exact_unit
+                    if self._fake_composition is None
+                    else self._fake_composition.observe_exact_unit
                 ),
             )
         except BaseException:
@@ -971,7 +1000,10 @@ class ProductOwnerOperationCoordinator:
         if type(operation) is not (TaskOwnerOperation if kind == "TASK" else QuotaOwnerOperation):
             raise ProductOwnerOperationError("operation kind does not match its binding")
         pins = self._resolve_pins(key.project_id, operation.profile_id)
-        if pins.execution_basis != "CODEX_PROCESS_BOUND_V1":
+        if pins.execution_basis not in (
+            "CODEX_PROCESS_BOUND_V1",
+            "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+        ):
             raise ProductOwnerOperationError("fixed-fake owners cannot request Codex process use")
         if read_current_process_identity() != pins.owner_process:
             raise ProductOwnerOperationError("owner process identity changed")
@@ -1265,15 +1297,15 @@ class ProductOwnerOperationCoordinator:
         await self._validate_cleanup_after_await(binding, anchor)
         observe_unit = (
             observe_exact_unit
-            if self._offline_composition is None
-            else self._offline_composition.observe_exact_unit
+            if self._fake_composition is None
+            else self._fake_composition.observe_exact_unit
         )
         before = await observe_unit(intent, parent, capsule, anchor)
         await self._validate_cleanup_after_await(binding, anchor)
         snapshot = (
             observe_cgroup_v2_subtree_snapshot(intent, parent, capsule)
-            if self._offline_composition is None
-            else self._offline_composition.observe_subtree(intent, parent, capsule)
+            if self._fake_composition is None
+            else self._fake_composition.observe_subtree(intent, parent, capsule)
         )
         self._validate_unit_and_snapshot(binding, before, snapshot)
         self._require_owner_binding(binding)

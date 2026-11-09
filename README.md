@@ -47,10 +47,18 @@ disposable systemd user scopes, including artifact publication and review closur
 exercise installed-wheel Product owner recovery or real Codex execution. See [MASTER_PLAN section
 229](docs/MASTER_PLAN.md#229-m2-productrunner-fake-appserver-path-passed-with-real-scopes-2026-11-09).
 
-The P3 design now separates the complete fake process-port composition from a test-only owner path
-that will use real systemd observations with a digest-pinned fake AppServer and its own persisted
-execution basis. This is an accepted design only; implementation and installed-owner evidence remain
-open. See [MASTER_PLAN section 231](docs/MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09).
+P3 now has a separate private `CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1` owner composition and child
+entrypoint. The complete fake-port `ProductOfflineComposition` remains unchanged. The new mode binds
+real systemd/process-use launch, observation, cleanup and recovery to its own persisted basis; ordinary
+startup still selects `FIXED_FAKE_V1`. Cross-mode START/recovery checks refuse before host
+observations or Task scans. A host-gated installed-wheel test covers fake Task scope observation,
+STOP empty proof and same-mode clean restart. This sandbox lacks a reachable systemd user manager,
+so the installed-wheel test was explicitly skipped and no real Product owner scope result is claimed.
+The SQLite Product control reducer and shared ClaimStart/RecoverAbandoned validators now retain and
+require the systemd-test basis capsule digest; an offline registration/claim/ready/reopen regression
+passes. Full P3 recovery, crash/refusal and cancellation acceptance remain open. See [MASTER_PLAN section
+231](docs/MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09)
+and [section 232](docs/MASTER_PLAN.md#232-m2-p3-systemd-fake-owner-composition-implemented-with-host-gate-2026-11-09).
 
 An additional installed-wheel recovery check injects an unknown profile-inventory entry after
 generation 2 owner death. Recovery leaves the START pending, retains generation 2 as

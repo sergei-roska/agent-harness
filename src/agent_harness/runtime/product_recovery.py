@@ -51,7 +51,9 @@ from agent_harness.state.tasks import TaskKey, TaskPage, TaskPageCursor
 
 _PAGE_SIZE = 128
 _TERMINAL_TASK_STATES = frozenset(("COMPLETED", "FAILED", "CANCELLED"))
-_PROCESS_BOUND_EXECUTION_BASIS = "CODEX_PROCESS_BOUND_V1"
+_PROCESS_BOUND_EXECUTION_BASES = frozenset(
+    ("CODEX_PROCESS_BOUND_V1", "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1")
+)
 
 
 @dataclass(frozen=True)
@@ -119,7 +121,7 @@ class _ProductProcessRecoveryAuthority(RecoveryStopGuard):
             or owner is None
             or owner.identity != self._owner_identity
             or owner.state not in ("RECOVERY_REQUIRED", "FAILED")
-            or owner.execution_basis != _PROCESS_BOUND_EXECUTION_BASIS
+            or owner.execution_basis not in _PROCESS_BOUND_EXECUTION_BASES
             or owner.resource_digest != self._resource_digest
             or owner.provider_recovery_capsule_digest != self._capsule_digest
         ):
@@ -224,7 +226,7 @@ def recover_abandoned_product_generation(
     owner = head.owner
     if owner is None:
         return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="fenced owner is missing")
-    if owner.execution_basis not in ("FIXED_FAKE_V1", _PROCESS_BOUND_EXECUTION_BASIS):
+    if owner.execution_basis not in ("FIXED_FAKE_V1", *_PROCESS_BOUND_EXECUTION_BASES):
         return ProductRecoveryAssessment(
             "GLOBAL_UNSAFE", detail="owner execution basis is missing or unsupported"
         )
@@ -239,7 +241,21 @@ def recover_abandoned_product_generation(
             "GLOBAL_UNSAFE", detail="retained recovery capsule is missing or invalid"
         )
     process_bound_capsule: RecoveryCapsuleV2 | None = None
-    if owner.execution_basis == _PROCESS_BOUND_EXECUTION_BASIS:
+    if owner.execution_basis in _PROCESS_BOUND_EXECUTION_BASES:
+        from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+        from agent_harness.runtime.product_systemd_fake_composition import (
+            ProductSystemdFakeComposition,
+        )
+
+        expected_composition = (
+            ProductSystemdFakeComposition
+            if owner.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+            else ProductOfflineComposition
+        )
+        if type(offline_composition) is not expected_composition:
+            return ProductRecoveryAssessment(
+                "GLOBAL_UNSAFE", detail="owner execution basis and composition differ"
+            )
         try:
             process_bound_capsule = _load_process_bound_capsule(
                 resources,
@@ -251,21 +267,12 @@ def recover_abandoned_product_generation(
             return ProductRecoveryAssessment(
                 "GLOBAL_UNSAFE", detail="process-bound capsule or journal is unavailable"
             )
-        if offline_composition is not None:
-            from agent_harness.runtime.product_offline_composition import (
-                ProductOfflineComposition,
+        try:
+            offline_composition.validate_capsule(process_bound_capsule)
+        except Exception:
+            return ProductRecoveryAssessment(
+                "GLOBAL_UNSAFE", detail="retained fake AppServer identity changed"
             )
-
-            if type(offline_composition) is not ProductOfflineComposition:
-                return ProductRecoveryAssessment(
-                    "GLOBAL_UNSAFE", detail="offline recovery composition is invalid"
-                )
-            try:
-                offline_composition.validate_capsule(process_bound_capsule)
-            except Exception:
-                return ProductRecoveryAssessment(
-                    "GLOBAL_UNSAFE", detail="retained fake AppServer identity changed"
-                )
     completed = head.recovery_only and owner.state == "FAILED"
     if head.recovery_only and not completed and owner.state != "RECOVERY_REQUIRED":
         return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="recovery fence is inconsistent")
@@ -327,7 +334,11 @@ def recover_abandoned_product_generation(
                     resources.invocations,
                     recovery_fence=authority.recovery_fence(),
                     stop_guard=authority,
-                    _offline_composition=offline_composition,
+                    _offline_composition=(
+                        offline_composition
+                        if type(offline_composition) is ProductOfflineComposition
+                        else None
+                    ),
                 )
                 if type(result) is not ProcessUseRecoveryResult:
                     raise ValueError("profile recovery returned an invalid result")

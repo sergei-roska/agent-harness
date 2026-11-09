@@ -343,10 +343,11 @@ class _ProductGenerationOperationSource:
             or owner is None
             or owner.identity != self.owner_identity
             or owner.process != pins.owner_process
-            or owner.execution_basis != "CODEX_PROCESS_BOUND_V1"
+            or owner.execution_basis
+            not in ("CODEX_PROCESS_BOUND_V1", "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1")
             or owner.resource_digest != pins.resource_digest
             or owner.provider_recovery_capsule_digest != pins.capsule_digest
-            or pins.execution_basis != "CODEX_PROCESS_BOUND_V1"
+            or pins.execution_basis != owner.execution_basis
             or self.resources.provider_runtime_observation.digest != pins.settings_digest
         ):
             raise ProductRuntimeGenerationError("durable owner or provider pins changed")
@@ -602,17 +603,35 @@ class ProductRuntimeGeneration:
         _offline_composition: Any = None,
     ) -> ProductRuntimeGeneration:
         """Prepare code-owned process-bound runners for an already RUNNING owner."""
-        from agent_harness.runtime.product_offline_composition import (
-            ProductOfflineComposition,
+        from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+        from agent_harness.runtime.product_systemd_fake_composition import (
+            ProductSystemdFakeComposition,
         )
 
-        if type(_offline_composition) is not ProductOfflineComposition:
+        if type(_offline_composition) not in (
+            ProductOfflineComposition,
+            ProductSystemdFakeComposition,
+        ):
             raise ProductRuntimeGenerationError(
                 "process-bound owner requires the complete private offline composition"
             )
         if _manager_capture is not prelaunch_manager_root:
             raise ProductRuntimeGenerationError(
                 "manager capture alone cannot select process-bound composition"
+            )
+        selected_basis = (
+            "CODEX_PROCESS_BOUND_V1"
+            if type(_offline_composition) is ProductOfflineComposition
+            else "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+        )
+        retained_owner = resources.control.get_head().owner
+        if (
+            retained_owner is None
+            or retained_owner.identity != owner_identity
+            or retained_owner.execution_basis != selected_basis
+        ):
+            raise ProductRuntimeGenerationError(
+                "process-bound composition differs from the retained owner basis"
             )
         try:
             _offline_composition.validate(resources)
@@ -791,6 +810,18 @@ class ProductRuntimeGeneration:
         ProcessBoundaryContext,
         CodexRunnerComposition,
     ]:
+        from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+        from agent_harness.runtime.product_systemd_fake_composition import (
+            ProductSystemdFakeComposition,
+        )
+
+        if type(offline_composition) is ProductOfflineComposition:
+            selected_basis = "CODEX_PROCESS_BOUND_V1"
+        elif type(offline_composition) is ProductSystemdFakeComposition:
+            selected_basis = "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+        else:
+            raise ProductRuntimeGenerationError("owner composition type is invalid")
+
         try:
             owner_lock.validate_for_root(
                 resources.paths.state_root, (resources.root_device, resources.root_inode)
@@ -802,7 +833,7 @@ class ProductRuntimeGeneration:
                 owner is None
                 or owner.identity != owner_identity
                 or owner.state != "RUNNING"
-                or owner.execution_basis != "CODEX_PROCESS_BOUND_V1"
+                or owner.execution_basis != selected_basis
                 or owner.process != read_current_process_identity()
             ):
                 raise ProductRuntimeGenerationError("process-bound owner identity is not current")
@@ -838,7 +869,11 @@ class ProductRuntimeGeneration:
             ):
                 raise ProductRuntimeGenerationError("retained capsule membership is incomplete")
             verify_capsule_physical_identities(capsule)
-            async with offline_composition.capture_manager(capsule) as manager_root:
+            if type(offline_composition) is ProductOfflineComposition:
+                manager_context = offline_composition.capture_manager(capsule)
+            else:
+                manager_context = prelaunch_manager_root(capsule)
+            async with manager_context as manager_root:
                 if (
                     type(manager_root) is not PrelaunchManagerRoot
                     or manager_root.anchor.capsule_digest != capsule_sha256(capsule)
@@ -874,7 +909,13 @@ class ProductRuntimeGeneration:
                         ProductOwnerOperationPins(
                             owner_identity=owner_identity,
                             owner_process=owner.process,
-                            execution_basis="CODEX_PROCESS_BOUND_V1",
+                            execution_basis=cast(
+                                Literal[
+                                    "CODEX_PROCESS_BOUND_V1",
+                                    "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+                                ],
+                                owner.execution_basis,
+                            ),
                             resource_digest=resource_digest,
                             provider_id="provider.codex",
                             profile_id=profile_id,
@@ -926,7 +967,8 @@ class ProductRuntimeGeneration:
             owner is None
             or owner.identity != self.owner_identity
             or owner.state != "RUNNING"
-            or owner.execution_basis != "CODEX_PROCESS_BOUND_V1"
+            or owner.execution_basis
+            not in ("CODEX_PROCESS_BOUND_V1", "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1")
             or owner.process != read_current_process_identity()
             or owner.provider_recovery_capsule_digest != first.capsule_digest
             or owner.resource_digest != first.resource_digest
@@ -951,7 +993,7 @@ class ProductRuntimeGeneration:
         if any(
             pin.owner_identity != self.owner_identity
             or pin.owner_process != owner.process
-            or pin.execution_basis != "CODEX_PROCESS_BOUND_V1"
+            or pin.execution_basis != owner.execution_basis
             or pin.resource_digest != owner.resource_digest
             or pin.settings_digest != self.resources.provider_runtime_observation.digest
             or pin.capsule is not capsule
@@ -1029,6 +1071,10 @@ class ProductRuntimeGeneration:
                 profile_lock.revalidate()
                 return True
 
+            from agent_harness.runtime.product_offline_composition import (
+                ProductOfflineComposition,
+            )
+
             session_context = recover_profile_process_use_session(
                 self.owner_identity.runtime_id,
                 self.owner_identity.generation,
@@ -1042,7 +1088,11 @@ class ProductRuntimeGeneration:
                 _authority_check=lambda: coordinator._validate_claimed_task_cleanup(
                     binding, request.invocation_key, active_task_recovery=True
                 ),
-                _offline_composition=composition.offline_composition,
+                _offline_composition=(
+                    composition.offline_composition
+                    if type(composition.offline_composition) is ProductOfflineComposition
+                    else None
+                ),
             )
             candidate_id: int | None = None
             try:
@@ -1215,7 +1265,8 @@ class ProductRuntimeGeneration:
                 or owner is None
                 or owner.identity != self.owner_identity
                 or owner.state != "RUNNING"
-                or owner.execution_basis != "CODEX_PROCESS_BOUND_V1"
+                or owner.execution_basis
+                not in ("CODEX_PROCESS_BOUND_V1", "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1")
                 or owner.process != read_current_process_identity()
                 or owner.process != pins.entries[0][2].owner_process
                 or pins.entries[0][2].owner_identity != self.owner_identity
@@ -1259,7 +1310,7 @@ class ProductRuntimeGeneration:
             if any(
                 entry[2].owner_identity != self.owner_identity
                 or entry[2].owner_process != owner.process
-                or entry[2].execution_basis != "CODEX_PROCESS_BOUND_V1"
+                or entry[2].execution_basis != owner.execution_basis
                 or entry[2].resource_digest != resource_digest
                 or entry[2].settings_digest != self.resources.provider_runtime_observation.digest
                 or entry[2].capsule != capsule

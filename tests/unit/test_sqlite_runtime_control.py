@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from multiprocessing import get_context
 from pathlib import Path
 from threading import Barrier
+from typing import Literal
 
 import pytest
 from pydantic import ValidationError
@@ -1139,6 +1140,136 @@ def test_codex_process_bound_basis_requires_and_retains_exact_capsule_digest(
     owner = store.get_head().owner
     assert owner is not None and owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
     assert owner.provider_recovery_capsule_digest == _CAPSULE_DIGEST
+
+
+def test_systemd_test_basis_register_claim_ready_and_reopen_round_trip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 10, 25, tzinfo=UTC)
+    path = tmp_path / "systemd-test.sqlite"
+    store = SQLiteRuntimeControlStore(
+        path,
+        "runtime.test",
+        mode="PRODUCT_DISPATCH",
+        clock=lambda: now,
+    )
+    start = command().model_copy(update={"execution_basis": "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"})
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.register.systemd-test",
+            runtime_id="runtime.test",
+            expected_revision=0,
+            operation=RegisterCommand(command=start),
+        )
+    )
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="a" * 64)
+    process = LocalProcessIdentity(
+        boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=8, start_time_ticks=1
+    )
+    missing_capsule_claim = ClaimStart.model_construct(
+        command_id=start.command_id,
+        owner_identity=identity,
+        process_identity=process,
+        resource_digest=_RESOURCE_DIGEST,
+        provider_recovery_capsule_digest=None,
+        execution_basis="CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+    )
+    invalid_request = RuntimeControlWriteRequest.model_construct(
+        write_id="write.claim.systemd-test.missing-capsule",
+        runtime_id="runtime.test",
+        expected_revision=1,
+        operation=missing_capsule_claim,
+    )
+    with monkeypatch.context() as reducer_only:
+        reducer_only.setattr(
+            runtime_control_module, "validate_runtime_control_request", lambda request: request
+        )
+        with pytest.raises(RuntimeControlStoreConflict, match="requires a recovery capsule digest"):
+            store.apply(invalid_request)
+    with pytest.raises(RuntimeControlStoreConflict, match="does not match its command"):
+        store.apply(
+            RuntimeControlWriteRequest(
+                write_id="write.claim.systemd-test.wrong-basis",
+                runtime_id="runtime.test",
+                expected_revision=1,
+                operation=ClaimStart(
+                    command_id=start.command_id,
+                    owner_identity=identity,
+                    process_identity=process,
+                    resource_digest=_RESOURCE_DIGEST,
+                    provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                    execution_basis="CODEX_PROCESS_BOUND_V1",
+                ),
+            )
+        )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.claim.systemd-test",
+            runtime_id="runtime.test",
+            expected_revision=1,
+            operation=ClaimStart(
+                command_id=start.command_id,
+                owner_identity=identity,
+                process_identity=process,
+                resource_digest=_RESOURCE_DIGEST,
+                provider_recovery_capsule_digest=_CAPSULE_DIGEST,
+                execution_basis="CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+            ),
+        )
+    )
+    store.apply(
+        RuntimeControlWriteRequest(
+            write_id="write.ready.systemd-test",
+            runtime_id="runtime.test",
+            expected_revision=2,
+            operation=Ready(command_id=start.command_id, owner_identity=identity),
+        )
+    )
+
+    reopened = SQLiteRuntimeControlStore(
+        path,
+        "runtime.test",
+        mode="PRODUCT_DISPATCH",
+        clock=lambda: now,
+    )
+    head = reopened.get_head()
+    owner = head.owner
+    assert owner is not None and owner.state == "RUNNING"
+    assert owner.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+    assert owner.provider_recovery_capsule_digest == _CAPSULE_DIGEST
+    command_record = reopened.get_command(start.command_id)
+    assert command_record is not None and command_record.outcome == "SUCCEEDED"
+    assert command_record.command.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+
+
+@pytest.mark.parametrize(
+    "execution_basis",
+    ("CODEX_PROCESS_BOUND_V1", "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"),
+)
+def test_process_bound_contracts_require_capsule_digest(
+    execution_basis: Literal["CODEX_PROCESS_BOUND_V1", "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"],
+) -> None:
+    identity = RuntimeOwnerIdentity(runtime_id="runtime.test", generation=1, owner_token="a" * 64)
+    process = LocalProcessIdentity(
+        boot_id="01234567-89ab-cdef-0123-456789abcdef", pid=8, start_time_ticks=1
+    )
+    with pytest.raises(ValidationError, match="requires a recovery capsule digest"):
+        ClaimStart(
+            command_id="command.start",
+            owner_identity=identity,
+            process_identity=process,
+            resource_digest=_RESOURCE_DIGEST,
+            execution_basis=execution_basis,
+        )
+    with pytest.raises(ValidationError, match="requires a recovery capsule digest"):
+        RecoverAbandoned(
+            expected_owner_identity=identity,
+            observer_process=process.model_copy(update={"pid": 9}),
+            state="RECOVERY_REQUIRED",
+            reason="capsule digest is required",
+            resource_digest=_RESOURCE_DIGEST,
+            execution_basis=execution_basis,
+        )
 
 
 def test_absent_capsule_digest_keeps_owner_and_request_json_bytes(tmp_path: Path) -> None:

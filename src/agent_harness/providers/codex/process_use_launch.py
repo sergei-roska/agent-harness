@@ -265,23 +265,35 @@ async def journaled_spawn_scoped(
     _check_scope_context(scope, context, argv)
     capsule = context.capsule
     offline_composition = context.offline_composition
+    fake_composition_selected = False
+    offline_test_composition: ProductOfflineComposition | None = None
     if offline_composition is not None:
         from agent_harness.runtime.product_offline_composition import (
             ProductOfflineComposition,
         )
+        from agent_harness.runtime.product_systemd_fake_composition import (
+            ProductSystemdFakeComposition,
+        )
 
-        if type(offline_composition) is not ProductOfflineComposition:
+        if type(offline_composition) is ProductOfflineComposition:
+            fake_composition_selected = True
+            offline_test_composition = offline_composition
+            offline_composition.validate_process_use(scope, argv, env, cwd)
+            offline_composition.prepare_profile_inventory(capsule, scope.lock.profile_id)
+            _manager_capture = offline_composition.capture_manager
+
+            async def unit_inventory(settings: Any, profile_id: str) -> tuple[str, ...]:
+                return await offline_composition.observe_profile_units(
+                    settings, profile_id, capsule
+                )
+
+            _unit_inventory = unit_inventory
+            _unit_observer = offline_composition.observe_exact_unit
+            _spawn = offline_composition.spawn_fake_app_server
+        elif type(offline_composition) is ProductSystemdFakeComposition:
+            offline_composition.validate_process_use(scope, argv, env, cwd)
+        else:
             raise LaunchBoundaryUnavailableError("offline process-use composition is invalid")
-        offline_composition.validate_process_use(scope, argv, env, cwd)
-        offline_composition.prepare_profile_inventory(capsule, scope.lock.profile_id)
-        _manager_capture = offline_composition.capture_manager
-
-        async def unit_inventory(settings: Any, profile_id: str) -> tuple[str, ...]:
-            return await offline_composition.observe_profile_units(settings, profile_id, capsule)
-
-        _unit_inventory = unit_inventory
-        _unit_observer = offline_composition.observe_exact_unit
-        _spawn = offline_composition.spawn_fake_app_server
     verify_capsule_physical_identities(capsule)
     inventory = list_profile_units if _unit_inventory is None else _unit_inventory
     existing_units = await inventory(scope.settings, scope.lock.profile_id)
@@ -335,8 +347,8 @@ async def journaled_spawn_scoped(
             if decoded != typed_intent or readback.events:
                 raise ValueError("retained process-use intent is not the exact unresolved intent")
             validate_process_use_intent_v2(decoded, readback.intent, capsule)
-            if offline_composition is not None:
-                offline_composition.retain_launch_intent(decoded, readback.intent)
+            if fake_composition_selected and offline_test_composition is not None:
+                offline_test_composition.retain_launch_intent(decoded, readback.intent)
         except Exception as error:
             raise LaunchBoundaryUnavailableError(
                 "process-use intent was not durably acknowledged; launch was refused"

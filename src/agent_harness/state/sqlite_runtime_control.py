@@ -853,16 +853,21 @@ class SQLiteRuntimeControlStore:
                     if op.execution_basis not in (
                         "FIXED_FAKE_V1",
                         "CODEX_PROCESS_BOUND_V1",
+                        "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
                     ):
                         raise RuntimeControlStoreConflict(
                             "Product START requires a supported execution basis"
                         )
                     if (
-                        op.execution_basis == "CODEX_PROCESS_BOUND_V1"
+                        op.execution_basis
+                        in (
+                            "CODEX_PROCESS_BOUND_V1",
+                            "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+                        )
                         and op.provider_recovery_capsule_digest is None
                     ):
                         raise RuntimeControlStoreConflict(
-                            "CODEX_PROCESS_BOUND_V1 requires a recovery capsule digest"
+                            f"{op.execution_basis} requires a recovery capsule digest"
                         )
                 elif op.resource_digest is not None:
                     raise RuntimeControlStoreConflict(

@@ -10,9 +10,11 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from types import SimpleNamespace
+from typing import Any, Literal, cast
 
 import pytest
+from scope_support import USER_MANAGER_AVAILABLE, stop_units
 from test_product_runtime_resource_factory import (
     RUNTIME,
     _configure_codex_capsule,
@@ -38,6 +40,13 @@ from agent_harness.runtime.product_process_controller import (
     ProductRuntimeProcessInspection,
 )
 from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+from agent_harness.runtime.product_startup import (
+    ProductRuntimeStartupError,
+    start_product_runtime,
+)
+from agent_harness.runtime.product_systemd_fake_composition import (
+    ProductSystemdFakeComposition,
+)
 from agent_harness.state.runtime_control import (
     BeginStop,
     RuntimeControlWriteRequest,
@@ -484,6 +493,243 @@ def test_installed_wheel_private_process_bound_child_starts_and_drains_stop(
     assert stopped.command.runtime_state == "STOPPED"
     assert stopped.child_exit_code == 0
     assert stopped.inspection.lock_status == "AVAILABLE"
+
+
+def test_systemd_test_start_persists_distinct_basis_and_refuses_fake_mode_before_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _valid_root(tmp_path)
+    LocalOwnerLock(root).acquire().close()
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-fake-codex"
+    prepare_fake_app_server(fake_codex)
+    _configure_codex_capsule(
+        root,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+    systemd_composition = ProductSystemdFakeComposition()
+    service = ProductRuntimeCommandService(root, RUNTIME)
+    command = _runtime_command("command.systemd-test.start", "START", 0)
+    service.register_systemd_test_start(command, composition=systemd_composition)
+    binding = service.pin_launch_binding(start_command_id=command.command_id)
+    assert binding.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+    stored = service.get_command(command.command_id)
+    assert stored is not None
+    assert stored.command.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+
+    host_calls: list[str] = []
+
+    def unexpected_process_query(*_args: object) -> Any:
+        host_calls.append("process")
+        pytest.fail("unexpected process query")
+
+    def unexpected_task_scan(*_args: object) -> Any:
+        host_calls.append("task-scan")
+        pytest.fail("unexpected Task scan")
+
+    monkeypatch.setattr(product_recovery, "observe_process", unexpected_process_query)
+    monkeypatch.setattr(product_recovery, "_scan_projects", unexpected_task_scan)
+    with pytest.raises(ProductRuntimeStartupError):
+        start_product_runtime(
+            root,
+            RUNTIME,
+            command.command_id,
+            expected_launch_binding=binding,
+            _offline_composition=ProductOfflineComposition(),
+        )
+    assert host_calls == []
+    head = service.get_head()
+    assert head.owner is None
+    assert head.last_generation == 0
+    pending = service.get_command(command.command_id)
+    assert pending is not None and pending.outcome == "PENDING"
+
+
+def test_systemd_test_owner_refuses_cross_mode_recovery_before_host_or_task_observation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = SimpleNamespace(
+        identity=SimpleNamespace(generation=1),
+        execution_basis="CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+        resource_digest="resource-digest",
+        provider_recovery_capsule_digest="capsule-digest",
+    )
+    head = SimpleNamespace(owner=owner, recovery_only=False)
+    resources = SimpleNamespace(
+        paths=SimpleNamespace(state_root=tmp_path),
+        root_device=1,
+        root_inode=2,
+        validate=lambda: None,
+        control=SimpleNamespace(get_head=lambda: head),
+        validate_retained_provider_recovery_capsule=lambda *_args: None,
+    )
+    owner_lock = SimpleNamespace(validate_for_root=lambda *_args: None)
+    host_calls: list[str] = []
+
+    def unexpected_process_query(*_args: object) -> Any:
+        host_calls.append("process")
+        pytest.fail("cross-mode recovery queried the owner process")
+
+    def unexpected_task_scan(*_args: object) -> Any:
+        host_calls.append("task-scan")
+        pytest.fail("cross-mode recovery scanned Tasks")
+
+    monkeypatch.setattr(product_recovery, "observe_process", unexpected_process_query)
+    monkeypatch.setattr(product_recovery, "_scan_projects", unexpected_task_scan)
+    result = product_recovery.recover_abandoned_product_generation(
+        cast(Any, resources),
+        cast(Any, owner_lock),
+        expected_resource_digest="resource-digest",
+        offline_composition=ProductOfflineComposition(),
+    )
+    assert result.status == "GLOBAL_UNSAFE"
+    assert result.detail == "owner execution basis and composition differ"
+    assert host_calls == []
+
+
+@pytest.mark.skipif(not USER_MANAGER_AVAILABLE, reason="no reachable systemd user manager")
+def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed wheel")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    fixture_role_id = "role.codex.test-fixture"
+    root = _valid_root(tmp_path, role_id=fixture_role_id)
+    LocalOwnerLock(root).acquire().close()
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-fake-codex"
+    prepare_fake_app_server(fake_codex)
+    provider_digest, _profiles_root = _configure_codex_capsule(
+        root,
+        role_id=fixture_role_id,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+
+    from agent_harness.contracts import GlobalInstructionBundle
+    from agent_harness.core.product_runner import ProductRunner
+    from agent_harness.core.product_snapshot import build_product_snapshot
+
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=provider_digest
+    ).open_existing()
+    project_id = "project.alpha"
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.codex", "agent.fake"),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.installed-systemd-test",
+            revision=1,
+            text="Run only the local fixed fake AppServer fixture.",
+        ),
+        snapshot_id="snapshot.installed-systemd-test",
+        created_at=datetime.now(UTC),
+    )
+    controller = ProductRuntimeProcessController(
+        root,
+        RUNTIME,
+        _offline_composition=ProductSystemdFakeComposition(),
+    )
+    try:
+        started = controller.start(
+            _runtime_command("command.installed-systemd-test.start", "START", 0)
+        )
+        assert started.wait_status == "RESOLVED"
+        assert started.command is not None and started.command.outcome == "SUCCEEDED"
+        first_owner = started.inspection.head.owner if started.inspection.head is not None else None
+        assert first_owner is not None and first_owner.state == "RUNNING"
+        assert first_owner.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+        runner = next(
+            binding.runner for binding in resources.bindings if binding.project_id == project_id
+        )
+        assert isinstance(runner, ProductRunner)
+        task_key = asyncio.run(
+            runner.submit(
+                task_id="task.installed-systemd-test",
+                goal="Complete one local fake Codex Task.",
+                acceptance_criteria=("The fake Task reaches its normal review state.",),
+                snapshot_id="snapshot.installed-systemd-test",
+            )
+        )
+        deadline = time.monotonic() + 30
+        stored = None
+        while time.monotonic() < deadline:
+            stored = resources.tasks.get_task(task_key)
+            if stored is not None and stored.task.state in (
+                "WAITING_FOR_APPROVAL",
+                "COMPLETED",
+                "FAILED",
+                "CANCELLED",
+            ):
+                break
+            time.sleep(0.05)
+        assert stored is not None and stored.task.state == "WAITING_FOR_APPROVAL"
+
+        active_page = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+        assert active_page.next_cursor is None and len(active_page.records) == 2
+        for record in active_page.records:
+            observed = json.loads(record.events[0].event_payload)
+            retained_intent = json.loads(record.intent.intent_payload)
+            assert observed["unit_name"] == record.intent.unit_name
+            assert observed["control_group"] == retained_intent["expected_control_group"]
+            assert observed["control_group"].endswith("/codex.slice/" + record.intent.unit_name)
+
+        stopped = controller.stop(
+            _runtime_command("command.installed-systemd-test.stop", "STOP", 1)
+        )
+        assert stopped.wait_status == "RESOLVED"
+        assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+        assert stopped.child_exit_code == 0
+        assert stopped.inspection.lock_status == "AVAILABLE"
+        drained = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+        assert drained.next_cursor is None and len(drained.records) == 2
+        for record in drained.records:
+            assert [event.event_kind for event in record.events] == ["OBSERVED", "PROVEN_EMPTY"]
+            proof = json.loads(record.events[-1].event_payload)
+            intent = json.loads(record.intent.intent_payload)
+            unit_after = proof["unit_observation_after"]
+            subtree = proof["subtree_result"]
+            assert unit_after["unit_name"] == record.intent.unit_name
+            assert unit_after["status"] in ("ABSENT", "PRESENT_STOPPED", "PRESENT_STOPPED_PRUNED")
+            assert subtree["status"] in ("ABSENT", "POPULATED")
+            if subtree["status"] == "POPULATED":
+                assert subtree["control_group"] == intent["expected_control_group"]
+                assert subtree["populated"] == 0
+
+        restarted = controller.start(
+            _runtime_command("command.installed-systemd-test.restart", "START", 1)
+        )
+        assert restarted.wait_status == "RESOLVED"
+        assert restarted.command is not None and restarted.command.outcome == "SUCCEEDED"
+        second_owner = (
+            restarted.inspection.head.owner if restarted.inspection.head is not None else None
+        )
+        assert second_owner is not None and second_owner.identity.generation == 2
+        assert second_owner.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+        final_stop = controller.stop(
+            _runtime_command("command.installed-systemd-test.final-stop", "STOP", 2)
+        )
+        assert final_stop.wait_status == "RESOLVED"
+        assert final_stop.command is not None and final_stop.command.outcome == "SUCCEEDED"
+    finally:
+        for candidate in controller._candidates:
+            if candidate.process.poll() is None:
+                candidate.process.terminate()
+                candidate.process.wait(timeout=10)
+        if USER_MANAGER_AVAILABLE:
+            stop_units("profile.codex")
 
 
 def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(

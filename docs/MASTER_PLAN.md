@@ -4140,3 +4140,39 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   grants no permission.
 - See the [M2 live-admission inventory](M2_LIVE_ADMISSION.md#evidence-matrix), [runner pin](CODEX_RUNNER.md)
   and [S2 delivery card](M2_DELIVERY_PLAN.md#m2-s2-obtain-bounded-current-path-live-evidence).
+
+## 232. M2-P3 systemd fake-owner composition implemented with host gate (2026-11-09)
+
+- Added the exact private `ProductSystemdFakeComposition`, its isolated child entrypoint and the
+  persisted `CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1` basis. `ProductOfflineComposition` remains the
+  complete fake-port implementation. Ordinary command registration and Product startup remain
+  `FIXED_FAKE_V1`.
+- Basis agreement is checked at registration, parent launch, child startup, abandoned-owner
+  recovery, process-bound owner preparation and owner-operation pinning. The new host-gated
+  installed-wheel test uses only the digest-checked code-owned fake AppServer and checks exact
+  systemd unit/cgroup evidence, owner STOP empty proof and a same-mode clean restart.
+- The Product SQLite CLAIM_START reducer accepts this basis only when it exactly matches the
+  pending START basis and requires a recovery capsule digest. Shared `ClaimStart` and
+  `RecoverAbandoned` validators require that digest for both process-bound bases. Offline
+  registration/claim/READY/reopen, basis mismatch and missing-digest refusal tests cover the new
+  mode; existing FIXED_FAKE_V1 and CODEX_PROCESS_BOUND_V1 tests remain passing.
+- Source-level focused verification on 2026-11-09: the selected controller and
+  `test_product_offline_composition.py` cases passed 26 tests; 8 focused owner-operation tests also
+  passed. A branch wheel built with cached locked Hatchling 1.27.0 was installed in a disposable
+  `/tmp` virtual environment. Two systemd-basis registration/recovery refusal tests passed from that
+  installed wheel. The installed-wheel systemd Task/STOP test explicitly skipped because no user
+  manager is reachable. Ruff lint/format and scoped mypy passed. `uv sync --locked` could not finish
+  because DNS was unavailable for cached-missing `idna==3.20`. The full generation-active recovery
+  module was blocked by a baseline test fixture that omits required
+  `_ProductRuntimeOwnerComposition.offline_composition`; existing installed fixed-fake tests could
+  not run from the reused editable environment.
+- Follow-up SQLite verification passed 5 focused tests, including reducer-level missing-digest
+  refusal when contract validation is bypassed and digest requirements on both shared models.
+  Ruff lint/format, scoped mypy, `git diff --check` and ASCII checks passed.
+- This is partial implementation evidence only. Real Product owner systemd execution, same-mode
+  abandoned-owner recovery, cross-mode abandoned-owner refusal on a supported manager, cancellation,
+  broader crash/refusal paths and complete P3 acceptance remain open. No real Codex CLI, account,
+  credentials, model turn, network provider, paid operation or external write was used.
+- See the [P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain),
+  [accepted design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-design-m2-p3-systemd-backed-fake-owner-test-composition)
+  and [systemd scope evidence](MASTER_PLAN.md#226-m2-codex-systemd-scope-integration-evidence-2026-11-09).

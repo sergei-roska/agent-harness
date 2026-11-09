@@ -1294,8 +1294,19 @@ P3 design accepted offline on 2026-11-09: keep the complete fake-port compositio
 second exact test-only composition that uses real systemd process-use launch, observation, cleanup
 and recovery with a digest-pinned fake AppServer. The systemd test mode uses its own persisted
 `RuntimeExecutionBasis` so a restart cannot reinterpret fake process evidence as host observations.
-Implementation, cross-mode refusal tests, and installed-wheel owner integration remain open. See
+The bounded implementation adds the private composition and child entrypoint, exact basis checks in
+registration/startup/recovery/owner operation, and a host-gated installed-wheel test for fake Task
+scope observation, STOP empty proof and same-mode clean restart. The installed-wheel test skipped
+because this sandbox has no reachable systemd user manager. It does not prove host manager/cgroup
+behavior or close P3 recovery, crash/refusal, cancellation or process-containment acceptance. The
+SQLite Product CLAIM_START reducer now accepts the distinct systemd-test basis while enforcing
+equality with the pending command and requiring the capsule digest; shared ClaimStart and
+RecoverAbandoned validators enforce the same digest requirement. Offline registration/claim/ready/
+reopen and missing-digest refusal tests passed for this basis; a reducer-only probe also confirmed
+its digest guard when contract validation is bypassed. Existing FIXED_FAKE_V1 and
+CODEX_PROCESS_BOUND_V1 tests still pass. See
 [MASTER_PLAN section 231](MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09)
+and [section 232](MASTER_PLAN.md#232-m2-p3-systemd-fake-owner-composition-implemented-with-host-gate-2026-11-09),
 and the [accepted P3 test-composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-design-m2-p3-systemd-backed-fake-owner-test-composition).
 
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.

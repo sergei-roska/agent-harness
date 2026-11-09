@@ -63,7 +63,12 @@ class ProductRuntimeLaunchBinding:
             raise ValueError("provider-runtime digest is invalid")
         if self.provider_runtime_digest != "ABSENT":
             _validate_digest(self.provider_runtime_digest, "provider-runtime digest")
-        if self.execution_basis not in (None, "FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1"):
+        if self.execution_basis not in (
+            None,
+            "FIXED_FAKE_V1",
+            "CODEX_PROCESS_BOUND_V1",
+            "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+        ):
             raise ValueError("execution basis is invalid")
 
 
