@@ -19,13 +19,15 @@ See [MASTER_PLAN section 213](docs/MASTER_PLAN.md#213-m2-p2b-2w-private-process-
 
 M2-P2b-2x now exercises process-bound child startup only with an explicit private offline manager
 capture injection. The ordinary command service remains fixed-fake, and the CLI cannot supply the
-injection, so a Codex START through the CLI refuses before claim. Parent/controller selection,
-recovery-backed typed Task boundary, installed recovery, and full P2/P3 acceptance remain open. See
+injection, so a Codex START through the CLI refuses before claim. The private owner composition now
+has an accepted offline active Task-boundary recovery path. Parent/controller selection, installed
+recovery, and full P2/P3 acceptance remain open. See
 [MASTER_PLAN section 214](docs/MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09).
 
 An offline contract for active-generation Task-boundary recovery is accepted. It requires a fresh
 profile recovery-lock pass, stable journal proof, and issuer-backed one-use consumption under
-admission; the implementation remains fail-closed. See [MASTER_PLAN section 215](docs/MASTER_PLAN.md#215-m2-p2b-2y-active-generation-task-boundary-recovery-pass-contract-accepted-offline-2026-11-09).
+admission; the private process-bound composition implementation is accepted offline. Ordinary
+startup remains fail-closed. See [MASTER_PLAN section 215](docs/MASTER_PLAN.md#215-m2-p2b-2y-active-generation-task-boundary-recovery-pass-contract-accepted-offline-2026-11-09).
 
 A private offline recovery session can select one Task process use by exact invocation key,
 validate the complete generation journal, and retain the caller fence and profile recovery lock

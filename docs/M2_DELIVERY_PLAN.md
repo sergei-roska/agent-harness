@@ -77,9 +77,10 @@ are also accepted; 2u adds one offline ProductRunner Task-to-coordinator route p
 instrumented adapter, and 2v exercises the generation-derived Codex adapter against the repository
 fake AppServer through the owner coordinator, ending unresolved. Overall composition remains
 incomplete: the private code-owned ProductRuntime composition preparer and its private-injection
-offline child startup test path are now accepted; parent/controller START selection,
-recovery-backed typed Task boundary, and installed recovery integration remain open. Ordinary CLI
-startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed.
+offline child startup test path and private active Task-boundary recovery wiring are now accepted;
+parent/controller START selection and installed recovery integration remain open. Ordinary CLI
+startup remains `FIXED_FAKE_V1`, and M2-S1/S2 and live gates remain closed. See [MASTER_PLAN section
+219](MASTER_PLAN.md#219-m2-p2b-active-task-boundary-recovery-wired-offline-2026-11-09).
 See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-and-exact-stop-implemented-and-accepted-offline-2026-11-08),
 [section 185](MASTER_PLAN.md#185-m2-p2b-2p-exact-scope-empty-proof-and-terminal-resolution-accepted-offline-2026-11-08),
 [section 213](MASTER_PLAN.md#213-m2-p2b-2w-private-process-bound-owner-composition-accepted-offline-2026-11-09),
