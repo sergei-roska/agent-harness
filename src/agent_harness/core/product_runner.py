@@ -740,8 +740,13 @@ class ProductRunner:
             task_lock.revalidate(key)
             return await visit(cast(_ProcessUseLease, lease))
         finally:
-            _OWNER_VISIT.reset(visit_token)
-            gate.release(lease)
+            try:
+                coordinator = self._owner_operation_coordinator
+                if coordinator is not None:
+                    await coordinator._finish_owner_visit(key, task_lock, cast(Any, lease))
+            finally:
+                _OWNER_VISIT.reset(visit_token)
+                gate.release(lease)
 
     async def _closed_runner_outcome(self, key: TaskKey) -> RunnerOutcome:
         head = await self._head(key)
