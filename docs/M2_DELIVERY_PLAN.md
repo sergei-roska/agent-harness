@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `cc83665`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `d45c1e1`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -13,7 +13,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | M1 | [Accepted fixture milestone](M1_ACCEPTANCE.md) | No repeat of M1; its acceptance grants no product-provider authority |
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
-| Product owner | MASTER_PLAN 123-128, 151-155, 160-161 | Current fixed child is fake-only; existing process-bound owners use the typed Task/Attempt resolver, while fixed-child launch wiring and end-to-end restart acceptance remain open |
+| Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222 | Ordinary startup remains fixed-fake; a private process-bound child candidate dispatches a fake Task, but active STOP/drain, installed recovery and end-to-end restart acceptance remain open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence |
@@ -874,23 +874,23 @@ boundary, installed-child recovery, full P2/P3 acceptance, and M2 live gates rem
 [MASTER_PLAN section 214](MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09)
 and the [startup protocol note](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-private-offline-process-bound-start-test-path).
 
-Implementation follow-up: the source now wires the complete private composition through parent
+Implementation follow-up: the source wires the complete private composition through parent
 registration, fixed child bootstrap, startup validation, generation launch, active cleanup, and
-abandoned recovery. It retains the concrete supervisor and real proof writer. Scoped Ruff and mypy
-pass, as do thirteen focused startup/composition and safety tests, including refusal before recovery
-when a process-bound START lacks its complete private composition. Installed-wheel `-I` child
-Task dispatch, active-Task STOP/drain, interrupted-owner recovery, and required refusal-path evidence
-remain unverified. A source-external Python 3.13.12 wheel test proves private child START, empty
-environment, and idle-owner STOP/drain. A newer active-Task probe inserts a valid test-only Codex
-fixture Task after READY and records one `TASK_ATTEMPT` plus two `QUOTA_OBSERVATION` intents, each
-with only an exact `OBSERVED` event. The Task remains RUNNING without a settled Attempt, no
-`PROVEN_EMPTY` event is observed for it, and active STOP times out. New checks cover exact pending
-START and fake executable validation before recovery,
-exact PID/start-time observation and signaling, cancellation-settled process cleanup with pipe EOF,
-and full profile inventory refusal on unknown entries. `uv build --offline --wheel --sdist` succeeds
-with locked Hatchling 1.27.0 from the machine cache; no dependency substitution was made. A normal
-fixed-fake controller STOP test and the newer active-Task STOP probe timed out and remain under
-investigation. This implementation is partial and does not close P2 or P3. See [MASTER_PLAN section
+abandoned recovery. It retains the concrete supervisor and real proof writer. The fake AppServer
+fixture now reports normalized effective sandbox settings for the two supported request modes and
+rejects unknown modes. Nine focused composition tests pass; scoped Ruff, mypy and diff checks pass.
+A source-external Python 3.13.12 installed-wheel `-I` test proves private child START, empty
+environment, and idle-owner STOP/drain. With the fixture fix installed, a private process-bound
+child dispatched one test-only fake Codex Task to `WAITING_FOR_APPROVAL`; its invocation receipt was
+`SUCCEEDED`. Active STOP committed owner state `STOPPED`, but the process remained alive and its
+lock contended until controller timeout. A stack dump placed it in `asyncio.run()` default-executor
+shutdown; the blocking thread/callback is unresolved. This run provides no `PROVEN_EMPTY` evidence.
+Installed active-Task STOP/drain, interrupted-owner recovery, and required refusal-path evidence
+remain unverified. New checks cover exact pending START and fake executable validation before
+recovery, exact PID/start-time observation and signaling, cancellation-settled process cleanup with
+pipe EOF, and full profile inventory refusal on unknown entries. The wheel was built offline with
+locked Hatchling 1.27.0 from the machine cache; no dependency substitution was made. This is partial
+evidence and closes no P2 or P3 criterion. See [MASTER_PLAN section
 222](MASTER_PLAN.md#222-m2-p2-offline-child-composition-implementation-in-progress).
 
 #### M2-P2b-2y. Accept the active-generation Task-boundary recovery-pass contract
