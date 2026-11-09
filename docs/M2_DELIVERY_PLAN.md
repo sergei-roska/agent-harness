@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `ee5d638`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `ad5f53f`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1375,6 +1375,9 @@ Depends on: S1 and P3 for process/restart claims. Boundary: explicit feasibility
 checks against the supported binary and Harness-owned profiles, not default tests.
 Before execution, record the user's authorized actions/model-turn allowance, accounts, cost
 classification, limits and stop conditions. The previous ten-turn allowance is exhausted.
+Current-host follow-up on 2026-11-09: `/home/sr/.local/bin/codex --version` reports `0.167.0`,
+while the code-level adapter pin is `0.166.0`; no App Server handshake was run. Resolve the supported
+binary mismatch before S2, then obtain a new bounded live-check authorization.
 Result: verify missing current-path isolation, effective sandbox/mediation, cancellation, account
 billing/guard and provider error-signal claims. Use fixtures for destructive/exhaustion scenarios;
 never burn quota or credits merely to force a signal. Mark unobserved live behavior UNVERIFIED and
