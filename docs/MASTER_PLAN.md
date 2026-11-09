@@ -4251,3 +4251,18 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - See the [W1 delivery card](M2_DELIVERY_PLAN.md#m2-w1-agree-reviewertester-individually),
   [role source](../src/agent_harness/roles/reviewer_tester.py) and
   [focused tests](../tests/unit/test_reviewer_tester_role.py).
+
+## 238. M2-T1 durable submission queue protocol accepted (2026-11-09)
+
+- The [Product submission queue storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) passed
+  independent read-only design review. It defines project-scoped idempotency, canonical request
+  retention, snapshot and Task ID pinning, bounded queue pages, exact Task/Run reconciliation, and
+  cross-store crash ordering in a dedicated Product storage format.
+- It preserves owner-only Task reconciliation and active-generation dispatch admission. Runtime/API
+  composition may open only an existing configured store. No Product store, owner reconciliation
+  or HTTP route is implemented yet; the fixture submission catalog remains separate.
+- User-selected STOPPED submission retention and STOPPED/STOPPING resume queueing are recorded.
+  Whether a new submission during STOPPING is queued or receives a stable retryable refusal remains
+  undecided before route implementation.
+- See the [M2-T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path)
+  and [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md).
