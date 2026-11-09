@@ -5,8 +5,9 @@ Status: T1 API behavior contract accepted after independent read-only review and
 while Runtime is STOPPED until the next START. The user also selected a Task-scoped resume route and
 durable queueing for resume requests received while Runtime is STOPPED or STOPPING until the next
 START. Handling a new submission received during STOPPING remains undecided. No Product HTTP route,
-Product request storage, cancellation storage, review actor mapping or UI action is implemented yet.
-The existing fixture API remains test-only and is not a Product Task interface.
+owner reconciliation, cancellation storage, review actor mapping or UI action is implemented yet. A
+separate SQLite Product submission queue is implemented and independently accepted offline. The
+existing fixture API remains test-only and is not a Product Task interface.
 
 ## Scope
 

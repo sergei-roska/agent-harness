@@ -1,6 +1,6 @@
 # Configuration, execution and provider contracts
 
-Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. M1-05a pure Runtime lifecycle contracts and M1-05e1 pure fixture submission request data are also independently accepted. M2-T1 adds an implemented pure Product submission request envelope; it does not implement the Product API or durable request storage. These are versioned in-memory and JSON schemas; they are not a database format, execution API, product Role catalog, or authorization mechanism.
+Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. M1-05a pure Runtime lifecycle contracts and M1-05e1 pure fixture submission request data are also independently accepted. M2-T1 adds an implemented pure Product submission request envelope and a separate SQLite Product submission queue, independently accepted offline. The request envelope is not a database format, execution API, product Role catalog, or authorization mechanism; see the [Product submission storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md).
 
 ## Common model rules
 

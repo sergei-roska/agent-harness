@@ -1,9 +1,10 @@
 # Product Task submission queue storage protocol
 
 Status: accepted after independent read-only review on 2026-11-09. It refines the user-approved T1
-behavior in [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md). No Product
-submission store, owner reconciliation, or HTTP route is implemented by this protocol. The fixture
-submission catalog remains separate and is not a Product authority.
+behavior in [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md). A separate standalone
+Product SQLite queue implementation is independently accepted offline on 2026-11-09; owner
+reconciliation and HTTP routes are not integrated. The fixture submission catalog remains separate
+and is not a Product authority.
 
 ## Scope and ownership
 
@@ -161,9 +162,10 @@ separate.
 Focused storage tests must cover exact replay, changed-content conflict, cross-Project key scope,
 snapshot pinning across replay, ordered pagination and high-water behavior, concurrent duplicate
 registration, canonical byte boundary, schema/index corruption, unsupported format, unavailable and
-busy storage, and process exit before/after commit. Reconciliation tests must inject crashes at each
-table boundary, prove idempotent Task/Run completion with the same Task ID, refuse mismatched Task or
-Run evidence, and show that a reconciled record cannot be silently requeued. Exercise requests racing
+busy storage, and process exit before/after registration and reconciliation commits. The separately
+gated owner integration must inject crashes across Task/Run creation and submission reconciliation,
+prove idempotent Task/Run completion with the same Task ID, refuse mismatched Task or Run evidence,
+and show that a reconciled record cannot be silently requeued. It must also exercise requests racing
 START, STOPPING, STOP, and an owner scheduler visit through the active-generation gate.
 
 Use fake-backed disposable local state. These tests do not run a live provider, account operation,

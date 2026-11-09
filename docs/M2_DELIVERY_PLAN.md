@@ -1464,9 +1464,10 @@ Status: the Product Task API behavior contract is independently reviewed and use
 submissions received while Runtime is STOPPED and Task-scoped resume requests received while Runtime
 is STOPPED or STOPPING are durably queued until the next START. Handling new submissions during
 STOPPING remains undecided. The [durable queue protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) is
-independently reviewed and accepted; the pure submission request envelope is implemented and
-focused-tested; Product request storage, owner reconciliation, HTTP routes, cancellation storage,
-review actor mapping and UI are not implemented.
+independently reviewed and accepted. The pure submission request envelope and standalone SQLite
+Product submission store are implemented and independently accepted offline. The store is not
+wired to the Product owner or HTTP routes. Cancellation storage, review actor mapping and UI are not
+implemented.
 Depends on: P3 and accepted Product catalog/runner contracts. Boundary: `control_plane/` Product
 service/API/operator surface, using existing catalog, Task/Run journals and Runtime command service.
 Implement the accepted additive request/status/cancellation/review contract. Keep fixture routes

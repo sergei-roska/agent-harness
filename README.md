@@ -107,10 +107,12 @@ The Product Task API behavior contract is independently reviewed and user-approv
 [docs/M2_PRODUCT_TASK_API_PROPOSAL.md](docs/M2_PRODUCT_TASK_API_PROPOSAL.md). Accepted submissions
 received while Runtime is STOPPED and Task-scoped resume requests received while Runtime is STOPPED
 or STOPPING wait durably for the next START. Handling new submissions during STOPPING remains open.
-A pure validated submission request envelope is implemented; Product request storage,
-owner reconciliation and HTTP routes are not. The independent
-[T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines the
-storage/recovery boundary but has no implementation yet. The user approved Reviewer/Tester
+The pure submission request envelope and a separate SQLite Product submission queue are implemented
+and independently accepted offline. The queue pins canonical request data, snapshot and Task ID,
+supports bounded Project pages, and records caller-verified `QUEUED` to `RECONCILED` evidence. It
+does not create Tasks or Runs or connect to the owner/API. The accepted
+[T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines its boundary.
+Owner reconciliation and HTTP routes remain open. The user approved Reviewer/Tester
 definition v1 in [docs/roles/reviewer-tester.md](docs/roles/reviewer-tester.md); its passive source
 is independently reviewed but has no catalog entry or active permissions. M2 remains in progress.
 
