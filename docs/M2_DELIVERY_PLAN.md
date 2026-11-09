@@ -879,14 +879,16 @@ registration, fixed child bootstrap, startup validation, generation launch, acti
 abandoned recovery. It retains the concrete supervisor and real proof writer. Scoped Ruff and mypy
 pass, as do thirteen focused startup/composition and safety tests, including refusal before recovery
 when a process-bound START lacks its complete private composition. Installed-wheel `-I` child
-dispatch, STOP/drain, interrupted-owner recovery, and required refusal-path evidence remain
-unverified. New checks cover exact pending START and fake executable validation before recovery,
+Task dispatch, active-Task STOP/drain, interrupted-owner recovery, and required refusal-path evidence
+remain unverified. A source-external Python 3.13.12 wheel test proves private child START, empty
+environment, and idle-owner STOP/drain. An active Task probe records a quota-observation
+`OBSERVED`, leaves the Task RUNNING, and times out during STOP. New checks cover exact pending START
+and fake executable validation before recovery,
 exact PID/start-time observation and signaling, cancellation-settled process cleanup with pipe EOF,
-and full profile inventory refusal on unknown entries. The pinned build
-could not run because isolated build resolution requires unavailable network access; the cached
-Hatchling version differs from the lock and was not substituted. A normal fixed-fake controller
-STOP test also timed out and needs investigation. This implementation is partial and does not close
-P2 or P3. See [MASTER_PLAN section 222](MASTER_PLAN.md#222-m2-p2-offline-child-composition-implementation-in-progress).
+and full profile inventory refusal on unknown entries. `uv build --offline --wheel --sdist` succeeds
+with locked Hatchling 1.27.0 from the machine cache; no dependency substitution was made. A normal
+fixed-fake controller STOP test timed out and needs investigation. This implementation is partial
+and does not close P2 or P3. See [MASTER_PLAN section 222](MASTER_PLAN.md#222-m2-p2-offline-child-composition-implementation-in-progress).
 
 #### M2-P2b-2y. Accept the active-generation Task-boundary recovery-pass contract
 

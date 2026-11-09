@@ -289,7 +289,7 @@ class ProductRuntimeProcessController:
         try:
             receipt = (
                 self._service.register(command)
-                if self._offline_composition is None
+                if self._offline_composition is None or command.operation != "START"
                 else self._service.register_offline_test_start(
                     command, composition=self._offline_composition
                 )

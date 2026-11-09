@@ -3956,11 +3956,12 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   through cancellation with both output pipes reaching EOF, and rejection of malformed profile
   inventory, plus the fixed offline launch's intent-before-spawn and exact `OBSERVED` readback. No
   live provider, host systemd, model, account, paid, or external action was run.
-- Installed-wheel isolated child dispatch, STOP/drain, interrupted recovery, and full specified
-  refusal coverage remain unverified. `uv build --wheel` cannot resolve the pinned Hatchling build
-  dependency without network access; the available cached Hatchling version is not the locked
-  version and was not substituted. A fixed-fake controller STOP test timed out in this environment
-  and remains under investigation. This is partial implementation evidence and closes no M2/P2/P3
+- A source-external Python 3.13.12 installed-wheel `-I` test proves process-bound child START,
+  empty child environment, and idle-owner STOP/drain. An active Task probe recorded a quota
+  observation with exact `OBSERVED` readback, but the Task remained RUNNING and active-Task STOP
+  timed out. Successful fake Task dispatch, active-Task STOP/drain, interrupted-owner recovery,
+  and full refusal coverage remain unverified. The wheel was built offline with the exact locked
+  Hatchling; no dependency substitution was made. This is partial evidence and closes no M2/P2/P3
   acceptance criterion.
 - See the accepted [transport amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
   [OS-port amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-os-port-completeness-amendment),

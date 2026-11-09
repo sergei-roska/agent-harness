@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -10,18 +12,24 @@ from typing import Any, Literal
 import pytest
 from test_product_runtime_resource_factory import (
     RUNTIME,
+    _configure_codex_capsule,
     _runtime_command,
     _start_product_runtime,
     _startup_root,
     _valid_root,
 )
 
+import agent_harness
 import agent_harness.runtime.product_process_controller as process_controller_module
 import agent_harness.runtime.product_recovery as product_recovery
 import agent_harness.runtime.product_startup as product_startup
 from agent_harness.contracts.runtime import RuntimeCommand, RuntimeCommandRecord
 from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_control import ProductRuntimeCommandService
+from agent_harness.runtime.product_offline_composition import (
+    ProductOfflineComposition,
+    prepare_fake_app_server,
+)
 from agent_harness.runtime.product_process_controller import (
     ProductRuntimeProcessController,
     ProductRuntimeProcessInspection,
@@ -429,6 +437,50 @@ def test_controller_does_not_launch_when_pending_start_is_expired(tmp_path: Path
     assert result.command.outcome == "REJECTED"
     assert not result.spawned_candidate
     assert controller._candidates == []
+
+
+def test_installed_wheel_private_process_bound_child_starts_and_drains_stop(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed-wheel interpreter")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    root = _valid_root(tmp_path)
+    owner_lock = LocalOwnerLock(root).acquire()
+    owner_lock.close()
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-fake-codex"
+    prepare_fake_app_server(fake_codex)
+    _configure_codex_capsule(
+        root,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+    controller = ProductRuntimeProcessController(
+        root,
+        RUNTIME,
+        _offline_composition=ProductOfflineComposition(),
+    )
+    first = controller.start(_runtime_command("command.offline.child.first", "START", 0))
+    assert first.wait_status == "RESOLVED"
+    assert first.spawned_candidate
+    assert first.command is not None and first.command.outcome == "SUCCEEDED"
+    first_owner = first.inspection.head.owner if first.inspection.head is not None else None
+    assert first_owner is not None and first_owner.state == "RUNNING"
+    assert first_owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    assert Path(f"/proc/{first_owner.process.pid}/environ").read_bytes() == b""
+    stopped = controller.stop(_runtime_command("command.offline.child.stop", "STOP", 1))
+    assert stopped.wait_status == "RESOLVED"
+    assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+    assert stopped.command.runtime_state == "STOPPED"
+    assert stopped.child_exit_code == 0
+    assert stopped.inspection.lock_status == "AVAILABLE"
 
 
 def test_installed_wheel_controller_recovers_partial_proof_and_drains_stop(
