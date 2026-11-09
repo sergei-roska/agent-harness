@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status (2026-11-09; planning baseline `37ab7ac`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices including a hard-crash check after ClaimStart, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, private P2b-2w ProductRuntime composition preparation with fresh manager-anchor pin validation, the P2b-2x private-injection child startup test path, the P2b-2y active-generation recovery-pass contract, and the P2b-2z ProductRunner proof-consumer gate. Ordinary Product startup remains `FIXED_FAKE_V1`; production parent/controller START selection, issuer and active recovery-pass integration, full P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
+Status (2026-11-09; planning baseline `cb8587c`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices including a hard-crash check after ClaimStart, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, private P2b-2w ProductRuntime composition preparation with fresh manager-anchor pin validation, the P2b-2x private-injection child startup test path, the P2b-2y active-generation recovery-pass contract, and the P2b-2z ProductRunner proof-consumer gate. Ordinary Product startup remains `FIXED_FAKE_V1`; production parent/controller START selection, issuer and active recovery-pass integration, full P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
 Current execution maps: [remaining M2](M2_DELIVERY_PLAN.md) and [M3-M7](POST_M2_DELIVERY_PLAN.md). These maps refine the backlog below without changing product requirements or accepting unimplemented behavior. Dated entries from section 11 onward preserve historical handoffs and evidence; their old next-step and quota status is not current operational authority.
 
@@ -3827,3 +3827,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The ProductRuntime generation does not configure an issuer or this consumer; its active Task
   boundary remains fail-closed. The issuer, profile-recovery-lock pass, fresh `PROVEN_EMPTY` evidence,
   complete P2/P3 acceptance and live gates remain open. See the [2z delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2z-consume-typed-boundary-candidates-under-generation-admission).
+
+## 217. M2-P2b-2y exact-invocation lock-held recovery primitive implemented offline (2026-11-09)
+
+- Added a private exact-target mode to the Codex profile recovery coordinator. It validates every
+  retained generation record, then identifies one Task process use by the complete
+  `ProviderInvocationKey`. Duplicate or missing Task matches refuse before host observation or
+  writes; quota records cannot match this Task-only key.
+- The exact-target mode appends and reads back only the selected `PROVEN_EMPTY` event. Its private
+  result consumer runs while both the caller generation fence and capsule-pinned profile recovery
+  lock remain held. It refuses an active unit and requires prior owner cleanup. A refusal or
+  exception releases the lock and retains fail-closed Task behavior.
+- After append, it validates and compares the complete generation journal again before calling the
+  consumer; any changed membership, predecessor or retained record refuses consumption. The
+  callback receives the held lock for consumption-boundary revalidation. Focused tests cover exact
+  and duplicate selection, missing invocation, lock retention/failure release, active-unit refusal
+  and post-append generation mutation. All 21 tests in
+  `test_codex_process_use_recovery.py` passed; scoped Ruff, formatting, mypy, diff and ASCII checks
+  passed. Existing profile batch recovery keeps its default behavior. The primitive does not
+  grant RUNNING-owner authority, prove child/helper joins or descriptor closure, issue a one-use
+  capability, or wire ProductRuntime admission. Active-generation recovery remains fail-closed.
