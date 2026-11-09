@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import secrets
 import stat
 import threading
 import uuid
 from collections.abc import Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -19,6 +21,7 @@ from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import (
     ProcessBoundary,
     ProcessBoundaryContext,
+    ProcessBoundaryProofConsumerV2,
     ProcessBoundaryProofV2,
     ProcessBoundaryRequest,
     ProcessBoundaryV2,
@@ -37,12 +40,18 @@ from agent_harness.providers.codex.manager_context import (
 )
 from agent_harness.providers.codex.process_supervisor import ProcessScopeSupervisor
 from agent_harness.providers.codex.process_use import (
+    TaskAttemptProcessUseIntentV2,
     decode_observed_process_use_v2,
     decode_process_use_intent_v2,
 )
 from agent_harness.providers.codex.process_use_launch import (
     new_quota_launch_context,
     new_task_launch_context,
+)
+from agent_harness.providers.codex.process_use_recovery import (
+    ProcessUseRecoverySession,
+    _read_generation_records,
+    recover_profile_process_use_session,
 )
 from agent_harness.providers.codex.profile_home import (
     CodexProfileLayout,
@@ -66,9 +75,11 @@ from agent_harness.runtime.product_owner_operation import (
     LaunchHandler,
     OwnerOperationLaunchEvidence,
     ProductOwnerOperationCoordinator,
+    ProductOwnerOperationError,
     ProductOwnerOperationPins,
     ProductOwnerOperationPinSet,
     ResolutionHandler,
+    _OwnerOperationBinding,
 )
 from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
 from agent_harness.runtime.product_process_use_pump import LaunchRequest
@@ -198,6 +209,23 @@ class _ProductRuntimeOwnerComposition:
     supervisors: dict[tuple[str, str], ProcessScopeSupervisor]
 
 
+@dataclass(slots=True)
+class _ActiveBoundaryCandidate:
+    request: ProcessBoundaryRequest
+    proof: ProcessBoundaryProofV2
+    binding: _OwnerOperationBinding
+    session_context: Any
+    session: ProcessUseRecoverySession
+    consumed: bool = False
+
+
+class _ActiveRecoveryNoStopGuard:
+    """Exact active Task recovery cannot stop a unit after owner cleanup completed."""
+
+    def hold_stop(self, **_identity: Any) -> Any:
+        raise ProductRuntimeGenerationError("active Task recovery cannot stop a live unit")
+
+
 class _ProductGenerationOperationSource:
     """Generation-owned verifier over the current control head and invocation journal."""
 
@@ -260,7 +288,13 @@ class _ProductGenerationOperationSource:
             raise ProductRuntimeGenerationError("recovery transition cannot be recorded")
         self._recovery_recorded = True
 
-    def validate(self, binding: object, *, for_launch: bool) -> None:
+    def validate(
+        self,
+        binding: object,
+        *,
+        for_launch: bool,
+        active_task_recovery: bool = False,
+    ) -> None:
         """Re-read generation authority and retained process-use evidence."""
         from agent_harness.providers.codex.recovery_capsule import (
             load_recovery_capsule,
@@ -318,6 +352,16 @@ class _ProductGenerationOperationSource:
         verify_capsule_physical_identities(capsule)
 
         phase = getattr(owner, "state", None)
+        if active_task_recovery and (
+            phase != "RUNNING"
+            or self.cancellation.is_set()
+            or self._stop_committed
+            or self._recovery_recorded
+            or binding.lease._gate.admission_closed
+        ):
+            raise ProductRuntimeGenerationError(
+                "active Task recovery requires open RUNNING owner authority"
+            )
         if for_launch:
             if (
                 phase != "RUNNING"
@@ -364,7 +408,19 @@ class _ProductGenerationOperationSource:
         if evidence is not None:
             process_use_id = evidence.process_use_record.intent.process_use_id
             current = self.resources.invocations.get_process_use(process_use_id)
-            if current != evidence.process_use_record:
+            original = evidence.process_use_record
+            recovery_append = (
+                active_task_recovery
+                and current is not None
+                and current.intent == original.intent
+                and current.events[:-1] == original.events
+                and len(current.events) == len(original.events) + 1
+                and current.events[-1].event_kind == "PROVEN_EMPTY"
+                and current.events[-1].sequence == original.events[-1].sequence + 1
+                and current.events[-1].event_digest
+                == hashlib.sha256(current.events[-1].event_payload).hexdigest()
+            )
+            if current != original and not recovery_append:
                 raise ProductRuntimeGenerationError("process-use journal evidence changed")
             evidence.validate_for(pins, binding.operation)
 
@@ -455,6 +511,7 @@ class ProductRuntimeGeneration:
             self.generation,
             generation_is_active=self._generation_is_active,
         )
+        self._active_boundary_candidates: dict[int, _ActiveBoundaryCandidate] = {}
         workspaces = resources.workspace_managers
         self.bindings = tuple(
             ProductProjectBinding(
@@ -490,6 +547,13 @@ class ProductRuntimeGeneration:
                         self._test_boundary_for_project(base.project_id, _test_composition)
                         if _test_composition is not None
                         else self._owner_boundary_for_project(base.project_id, _owner_composition)
+                        if _owner_composition is not None
+                        else None
+                    ),
+                    process_boundary_proof_consumer_v2=(
+                        self._owner_boundary_consumer_for_project(
+                            base.project_id, _owner_composition
+                        )
                         if _owner_composition is not None
                         else None
                     ),
@@ -868,12 +932,12 @@ class ProductRuntimeGeneration:
             raise ProductRuntimeGenerationError("owner Project/profile membership changed")
         return composition.runner_composition
 
-    @staticmethod
     def _owner_boundary_for_project(
+        self,
         project_id: str,
         composition: _ProductRuntimeOwnerComposition,
     ) -> ProcessBoundaryV2:
-        """Fail closed until current-pass active-owner recovery evidence is available."""
+        """Prepare exact active Task recovery evidence and retain its lock for admission."""
 
         async def resolve(request: ProcessBoundaryRequest) -> ProcessBoundaryProofV2:
             if (
@@ -885,11 +949,217 @@ class ProductRuntimeGeneration:
                 not in {(project, profile) for project, profile, _pins in composition.pins.entries}
             ):
                 raise ProductRuntimeGenerationError("typed Task boundary request is mismatched")
-            raise ProductRuntimeGenerationError(
-                "current-generation Task boundary requires accepted recovery evidence"
+            coordinator = self._owner_operation_coordinator
+            if coordinator is None:
+                raise ProductRuntimeGenerationError("active Task recovery has no owner coordinator")
+            try:
+                binding = coordinator._claim_completed_task_cleanup(request.invocation_key)
+            except ProductOwnerOperationError as error:
+                raise ProductRuntimeGenerationError(
+                    "current-generation Task boundary requires accepted recovery evidence"
+                ) from error
+            coordinator._validate_claimed_task_cleanup(
+                binding, request.invocation_key, active_task_recovery=True
             )
+            pins = _resolve_owner_profile_pin(composition.pins, request.profile_id)
+            if (
+                request.invocation_key.scope.project_id != binding.task_key.project_id
+                or request.invocation_key.scope.task_id != binding.task_key.task_id
+                or request.profile_id != pins.profile_id
+            ):
+                raise ProductRuntimeGenerationError("active Task recovery binding differs")
+
+            @asynccontextmanager
+            async def recovery_fence() -> Any:
+                coordinator._validate_claimed_task_cleanup(
+                    binding, request.invocation_key, active_task_recovery=True
+                )
+                try:
+                    yield None
+                finally:
+                    coordinator._validate_claimed_task_cleanup(
+                        binding, request.invocation_key, active_task_recovery=True
+                    )
+
+            async def retain_exact_proof(
+                _result: Any,
+                profile_lock: Any,
+            ) -> bool:
+                coordinator._validate_claimed_task_cleanup(
+                    binding, request.invocation_key, active_task_recovery=True
+                )
+                profile_lock.revalidate()
+                return True
+
+            session_context = recover_profile_process_use_session(
+                self.owner_identity.runtime_id,
+                self.owner_identity.generation,
+                request.profile_id,
+                pins.capsule,
+                self.resources.invocations,
+                recovery_fence=recovery_fence(),
+                stop_guard=_ActiveRecoveryNoStopGuard(),
+                target_invocation_key=request.invocation_key,
+                _locked_result_consumer=retain_exact_proof,
+                _authority_check=lambda: coordinator._validate_claimed_task_cleanup(
+                    binding, request.invocation_key, active_task_recovery=True
+                ),
+            )
+            candidate_id: int | None = None
+            try:
+                session = await session_context.__aenter__()
+                coordinator._validate_claimed_task_cleanup(
+                    binding, request.invocation_key, active_task_recovery=True
+                )
+                candidates = []
+                for record in session.journal_records:
+                    intent = decode_process_use_intent_v2(
+                        record.intent.intent_payload, record.intent, pins.capsule
+                    )
+                    if (
+                        type(intent) is TaskAttemptProcessUseIntentV2
+                        and intent.invocation_key == request.invocation_key
+                    ):
+                        candidates.append((record, intent))
+                if len(candidates) != 1:
+                    raise ProductRuntimeGenerationError(
+                        "active recovery did not retain one exact Task process use"
+                    )
+                record, intent = candidates[0]
+                if not record.events or record.events[-1].event_kind != "PROVEN_EMPTY":
+                    raise ProductRuntimeGenerationError(
+                        "active recovery did not retain terminal PROVEN_EMPTY evidence"
+                    )
+                event = record.events[-1]
+                proof = ProcessBoundaryProofV2(
+                    request=request,
+                    process_use_id=intent.process_use_id,
+                    unit_name=intent.unit_name,
+                    empty=True,
+                    detail=f"PROVEN_EMPTY:{event.sequence}:{event.event_digest}",
+                )
+                candidate = _ActiveBoundaryCandidate(
+                    request=request,
+                    proof=proof,
+                    binding=binding,
+                    session_context=session_context,
+                    session=session,
+                )
+                candidate_id = id(proof)
+                self._active_boundary_candidates[candidate_id] = candidate
+
+                async def release_candidate() -> None:
+                    await self._release_active_boundary_candidate(candidate_id)
+
+                coordinator._register_owner_visit_finalizer(
+                    binding,
+                    binding.task_key,
+                    binding.task_lock,
+                    binding.lease,
+                    release_candidate,
+                )
+                return proof
+            except BaseException:
+                try:
+                    await session_context.__aexit__(None, None, None)
+                except BaseException:
+                    pass
+                if candidate_id is not None:
+                    self._active_boundary_candidates.pop(candidate_id, None)
+                raise
 
         return resolve
+
+    def _owner_boundary_consumer_for_project(
+        self,
+        project_id: str,
+        composition: _ProductRuntimeOwnerComposition,
+    ) -> ProcessBoundaryProofConsumerV2:
+        """Consume one exact recovery candidate under ProductRunner generation admission."""
+
+        async def consume(
+            request: ProcessBoundaryRequest,
+            proof: ProcessBoundaryProofV2,
+        ) -> bool:
+            candidate_id = id(proof)
+            candidate = self._active_boundary_candidates.get(candidate_id)
+            if (
+                candidate is None
+                or candidate.proof is not proof
+                or candidate.request != request
+                or request.context != composition.process_boundary_context
+                or request.provider_id != "provider.codex"
+                or request.invocation_key.scope.project_id != project_id
+                or candidate.consumed
+            ):
+                return False
+            coordinator = self._owner_operation_coordinator
+            if coordinator is None:
+                return False
+            binding = candidate.binding
+            try:
+                gate = binding.lease._gate
+                if (
+                    gate._active_lease is not binding.lease
+                    or gate._admission_lease is not binding.lease
+                    or gate._admission_task is not asyncio.current_task()
+                    or gate.admission_closed
+                ):
+                    return False
+                coordinator._validate_claimed_task_cleanup(
+                    binding, request.invocation_key, active_task_recovery=True
+                )
+                candidate.session.profile_lock.revalidate()
+                current = _read_generation_records(
+                    self.resources.invocations,
+                    binding.pins.capsule,
+                    self.owner_identity.runtime_id,
+                    self.owner_identity.generation,
+                )
+                if tuple(item.record for item in current) != candidate.session.journal_records:
+                    return False
+                matches = []
+                for item in current:
+                    intent = item.intent
+                    if (
+                        type(intent) is TaskAttemptProcessUseIntentV2
+                        and intent.invocation_key == request.invocation_key
+                    ):
+                        matches.append(item)
+                if (
+                    len(matches) != 1
+                    or matches[0].intent.profile_id != request.profile_id
+                    or not matches[0].record.events
+                    or matches[0].record.events[-1].event_kind != "PROVEN_EMPTY"
+                    or matches[0].intent.process_use_id != proof.process_use_id
+                    or matches[0].intent.unit_name != proof.unit_name
+                    or proof.empty is not True
+                ):
+                    return False
+                coordinator._validate_claimed_task_cleanup(
+                    binding, request.invocation_key, active_task_recovery=True
+                )
+                candidate.session.profile_lock.revalidate()
+                candidate.consumed = True
+                return True
+            except Exception:
+                return False
+            finally:
+                await self._release_active_boundary_candidate(candidate_id)
+
+        return consume
+
+    async def _release_active_boundary_candidate(self, candidate_id: int) -> None:
+        candidate = self._active_boundary_candidates.get(candidate_id)
+        if candidate is None:
+            return
+        try:
+            await candidate.session_context.__aexit__(None, None, None)
+        except Exception:
+            # STOP or cancellation invalidates the candidate. Context unwind releases its locks.
+            pass
+        finally:
+            self._active_boundary_candidates.pop(candidate_id, None)
 
     def _validate_test_composition(
         self, composition: _ProductRuntimeTestComposition

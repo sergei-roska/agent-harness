@@ -76,6 +76,7 @@ ResolutionHandler = Callable[
     [ProcessUseResolutionRequest, ExternalAppServerJoinReceipt],
     Awaitable[ProcessUseTerminalReply | None],
 ]
+OwnerVisitFinalizer = Callable[[], Awaitable[None]]
 
 
 class OwnerScopeSupervisor(Protocol):
@@ -572,6 +573,10 @@ class ProductOwnerOperationCoordinator:
                 raise ProductOwnerOperationError("generation source differs from coordinator")
         self._generation_source = generation_source
         self._active_binding: _OwnerOperationBinding | None = None
+        self._completed_task_cleanup: _OwnerOperationBinding | None = None
+        self._owner_visit_finalizers: list[
+            tuple[TaskKey, Any, ProductProcessUseLease, OwnerVisitFinalizer]
+        ] = []
         self._port = _ChildRequestPort()
         self._run_lock = asyncio.Lock()
 
@@ -644,6 +649,188 @@ class ProductOwnerOperationCoordinator:
         binding.terminal_reply = reply
         binding.unresolved = False
         return reply
+
+    def _remember_completed_task_cleanup(self, binding: _OwnerOperationBinding) -> None:
+        """Retain a same-visit witness only after the child and owner pump have returned."""
+        if self._generation_source is None or binding.kind != "TASK":
+            return
+        operation = binding.operation
+        evidence = binding.launch_evidence
+        lock = binding.profile_lock
+        request = binding.resolution_request
+        receipt = binding.session_join
+        if (
+            type(operation) is not TaskOwnerOperation
+            or evidence is None
+            or lock is None
+            or lock.held
+            or binding.unresolved
+            or not binding.cleanup_attempted
+            or not binding.scope_empty_proven
+            or binding.terminal_reply is None
+            or binding.terminal_reply.resolution != "RESOLVED"
+            or request is None
+            or receipt is None
+            or not external_session_join_receipt_matches(evidence.placement.streams, receipt)
+            or binding.manager_anchor is not None
+            or binding.manager_anchor_context is not None
+            or binding.cleanup_guard is None
+            or binding.cleanup_guard._binding is not binding
+        ):
+            return
+        from agent_harness.providers.codex.process_supervisor import ProcessScopeSupervisor
+
+        supervisor = evidence.supervisor
+        if (
+            type(supervisor) is not ProcessScopeSupervisor
+            or not supervisor._process_waited
+            or not supervisor._output_endpoints_finalized
+            or supervisor._lock is not None
+        ):
+            return
+        try:
+            self._generation_source.validate(binding, for_launch=False)
+        except Exception:
+            return
+        self._completed_task_cleanup = binding
+
+    def _claim_completed_task_cleanup(
+        self, invocation_key: ProviderInvocationKey
+    ) -> _OwnerOperationBinding:
+        """Claim the exact cleanup witness once from its original Task visit."""
+        binding = self._completed_task_cleanup
+        if binding is None:
+            raise ProductOwnerOperationError("no completed Task cleanup witness is available")
+        operation = binding.operation
+        if (
+            type(operation) is not TaskOwnerOperation
+            or asyncio.current_task() is not binding.owner_task
+            or binding.lease._gate._active_lease is not binding.lease
+            or binding.lease.generation != binding.generation
+            or binding.task_lock is None
+        ):
+            raise ProductOwnerOperationError("completed Task cleanup witness is stale")
+        if type(invocation_key) is not ProviderInvocationKey:
+            raise ProductOwnerOperationError("completed Task cleanup invocation differs")
+        self._validate_claimed_task_cleanup(binding, invocation_key)
+        self._completed_task_cleanup = None
+        return binding
+
+    def _validate_claimed_task_cleanup(
+        self,
+        binding: _OwnerOperationBinding,
+        invocation_key: ProviderInvocationKey,
+        *,
+        active_task_recovery: bool = False,
+    ) -> None:
+        """Revalidate the exact joined cleanup witness during a same-visit recovery pass."""
+        operation = binding.operation
+        evidence = binding.launch_evidence
+        lock = binding.profile_lock
+        if (
+            type(operation) is not TaskOwnerOperation
+            or self._generation_source is None
+            or invocation_key != operation.invocation_key
+            or asyncio.current_task() is not binding.owner_task
+            or binding.lease._owner_task is not binding.owner_task
+            or binding.lease._gate._active_lease is not binding.lease
+            or binding.lease.generation != binding.generation
+            or binding.task_key.project_id != invocation_key.scope.project_id
+            or binding.task_key.task_id != invocation_key.scope.task_id
+            or operation.profile_id != binding.pins.profile_id
+            or evidence is None
+            or lock is None
+            or lock.held
+            or binding.unresolved
+            or not binding.cleanup_attempted
+            or not binding.scope_empty_proven
+            or binding.terminal_reply is None
+            or binding.terminal_reply.resolution != "RESOLVED"
+            or binding.resolution_request is None
+            or binding.session_join is None
+            or not external_session_join_receipt_matches(
+                evidence.placement.streams, binding.session_join
+            )
+            or binding.manager_anchor is not None
+            or binding.manager_anchor_context is not None
+            or binding.cleanup_guard is None
+            or binding.cleanup_guard._binding is not binding
+        ):
+            raise ProductOwnerOperationError("completed Task cleanup invocation differs")
+        from agent_harness.providers.codex.process_supervisor import ProcessScopeSupervisor
+
+        supervisor = evidence.supervisor
+        if (
+            type(supervisor) is not ProcessScopeSupervisor
+            or not supervisor._process_waited
+            or not supervisor._output_endpoints_finalized
+            or supervisor._lock is not None
+        ):
+            raise ProductOwnerOperationError("completed Task cleanup has not joined all helpers")
+        binding.task_lock.revalidate(binding.task_key)
+        try:
+            self._generation_source.validate(
+                binding,
+                for_launch=False,
+                active_task_recovery=active_task_recovery,
+            )
+        except Exception as error:
+            raise ProductOwnerOperationError("completed Task cleanup authority changed") from error
+
+    def _register_owner_visit_finalizer(
+        self,
+        binding: _OwnerOperationBinding,
+        key: TaskKey,
+        task_lock: Any,
+        lease: ProductProcessUseLease,
+        finalizer: OwnerVisitFinalizer,
+    ) -> None:
+        """Retain async cleanup for proof sessions until this exact Task visit ends."""
+        if (
+            type(binding) is not _OwnerOperationBinding
+            or binding.task_key != key
+            or binding.task_lock is not task_lock
+            or binding.lease is not lease
+            or asyncio.current_task() is not binding.owner_task
+            or not callable(finalizer)
+        ):
+            raise ProductOwnerOperationError(
+                "recovery finalizer differs from the active Task visit"
+            )
+        self._owner_visit_finalizers.append((key, task_lock, lease, finalizer))
+
+    async def _finish_owner_visit(
+        self, key: TaskKey, task_lock: Any, lease: ProductProcessUseLease
+    ) -> None:
+        """Invalidate unconsumed proof sessions before the visit releases its Task lock/lease."""
+        owner = asyncio.current_task()
+        if (
+            owner is None
+            or lease._owner_task is not owner
+            or lease._gate._active_lease is not lease
+        ):
+            raise ProductOwnerOperationError("owner visit finalizer has no active exact lease")
+        if any(
+            finalizer_key != key or finalizer_lock is not task_lock or finalizer_lease is not lease
+            for finalizer_key, finalizer_lock, finalizer_lease, _finalizer in (
+                self._owner_visit_finalizers
+            )
+        ):
+            raise ProductOwnerOperationError("owner visit finalizer differs from its Task lock")
+        finalizers = tuple(reversed(self._owner_visit_finalizers))
+        self._owner_visit_finalizers.clear()
+        try:
+            first_error: BaseException | None = None
+            for _key, _task_lock, _lease, finalizer in finalizers:
+                try:
+                    await finalizer()
+                except BaseException as error:
+                    if first_error is None:
+                        first_error = error
+            if first_error is not None:
+                raise first_error
+        finally:
+            self._completed_task_cleanup = None
 
     async def stop_active_exact_unit(self) -> object:
         """Acquire a live pinned anchor and stop only the exact retained operation unit."""
@@ -776,6 +963,7 @@ class ProductOwnerOperationCoordinator:
             kind=kind,
             operation=operation,
         )
+        self._completed_task_cleanup = None
         if self._generation_source is not None:
             try:
                 self._generation_source.validate(binding, for_launch=True)
@@ -924,7 +1112,9 @@ class ProductOwnerOperationCoordinator:
                 self._port._unbind(channel)
 
         try:
-            return await pump.run_with_port(with_channel)
+            result = await pump.run_with_port(with_channel)
+            self._remember_completed_task_cleanup(binding)
+            return result
         finally:
             if not binding.unresolved and self._active_binding is binding:
                 self._active_binding = None

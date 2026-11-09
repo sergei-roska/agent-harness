@@ -3859,3 +3859,28 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The focused Codex process-use recovery module passed 24 tests, including session lock retention
   across an awaited turn and release on success, exception and cancellation. Scoped Ruff, mypy,
   formatting and diff checks passed. No owner authority, issuer, or ProductRuntime wiring is added.
+
+## 219. M2-P2b active Task boundary recovery wired offline (2026-11-09)
+
+- Source commit: `56de690` on `feat/m2-active-recovery-authority`.
+- Wired the private process-bound ProductRuntime composition to a same-visit completed-cleanup
+  witness, exact-invocation recovery session, and ProductRunner's admission-bound proof consumer.
+  Witness issuance requires joined child/helper work, finalized output, released launch-owned
+  profile resources, exact terminal `RESOLVED`, and current owner pins. A witness is claimed once
+  by its owning Task visit and lease.
+- Added distinct active-recovery authority: only a current RUNNING owner with open admission and
+  unset cancellation may proceed. It uses no stop authority, selects one exact Task invocation,
+  validates stable complete generation history, accepts only the original `OBSERVED` history plus
+  its terminal `PROVEN_EMPTY` append, retains the caller fence and profile recovery lock through
+  under-admission consumption, and rechecks the full journal before accepting the candidate.
+  Cleanup finalizers release recovery resources before the Task lock and generation lease.
+- Focused tests cover real SQLite-backed generation-source validation across the exact terminal
+  append, owner cancellation refusal, real coordinator witness issuance and claim-once behavior,
+  foreign-task and replay refusal, candidate issuance and consumption, STOP during recovery and
+  before consumption, session cancellation release, and finalizer ordering. The authority,
+  candidate, recovery, finalizer and private-composition selector passed 31 tests. Scoped Ruff,
+  format, mypy, diff and ASCII checks passed. Independent review approved the bounded offline slice.
+- This does not enable process-bound START through ordinary startup or the CLI. Installed-child
+  recovery, full P2/P3 acceptance, S2 live authorization, Role-specific decisions and the remaining
+  M2 gates are open. No provider process, systemd action, live model turn, account action, paid
+  operation or external write ran. See the [2aa delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2aa-wire-active-task-recovery-to-the-private-owner-composition).

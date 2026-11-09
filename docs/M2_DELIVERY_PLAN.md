@@ -922,6 +922,34 @@ profile recovery-lock pass, fresh `PROVEN_EMPTY` evidence, or active-generation 
 See [MASTER_PLAN section 216](MASTER_PLAN.md#216-m2-p2b-2z-productrunner-proof-consumer-gate-implemented-offline-2026-11-09)
 and the [2y recovery-pass contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-active-generation-task-boundary-recovery-pass-contract).
 
+#### M2-P2b-2aa. Wire active Task recovery to the private owner composition
+
+Status: implemented and independently approved offline on 2026-11-09. Source commit: `56de690`.
+Boundary: the private
+process-bound owner composition, Codex exact-invocation recovery session, ProductRunner admission
+consumer, and owner-visit cleanup finalizer. Ordinary startup remains `FIXED_FAKE_V1`.
+
+After the exact owner cleanup resolves, the coordinator retains a same-visit cleanup witness only
+after child/helper joins, output finalization, and release of launch-owned profile resources. The
+active Task boundary claims that witness once and requires RUNNING owner authority, open admission,
+the exact Task invocation, and unchanged owner/provider/capsule pins. It runs the exact-target
+profile recovery session without stop authority, retains its caller fence and profile lock through
+the ProductRunner consumer, and rechecks the complete generation journal and selected terminal
+`PROVEN_EMPTY` record under admission. Session finalizers run before the Task lock and generation
+lease are released.
+
+Focused tests exercise real SQLite-backed OBSERVED-to-PROVEN_EMPTY generation validation, owner
+cancellation refusal, coordinator witness issuance and claim-once behavior, foreign-task and replay
+refusal, exact candidate consumption, STOP during recovery and before consumption, recovery-session
+release on cancellation, and finalizer ordering. The focused authority, candidate, recovery,
+finalizer, and private-composition selector passed 31 tests. Scoped Ruff, format, mypy, diff and ASCII
+checks passed. No provider process, systemd action, live model turn, account action, paid operation,
+or external write ran.
+
+This is private offline composition evidence. It does not add process-bound START selection, enable
+the Codex basis through the CLI, complete installed-child recovery, or close P2/P3 and M2 live gates.
+See [MASTER_PLAN section 219](MASTER_PLAN.md#219-m2-p2b-active-task-boundary-recovery-wired-offline-2026-11-09).
+
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
 Status: independently reviewed and accepted offline on 2026-11-08. Baseline: `aa5e791`.

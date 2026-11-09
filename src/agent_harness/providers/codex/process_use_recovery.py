@@ -91,6 +91,7 @@ class ProcessUseRecoverySession:
 
     result: ProcessUseRecoveryResult
     profile_lock: HeldProfileRecoveryLock
+    journal_records: tuple[ProviderProcessUseRecord, ...]
 
 
 @dataclass(frozen=True)
@@ -501,6 +502,7 @@ async def recover_profile_process_uses(
     _clock: Callable[[], datetime] | None = None,
     target_invocation_key: ProviderInvocationKey | None = None,
     _locked_result_consumer: _LockedResultConsumer | None = None,
+    _authority_check: Callable[[], None] | None = None,
 ) -> ProcessUseRecoveryResult:
     """Run recovery and release its profile lock before returning, for compatibility."""
     async with recover_profile_process_use_session(
@@ -520,6 +522,7 @@ async def recover_profile_process_uses(
         _clock=_clock,
         target_invocation_key=target_invocation_key,
         _locked_result_consumer=_locked_result_consumer,
+        _authority_check=_authority_check,
     ) as session:
         return session.result
 
@@ -549,6 +552,7 @@ async def recover_profile_process_use_session(
     _clock: Callable[[], datetime] | None = None,
     target_invocation_key: ProviderInvocationKey | None = None,
     _locked_result_consumer: _LockedResultConsumer | None = None,
+    _authority_check: Callable[[], None] | None = None,
 ) -> AsyncIterator[ProcessUseRecoverySession]:
     """Recover every retained V2 process use for one profile under caller-owned fences.
 
@@ -577,19 +581,30 @@ async def recover_profile_process_use_session(
         and type(target_invocation_key) is not ProviderInvocationKey
     ):
         raise ProcessUseRecoveryError("target invocation key is invalid")
+    if _authority_check is not None and not callable(_authority_check):
+        raise ProcessUseRecoveryError("recovery authority check is invalid")
+
+    def check_authority() -> None:
+        if _authority_check is not None:
+            _authority_check()
+
     clock: Callable[[], datetime] = (lambda: datetime.now(UTC)) if _clock is None else _clock
 
     async with recovery_fence:
+        check_authority()
         verify_capsule_physical_identities(capsule)
+        check_authority()
         generation_records: tuple[_ValidatedRecord, ...] | None = None
         if target_invocation_key is None:
             records = _read_profile_records(
                 journal, capsule, runtime_id, owner_generation, profile_id
             )
         else:
+            check_authority()
             generation_records = _read_generation_records(
                 journal, capsule, runtime_id, owner_generation
             )
+            check_authority()
             records = tuple(
                 item for item in generation_records if item.intent.profile_id == profile_id
             )
@@ -613,8 +628,12 @@ async def recover_profile_process_use_session(
         # Stop every known active unit, then establish an initial complete empty snapshot for
         # every unresolved record before contending on the inherited profile lock.
         for item in pending:
+            check_authority()
             async with _manager_factory(item.intent, item.parent, capsule) as anchor:
+                check_authority()
+                check_authority()
                 initial_unit = await _unit_observer(item.intent, item.parent, capsule, anchor)
+                check_authority()
                 if isinstance(initial_unit, UnitPresentActiveObservation):
                     if target_invocation_key is not None:
                         raise ProcessUseRecoveryError(
@@ -631,25 +650,36 @@ async def recover_profile_process_use_session(
                     if stop_result.unit_name != item.intent.unit_name:
                         raise ProcessUseRecoveryError("exact stopper returned a mismatched unit")
                 post_stop = await _unit_observer(item.intent, item.parent, capsule, anchor)
+                check_authority()
                 _check_unit_observation(post_stop, item.intent)
                 initial = _subtree_observer(item.intent, item.parent, capsule)
+                check_authority()
                 _check_empty_snapshot(initial, item.intent, capsule)
                 if post_stop.observed_at > initial.started_at:
                     raise ProcessUseRecoveryError(
                         "post-stop unit observation follows the initial cgroup snapshot"
                     )
                 initial_snapshots[item.intent.process_use_id] = initial
+            check_authority()
 
         appended: list[ProviderProcessUseEvent] = []
         evidences: dict[str, CodexProvenEmptyProcessUse] = {}
         final_snapshots: dict[str, CgroupV2SubtreeSnapshot] = {}
         with ExitStack() as resources:
+            check_authority()
             profile_lock = resources.enter_context(_lock_acquirer(capsule, profile_id))
             profile_lock.revalidate()
+            check_authority()
             for item in selected_records:
+                check_authority()
                 async with _manager_factory(item.intent, item.parent, capsule) as anchor:
+                    check_authority()
+                    check_authority()
                     manager_before = await anchor.revalidate()
+                    check_authority()
+                    check_authority()
                     before = await _unit_observer(item.intent, item.parent, capsule, anchor)
+                    check_authority()
                     _check_unit_observation(before, item.intent)
                     filesystem = _subtree_observer(item.intent, item.parent, capsule)
                     _check_empty_snapshot(filesystem, item.intent, capsule)
@@ -663,13 +693,16 @@ async def recover_profile_process_use_session(
                             "cgroup mount identity changed between snapshots"
                         )
                     after = await _unit_observer(item.intent, item.parent, capsule, anchor)
+                    check_authority()
                     _check_unit_observation(after, item.intent)
                     _check_observation_bracket(before, filesystem, after)
                     manager_after = await anchor.revalidate()
+                    check_authority()
                     if not _same_manager(manager_before, manager_after):
                         raise ProcessUseRecoveryError(
                             "manager identity changed during final checks"
                         )
+                check_authority()
                 if anchor.after is not None:
                     if not _same_manager(manager_after, anchor.after):
                         raise ProcessUseRecoveryError("manager identity changed before proof build")
@@ -705,14 +738,21 @@ async def recover_profile_process_use_session(
                 evidences[item.intent.process_use_id] = evidence
 
             inventory_intent = records[0]
+            check_authority()
             async with _manager_factory(
                 inventory_intent.intent, inventory_intent.parent, capsule
             ) as inventory_anchor:
+                check_authority()
+                check_authority()
                 await inventory_anchor.revalidate()
+                check_authority()
                 inventory = _inventory_observer(
                     inventory_intent.intent, inventory_intent.parent, capsule
                 )
+                check_authority()
                 await inventory_anchor.revalidate()
+                check_authority()
+            check_authority()
             if inventory.profile_id != profile_id or any(
                 entry.unit_name not in known_units for entry in inventory.entries
             ):
@@ -729,6 +769,7 @@ async def recover_profile_process_use_session(
 
             # Ensure no history changed after the initial full-page validation. Terminal records
             # stay terminal; newly appended proofs are re-read and validated on the next pass.
+            check_authority()
             latest_records = (
                 _read_generation_records(journal, capsule, runtime_id, owner_generation)
                 if generation_records is not None
@@ -736,6 +777,7 @@ async def recover_profile_process_use_session(
                     journal, capsule, runtime_id, owner_generation, profile_id
                 )
             )
+            check_authority()
             expected_records = generation_records if generation_records is not None else records
             if latest_records != expected_records:
                 raise ProcessUseRecoveryError("profile process-use history changed during recovery")
@@ -750,8 +792,11 @@ async def recover_profile_process_use_session(
                     evidences[process_use_id],
                     clock(),
                 )
+                check_authority()
                 profile_lock.revalidate()
+                check_authority()
                 stored = journal.append_process_use_event(event_input)
+                check_authority()
                 if (
                     stored.process_use_id != event_input.process_use_id
                     or stored.sequence != event_input.sequence
@@ -761,7 +806,9 @@ async def recover_profile_process_use_session(
                     or stored.event_digest != hashlib.sha256(event_input.event_payload).hexdigest()
                 ):
                     raise ProcessUseRecoveryError("PROVEN_EMPTY append acknowledgement differs")
+                check_authority()
                 readback = journal.get_process_use(process_use_id)
+                check_authority()
                 if (
                     readback is None
                     or readback.intent != item.parent
@@ -773,9 +820,11 @@ async def recover_profile_process_use_session(
                 appended.append(stored)
 
             if generation_records is not None:
+                check_authority()
                 post_append_records = _read_generation_records(
                     journal, capsule, runtime_id, owner_generation
                 )
+                check_authority()
                 expected_record_map = {
                     item.record.intent.process_use_id: item.record for item in generation_records
                 }
@@ -805,11 +854,21 @@ async def recover_profile_process_use_session(
                 profile_inventory=inventory,
             )
             if _locked_result_consumer is not None:
+                check_authority()
                 profile_lock.revalidate()
                 consumed = await _locked_result_consumer(result, profile_lock)
+                check_authority()
                 profile_lock.revalidate()
                 if not consumed:
                     raise ProcessUseRecoveryError(
                         "lock-held proof consumer refused the recovery result"
                     )
-            yield ProcessUseRecoverySession(result=result, profile_lock=profile_lock)
+            check_authority()
+            yield ProcessUseRecoverySession(
+                result=result,
+                profile_lock=profile_lock,
+                journal_records=tuple(item.record for item in post_append_records)
+                if generation_records is not None
+                else (),
+            )
+            check_authority()

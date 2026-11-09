@@ -64,6 +64,7 @@ from agent_harness.runtime.product_owner_operation import (
     ProductOwnerOperationPinSet,
     QuotaOwnerOperation,
     TaskOwnerOperation,
+    _OwnerOperationBinding,
 )
 from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
 from agent_harness.runtime.product_process_use_pump import (
@@ -1451,3 +1452,60 @@ class _ProcessRequestAdapter(FakeProviderAdapter):
             actions=actions,
             dispatch_handoff=dispatch_handoff,
         )
+
+
+@pytest.mark.asyncio
+async def test_owner_visit_finalizer_runs_before_generation_lease_release(
+    tmp_path: Path,
+) -> None:
+    capsule = _capsule(tmp_path)
+    pins = _pins(capsule)
+    gate = ProductProcessUseGate(str(capsule.candidate_generation))
+    lease = await gate.acquire(str(capsule.candidate_generation))
+    owner = asyncio.current_task()
+    assert owner is not None
+    key = TaskKey(project_id=PROJECT, task_id="task.owner-finalizer")
+    task_lock = object()
+    invocation_key = ProviderInvocationKey(
+        scope=RunScope(project_id=PROJECT, task_id=key.task_id, run_id="run.finalizer"),
+        attempt_id="attempt.finalizer",
+        request_id="request.finalizer",
+    )
+    operation = TaskOwnerOperation(
+        task_key=key,
+        invocation_key=invocation_key,
+        attempt_id=invocation_key.attempt_id,
+        plan_digest="d" * 64,
+        profile_id="profile.alpha",
+    )
+    coordinator = ProductOwnerOperationCoordinator(
+        str(capsule.candidate_generation),
+        pins,
+        cast(Any, lambda *_args: asyncio.sleep(0)),
+        cast(Any, lambda *_args: asyncio.sleep(0)),
+    )
+    binding = _OwnerOperationBinding(
+        owner_task=owner,
+        task_key=key,
+        task_lock=task_lock,
+        lease=lease,
+        generation=str(capsule.candidate_generation),
+        pins=pins,
+        kind="TASK",
+        operation=operation,
+    )
+    coordinator._completed_task_cleanup = binding
+    finalized: list[bool] = []
+
+    async def finalize() -> None:
+        assert gate._active_lease is lease
+        finalized.append(True)
+
+    coordinator._register_owner_visit_finalizer(binding, key, task_lock, lease, finalize)
+    await coordinator._finish_owner_visit(key, task_lock, lease)
+
+    assert finalized == [True]
+    assert gate._active_lease is lease
+    assert coordinator._completed_task_cleanup is None
+    gate.release(lease)
+    assert gate._active_lease is None
