@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from agent_harness.contracts.common import ContractModel, NonBlankText, OpaqueId, PositiveRevision
 
@@ -21,6 +21,13 @@ class ProductTaskSubmissionRequest(ContractModel):
     goal: NonBlankText
     acceptance_criteria: tuple[NonBlankText, ...] = Field(min_length=1)
     constraints: tuple[NonBlankText, ...] = ()
+
+    @field_validator("acceptance_criteria", "constraints", mode="before")
+    @classmethod
+    def require_ordered_text_sequences(cls, value: object) -> object:
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("request text collections must be ordered lists or tuples")
+        return value
 
     @model_validator(mode="after")
     def validate_request_size(self) -> ProductTaskSubmissionRequest:

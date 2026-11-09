@@ -64,6 +64,13 @@ def test_product_submission_rejects_empty_criteria_and_fixture_fields() -> None:
                 "scenario": "SUCCESS",
             }
         )
+    with pytest.raises(ValidationError, match="ordered lists or tuples"):
+        ProductTaskSubmissionRequest.model_validate(
+            {
+                **fields,
+                "acceptance_criteria": {"Check the result."},
+            }
+        )
 
 
 def test_product_submission_request_is_bounded_by_normalized_size() -> None:
