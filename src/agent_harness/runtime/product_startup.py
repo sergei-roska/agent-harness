@@ -13,7 +13,6 @@ from agent_harness.contracts.runtime import (
     RuntimeOwnerIdentity,
 )
 from agent_harness.core.product_runner_types import ProcessBoundary
-from agent_harness.providers.codex.manager_context import prelaunch_manager_root
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2, load_recovery_capsule
 from agent_harness.runtime.local import (
     LocalOwnerLock,
@@ -49,7 +48,7 @@ def start_product_runtime(
     *,
     expected_launch_binding: ProductRuntimeLaunchBinding,
     process_boundary: ProcessBoundary | None = None,
-    _manager_capture: Any = prelaunch_manager_root,
+    _manager_capture: Any = None,
 ) -> ProductRuntimeGeneration:
     """Claim one pending START, acknowledge READY, and retain its owner lock."""
     owner_lock = LocalOwnerLock(state_root, existing_only=True)
@@ -89,8 +88,10 @@ def start_product_runtime(
                 "legacy process boundary cannot be combined with Codex process-bound startup"
             )
         if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
-            if _manager_capture is not prelaunch_manager_root and not callable(_manager_capture):
-                raise ProductRuntimeStartupError("private manager capture seam is invalid")
+            if not callable(_manager_capture):
+                raise ProductRuntimeStartupError(
+                    "process-bound START requires a private offline manager capture injection"
+                )
             try:
                 asyncio.get_running_loop()
             except RuntimeError:

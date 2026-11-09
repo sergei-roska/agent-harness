@@ -1588,6 +1588,30 @@ def test_process_bound_start_without_codex_membership_refuses_before_claim(
     assert record is not None and record.outcome == "PENDING"
 
 
+def test_process_bound_start_without_private_manager_injection_refuses_before_claim(
+    tmp_path: Path,
+) -> None:
+    root, command, _digest, binding = _process_bound_start_inputs(
+        tmp_path, command_id="command.start.codex-no-private-injection"
+    )
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+    )
+    before = control.get_head()
+    with pytest.raises(ProductRuntimeStartupError, match="bootstrap failed") as error:
+        start_product_runtime(
+            root,
+            RUNTIME,
+            command.command_id,
+            expected_launch_binding=binding,
+        )
+    assert isinstance(error.value.__cause__, ProductRuntimeStartupError)
+    assert "private offline manager capture" in str(error.value.__cause__)
+    assert control.get_head() == before
+    record = control.get_command(command.command_id)
+    assert record is not None and record.outcome == "PENDING"
+
+
 def test_process_bound_start_refuses_changed_project_profile_pair_before_claim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
