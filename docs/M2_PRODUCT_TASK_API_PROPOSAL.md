@@ -6,13 +6,15 @@ Runtime is STOPPED or STOPPING and for Task-scoped resume requests received whil
 or STOPPING. Neither request type may dispatch in the stopping generation. The standalone SQLite
 Product submission queue and one-record owner reconciler are implemented and independently accepted
 offline; the existing-only queue is pinned as a fixed Product Runtime resource, and tracked owner-loop
-submission delivery is implemented offline. One protected Product submission route and queue-only
-service are implemented and independently reviewed: `POST /api/v1/product/projects/{project_id}/tasks`.
-It is available only when an application is explicitly composed with existing Product Runtime
-resources and a server-owned Project-revision snapshot selector. It does not create Product
-resources, create a Task or Run, start Runtime, or dispatch. The launcher supports this route only
-through explicit Product flags, and refuses missing resources or invocation-store migration. Its
-default and fixture modes do not compose Product resources. Task list/detail/artifact routes,
+submission delivery is implemented offline. The protected submission POST and bounded Task list GET
+are implemented: `POST /api/v1/product/projects/{project_id}/tasks` queues a request, while
+`GET /api/v1/product/projects/{project_id}/tasks` reads current TaskStore heads. The list omits
+queued submissions without a Task record and does not expose goal text. Both routes are available
+only when an application is explicitly composed with existing Product Runtime resources; POST also
+requires a server-owned Project-revision snapshot selector. They do not create Product resources,
+Tasks or Runs, start Runtime, or dispatch. The launcher exposes them only through explicit Product
+flags and refuses missing resources or invocation-store migration. Its default and fixture modes do
+not compose Product resources. Task detail/artifact routes,
 cancellation storage, review actor mapping, Task-scoped resume
 storage/delivery, and UI actions remain unimplemented. The existing fixture API remains test-only
 and is not a Product Task interface.
@@ -104,6 +106,12 @@ List pagination is scoped to one Project and follows the accepted TaskStore page
 does not scan every Project, Run, Artifact or filesystem workspace. Cross-Project identifiers are
 refused without revealing foreign Task existence.
 
+The implemented Task list accepts `limit` from 1 through 128 (default 50) and an opaque canonical
+Project-scoped cursor. Each item contains Project ID, Task ID, exact Task state, Task journal
+revision, current Run ID and Task timestamps; it omits goal and constraint text. It reads current
+TaskStore heads only. A submission that is still queued without a Task record is not part of this
+list; the accepted POST receipt remains its durable delivery observation until the Task exists.
+
 ## Cancellation
 
 The HTTP response acknowledges a durable cancellation request, not cancellation completion. The
@@ -165,17 +173,18 @@ the accepted Task, Run, artifact, owner and loopback API contracts.
 
 All defaults in this table are user-approved. Standalone submission storage, a bounded owner
 reconciliation helper, tracked owner-loop submission delivery, and the explicitly composed Product
-submission POST route are implemented offline. The launcher can explicitly compose existing
-Product resources with fixed Project-revision snapshot bindings; the default and fixture modes do
-not enable this route. Task list/detail/artifact routes, Task-scoped resume
+submission POST and Task list GET routes are implemented offline. The launcher can explicitly
+compose existing Product resources with fixed Project-revision snapshot bindings; the default and
+fixture modes do not enable these routes. Task detail/artifact routes, Task-scoped resume
 storage/delivery, cancellation storage, review actor mapping, and UI actions remain unimplemented.
 
 ## Acceptance gates
 
-These are the complete T1 acceptance gates. The current POST-only slice establishes bounded queue
-submission, request replay/conflict handling, exact-revision snapshot validation, loopback
-protection, owner/fixture separation, and an explicit existing-resource launcher composition. It
-does not claim the remaining routes or end-to-end Task delivery through the SQLite store and owner.
+These are the complete T1 acceptance gates. The current POST and list slices establish bounded queue
+submission, request replay/conflict handling, exact-revision snapshot validation, bounded
+Project-scoped TaskStore paging, loopback protection, owner/fixture separation, and explicit
+existing-resource launcher composition. They do not claim the remaining routes or end-to-end Task
+delivery through the SQLite store and owner.
 
 Route implementation must durably queue a new submission received during STOPPING until the next
 START; it cannot dispatch on the stopping generation. Implementation must preserve the accepted

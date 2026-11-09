@@ -1,11 +1,14 @@
-"""Queue-only Product Task HTTP submission API.
+"""Queue-only Product Task submission and bounded list API.
 
 This router is separate from the fixture API. It requires an explicitly composed Product service
-and only records immutable requests; Product owner delivery remains in the Runtime owner loop.
+and leaves submission delivery in the Product Runtime owner loop. Its Task list reads only current
+TaskStore heads and does not expose request or execution-store records.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -34,12 +37,16 @@ from agent_harness.state.product_submissions import (
     ProductSubmissionStoreFull,
     StoredProductSubmission,
 )
+from agent_harness.state.tasks import TaskPage, TaskPageCursor
 
 _API_PREFIX = "/api/v1"
 
 _ID = TypeAdapter(OpaqueId)
 _REVISION = TypeAdapter(PositiveRevision)
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_CURSOR_TOKEN = re.compile(r"^[A-Za-z0-9_-]{1,512}$")
+_MAX_TASK_PAGE_SIZE = 128
+_DEFAULT_TASK_PAGE_SIZE = 50
 
 
 class ProductTaskApiError(Exception):
@@ -132,6 +139,16 @@ class _ProductTaskSubmissionStore(Protocol):
     def register(self, request_json: bytes, snapshot_id: str) -> StoredProductSubmission: ...
 
 
+class _ProductTaskStore(Protocol):
+    def list_project_tasks(
+        self,
+        project_id: str,
+        *,
+        after: TaskPageCursor | None,
+        page_size: int,
+    ) -> TaskPage: ...
+
+
 class _ProductTaskApiResources(Protocol):
     @property
     def configuration(self) -> _ProductTaskConfiguration: ...
@@ -141,6 +158,9 @@ class _ProductTaskApiResources(Protocol):
 
     @property
     def submissions(self) -> _ProductTaskSubmissionStore: ...
+
+    @property
+    def tasks(self) -> _ProductTaskStore: ...
 
     @property
     def bindings(self) -> Sequence[_ProductTaskProjectBinding]: ...
@@ -292,6 +312,73 @@ class ProductTaskSubmissionService:
         except Exception as error:
             raise _unavailable() from error
 
+    def list_tasks(
+        self,
+        project_id: str,
+        *,
+        cursor: str | None,
+        page_size: int,
+    ) -> TaskPage:
+        """Read one bounded Project page from the authoritative current Task journal."""
+        try:
+            valid_project_id = _ID.validate_python(project_id, strict=True)
+        except (ValidationError, TypeError, ValueError) as error:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Product Project identifier is invalid"
+            ) from error
+        if type(page_size) is not int or not 1 <= page_size <= _MAX_TASK_PAGE_SIZE:
+            raise ProductTaskApiError(
+                400, "invalid_page_size", "the Task page size must be from 1 through 128"
+            )
+        after = _decode_task_page_cursor(cursor, valid_project_id)
+
+        try:
+            self._resources.validate()
+            project = self._resources.configuration.get_latest_project(valid_project_id)
+            binding = next(
+                (item for item in self._resources.bindings if item.project_id == valid_project_id),
+                None,
+            )
+        except Exception as error:
+            raise _unavailable() from error
+        if (
+            project is None
+            or project.project_id != valid_project_id
+            or binding is None
+            or binding.role_id not in project.enabled_role_ids
+        ):
+            raise ProductTaskApiError(404, "not_found", "the Product Project was not found")
+
+        try:
+            page = self._resources.tasks.list_project_tasks(
+                valid_project_id,
+                after=after,
+                page_size=page_size,
+            )
+            if (
+                not isinstance(page, TaskPage)
+                or len(page.items) > page_size
+                or any(
+                    item.task.project_id != valid_project_id
+                    or item.task.runner_kind != "PRODUCT"
+                    or (
+                        item.current_run is not None
+                        and (
+                            item.current_run.project_id != valid_project_id
+                            or item.current_run.task_id != item.task.task_id
+                        )
+                    )
+                    for item in page.items
+                )
+                or (
+                    page.next_cursor is not None and page.next_cursor.project_id != valid_project_id
+                )
+            ):
+                raise ValueError("TaskStore returned an invalid Project page")
+            return page
+        except Exception as error:
+            raise _unavailable() from error
+
     def _validate_snapshot(
         self,
         snapshot: ConfigurationSnapshot | None,
@@ -369,6 +456,71 @@ def _unavailable() -> ProductTaskApiError:
     )
 
 
+def _decode_task_page_cursor(token: str | None, project_id: str) -> TaskPageCursor | None:
+    if token is None:
+        return None
+    if not isinstance(token, str) or not _CURSOR_TOKEN.fullmatch(token):
+        raise ProductTaskApiError(400, "invalid_cursor", "the Task cursor is invalid")
+    try:
+        raw = base64.b64decode(
+            token + "=" * ((-len(token)) % 4),
+            altchars=b"-_",
+            validate=True,
+        )
+        cursor = TaskPageCursor.model_validate_json(raw, strict=True)
+        canonical_token = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+        if (
+            raw != cursor.model_dump_json().encode("ascii")
+            or canonical_token != token
+            or cursor.project_id != project_id
+        ):
+            raise ValueError("Task cursor is not canonical or belongs to another Project")
+        return cursor
+    except (binascii.Error, UnicodeDecodeError, ValidationError, TypeError, ValueError) as error:
+        raise ProductTaskApiError(400, "invalid_cursor", "the Task cursor is invalid") from error
+
+
+def _encode_task_page_cursor(cursor: TaskPageCursor | None) -> str | None:
+    if cursor is None:
+        return None
+    if not isinstance(cursor, TaskPageCursor):
+        raise ValueError("Task cursor is invalid")
+    try:
+        raw = cursor.model_dump_json().encode("ascii")
+    except (AttributeError, UnicodeEncodeError, TypeError, ValueError) as error:
+        raise ValueError("Task cursor is invalid") from error
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _parse_task_list_query(request: Request) -> tuple[int, str | None]:
+    raw_query = request.scope.get("query_string", b"")
+    if not isinstance(raw_query, bytes) or len(raw_query) > 1024:
+        raise ProductTaskApiError(400, "invalid_query", "the Task list query is invalid")
+    parameters = request.query_params
+    if set(parameters.keys()) - {"limit", "cursor"}:
+        raise ProductTaskApiError(400, "invalid_query", "the Task list query is invalid")
+    limit_values = parameters.getlist("limit")
+    cursor_values = parameters.getlist("cursor")
+    if len(limit_values) > 1 or len(cursor_values) > 1:
+        raise ProductTaskApiError(400, "invalid_query", "the Task list query is invalid")
+    page_size = _DEFAULT_TASK_PAGE_SIZE
+    if limit_values:
+        value = limit_values[0]
+        if not value.isascii() or not value.isdigit() or len(value) > 3:
+            raise ProductTaskApiError(
+                400, "invalid_page_size", "the Task page size must be from 1 through 128"
+            )
+        page_size = int(value)
+    if not 1 <= page_size <= _MAX_TASK_PAGE_SIZE:
+        raise ProductTaskApiError(
+            400, "invalid_page_size", "the Task page size must be from 1 through 128"
+        )
+    cursor = cursor_values[0] if cursor_values else None
+    if cursor is not None and (not cursor or not _CURSOR_TOKEN.fullmatch(cursor)):
+        raise ProductTaskApiError(400, "invalid_cursor", "the Task cursor is invalid")
+    return page_size, cursor
+
+
 def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | None) -> None:
     """Install additive Product routes; fixture service data remains separately namespaced."""
     app.state.product_task_submission_service = service
@@ -406,6 +558,71 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
         return JSONResponse(
             response,
             status_code=202,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get(
+        "/projects/{project_id}/tasks",
+        summary="List current Product Tasks",
+        description=(
+            "Returns one bounded page of current TaskStore heads for an existing Product Project. "
+            "The opaque cursor is scoped to that Project. Pending submissions without a TaskStore "
+            "record are not included."
+        ),
+        openapi_extra={
+            "parameters": [
+                {
+                    "name": "limit",
+                    "in": "query",
+                    "required": False,
+                    "schema": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": _MAX_TASK_PAGE_SIZE,
+                        "default": _DEFAULT_TASK_PAGE_SIZE,
+                    },
+                },
+                {
+                    "name": "cursor",
+                    "in": "query",
+                    "required": False,
+                    "schema": {"type": "string", "minLength": 1, "maxLength": 512},
+                },
+            ]
+        },
+    )
+    async def list_product_tasks(request: Request, project_id: str) -> JSONResponse:
+        page_size, cursor = _parse_task_list_query(request)
+        page = await run_in_threadpool(
+            _service(request).list_tasks,
+            project_id,
+            cursor=cursor,
+            page_size=page_size,
+        )
+        tasks = [
+            {
+                "project_id": stored.task.project_id,
+                "task_id": stored.task.task_id,
+                "task_state": stored.task.state,
+                "task_revision": stored.storage_revision,
+                "current_run_id": (
+                    None if stored.current_run is None else stored.current_run.run_id
+                ),
+                "created_at": stored.task.created_at.isoformat().replace("+00:00", "Z"),
+                "updated_at": stored.task.updated_at.isoformat().replace("+00:00", "Z"),
+                "finished_at": (
+                    None
+                    if stored.task.finished_at is None
+                    else stored.task.finished_at.isoformat().replace("+00:00", "Z")
+                ),
+            }
+            for stored in page.items
+        ]
+        return JSONResponse(
+            {
+                "tasks": tasks,
+                "next_cursor": _encode_task_page_cursor(page.next_cursor),
+            },
             headers={"Cache-Control": "no-store"},
         )
 

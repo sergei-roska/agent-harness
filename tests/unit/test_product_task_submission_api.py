@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import MutableMapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -17,6 +17,8 @@ from agent_harness.contracts import (
     GlobalInstructionBundle,
     ProjectDefinition,
     RoleDefinition,
+    RunScope,
+    TaskRecord,
 )
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
 from agent_harness.control_plane import product_api
@@ -35,6 +37,7 @@ from agent_harness.state.product_submissions import (
     ProductSubmissionReceipt,
     StoredProductSubmission,
 )
+from agent_harness.state.tasks import StoredTaskRecord, TaskPage, TaskPageCursor
 
 PORT = 8766
 PROJECT_ID = "project.product-api"
@@ -192,6 +195,26 @@ class FakeSubmissions:
         return stored
 
 
+class FakeTasks:
+    def __init__(self) -> None:
+        self.pages: dict[str | None, TaskPage] = {}
+        self.calls: list[tuple[str, TaskPageCursor | None, int]] = []
+        self.error: Exception | None = None
+
+    def list_project_tasks(
+        self,
+        project_id: str,
+        *,
+        after: TaskPageCursor | None,
+        page_size: int,
+    ) -> TaskPage:
+        self.calls.append((project_id, after, page_size))
+        if self.error is not None:
+            raise self.error
+        key = None if after is None else after.task_id
+        return self.pages[key]
+
+
 class FakeResources:
     def __init__(
         self, selected_project: ProjectDefinition, selected_snapshot: ConfigurationSnapshot
@@ -199,6 +222,7 @@ class FakeResources:
         self.configuration = FakeConfiguration(selected_project, selected_snapshot)
         self.catalog = FakeCatalog(selected_snapshot)
         self.submissions = FakeSubmissions()
+        self.tasks = FakeTasks()
         self.bindings = (FakeBinding(project_id=PROJECT_ID, role_id=ROLE_ID),)
         self.validate_calls = 0
 
@@ -258,6 +282,7 @@ def request(
     path: str,
     body: dict[str, Any] | None = None,
 ) -> LocalResponse:
+    request_path, _, query = path.partition("?")
     raw_body = b"" if body is None else json.dumps(body).encode("utf-8")
     messages: list[dict[str, Any]] = [
         {"type": "http.request", "body": raw_body, "more_body": False}
@@ -269,9 +294,9 @@ def request(
         "http_version": "1.1",
         "method": method,
         "scheme": "http",
-        "path": path,
-        "raw_path": path.encode("ascii"),
-        "query_string": b"",
+        "path": request_path,
+        "raw_path": request_path.encode("ascii"),
+        "query_string": query.encode("ascii"),
         "root_path": "",
         "headers": [
             (b"host", f"127.0.0.1:{PORT}".encode("ascii")),
@@ -339,6 +364,221 @@ def test_product_submit_persists_queue_receipt_without_synthesizing_task_state()
     assert resources.submissions.register_calls == 1
     assert resources.validate_calls == 1
     assert selector.calls == [(PROJECT_ID, 1)]
+
+
+def _stored_task(
+    task_id: str,
+    created_at: datetime,
+    *,
+    storage_revision: int = 1,
+    current_run_id: str | None = None,
+) -> StoredTaskRecord:
+    task = TaskRecord(
+        project_id=PROJECT_ID,
+        task_id=task_id,
+        snapshot_id=SNAPSHOT_ID,
+        goal="The private Task goal is not part of a list summary.",
+        acceptance_criteria=("The Task journal is retained.",),
+        runner_kind="PRODUCT",
+        created_at=created_at,
+        updated_at=created_at,
+    )
+    current_run = (
+        None
+        if current_run_id is None
+        else RunScope(
+            project_id=PROJECT_ID,
+            task_id=task_id,
+            run_id=current_run_id,
+        )
+    )
+    return StoredTaskRecord(
+        storage_revision=storage_revision,
+        task=task,
+        current_run=current_run,
+    )
+
+
+def test_product_task_list_returns_bounded_project_pages_and_scoped_cursor() -> None:
+    service, resources, _ = make_service()
+    first_task = _stored_task(
+        "task.product-api.first",
+        NOW,
+        storage_revision=3,
+        current_run_id="run.product-api.first",
+    )
+    second_task = _stored_task("task.product-api.second", NOW + timedelta(seconds=1))
+    cursor = TaskPageCursor(
+        project_id=PROJECT_ID,
+        created_at_us=int(NOW.timestamp() * 1_000_000),
+        task_id=first_task.task.task_id,
+    )
+    resources.tasks.pages = {
+        None: TaskPage(items=(first_task,), next_cursor=cursor),
+        first_task.task.task_id: TaskPage(items=(second_task,)),
+    }
+    app = make_app(service)
+    endpoint = f"/api/v1/product/projects/{PROJECT_ID}/tasks"
+
+    first = request(app, "GET", f"{endpoint}?limit=1")
+    first_body = first.json()
+    token = first_body["next_cursor"]
+    second = request(app, "GET", f"{endpoint}?limit=1&cursor={token}")
+
+    assert first.status_code == second.status_code == 200
+    assert first.headers["cache-control"] == second.headers["cache-control"] == "no-store"
+    assert first_body["tasks"] == [
+        {
+            "project_id": PROJECT_ID,
+            "task_id": first_task.task.task_id,
+            "task_state": "PENDING",
+            "task_revision": 3,
+            "current_run_id": "run.product-api.first",
+            "created_at": NOW.isoformat().replace("+00:00", "Z"),
+            "updated_at": NOW.isoformat().replace("+00:00", "Z"),
+            "finished_at": None,
+        }
+    ]
+    assert "goal" not in first_body["tasks"][0]
+    assert token
+    assert second.json()["tasks"][0]["task_id"] == second_task.task.task_id
+    assert second.json()["next_cursor"] is None
+    assert resources.tasks.calls == [
+        (PROJECT_ID, None, 1),
+        (PROJECT_ID, cursor, 1),
+    ]
+    assert resources.validate_calls == 2
+    assert resources.submissions.register_calls == 0
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_code"),
+    [
+        ("limit=0", "invalid_page_size"),
+        ("limit=129", "invalid_page_size"),
+        ("limit=1&limit=2", "invalid_query"),
+        ("unknown=1", "invalid_query"),
+        ("cursor=invalid!", "invalid_cursor"),
+        ("x" * 1025, "invalid_query"),
+    ],
+)
+def test_product_task_list_rejects_invalid_query_without_store_reads(
+    query: str, expected_code: str
+) -> None:
+    service, resources, _ = make_service()
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks?{query}",
+    )
+
+    assert response.status_code == 400
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == expected_code
+    assert resources.validate_calls == 0
+    assert resources.tasks.calls == []
+
+
+def test_product_task_list_hides_foreign_projects_and_cursor_scope() -> None:
+    service, resources, _ = make_service()
+    app = make_app(service)
+    foreign = request(
+        app,
+        "GET",
+        "/api/v1/product/projects/project.foreign/tasks",
+    )
+    foreign_cursor = product_api._encode_task_page_cursor(
+        TaskPageCursor(project_id="project.foreign", created_at_us=0, task_id="task.foreign")
+    )
+    cursor_response = request(
+        app,
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks?cursor={foreign_cursor}",
+    )
+
+    assert foreign.status_code == 404
+    assert foreign.json()["error"]["code"] == "not_found"
+    assert cursor_response.status_code == 400
+    assert cursor_response.json()["error"]["code"] == "invalid_cursor"
+    assert resources.tasks.calls == []
+
+
+def test_product_task_list_sanitizes_unreadable_or_non_product_store_pages() -> None:
+    service, resources, _ = make_service()
+    resources.tasks.error = RuntimeError("/private/database/path")
+    app = make_app(service)
+    endpoint = f"/api/v1/product/projects/{PROJECT_ID}/tasks"
+    unreadable = request(app, "GET", endpoint)
+
+    foreign_task = TaskRecord(
+        project_id="project.foreign",
+        task_id="task.foreign",
+        snapshot_id=SNAPSHOT_ID,
+        goal="Foreign Task",
+        acceptance_criteria=("Hidden",),
+        runner_kind="PRODUCT",
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    resources.tasks.error = None
+    resources.tasks.pages[None] = TaskPage(
+        items=(StoredTaskRecord(storage_revision=1, task=foreign_task),)
+    )
+    foreign_page = request(app, "GET", endpoint)
+
+    fixture_task = TaskRecord(
+        project_id=PROJECT_ID,
+        task_id="task.fixture",
+        snapshot_id=SNAPSHOT_ID,
+        goal="Fixture Task",
+        acceptance_criteria=("Hidden",),
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    resources.tasks.pages[None] = TaskPage(
+        items=(StoredTaskRecord(storage_revision=1, task=fixture_task),)
+    )
+    fixture_page = request(app, "GET", endpoint)
+
+    task_with_foreign_run = _stored_task(
+        "task.product-api.foreign-run", NOW, current_run_id="run.product-api.foreign-run"
+    ).model_copy(
+        update={
+            "current_run": RunScope(
+                project_id=PROJECT_ID,
+                task_id="task.product-api.other",
+                run_id="run.product-api.foreign-run",
+            )
+        }
+    )
+    resources.tasks.pages[None] = TaskPage(items=(task_with_foreign_run,))
+    foreign_run_page = request(app, "GET", endpoint)
+
+    for response in (unreadable, foreign_page, fixture_page, foreign_run_page):
+        assert response.status_code == 503
+        assert response.headers["cache-control"] == "no-store"
+        assert "/private/database/path" not in response.content.decode()
+        assert response.json()["error"]["code"] == "product_storage_unavailable"
+
+
+def test_product_task_list_openapi_documents_bounded_page_and_cursor() -> None:
+    service, _, _ = make_service()
+    operation = make_app(service).openapi()["paths"]["/api/v1/product/projects/{project_id}/tasks"][
+        "get"
+    ]
+    parameters = {item["name"]: item for item in operation["parameters"]}
+
+    assert parameters["limit"]["schema"] == {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 128,
+        "default": 50,
+    }
+    assert parameters["cursor"]["schema"] == {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512,
+    }
 
 
 def test_exact_retry_returns_same_identity_before_current_project_revision_check() -> None:

@@ -4,13 +4,15 @@ Status: accepted after independent read-only review on 2026-11-09. It refines th
 behavior in [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md). A separate standalone
 Product SQLite queue implementation is independently accepted offline. Tracked Product owner-loop
 delivery is implemented offline: the owner checks queues before scheduler discovery and reconciles at
-most one request per owner turn. A protected queue-only Product submission POST route is implemented
-for an explicitly composed FastAPI app; it requires existing Product Runtime resources and a
-server-owned exact-revision snapshot selector. The launcher exposes it only with explicit Product
-flags; its default and fixture modes do not compose Product resources. Product read/status routes,
-cancellation/review persistence and end-to-end owner delivery through HTTP remain open. The Product
-mode requires an existing state root, Runtime ID and exact-revision snapshot bindings. Startup
-refuses missing resources and invocation-store migration.
+most one request per owner turn. A protected queue-only Product submission POST and bounded Task
+list GET are implemented for an explicitly composed FastAPI app; they require existing Product
+Runtime resources, and POST also requires a server-owned exact-revision snapshot selector. GET reads
+current TaskStore heads only and omits queued submissions without a Task record. The launcher
+exposes both only with explicit Product flags; its default and fixture modes do not compose Product
+resources. Task detail/status projections, artifact access, cancellation/review persistence and
+end-to-end owner delivery through HTTP remain open. Product mode requires an existing state root,
+Runtime ID and exact-revision snapshot bindings. Startup refuses missing resources and invocation-store
+migration.
 The fixture submission catalog remains separate and is not a Product authority.
 
 ## Scope and ownership

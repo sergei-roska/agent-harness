@@ -4434,3 +4434,25 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path),
   [launcher](../launcher.sh), and focused
   [serve composition checks](../tests/unit/test_product_task_api_serve.py).
+
+## 246. M2-T1 bounded Product Task list API implemented (2026-11-09)
+
+- Added `GET /api/v1/product/projects/{project_id}/tasks`. It returns one bounded current
+  TaskStore page for a Product Project that is still bound to its Runtime Role. The page size is
+  1-128 (default 50), and its canonical base64url cursor is bound to the Project.
+- The response contains only Task ID, Task state and journal revision, current Run ID, and Task
+  timestamps. It omits goal text and queued submissions that do not yet have a TaskStore record.
+  Foreign Projects/cursors, fixture Tasks, mismatched Run scopes, invalid query values and unreadable
+  stores fail closed with sanitized no-store responses. The route performs no Task or Run writes.
+- The focused Product API module passed 19 tests, and two existing TaskStore pagination tests passed.
+  Scoped Ruff, format and mypy checks passed. OpenAPI checks cover the page and cursor bounds. The
+  direct ASGI tests use in-memory Product ports; they do not claim end-to-end HTTP reads against a
+  configured SQLite Runtime root. Independent read-only architecture review returned PASS. No full
+  repository suite, live provider, model turn, account
+  mutation, paid operation or external write was run.
+- Task detail, artifacts, cancellation, review, resume storage/delivery, Product UI and end-to-end
+  Task API/owner delivery remain open.
+- See the [Product API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
+  [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path),
+  [queue protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), and focused
+  [Product API tests](../tests/unit/test_product_task_submission_api.py).
