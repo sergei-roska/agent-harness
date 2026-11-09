@@ -47,6 +47,9 @@ from agent_harness.contracts.execution import (
     TaskState,
 )
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
+from agent_harness.contracts.product_task_cancellation import (
+    ProductTaskCancellationRequest,
+)
 from agent_harness.contracts.product_task_resume import ProductTaskResumeRequest
 from agent_harness.contracts.providers import (
     CapabilityDeclaration,
@@ -127,6 +130,7 @@ __all__ = [
     "ProjectDefinition",
     "ProductTaskSubmissionRequest",
     "ProductTaskResumeRequest",
+    "ProductTaskCancellationRequest",
     "ReservePercent",
     "RunRecord",
     "RunScope",

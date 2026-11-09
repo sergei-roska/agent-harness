@@ -12,6 +12,7 @@ from agent_harness.core import OfflineRunDriver
 from agent_harness.state import (
     SQLiteArtifactContentStore,
     SQLiteFixtureSubmissionStore,
+    SQLiteProductTaskCancellationStore,
     SQLiteRuntimeControlStore,
     SQLiteTaskStore,
     UnsupportedStorageFormat,
@@ -32,6 +33,7 @@ _SUBMISSION_APPLICATION_ID = 1096111180
 _DISPATCH_INTENT_APPLICATION_ID = 1096111181
 _DISPATCH_OBSERVATION_APPLICATION_ID = 1096111182
 _CANCELLATION_APPLICATION_ID = 1096111183
+_PRODUCT_TASK_CANCELLATION_APPLICATION_ID = 1096111187
 
 
 def artifact(content: bytes = b"format identity") -> ArtifactRecord:
@@ -75,6 +77,8 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
     SQLiteFixtureDispatchObservationStore(dispatch_observation_path, "runtime.identity")
     cancellation_path = root / "cancellations.sqlite"
     SQLiteFixtureCancellationStore(cancellation_path, "runtime.identity")
+    product_cancellation_path = root / "product-task-cancellations.sqlite"
+    SQLiteProductTaskCancellationStore.initialize(product_cancellation_path)
 
     paths = {
         "configuration": root / "configuration.sqlite",
@@ -88,6 +92,7 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
         "dispatch_intents": dispatch_intent_path,
         "dispatch_observations": dispatch_observation_path,
         "cancellations": cancellation_path,
+        "product_task_cancellations": product_cancellation_path,
     }
     headers = {name: application_id(path) for name, path in paths.items()}
 
@@ -98,7 +103,30 @@ def test_actual_application_headers_are_unique_across_owned_databases(tmp_path: 
     assert headers["dispatch_intents"] == _DISPATCH_INTENT_APPLICATION_ID
     assert headers["dispatch_observations"] == _DISPATCH_OBSERVATION_APPLICATION_ID
     assert headers["cancellations"] == _CANCELLATION_APPLICATION_ID
-    assert len(set(headers.values())) == 11
+    assert headers["product_task_cancellations"] == _PRODUCT_TASK_CANCELLATION_APPLICATION_ID
+    assert len(set(headers.values())) == 12
+
+
+def test_product_task_cancellation_store_is_distinct_from_fixture_cancellations(
+    tmp_path: Path,
+) -> None:
+    fixture_path = tmp_path / "fixture-cancellations.sqlite"
+    SQLiteFixtureCancellationStore(fixture_path, "runtime.identity")
+    fixture_before = fixture_path.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteProductTaskCancellationStore.initialize(fixture_path)
+
+    assert fixture_path.read_bytes() == fixture_before
+
+    product_path = tmp_path / "product-cancellations.sqlite"
+    SQLiteProductTaskCancellationStore.initialize(product_path)
+    product_before = product_path.read_bytes()
+
+    with pytest.raises(UnsupportedStorageFormat):
+        SQLiteFixtureCancellationStore(product_path, "runtime.identity")
+
+    assert product_path.read_bytes() == product_before
 
 
 def test_dispatch_intent_database_is_refused_by_submission_catalog_without_mutation(

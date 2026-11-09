@@ -56,6 +56,7 @@ _MODULES = {
     "SQLiteFixtureSubmissionStore": "sqlite_submissions",
     "SQLiteProductSubmissionStore": "sqlite_product_submissions",
     "SQLiteProductTaskResumeStore": "sqlite_product_task_resumes",
+    "SQLiteProductTaskCancellationStore": "sqlite_product_task_cancellations",
     "SQLiteTaskStore": "sqlite_tasks",
     "migrate_task_store_v1_to_v2": "sqlite_tasks",
     "SaveResult": "interfaces",
@@ -94,6 +95,15 @@ _MODULES = {
     "ProductTaskResumeStore": "product_task_resumes",
     "ProductTaskResumeStoreFull": "product_task_resumes",
     "StoredProductTaskResumeRequest": "product_task_resumes",
+    "ProductTaskCancellationConflict": "product_task_cancellations",
+    "ProductTaskCancellationInvalidInput": "product_task_cancellations",
+    "ProductTaskCancellationPage": "product_task_cancellations",
+    "ProductTaskCancellationPageCursor": "product_task_cancellations",
+    "ProductTaskCancellationReceipt": "product_task_cancellations",
+    "ProductTaskCancellationRequestState": "product_task_cancellations",
+    "ProductTaskCancellationStore": "product_task_cancellations",
+    "ProductTaskCancellationStoreFull": "product_task_cancellations",
+    "StoredProductTaskCancellation": "product_task_cancellations",
     "SubmissionCatalogFull": "submissions",
     "SubmissionConflict": "submissions",
     "SubmissionInvalidInput": "submissions",
@@ -153,6 +163,7 @@ __all__ = [
     "SQLiteFixtureSubmissionStore",
     "SQLiteProductSubmissionStore",
     "SQLiteProductTaskResumeStore",
+    "SQLiteProductTaskCancellationStore",
     "FixtureSubmissionCursor",
     "FixtureSubmissionPage",
     "FixtureSubmissionReceipt",
@@ -187,6 +198,15 @@ __all__ = [
     "ProductTaskResumeStore",
     "ProductTaskResumeStoreFull",
     "StoredProductTaskResumeRequest",
+    "ProductTaskCancellationConflict",
+    "ProductTaskCancellationInvalidInput",
+    "ProductTaskCancellationPage",
+    "ProductTaskCancellationPageCursor",
+    "ProductTaskCancellationReceipt",
+    "ProductTaskCancellationRequestState",
+    "ProductTaskCancellationStore",
+    "ProductTaskCancellationStoreFull",
+    "StoredProductTaskCancellation",
     "SubmissionCatalogFull",
     "SubmissionConflict",
     "SubmissionInvalidInput",
@@ -303,6 +323,17 @@ if TYPE_CHECKING:
         ProductSubmissionStoreFull,
         StoredProductSubmission,
     )
+    from agent_harness.state.product_task_cancellations import (  # noqa: F401
+        ProductTaskCancellationConflict,
+        ProductTaskCancellationInvalidInput,
+        ProductTaskCancellationPage,
+        ProductTaskCancellationPageCursor,
+        ProductTaskCancellationReceipt,
+        ProductTaskCancellationRequestState,
+        ProductTaskCancellationStore,
+        ProductTaskCancellationStoreFull,
+        StoredProductTaskCancellation,
+    )
     from agent_harness.state.product_task_resumes import (  # noqa: F401
         ProductTaskResumeAttemptBaseline,
         ProductTaskResumeBaseline,
@@ -345,6 +376,9 @@ if TYPE_CHECKING:
     )
     from agent_harness.state.sqlite_product_submissions import (  # noqa: F401
         SQLiteProductSubmissionStore,
+    )
+    from agent_harness.state.sqlite_product_task_cancellations import (  # noqa: F401
+        SQLiteProductTaskCancellationStore,
     )
     from agent_harness.state.sqlite_product_task_resumes import (  # noqa: F401
         SQLiteProductTaskResumeStore,

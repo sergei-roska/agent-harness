@@ -143,7 +143,10 @@ mismatched, advanced, cross-kind, or unreadable queue evidence fails closed. Pro
 resources open the queue at the fixed
 `product-submissions.sqlite` path, and the parent/child fixed-resource digest pins it. The separate
 `product-task-resumes.sqlite` store is also pinned by the v3 digest. Product HTTP integration remains
-partial; cancellation/review persistence and end-to-end API delivery remain open.
+partial. A separate Product cancellation intent envelope and existing-only SQLite store are
+implemented offline; they are not pinned as Runtime resources or exposed by an API route. Owner
+handling, review persistence and end-to-end API delivery remain open. See the
+[Product cancellation storage protocol](docs/PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md).
 Five protected Product Task routes are implemented in
 [control_plane/product_api.py](src/agent_harness/control_plane/product_api.py):
 `POST /api/v1/product/projects/{project_id}/tasks` and
@@ -174,13 +177,16 @@ claim-reconciliation facades are not called by Runtime today.
 The accepted [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines
 its boundary.
 Submission and resume store provisioning remain explicit setup operations; Runtime open never
-creates either database. A cleanly STOPPED v2 owner can start on the v3 resource digest after the
+creates either database. Cancellation storage also requires explicit provisioning and is not yet
+part of the fixed Product resource set. A cleanly STOPPED v2 owner can start on the v3 resource digest after the
 resume store is provisioned. An abandoned or recovery-fenced v2 owner must be recovered with the v2
 implementation while its original eight stores remain intact; the v3 digest intentionally refuses
 old abandoned-owner recovery. A v1 owner must first complete the earlier v1-to-v2 submission-store
 transition.
-Cancellation/review persistence, Runtime owner-loop integration, and end-to-end Task delivery
-remain open. The pure resume request envelope, standalone SQLite resume store, v3 fixed-resource
+The cancellation HTTP route, owner handling, review persistence, Runtime owner-loop integration, and
+end-to-end Task delivery remain open. The standalone cancellation intent store is separate from
+fixture storage and does not claim cancellation completion. The pure resume request envelope,
+standalone SQLite resume store, v3 fixed-resource
 binding, queue-only resume route, and isolated ProductRunner delivery/reconciliation facades are
 implemented offline. See the
 [Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),

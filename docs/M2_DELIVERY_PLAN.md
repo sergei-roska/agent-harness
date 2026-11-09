@@ -14,7 +14,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
 | Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222 | Ordinary startup remains fixed-fake; an installed-wheel regression covers one active fake Task STOP/drain and one interrupted-owner recovery with both `PROVEN_EMPTY` records; full recovery, refusal, and end-to-end acceptance remain open |
-| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [Task-resume store](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), MASTER_PLAN 236-255 | Standalone submission and resume stores and one-record submission reconciliation are independently accepted; tracked submission delivery with pristine partial-submission recovery is implemented offline. The submission queue and Task-resume store are pinned fixed Product Runtime resources under digest v3. Queue-only submission POST, bounded Task list GET, read-only Task detail GET, verified artifact-byte GET, and Task resume POST are implemented. An isolated ProductRunner resume facade and evidence-based prior-claim reconciler are independently reviewed offline; the Runtime owner loop does not call them. Resume owner delivery, cancellation/review persistence, UI, and end-to-end API Task delivery remain open |
+| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [Task-resume store](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), MASTER_PLAN 236-256 | Standalone submission and resume stores and one-record submission reconciliation are independently accepted; tracked submission delivery with pristine partial-submission recovery is implemented offline. The submission queue and Task-resume store are pinned fixed Product Runtime resources under digest v3. Queue-only submission POST, bounded Task list GET, read-only Task detail GET, verified artifact-byte GET, and Task resume POST are implemented. An isolated ProductRunner resume facade and evidence-based prior-claim reconciler are independently reviewed offline; the Runtime owner loop does not call them. Cancellation request storage is independently accepted offline but not bound or delivered; resume owner delivery, cancellation API/resource integration, review persistence, UI, and end-to-end API Task delivery remain open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence |
@@ -1493,7 +1493,11 @@ reused IDs with multiple Run scopes. It returns bytes only after exact metadata,
 SHA-256 verification; unsafe MIME or missing/corrupt/oversize content fails closed. Range headers
 receive the full artifact, not a partial response. Default and fixture launcher modes do not compose
 Product resources. Startup refuses missing resources and invocation-store migration; it does not
-start Runtime. Cancel, review and Product UI remain unimplemented. ProductRunner now has a tested
+start Runtime. The standalone Product cancellation request envelope and SQLite intent store are
+implemented offline, with no fixed-resource binding, API route or owner delivery. Cancel, review
+and Product UI routes remain unimplemented. See the
+[Product cancellation storage protocol](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md).
+ProductRunner now has a tested
 core resume facade and an isolated recovery-only reconciler for exact earlier-generation
 `ADMITTED` claims. The reconciler compares historical Task/Run revisions, ordered Attempt lineage,
 invocation receipts and action facts before recording `NO_DISPATCH`, `DELIVERED`, or `UNRESOLVED`.
@@ -1512,7 +1516,8 @@ but does not deliver it. A cleanly STOPPED v2 owner may start with the
 v3 resource set after resume-store provisioning. An abandoned or recovery-fenced v2 owner must be
 recovered with the original eight-store v2 implementation before provisioning that store. A v1
 owner must first complete the earlier v1-to-v2 submission-store transition. Runtime owner-loop
-delivery, cancellation storage, review actor mapping, UI, and integrated Task delivery remain open.
+delivery, cancellation API/resource integration, review actor mapping, UI, and integrated Task
+delivery remain open.
 Depends on: P3 and accepted Product catalog/runner contracts. Boundary: `control_plane/` Product
 service/API/operator surface, using existing catalog, Task/Run journals and Runtime command service.
 Implement the accepted additive request/status/cancellation/review contract. Keep fixture routes
