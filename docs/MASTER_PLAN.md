@@ -4112,27 +4112,6 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - See the [process-boundary protocol amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-design-m2-p3-systemd-backed-fake-owner-test-composition),
   and [P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain).
 
-## 232. M2-P3 systemd fake-owner composition implemented with host gate (2026-11-09)
-
-- Added the private `ProductSystemdFakeComposition`, isolated child entrypoint and persisted
-  `CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1` basis. `ProductOfflineComposition` remains the complete
-  fake-port implementation. Ordinary Product startup remains `FIXED_FAKE_V1`.
-- The Product SQLite CLAIM_START reducer accepts the systemd-test basis only when it exactly matches
-  the pending START basis and requires a recovery capsule digest. Shared `ClaimStart` and
-  `RecoverAbandoned` validators require that digest for both process-bound bases.
-- Offline verification on 2026-11-09: the focused `test_sqlite_runtime_control.py` selection passed
-  5 tests, including systemd-basis registration/claim/READY/reopen, pending-command basis mismatch,
-  missing-digest refusal for both process-bound models, reducer-level missing-digest refusal even
-  when contract validation is bypassed, and existing FIXED_FAKE_V1 and CODEX_PROCESS_BOUND_V1
-  coverage. Ruff lint/format, scoped mypy, and `git diff --check` passed.
-- The installed-wheel systemd Task/STOP test remains skipped because no systemd user manager is
-  reachable in this sandbox. This follow-up resolves the SQLite reducer/contract blocker only; it
-  does not establish real host unit/cgroup observations, abandoned-owner recovery, cancellation or
-  complete P3 acceptance. Full P3 remains open.
-- See the [P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain),
-  [accepted design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-design-m2-p3-systemd-backed-fake-owner-test-composition)
-  and [systemd scope evidence](MASTER_PLAN.md#226-m2-codex-systemd-scope-integration-evidence-2026-11-09).
-
 ## 229. M2 ProductRunner fake-AppServer path passed with real scopes (2026-11-09)
 
 - `/home/sr/.local/bin/uv run --locked pytest -q tests/unit/test_codex_product_runner.py` passed
@@ -4172,6 +4151,11 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   recovery, process-bound owner preparation and owner-operation pinning. The new host-gated
   installed-wheel test uses only the digest-checked code-owned fake AppServer and checks exact
   systemd unit/cgroup evidence, owner STOP empty proof and a same-mode clean restart.
+- The Product SQLite CLAIM_START reducer accepts this basis only when it exactly matches the
+  pending START basis and requires a recovery capsule digest. Shared `ClaimStart` and
+  `RecoverAbandoned` validators require that digest for both process-bound bases. Offline
+  registration/claim/READY/reopen, basis mismatch and missing-digest refusal tests cover the new
+  mode; existing FIXED_FAKE_V1 and CODEX_PROCESS_BOUND_V1 tests remain passing.
 - Source-level focused verification on 2026-11-09: the selected controller and
   `test_product_offline_composition.py` cases passed 26 tests; 8 focused owner-operation tests also
   passed. A branch wheel built with cached locked Hatchling 1.27.0 was installed in a disposable
@@ -4182,6 +4166,9 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   module was blocked by a baseline test fixture that omits required
   `_ProductRuntimeOwnerComposition.offline_composition`; existing installed fixed-fake tests could
   not run from the reused editable environment.
+- Follow-up SQLite verification passed 5 focused tests, including reducer-level missing-digest
+  refusal when contract validation is bypassed and digest requirements on both shared models.
+  Ruff lint/format, scoped mypy, `git diff --check` and ASCII checks passed.
 - This is partial implementation evidence only. Real Product owner systemd execution, same-mode
   abandoned-owner recovery, cross-mode abandoned-owner refusal on a supported manager, cancellation,
   broader crash/refusal paths and complete P3 acceptance remain open. No real Codex CLI, account,
