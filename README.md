@@ -115,7 +115,9 @@ The Product Task API behavior contract is independently reviewed and user-approv
 while Runtime is STOPPED or STOPPING and Task-scoped resume requests received while Runtime is
 STOPPED or STOPPING wait durably for the next START. Neither request may dispatch in the stopping
 generation. Task-scoped resume storage and delivery are not part of the implemented submission
-queue path.
+queue path. A separate Product resume-store protocol has passed independent review and is accepted
+as an offline design in [PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
+It defines a dedicated fixed resource and crash-reconciliation boundary, but does not claim implementation.
 The pure submission request envelope and a separate SQLite Product submission queue are implemented
 and independently accepted offline. The queue pins canonical request data, snapshot and Task ID,
 supports bounded Project pages, and records caller-verified `QUEUED` to `RECONCILED` evidence. It
@@ -159,12 +161,14 @@ STOPPED v1 owner can start on the new v2 resource digest after provisioning. An 
 recovery-fenced v1 owner must be recovered with the old seven-store implementation before the new
 queue is provisioned; the v2 digest intentionally refuses old abandoned-owner recovery.
 Cancellation/review persistence, resume storage/delivery, and end-to-end Task delivery
-remain open. See [MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09),
+remain open. See the [Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
+[MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09),
 [section 244](docs/MASTER_PLAN.md#244-m2-t1-queue-only-product-submission-http-route-implemented-2026-11-09),
 [section 245](docs/MASTER_PLAN.md#245-m2-t1-explicit-existing-resource-product-api-launcher-composition-2026-11-09),
 [section 246](docs/MASTER_PLAN.md#246-m2-t1-bounded-product-task-list-api-implemented-2026-11-09),
 [section 247](docs/MASTER_PLAN.md#247-m2-t1-read-only-product-task-detail-api-implemented-2026-11-09),
-and [section 248](docs/MASTER_PLAN.md#248-m2-t1-verified-product-task-artifact-byte-api-implemented-2026-11-09).
+[section 248](docs/MASTER_PLAN.md#248-m2-t1-verified-product-task-artifact-byte-api-implemented-2026-11-09),
+and [section 249](docs/MASTER_PLAN.md#249-m2-t1-task-resume-storage-and-delivery-protocol-accepted-offline-2026-11-09).
 The user approved Reviewer/Tester
 definition v1 in [docs/roles/reviewer-tester.md](docs/roles/reviewer-tester.md); its passive source
 is independently reviewed but has no catalog entry or active permissions. M2 remains in progress.

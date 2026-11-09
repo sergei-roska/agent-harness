@@ -84,6 +84,9 @@ These additive routes live under `/api/v1/product/`; they do not reuse fixture r
 The Task-scoped resume route and its stopped-owner delivery reflect the 2026-11-09 user decisions.
 The request and response schemas still need to be implemented and tested. Product and fixture
 stores, responses and provenance remain distinct.
+The separate resume-store and crash-delivery design is independently reviewed and accepted as an
+offline implementation protocol in [Task resume storage](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
+It does not change the accepted STOPPED/STOPPING behavior and is not implemented.
 
 ## Submission and retry
 

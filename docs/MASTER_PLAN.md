@@ -4492,6 +4492,29 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
   [focused Product API tests](../tests/unit/test_product_task_submission_api.py).
 
+## 249. M2-T1 Task-resume storage and delivery protocol accepted offline (2026-11-09)
+
+- Independently reviewed and accepted the implementation protocol for the user-approved
+  Task-scoped resume route. Requests use a separate Product-only `product-task-resumes.sqlite`
+  resource, with append-only delivery claims, bounded Project pages, and an explicit upgrade from
+  the current fixed-resource digest v2 to v3. The protocol does not reuse fixture cancellation data
+  or the Product submission queue.
+- Owner delivery recovers before forward progress. A ProductRunner-owned facade retains the normal
+  Task-lock-before-lifetime-lease order, acquires only one lifetime lease, and uses short admission
+  sections for queue markers and existing provider-boundary operations. It does not call public
+  `recover()` or `run()` from inside that lease. Safe requeue requires exact post-claim Task/Run/
+  Attempt lineage and evidence that no invocation crossed dispatch; missing or ambiguous facts stay
+  unresolved. STOPPED/STOPPING requests remain queued until the next START and cannot dispatch in
+  the stopping generation.
+- Independent architecture review returned PASS after revising the lease call path, request/claim
+  transitions, and `NOT_STARTED` evidence rules. Documentation checks passed: `git diff --check`,
+  7-bit ASCII, and local Markdown-link validation. No source code, tests, or Runtime behavior
+  changed; resume storage, route schemas, resource provisioning and owner delivery remain
+  unimplemented.
+- See the [Task resume protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
+  [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), and
+  [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
+
 ## 248. M2-T1 verified Product Task artifact-byte API implemented (2026-11-09)
 
 - Added `GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}` to

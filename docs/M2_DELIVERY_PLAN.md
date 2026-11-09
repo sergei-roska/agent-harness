@@ -1493,7 +1493,11 @@ reused IDs with multiple Run scopes. It returns bytes only after exact metadata,
 SHA-256 verification; unsafe MIME or missing/corrupt/oversize content fails closed. Range headers
 receive the full artifact, not a partial response. Default and fixture launcher modes do not compose
 Product resources. Startup refuses missing resources and invocation-store migration; it does not
-start Runtime. Cancel, review, resume storage/delivery and Product UI remain unimplemented.
+start Runtime. Cancel, review, resume storage/delivery and Product UI remain unimplemented. A
+separate Task-resume storage and crash-delivery protocol is independently reviewed and accepted as
+an offline design in
+[PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md); it proposes a
+ninth fixed Product database and digest v3 without changing the accepted STOPPED/STOPPING behavior.
 Queue initialization remains
 separate from Runtime open. A cleanly STOPPED v1 owner may start with
 the v2 resource set; an abandoned or recovery-fenced v1 owner must be recovered with the original
