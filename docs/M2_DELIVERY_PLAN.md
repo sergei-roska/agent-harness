@@ -1477,7 +1477,10 @@ reconciles at most one record. The helper holds generation admission through mar
 does not dispatch; the scheduler can discover the Task on a later turn. Abandoned startup recovery
 skips only exact pristine QUEUED submit crash states and fails closed on mismatched, advanced,
 cross-kind, or unreadable evidence. Product Runtime resources open the explicitly provisioned
-existing queue and pin its file identity in the parent/child fixed-resource digest v2. HTTP routes
+existing queue and pin its file identity in the parent/child fixed-resource digest v2. One
+protected queue-only Product POST route is implemented in an explicitly composed app; it requires
+existing Product Runtime resources and a server-owned exact-revision snapshot selector. The default
+launcher does not compose it. Task list/detail/artifact routes, cancel, review, resume and Product UI
 remain unimplemented. Queue initialization remains separate from Runtime open. A cleanly STOPPED v1 owner may start with
 the v2 resource set; an abandoned or recovery-fenced v1 owner must be recovered with the original
 seven-store implementation before provisioning the queue. Cancellation storage, review actor

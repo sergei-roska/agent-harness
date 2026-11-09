@@ -4383,3 +4383,32 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   and focused [recovery](../tests/unit/test_product_runtime_submission_recovery.py),
   [reconciliation](../tests/unit/test_product_submission_reconciliation.py), and
   [owner-loop](../tests/unit/test_product_runtime_resource_factory.py) tests.
+
+## 244. M2-T1 queue-only Product submission HTTP route implemented (2026-11-09)
+
+- Added `POST /api/v1/product/projects/{project_id}/tasks` as a Product-only route separate from
+  fixture handlers. The route validates bounded caller intent, the exact current Project revision,
+  the configured Product Project/Role binding, and an approved pre-existing Product snapshot
+  selected by a server-owned exact-revision selector. It stores the immutable request in the
+  Product submission queue and returns the durable Task identity with separate delivery state and
+  no synthesized Task state.
+- The route does not create Product resources, Projects, snapshots, Tasks or Runs; it does not start
+  Runtime, dispatch, recover, or call ProductRunner. Submissions accepted while Runtime is STOPPED
+  or STOPPING remain queued for the next START under the previously accepted owner protocol. The
+  default launcher does not compose this route; an embedding must explicitly provide existing
+  Product Runtime resources and the snapshot selector.
+- Focused route checks passed 9 tests for queue-only acceptance, stable identity replay across
+  Project revision drift, changed-content conflict, stale revision, unbound Project, rejected
+  caller execution pins, mismatched snapshot revision, blank/control text and no-store responses.
+  Scoped Ruff, format and mypy checks passed. Independent architecture review returned PASS. The
+  focused route tests use a direct ASGI invocation because this sandbox's TestClient/AnyIO portal
+  blocks even for a minimal FastAPI application; the route's AnyIO executor adapter is replaced in
+  those tests, while the actual loopback guard middleware and route handlers execute. Route service
+  tests use in-memory storage ports; they do not establish SQLite-to-HTTP composition or launcher
+  integration. The standalone SQLite queue remains separately accepted.
+- This does not implement Task list/detail/artifact, cancellation, review, resume storage/delivery,
+  Runtime-root/CLI composition, the Product UI, or end-to-end API/owner delivery. No live provider,
+  model turn, account mutation, paid operation or external write was used.
+- See the [Product API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
+  [submission storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), and focused
+  [route tests](../tests/unit/test_product_task_submission_api.py).

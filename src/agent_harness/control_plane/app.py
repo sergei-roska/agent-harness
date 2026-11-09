@@ -11,6 +11,10 @@ from agent_harness.control_plane.fixture_service import (
     CancellationPort,
     FixtureApplicationService,
 )
+from agent_harness.control_plane.product_api import (
+    ProductTaskSubmissionService,
+    install_product_api,
+)
 from agent_harness.core.fixture_scenario import FixtureScenario
 
 _DESCRIPTION = (
@@ -27,6 +31,7 @@ def create_app(
     port: int | None = None,
     enabled_scenarios: tuple[FixtureScenario, ...] = ("SUCCESS",),
     cancellations: CancellationPort | None = None,
+    product_task_submission_service: ProductTaskSubmissionService | None = None,
 ) -> FastAPI:
     """Build the Control Plane; an explicit fixture root enables the offline fixture API.
 
@@ -48,6 +53,7 @@ def create_app(
         title="Agent Harness Control Plane", description=_DESCRIPTION, version="0.1.0.dev0"
     )
     install_api(application, service, port=port)
+    install_product_api(application, product_task_submission_service)
     _install_shell(application)
     return application
 

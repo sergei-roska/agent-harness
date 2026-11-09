@@ -6,9 +6,14 @@ Runtime is STOPPED or STOPPING and for Task-scoped resume requests received whil
 or STOPPING. Neither request type may dispatch in the stopping generation. The standalone SQLite
 Product submission queue and one-record owner reconciler are implemented and independently accepted
 offline; the existing-only queue is pinned as a fixed Product Runtime resource, and tracked owner-loop
-submission delivery is implemented offline. Task-scoped resume storage/delivery, Product HTTP routes,
-cancellation storage, review actor mapping and UI actions remain unimplemented. The existing fixture
-API remains test-only and is not a Product Task interface.
+submission delivery is implemented offline. One protected Product submission route and queue-only
+service are implemented and independently reviewed: `POST /api/v1/product/projects/{project_id}/tasks`.
+It is available only when an application is explicitly composed with existing Product Runtime
+resources and a server-owned Project-revision snapshot selector. It does not create/open Product
+resources, create a Task or Run, start Runtime, or dispatch. The default launcher does not compose
+it. Task list/detail/artifact routes, cancellation storage, review actor mapping, Task-scoped resume
+storage/delivery, and UI actions remain unimplemented. The existing fixture API remains test-only
+and is not a Product Task interface.
 
 ## Scope
 
@@ -63,7 +68,9 @@ choice, Task state, Run IDs, workspace paths or provider parameters.
 
 At the first accepted request, the Harness validates the Project revision, approved Product Role,
 effective catalog snapshot and Product workspace binding, then pins the snapshot and Product Task
-inputs. Profile eligibility and live restrictions are checked again at each owner Attempt. The
+inputs. The current queue-only HTTP service requires its host to supply a server-owned selector for
+one existing snapshot at the exact Project revision; it does not build or save snapshots. Profile
+eligibility and live restrictions are checked again at each owner Attempt. The
 durable submission identity must bind the normalized request digest and the selected Project. A
 repeat with the same identity and digest returns the existing
 Task. Reuse with different content returns a stable conflict and cannot create another Task or Run.
@@ -155,11 +162,17 @@ the accepted Task, Run, artifact, owner and loopback API contracts.
 | Resume while stopped | Future API work must durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. Resume storage/delivery is not part of the implemented Product submission queue. |
 
 All defaults in this table are user-approved. Standalone submission storage, a bounded owner
-reconciliation helper, and tracked owner-loop submission delivery are implemented offline. HTTP
-behavior, Task-scoped resume storage/delivery, cancellation storage, review actor mapping, and UI
-actions remain unimplemented.
+reconciliation helper, tracked owner-loop submission delivery, and the explicitly composed Product
+submission POST route are implemented offline. The default launcher does not compose Product
+resources or the snapshot selector. Task list/detail/artifact routes, Task-scoped resume
+storage/delivery, cancellation storage, review actor mapping, and UI actions remain unimplemented.
 
 ## Acceptance gates
+
+These are the complete T1 acceptance gates. The current POST-only slice establishes only bounded
+queue submission, request replay/conflict handling, exact-revision snapshot validation, loopback
+protection, and owner/fixture separation. It does not claim the remaining routes or end-to-end
+SQLite/launcher integration.
 
 Route implementation must durably queue a new submission received during STOPPING until the next
 START; it cannot dispatch on the stopping generation. Implementation must preserve the accepted

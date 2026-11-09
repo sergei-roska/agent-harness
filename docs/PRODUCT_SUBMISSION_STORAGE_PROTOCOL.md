@@ -4,8 +4,11 @@ Status: accepted after independent read-only review on 2026-11-09. It refines th
 behavior in [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md). A separate standalone
 Product SQLite queue implementation is independently accepted offline. Tracked Product owner-loop
 delivery is implemented offline: the owner checks queues before scheduler discovery and reconciles at
-most one request per owner turn; HTTP routes, cancellation/review persistence, and integrated API
-delivery remain open. The fixture submission catalog remains separate and is not a Product authority.
+most one request per owner turn. A protected queue-only Product submission POST route is implemented
+for an explicitly composed FastAPI app; it requires existing Product Runtime resources and a
+server-owned exact-revision snapshot selector. The default launcher does not compose it. Product
+read/status routes, cancellation/review persistence and integrated API delivery remain open. The
+fixture submission catalog remains separate and is not a Product authority.
 
 ## Scope and ownership
 

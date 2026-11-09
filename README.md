@@ -128,15 +128,22 @@ record per turn, and admits no scheduler visit until the durable marker exists. 
 recovery skips only the exact pristine QUEUED Task/Run states from `ProductRunner.submit`;
 mismatched, advanced, cross-kind, or unreadable queue evidence fails closed. Product Runtime
 resources open the queue at the fixed
-`product-submissions.sqlite` path, and the parent/child fixed-resource digest pins it. HTTP routes,
-cancellation/review persistence, and end-to-end API delivery remain open. The accepted
+`product-submissions.sqlite` path, and the parent/child fixed-resource digest pins it. Product HTTP
+integration remains partial; cancellation/review persistence and end-to-end API delivery remain open.
+One protected Product submission route is implemented in
+[control_plane/product_api.py](src/agent_harness/control_plane/product_api.py):
+`POST /api/v1/product/projects/{project_id}/tasks`. It queues only, and it is available only when
+the application is explicitly composed with existing Product Runtime resources and a server-owned
+Project-revision snapshot selector. The default launcher does not compose this Product API; no
+Task/list/detail/artifact, cancel, review, resume or Product UI routes are implemented. The accepted
 [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines its boundary.
 Queue provisioning remains an explicit setup operation; Runtime open never creates it. A cleanly
 STOPPED v1 owner can start on the new v2 resource digest after provisioning. An abandoned or
 recovery-fenced v1 owner must be recovered with the old seven-store implementation before the new
 queue is provisioned; the v2 digest intentionally refuses old abandoned-owner recovery.
-API routes, cancellation and review persistence, and end-to-end Task delivery remain open. See
-[MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09).
+The remaining Task API routes, cancellation and review persistence, and end-to-end Task delivery
+remain open. See [MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09)
+and [section 244](docs/MASTER_PLAN.md#244-m2-t1-queue-only-product-submission-http-route-implemented-2026-11-09).
 The user approved Reviewer/Tester
 definition v1 in [docs/roles/reviewer-tester.md](docs/roles/reviewer-tester.md); its passive source
 is independently reviewed but has no catalog entry or active permissions. M2 remains in progress.
