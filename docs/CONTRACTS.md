@@ -1,6 +1,6 @@
 # Configuration, execution and provider contracts
 
-Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. M1-05a pure Runtime lifecycle contracts and M1-05e1 pure fixture submission request data are also independently accepted. M2-T1 adds an implemented pure Product submission request envelope and a separate SQLite Product submission queue, independently accepted offline. The request envelope is not a database format, execution API, product Role catalog, or authorization mechanism; see the [Product submission storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md).
+Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. M1-05a pure Runtime lifecycle contracts and M1-05e1 pure fixture submission request data are also independently accepted. M2-T1 adds implemented and independently accepted pure Product submission and Task-resume request envelopes; the separate SQLite Product submission queue is independently accepted offline. The envelopes are not database formats, execution APIs, product Role catalog entries, or authorization mechanisms; see the [Product submission storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) and [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
 
 ## Common model rules
 
@@ -124,6 +124,20 @@ The model does not select a configuration snapshot, create a Task or Run, persis
 Role approval, authorize dispatch or define an HTTP route. Product request persistence and owner
 reconciliation remain separate implementation work. It is independent of the fixture submission
 catalog.
+
+## Product Task resume request (M2-T1)
+
+`ProductTaskResumeRequest` is a pure immutable request envelope containing a Project ID, exact Task
+ID and caller request ID. All IDs use the common strict `OpaqueId` contract. Its canonical compact
+ASCII JSON is capped at 512 bytes; SHA-256 is an index digest and exact identity comparison also
+uses the complete canonical JSON. The request identity is scoped by Project and Task.
+
+This envelope accepts no Task state, Run or Attempt ID, workspace path, provider command, Role,
+profile, model, credential or retry policy. It does not verify that the scoped Task exists, persist
+or deliver a resume request, acquire owner admission, recover or run a Task, or grant dispatch
+authority. The separate [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md)
+defines the planned Product-only queue and owner boundary; its storage and delivery are not
+implemented by this contract slice.
 
 ## Limits of these contracts
 

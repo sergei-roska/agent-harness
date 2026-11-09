@@ -1494,8 +1494,9 @@ SHA-256 verification; unsafe MIME or missing/corrupt/oversize content fails clos
 receive the full artifact, not a partial response. Default and fixture launcher modes do not compose
 Product resources. Startup refuses missing resources and invocation-store migration; it does not
 start Runtime. Cancel, review, resume storage/delivery and Product UI remain unimplemented. A
-separate Task-resume storage and crash-delivery protocol is independently reviewed and accepted as
-an offline design in
+pure `ProductTaskResumeRequest` envelope is implemented in `contracts/`; it does not persist or
+deliver requests; its shared contract passed independent review. A separate Task-resume storage
+and crash-delivery protocol is independently reviewed and accepted as an offline design in
 [PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md); it proposes a
 ninth fixed Product database and digest v3 without changing the accepted STOPPED/STOPPING behavior.
 Queue initialization remains

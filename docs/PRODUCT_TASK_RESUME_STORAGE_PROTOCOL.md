@@ -1,6 +1,8 @@
 # Product Task resume storage and delivery protocol
 
-Status: offline design independently reviewed and accepted on 2026-11-09. The user-approved API behavior remains in
+Status: offline design independently reviewed and accepted on 2026-11-09. The pure
+`ProductTaskResumeRequest` envelope is implemented; storage, route schemas and owner delivery are
+not. The user-approved API behavior remains in
 [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md): a Task-scoped resume accepted
 while Runtime is STOPPED or STOPPING is durably retained until the next START, and it cannot be
 dispatched in the stopping generation. This protocol does not claim an implementation.

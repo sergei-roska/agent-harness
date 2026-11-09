@@ -4515,6 +4515,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), and
   [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
 
+## 250. M2-T1 pure Product Task resume request envelope implemented (2026-11-09)
+
+- Added the frozen schema-v1 `ProductTaskResumeRequest` envelope with Project ID, exact Task ID and
+  caller request ID. Its canonical compact ASCII JSON includes the schema version and is bounded to
+  512 bytes; SHA-256 is an index digest and exact comparison retains canonical JSON. The model
+  rejects unknown fields and grants no Task existence, persistence, owner-admission or dispatch
+  authority.
+- Exported the model from `agent_harness.contracts` and documented its implemented limits in
+  [CONTRACTS](CONTRACTS.md). Product Task resume storage, HTTP schemas and owner delivery remain
+  unimplemented; the separately accepted storage protocol remains the implementation boundary.
+- Verification: 4 focused contract tests passed. Ruff lint, format check and focused mypy passed.
+  Independent shared-contract review returned PASS. `git diff --check`, 7-bit ASCII and local
+  Markdown-link validation passed. No Runtime, provider, account or external action was used.
+- See the [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
+  [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), and
+  [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
+
 ## 248. M2-T1 verified Product Task artifact-byte API implemented (2026-11-09)
 
 - Added `GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}` to
