@@ -161,6 +161,7 @@ from agent_harness.state import (
     ProviderInvocationKey,
     ProviderInvocationPlan,
     SQLiteProviderInvocationStore,
+    StorageError,
     StoredExecutionBundle,
     StoredProductTaskResumeRequest,
     StoredTaskRecord,
@@ -175,6 +176,7 @@ from agent_harness.state import (
     validate_execution_write_receipt,
     validate_task_write_receipt,
 )
+from agent_harness.state.execution import ExecutionRunHistory, ExecutionWriteReceipt
 from agent_harness.state.invocations import (
     InvocationActionJournal,
     InvocationSessionBindingJournal,
@@ -183,6 +185,7 @@ from agent_harness.state.invocations import (
 )
 from agent_harness.state.product_catalog import ProductCatalog
 from agent_harness.state.tasks import (
+    TaskWriteReceipt,
     immutable_task_inputs,
     receipt_is_settled,
     unknown_outcome_action_ids,
@@ -256,6 +259,53 @@ class ProductTaskResumeDeliveryResult:
         | None
     ) = None
     claim: ProductTaskResumeClaim | None = None
+
+
+@dataclass(frozen=True)
+class ProductTaskResumeReconciliationResult:
+    """Bounded result of reconciling one retained resume claim."""
+
+    status: Literal["DEFERRED", "NO_DISPATCH", "DELIVERED", "UNRESOLVED"]
+    reason: (
+        Literal[
+            "CLAIM_NOT_FOUND",
+            "CLAIM_IDENTITY_MISMATCH",
+            "CLAIM_NOT_ABANDONED",
+            "PROCESS_USE_CLOSED",
+            "REQUEST_NOT_QUEUED",
+        ]
+        | None
+    ) = None
+    claim: ProductTaskResumeClaim | None = None
+
+
+@dataclass(frozen=True)
+class _ResumeClaimEvidence:
+    event_kind: Literal["NO_DISPATCH", "DELIVERED", "UNRESOLVED"]
+    outcome: Literal[
+        "PRE_DISPATCH_ABSENT",
+        "PRE_DISPATCH_PLANNED",
+        "VERIFIED_NOT_STARTED",
+        "FORWARD_VISIT",
+        "NO_OP",
+        "DISPATCH_FENCED",
+        "DISPATCH_AMBIGUOUS",
+        "JOURNAL_UNAVAILABLE",
+        "TASK_SCOPE_MISMATCH",
+    ]
+    payload: object
+    task_revision: int | None = None
+    run_scope: RunScope | None = None
+    run_revision: int | None = None
+
+
+class _ResumeClaimEvidenceFailure(Exception):
+    def __init__(
+        self,
+        outcome: Literal["DISPATCH_AMBIGUOUS", "JOURNAL_UNAVAILABLE", "TASK_SCOPE_MISMATCH"],
+    ) -> None:
+        super().__init__(outcome)
+        self.outcome = outcome
 
 
 class ProductRunner:
@@ -532,7 +582,8 @@ class ProductRunner:
                     return ProductTaskResumeDeliveryResult(
                         status="DEFERRED", reason="REQUEST_NOT_QUEUED"
                     )
-                if self._has_resume_claim(resume_store, request):
+                prior_claim = self._latest_resume_claim(resume_store, retained)
+                if prior_claim is not None and prior_claim.latest_event_kind != "NO_DISPATCH":
                     return ProductTaskResumeDeliveryResult(
                         status="DEFERRED",
                         reason="PRIOR_CLAIM_REQUIRES_RECONCILIATION",
@@ -550,6 +601,9 @@ class ProductRunner:
                         "client_request_id": request.request.client_request_id,
                         "runtime_id": runtime_id,
                         "generation": owner_generation,
+                        "previous_claim_id": (
+                            None if prior_claim is None else prior_claim.claim_id
+                        ),
                         "baseline": baseline.model_dump(mode="json", warnings=False),
                     },
                 )
@@ -663,6 +717,582 @@ class ProductRunner:
                 closed,
             )
 
+    async def reconcile_resume_claim(
+        self,
+        request: StoredProductTaskResumeRequest,
+        key: TaskKey,
+        resume_store: ProductTaskResumeStore,
+        *,
+        runtime_id: str,
+        owner_generation: int,
+    ) -> ProductTaskResumeReconciliationResult:
+        """Reconcile one exact earlier-generation ADMITTED claim without forward work."""
+        if type(request) is not StoredProductTaskResumeRequest or type(key) is not TaskKey:
+            raise RunnerRefused(
+                "resume reconciliation requires exact stored request and TaskKey values"
+            )
+        if (
+            not isinstance(runtime_id, str)
+            or not runtime_id
+            or type(owner_generation) is not int
+            or owner_generation < 1
+        ):
+            raise RunnerRefused("resume reconciliation owner identity is invalid")
+        key = self._validated_key(key)
+        body = request.request
+        if (
+            type(body) is not ProductTaskResumeRequest
+            or body.project_id != key.project_id
+            or body.task_id != key.task_id
+            or key.project_id != self._project_id
+        ):
+            raise RunnerRefused("resume request is outside this PRODUCT Task scope")
+        if resume_store is None:
+            raise RunnerRefused("resume reconciliation requires an existing request store")
+        generation = self._process_use_generation
+        if self._process_use_gate is None or generation is None:
+            return ProductTaskResumeReconciliationResult(
+                status="DEFERRED", reason="PROCESS_USE_CLOSED"
+            )
+        if generation != str(owner_generation):
+            raise RunnerRefused("resume owner generation does not match the process-use lease")
+
+        with self._lock(key) as task_lock:
+
+            async def visit(
+                lease: _ProcessUseLease | None,
+            ) -> ProductTaskResumeReconciliationResult:
+                if lease is None:
+                    return ProductTaskResumeReconciliationResult(
+                        status="DEFERRED", reason="PROCESS_USE_CLOSED"
+                    )
+                task_lock.revalidate(key)
+                retained = self._require_resume_receipt_identity(resume_store, request)
+                if retained is None:
+                    return ProductTaskResumeReconciliationResult(
+                        status="DEFERRED", reason="REQUEST_NOT_QUEUED"
+                    )
+                claim = self._latest_resume_claim(resume_store, retained)
+                if claim is None:
+                    return ProductTaskResumeReconciliationResult(
+                        status="DEFERRED", reason="CLAIM_NOT_FOUND"
+                    )
+                if (
+                    retained.receipt.delivery_state != "QUEUED"
+                    or claim.latest_event_kind != "ADMITTED"
+                ):
+                    if claim.latest_event_kind == "NO_DISPATCH":
+                        return ProductTaskResumeReconciliationResult(
+                            status="NO_DISPATCH", claim=claim
+                        )
+                    if claim.latest_event_kind == "DELIVERED":
+                        return ProductTaskResumeReconciliationResult(
+                            status="DELIVERED", claim=claim
+                        )
+                    if claim.latest_event_kind == "UNRESOLVED":
+                        return ProductTaskResumeReconciliationResult(
+                            status="UNRESOLVED", claim=claim
+                        )
+                    return ProductTaskResumeReconciliationResult(
+                        status="DEFERRED", reason="REQUEST_NOT_QUEUED"
+                    )
+                if (
+                    claim.runtime_id != runtime_id
+                    or claim.generation >= owner_generation
+                    or claim.project_id != key.project_id
+                    or claim.task_id != key.task_id
+                    or claim.client_request_id != body.client_request_id
+                    or claim.events[-1].event_kind != "ADMITTED"
+                    or claim.events[-1].claim_id != claim.claim_id
+                ):
+                    return ProductTaskResumeReconciliationResult(
+                        status="DEFERRED", reason="CLAIM_NOT_ABANDONED", claim=claim
+                    )
+                self._require_resume_lease(lease, generation, owner_generation)
+                if self._workspaces.has_product_identity_bindings:
+                    await self._call(self._workspaces.validate_binding, key.task_id)
+
+                try:
+                    recovery = await self._recover_only_locked(key, lease)
+                except (
+                    RunnerBlocked,
+                    RunnerConflict,
+                    RunnerRefused,
+                    StorageError,
+                    ValidationError,
+                    WorkspaceError,
+                ):
+                    evidence = _ResumeClaimEvidence(
+                        event_kind="UNRESOLVED",
+                        outcome="JOURNAL_UNAVAILABLE",
+                        payload={"recovery": "UNAVAILABLE", "claim_id": claim.claim_id},
+                    )
+                else:
+                    if recovery.status == "RECOVERING":
+                        current = await self._resume_baseline(key)
+                        evidence = _ResumeClaimEvidence(
+                            event_kind="UNRESOLVED",
+                            outcome=(
+                                "DISPATCH_FENCED"
+                                if recovery.process_boundary == "UNPROVEN"
+                                else "DISPATCH_AMBIGUOUS"
+                            ),
+                            payload={
+                                "recovery": recovery.status,
+                                "baseline": claim.baseline.model_dump(mode="json", warnings=False),
+                                "current": current.model_dump(mode="json", warnings=False),
+                            },
+                            task_revision=current.task_revision,
+                            run_scope=current.run_scope,
+                            run_revision=current.run_revision,
+                        )
+                    else:
+                        try:
+                            evidence = await self._classify_resume_claim(key, claim, recovery)
+                        except _ResumeClaimEvidenceFailure as error:
+                            current = await self._resume_baseline(key)
+                            evidence = _ResumeClaimEvidence(
+                                event_kind="UNRESOLVED",
+                                outcome=error.outcome,
+                                payload={
+                                    "claim_id": claim.claim_id,
+                                    "outcome": error.outcome,
+                                    "current": current.model_dump(mode="json", warnings=False),
+                                },
+                                task_revision=current.task_revision,
+                                run_scope=current.run_scope,
+                                run_revision=current.run_revision,
+                            )
+                        except (
+                            RunnerBlocked,
+                            RunnerConflict,
+                            RunnerRefused,
+                            StorageError,
+                            ValidationError,
+                            WorkspaceError,
+                        ):
+                            evidence = _ResumeClaimEvidence(
+                                event_kind="UNRESOLVED",
+                                outcome="JOURNAL_UNAVAILABLE",
+                                payload={
+                                    "claim_id": claim.claim_id,
+                                    "outcome": "JOURNAL_UNAVAILABLE",
+                                },
+                            )
+
+                if evidence.event_kind == "NO_DISPATCH" and evidence.run_scope is None:
+                    evidence = _ResumeClaimEvidence(
+                        event_kind="UNRESOLVED",
+                        outcome="TASK_SCOPE_MISMATCH",
+                        payload={"claim_id": claim.claim_id, "outcome": "TASK_SCOPE_MISMATCH"},
+                        task_revision=evidence.task_revision,
+                    )
+                evidence_sha256 = self._resume_evidence_digest(
+                    {
+                        "claim_id": claim.claim_id,
+                        "baseline": claim.baseline.model_dump(mode="json", warnings=False),
+                        "event_kind": evidence.event_kind,
+                        "outcome": evidence.outcome,
+                        "evidence": evidence.payload,
+                    }
+                )
+                event = ProductTaskResumeClaimEventDraft(
+                    event_id=self._digest_id(
+                        "re",
+                        {
+                            "claim_id": claim.claim_id,
+                            "kind": evidence.event_kind,
+                            "outcome": evidence.outcome,
+                            "evidence_sha256": evidence_sha256,
+                        },
+                    ),
+                    event_kind=evidence.event_kind,
+                    recorded_at=max(self._now(), claim.events[-1].recorded_at),
+                    outcome=evidence.outcome,
+                    task_revision=evidence.task_revision,
+                    run_scope=evidence.run_scope,
+                    run_revision=evidence.run_revision,
+                    evidence_sha256=evidence_sha256,
+                )
+                try:
+                    self._require_resume_lease(lease, generation, owner_generation)
+                    async with lease.admission(generation):
+                        recorded = resume_store.record_claim_event(
+                            key.project_id,
+                            key.task_id,
+                            body.client_request_id,
+                            claim.claim_id,
+                            event,
+                        )
+                except ProductProcessUseGateError:
+                    return ProductTaskResumeReconciliationResult(
+                        status="DEFERRED", reason="PROCESS_USE_CLOSED", claim=claim
+                    )
+                return ProductTaskResumeReconciliationResult(
+                    status=evidence.event_kind, claim=recorded
+                )
+
+            async def closed() -> ProductTaskResumeReconciliationResult:
+                return ProductTaskResumeReconciliationResult(
+                    status="DEFERRED", reason="PROCESS_USE_CLOSED"
+                )
+
+            return await self._with_process_use(key, task_lock, visit, closed)
+
+    def _require_resume_receipt_identity(
+        self,
+        store: ProductTaskResumeStore,
+        request: StoredProductTaskResumeRequest,
+    ) -> StoredProductTaskResumeRequest | None:
+        body = request.request
+        current = store.get_by_identity(body.project_id, body.task_id, body.client_request_id)
+        if current is None or current.request != body:
+            raise RunnerConflict("stored resume request changed or is unavailable")
+        retained = current.receipt
+        observed = request.receipt
+        if (
+            retained.project_id != observed.project_id
+            or retained.task_id != observed.task_id
+            or retained.client_request_id != observed.client_request_id
+            or retained.sequence != observed.sequence
+            or retained.request_sha256 != observed.request_sha256
+            or retained.recorded_at != observed.recorded_at
+        ):
+            raise RunnerConflict("stored resume receipt identity changed")
+        if current.receipt.delivery_state != "QUEUED":
+            return None
+        return current
+
+    async def _classify_resume_claim(
+        self,
+        key: TaskKey,
+        claim: ProductTaskResumeClaim,
+        recovery: RecoveryOutcome,
+    ) -> _ResumeClaimEvidence:
+        """Compare retained claim baseline with exact historical and current Task/Run facts."""
+        if recovery.status != "READY":
+            raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+        baseline = claim.baseline
+        task_history = await self._call(self._tasks.get_task_revision, key, baseline.task_revision)
+        if type(task_history) is not TaskWriteReceipt:
+            raise _ResumeClaimEvidenceFailure("JOURNAL_UNAVAILABLE")
+        historical_task = task_history.stored
+        if (
+            historical_task.storage_revision != baseline.task_revision
+            or historical_task.key != key
+            or historical_task.task.runner_kind != "PRODUCT"
+            or historical_task.current_run != baseline.run_scope
+        ):
+            raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+        current_head = await self._head(key)
+        if immutable_task_inputs(current_head.task) != immutable_task_inputs(historical_task.task):
+            raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+        if current_head.current_run != baseline.run_scope:
+            raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+
+        if baseline.run_scope is None or baseline.run_revision is None:
+            if historical_task.current_run is not None or current_head.current_run is not None:
+                raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+            if current_head.storage_revision != baseline.task_revision:
+                raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+            if current_head.task.state in {*_TERMINAL, "WAITING_FOR_APPROVAL"}:
+                return _ResumeClaimEvidence(
+                    event_kind="DELIVERED",
+                    outcome="NO_OP",
+                    payload={
+                        "task_revision": current_head.storage_revision,
+                        "task_state": current_head.task.state,
+                        "baseline_run": None,
+                    },
+                    task_revision=current_head.storage_revision,
+                )
+            raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+
+        run_revision_reader = getattr(self._execution, "get_run_revision", None)
+        if not callable(run_revision_reader):
+            raise _ResumeClaimEvidenceFailure("JOURNAL_UNAVAILABLE")
+        run_history = cast(ExecutionRunHistory, self._execution)
+        historical_run = await self._call(
+            run_history.get_run_revision, baseline.run_scope, baseline.run_revision
+        )
+        if type(historical_run) is not ExecutionWriteReceipt:
+            raise _ResumeClaimEvidenceFailure("JOURNAL_UNAVAILABLE")
+        history_bundle = historical_run.stored
+        history_scope = baseline.run_scope
+        if (
+            history_bundle.storage_revision != baseline.run_revision
+            or history_bundle.scope != history_scope
+            or history_bundle.bundle.run.scope != history_scope
+            or history_bundle.bundle.task.project_id != key.project_id
+            or history_bundle.bundle.task.task_id != key.task_id
+            or history_bundle.bundle.task.runner_kind != "PRODUCT"
+            or history_bundle.bundle.snapshot.snapshot_id != historical_task.task.snapshot_id
+            or history_bundle.bundle.run.snapshot_id != historical_task.task.snapshot_id
+            or immutable_task_inputs(history_bundle.bundle.task)
+            != immutable_task_inputs(historical_task.task)
+        ):
+            raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+
+        current = await self._resume_baseline(key)
+        if current.run_scope != history_scope or current.run_revision is None:
+            raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+        current_stored = await self._bundle(history_scope)
+        current_bundle = current_stored.bundle
+        task_run_state_matches = current_bundle.run.state == current_head.task.state
+        durable_review_wait_divergence = (
+            current_head.task.state == "WAITING_FOR_APPROVAL"
+            and current_bundle.run.state == "RUNNING"
+        )
+        if not task_run_state_matches and not durable_review_wait_divergence:
+            raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+        historical_attempts = history_bundle.bundle.attempts
+        current_attempts = current_bundle.attempts
+        baseline_ids = tuple(item.attempt_id for item in baseline.attempts)
+        if tuple(item.attempt_id for item in historical_attempts) != baseline_ids:
+            raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+        if tuple(item.attempt_id for item in current_attempts[: len(baseline_ids)]) != baseline_ids:
+            raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+        if current_stored.scope != history_scope or current_bundle.run.scope != history_scope:
+            raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+
+        baseline_by_id = {item.attempt_id: item for item in baseline.attempts}
+        history_by_id = {item.attempt_id: item for item in historical_attempts}
+        observed_kinds: list[str] = []
+        for attempt in current_attempts:
+            if attempt.scope != history_scope:
+                raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+            key_for_attempt = self._resume_invocation_key(history_scope, current_bundle, attempt)
+            if attempt.attempt_id in baseline_by_id:
+                baseline_item = baseline_by_id[attempt.attempt_id]
+                if baseline_item.invocation_key != key_for_attempt:
+                    raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+                historical_attempt = history_by_id[attempt.attempt_id]
+                if historical_attempt.scope != history_scope:
+                    raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+            invocation = await self._invocation(history_scope, attempt.attempt_id)
+            if invocation is not None and invocation.key != key_for_attempt:
+                raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+            if attempt.attempt_id in baseline_by_id:
+                prior = baseline_by_id[attempt.attempt_id]
+                if prior.invocation_observation == "PRESENT":
+                    if (
+                        invocation is None
+                        or self._resume_evidence_digest(
+                            invocation.model_dump(mode="json", warnings=False)
+                        )
+                        != prior.invocation_sha256
+                        or attempt != history_by_id[attempt.attempt_id]
+                    ):
+                        raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+                elif invocation is None:
+                    pass
+            evidence_kind = await self._resume_attempt_delivery_kind(
+                history_scope, current_bundle, attempt, invocation
+            )
+            observed_kinds.append(evidence_kind)
+
+        new_attempts = current_attempts[len(baseline_ids) :]
+        new_kinds = observed_kinds[len(baseline_ids) :]
+        if any(kind == "SETTLED" for kind in new_kinds):
+            return _ResumeClaimEvidence(
+                event_kind="DELIVERED",
+                outcome="FORWARD_VISIT",
+                payload={
+                    "task_revision": current.task_revision,
+                    "task_state": current_head.task.state,
+                    "run_scope": history_scope.model_dump(mode="json", warnings=False),
+                    "run_revision": current.run_revision,
+                    "new_attempt_ids": tuple(item.attempt_id for item in new_attempts),
+                    "attempt_kinds": tuple(new_kinds),
+                },
+                task_revision=current.task_revision,
+                run_scope=history_scope,
+                run_revision=current.run_revision,
+            )
+
+        if any(
+            kind not in {"ABSENT", "PLANNED", "NOT_STARTED", "SETTLED"} for kind in observed_kinds
+        ):
+            raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+        for attempt in current_attempts:
+            old_actions = tuple(
+                item
+                for item in history_bundle.bundle.actions
+                if item.intent.attempt_id == attempt.attempt_id
+            )
+            new_actions = tuple(
+                item
+                for item in current_bundle.actions
+                if item.intent.attempt_id == attempt.attempt_id
+            )
+            if attempt.attempt_id in baseline_by_id and old_actions != new_actions:
+                if observed_kinds[current_attempts.index(attempt)] != "NOT_STARTED":
+                    raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+            if (
+                observed_kinds[current_attempts.index(attempt)]
+                in {"ABSENT", "PLANNED", "NOT_STARTED"}
+                and new_actions
+            ):
+                raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+
+        unchanged = (
+            current.task_revision == baseline.task_revision
+            and current.run_revision == baseline.run_revision
+            and not new_attempts
+            and all(
+                kind in {"ABSENT", "PLANNED", "NOT_STARTED", "SETTLED"} for kind in observed_kinds
+            )
+        )
+        no_dispatch = all(kind != "SETTLED" for kind in new_kinds)
+        if unchanged and current_head.task.state in {*_TERMINAL, "WAITING_FOR_APPROVAL"}:
+            return _ResumeClaimEvidence(
+                event_kind="DELIVERED",
+                outcome="NO_OP",
+                payload={
+                    "task_revision": current.task_revision,
+                    "task_state": current_head.task.state,
+                    "run_scope": history_scope.model_dump(mode="json", warnings=False),
+                    "run_revision": current.run_revision,
+                    "baseline_unchanged": True,
+                },
+                task_revision=current.task_revision,
+                run_scope=history_scope,
+                run_revision=current.run_revision,
+            )
+        if no_dispatch:
+            if not observed_kinds or any(kind == "ABSENT" for kind in observed_kinds):
+                outcome: Literal[
+                    "PRE_DISPATCH_ABSENT", "PRE_DISPATCH_PLANNED", "VERIFIED_NOT_STARTED"
+                ] = "PRE_DISPATCH_ABSENT"
+            elif any(kind == "PLANNED" for kind in observed_kinds):
+                outcome = "PRE_DISPATCH_PLANNED"
+            else:
+                outcome = "VERIFIED_NOT_STARTED"
+            return _ResumeClaimEvidence(
+                event_kind="NO_DISPATCH",
+                outcome=outcome,
+                payload={
+                    "task_revision": current.task_revision,
+                    "run_scope": history_scope.model_dump(mode="json", warnings=False),
+                    "run_revision": current.run_revision,
+                    "baseline_run_revision": baseline.run_revision,
+                    "attempt_ids": tuple(item.attempt_id for item in current_attempts),
+                    "attempt_kinds": tuple(observed_kinds),
+                },
+                task_revision=current.task_revision,
+                run_scope=history_scope,
+                run_revision=current.run_revision,
+            )
+        raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+
+    @staticmethod
+    def _resume_invocation_key(
+        scope: RunScope, bundle: ExecutionBundle, attempt: AttemptRecord
+    ) -> ProviderInvocationKey:
+        step_ordinal = next(
+            (
+                index
+                for index, item in enumerate(bundle.steps, 1)
+                if item.step_id == attempt.step_id
+            ),
+            None,
+        )
+        if step_ordinal is None:
+            raise RunnerConflict("resume Attempt has no exact Step lineage")
+        return ProviderInvocationKey(
+            scope=scope,
+            attempt_id=attempt.attempt_id,
+            request_id=f"request.{step_ordinal}.{attempt.attempt_number}",
+        )
+
+    async def _resume_attempt_delivery_kind(
+        self,
+        scope: RunScope,
+        bundle: ExecutionBundle,
+        attempt: AttemptRecord,
+        invocation: ProviderInvocationRecord | None,
+    ) -> str:
+        if attempt.reconciliation is not None:
+            raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+        actions = tuple(
+            item for item in bundle.actions if item.intent.attempt_id == attempt.attempt_id
+        )
+        if invocation is None:
+            entries = await self._call(
+                self._invocations.get_live_actions_for_attempt, scope, attempt.attempt_id
+            )
+            if entries or actions or attempt.outcome != "PENDING" or attempt.started_at is not None:
+                raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+            return "ABSENT"
+        request = invocation.plan.request
+        if (
+            request.scope != scope
+            or request.attempt_id != attempt.attempt_id
+            or request.step_id != attempt.step_id
+            or request.agent_id != attempt.agent_id
+            or request.profile_id != attempt.profile_id
+            or request.provider.provider_id != attempt.provider_id
+            or request.snapshot_id != bundle.snapshot.snapshot_id
+        ):
+            raise _ResumeClaimEvidenceFailure("TASK_SCOPE_MISMATCH")
+        entries = await self._live_entries(scope, attempt.attempt_id, invocation)
+        self._require_journal_rows(bundle, attempt.attempt_id, invocation.plan, entries)
+        if invocation.phase == "PLANNED":
+            if (
+                invocation.receipt is not None
+                or entries
+                or actions
+                or attempt.outcome != "PENDING"
+                or attempt.started_at is not None
+            ):
+                raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+            return "PLANNED"
+        if invocation.phase == "DISPATCHED":
+            raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+        if not receipt_is_settled(invocation):
+            raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+        result = (
+            invocation.receipt.response.exchange.result if invocation.receipt is not None else None
+        )
+        if (
+            result is None
+            or attempt.outcome != result.outcome
+            or attempt.started_at != result.started_at
+            or attempt.finished_at != result.finished_at
+        ):
+            raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+        if self._is_runner_not_started(invocation):
+            if attempt.outcome != "FAILED" or attempt.started_at is not None or actions or entries:
+                raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+            return "NOT_STARTED"
+        if any(item.outcome not in {"SUCCEEDED", "FAILED", "CANCELLED"} for item in actions):
+            raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+        try:
+            unknown = unknown_outcome_action_ids(invocation, entries)
+        except ValueError as error:
+            raise _ResumeClaimEvidenceFailure("JOURNAL_UNAVAILABLE") from error
+        if unknown:
+            raise _ResumeClaimEvidenceFailure("DISPATCH_AMBIGUOUS")
+        return "SETTLED"
+
+    @staticmethod
+    def _is_runner_not_started(invocation: ProviderInvocationRecord) -> bool:
+        if not is_not_started(invocation) or invocation.receipt is None:
+            return False
+        result = invocation.receipt.response.exchange.result
+        return bool(
+            invocation.phase == "RECEIVED"
+            and result is not None
+            and result.outcome == "FAILED"
+            and result.started_at is None
+            and result.effects == "NONE"
+            and result.process_terminated is True
+            and result.request_id == invocation.key.request_id
+            and result.scope == invocation.key.scope
+            and result.attempt_id == invocation.key.attempt_id
+            and not invocation.receipt.response.actions
+        )
+
     def _validate_resume_identity(
         self, request: StoredProductTaskResumeRequest, key: TaskKey
     ) -> None:
@@ -708,18 +1338,32 @@ class ProductRunner:
         return current
 
     @staticmethod
-    def _has_resume_claim(
+    def _latest_resume_claim(
         store: ProductTaskResumeStore,
         request: StoredProductTaskResumeRequest,
-    ) -> bool:
+    ) -> ProductTaskResumeClaim | None:
         body = request.request
-        claims = store.list_claims(
+        receipt = request.receipt
+        if receipt.latest_claim_id is None:
+            if receipt.latest_claim_event_kind is not None:
+                raise RunnerConflict("resume request has a claim event without a claim identity")
+            return None
+        claim = store.get_claim(
             body.project_id,
             body.task_id,
             body.client_request_id,
-            page_size=1,
+            receipt.latest_claim_id,
         )
-        return bool(claims.items)
+        if (
+            claim is None
+            or claim.claim_id != receipt.latest_claim_id
+            or claim.latest_event_kind != receipt.latest_claim_event_kind
+            or claim.project_id != body.project_id
+            or claim.task_id != body.task_id
+            or claim.client_request_id != body.client_request_id
+        ):
+            raise RunnerConflict("resume request claim projection does not match its exact claim")
+        return claim
 
     async def _resume_baseline(
         self, key: TaskKey, *, expected_task_state: TaskState | None = None

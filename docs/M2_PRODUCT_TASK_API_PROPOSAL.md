@@ -100,8 +100,12 @@ reviewed. The route stores requests received while Runtime is STOPPED or STOPPIN
 START; it does not make them dispatchable in the stopping generation. A standalone
 `ProductRunner.deliver_resume_request` facade now performs recovery-first delivery under the Task
 lock and one process-use lease, with exact baseline evidence and bounded claim IDs. It is not wired
-into the Runtime owner loop and defers requests with any retained claim. Prior-claim crash
-reconciliation and owner delivery remain open.
+into the Runtime owner loop. `ProductRunner.reconcile_resume_claim` reconciles only the exact latest
+`ADMITTED` claim from an earlier generation of the same Runtime. After recovery it compares
+historical Task/Run revisions, Attempt lineage, invocation receipts and action facts, and records
+only evidence-backed `NO_DISPATCH`, `DELIVERED`, or `UNRESOLVED` events. It never calls the forward
+path; only a later owner turn may form a distinct claim after `NO_DISPATCH`. Owner-loop integration
+and end-to-end delivery remain open.
 
 The resume POST body contains only `client_request_id`; Project and Task IDs come from the path.
 Before registration the API resolves the exact Project-scoped Task and refuses missing or fixture
@@ -216,7 +220,7 @@ the accepted Task, Run, artifact, owner and loopback API contracts.
 | Review identity and replay | Derive the actor from a Harness-owned local operator identity, never the request body. Bind the first decision to the exact artifact ID, digest and workspace head. Exact replay after commit resumes fixed-point closure; a changed decision or artifact conflicts. | `ProductRunner.record_review` already serializes review and Task closure. If the API cannot obtain an authenticated local operator identity, keep review writes unavailable until that boundary is defined. |
 | Result bytes | Return only Task-declared, digest-verified bytes with media type, content length and SHA-256 metadata. Apply the artifact store's 16 MiB hard ceiling and do not produce range responses. | The route uses the shared byte-verification function, validates media types before header construction, and never exposes its storage path. A missing media type defaults to `application/octet-stream`. |
 | Project authorization | Preserve the current trusted local loopback model and HTTP write guards. Scope every route by Project and return the same not-found result for foreign Task identifiers. Do not accept caller-selected Role, profile, model or workspace values. | Approved scope is one trusted local operator. It adds no multi-user authentication or per-Project ACLs. |
-| Resume while stopped | Durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. The separate resume store is bound as a fixed resource and the HTTP route records the request; owner delivery remains open. |
+| Resume while stopped | Durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. The separate resume store, queue-only route, recovery-first facade, and isolated prior-claim reconciler are implemented offline. Runtime owner-loop delivery remains open. |
 
 All defaults in this table are user-approved. Standalone submission and resume storage, bounded
 owner reconciliation, tracked submission delivery, the fixed-resource resume binding, and the

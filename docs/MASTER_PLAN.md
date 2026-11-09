@@ -4679,3 +4679,30 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
   [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
   [focused facade tests](../tests/unit/test_product_runner_resume.py).
+
+## 255. M2-T1 Product Task prior-claim reconciliation implemented offline (2026-11-10)
+
+- Added `ProductRunner.reconcile_resume_claim` as an isolated recovery-only facade. It accepts only
+  the exact latest `ADMITTED` claim from the same Runtime ID and a strictly earlier owner generation,
+  then acquires the ordinary Task lock and one lifetime process-use lease before fresh recovery.
+- After recovery it verifies the retained Task revision, historical Run revision, immutable Task
+  inputs, exact Run scope, ordered baseline Attempt prefix, invocation identities and digests, and
+  live/projected action facts. It records `NO_DISPATCH` only for evidence-backed absent, PLANNED, or
+  runner-generated NOT_STARTED cases; it records `DELIVERED` only for an exact settled new Attempt
+  or an unchanged durable no-op. Ambiguous or unavailable evidence remains `UNRESOLVED` when the
+  terminal event can be admitted. STOP before event admission leaves the claim `ADMITTED`.
+- The reconciler never calls the forward runner path. `NO_DISPATCH` leaves the request queued; a
+  distinct later claim may be created on a later owner turn. It does not authorize immediate retry
+  in the reconciliation call, does not wire into the Runtime owner loop, and does not complete
+  restart-safe or end-to-end resume delivery.
+- User-approved STOPPED/STOPPING behavior remains unchanged: new submissions and Task-scoped resume
+  requests stay queued until the next START and cannot dispatch in the stopping generation.
+- Verification: the resume, recovery, owner-seam and process-use-gate suites passed 142 tests. The
+  two schema-valid SQLite Run-revision tampering regressions confirm timestamp-mismatched ordinary
+  and NOT_STARTED Attempts remain unresolved. Ruff lint/format, focused mypy, and `git diff --check`
+  passed. Independent re-review passed after reproducing and repairing the receipt timestamp gap.
+  No owner loop, live provider, model turn, account or paid operation was used.
+- See the [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
+  [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
+  [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
+  [focused reconciliation tests](../tests/unit/test_product_runner_resume.py).

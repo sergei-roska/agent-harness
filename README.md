@@ -120,9 +120,15 @@ implemented and independently accepted offline. The resume database is now an ex
 provisioned ninth fixed Product Runtime resource pinned by digest v3. A queue-only Task resume route
 records an exact Project/Task/request identity and returns its durable receipt. A ProductRunner core
 facade now performs recovery-first delivery under one Task lock and process-use lease, records
-bounded claims, and defers requests with prior claims. It is not wired into the Runtime owner loop;
-prior-claim crash reconciliation and owner delivery remain open. See the accepted
-[resume-store protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
+bounded claims, and defers requests with claims that still require reconciliation. After a
+`NO_DISPATCH` result, a later turn may form a distinct claim. It is not wired into the Runtime owner
+loop; its recovery-only claim reconciler verifies exact earlier-generation `ADMITTED` claims against
+historical Task/Run revisions, Attempt lineage, invocation records and action facts. It records only
+`NO_DISPATCH`, `DELIVERED`, or `UNRESOLVED`; it never re-enters the forward path, and a later owner
+turn may create a distinct claim only after `NO_DISPATCH`. The facade and reconciler are not wired
+into the Runtime owner loop, so owner delivery remains open. See the accepted
+[resume-store protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) and
+[MASTER_PLAN section 255](docs/MASTER_PLAN.md#255-m2-t1-product-task-prior-claim-reconciliation-implemented-offline-2026-11-10).
 The pure submission request envelope and a separate SQLite Product submission queue are implemented
 and independently accepted offline. The queue pins canonical request data, snapshot and Task ID,
 supports bounded Project pages, and records caller-verified `QUEUED` to `RECONCILED` evidence. It
@@ -163,7 +169,8 @@ exposes these routes only in an explicit Product mode configured with an existin
 Runtime ID and exact Project-revision snapshot bindings. Startup refuses missing resources and
 invocation-store migration; it does not start Runtime. The default launcher and fixture mode do not
 compose Product resources. Cancel/review and Product UI routes are not implemented. Resume requests
-remain queue-only until prior-claim reconciliation and owner-loop integration are complete.
+remain queue-only until owner-loop delivery is integrated; the isolated ProductRunner delivery and
+claim-reconciliation facades are not called by Runtime today.
 The accepted [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines
 its boundary.
 Submission and resume store provisioning remain explicit setup operations; Runtime open never
@@ -172,10 +179,10 @@ resume store is provisioned. An abandoned or recovery-fenced v2 owner must be re
 implementation while its original eight stores remain intact; the v3 digest intentionally refuses
 old abandoned-owner recovery. A v1 owner must first complete the earlier v1-to-v2 submission-store
 transition.
-Cancellation/review persistence, prior-claim reconciliation, resume owner delivery, and end-to-end
-Task delivery remain open. The pure resume request envelope, standalone SQLite resume store, v3
-fixed-resource binding, queue-only resume route, and unintegrated ProductRunner facade are
-implemented. See the
+Cancellation/review persistence, Runtime owner-loop integration, and end-to-end Task delivery
+remain open. The pure resume request envelope, standalone SQLite resume store, v3 fixed-resource
+binding, queue-only resume route, and isolated ProductRunner delivery/reconciliation facades are
+implemented offline. See the
 [Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
 [MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09),
 [section 244](docs/MASTER_PLAN.md#244-m2-t1-queue-only-product-submission-http-route-implemented-2026-11-09),
@@ -645,7 +652,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Product Runtime owner protocol](docs/PRODUCT_RUNTIME_OWNER_PROTOCOL.md) | Accepted offline owner design; child START and fake-only scheduler/STOP drain are implemented; existing process-bound owners use typed Task/Attempt recovery binding, while fixed-child launch wiring and restart acceptance remain open |
 | [Product Runtime control protocol](docs/PRODUCT_RUNTIME_CONTROL_PROTOCOL.md) | Accepted immutable PRODUCT_DISPATCH mode; command registration, fake-only child START/READY, STOP/ConfirmStop coordination, fixed-resource digest, execution-basis and optional capsule-digest history are implemented |
 | [Product Runtime resource and binding protocol](docs/PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md) | Accepted fake-only manifest/resource boundary and generation-persisted digest; Task workspace identity, recovery scan and typed Task/Attempt binding for existing process-bound owners are implemented, while fixed-child launch wiring and restart acceptance remain open |
-| [Product Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) | Standalone SQLite request/claim store and v3 fixed-resource binding independently accepted offline; queue-only Task resume route implemented; owner delivery remains open |
+| [Product Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) | Standalone SQLite request/claim store and v3 fixed-resource binding independently accepted offline; queue-only Task resume route and isolated ProductRunner delivery/reconciliation facades implemented; Runtime owner delivery remains open |
 | [Task closure evidence](docs/TASK_CLOSURE.md) | Post-Run terminal Task states bound to an exact terminal Run revision, the retained receipt and a decoded verified report; journal-side validation on every read |
 | [Task closure coordinator](docs/TASK_CLOSURE_COORDINATOR.md) | Fixture-gated derivation of closure evidence, report selection and recomputation, idempotent terminal Task write |
 | [Fixture Task graph](docs/FIXTURE_TASK_RUNNER.md) | Re-entrant LangGraph task graph over the accepted steps, runner lock, read-only preflight and whole-path crash matrix; fixture only |
