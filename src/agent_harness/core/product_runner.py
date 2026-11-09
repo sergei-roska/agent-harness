@@ -46,6 +46,7 @@ from agent_harness.contracts import (
     AttemptRecord,
     ConfigurationSnapshot,
     ExecutionBundle,
+    ProductTaskResumeRequest,
     ProviderExecutionRequest,
     RunScope,
     StepRecord,
@@ -152,9 +153,16 @@ from agent_harness.state import (
     ConfigurationStore,
     ExecutionStore,
     ExecutionStoreConflict,
+    ProductTaskResumeAttemptBaseline,
+    ProductTaskResumeBaseline,
+    ProductTaskResumeClaim,
+    ProductTaskResumeClaimEventDraft,
+    ProductTaskResumeStore,
+    ProviderInvocationKey,
     ProviderInvocationPlan,
     SQLiteProviderInvocationStore,
     StoredExecutionBundle,
+    StoredProductTaskResumeRequest,
     StoredTaskRecord,
     TaskKey,
     TaskPage,
@@ -174,7 +182,11 @@ from agent_harness.state.invocations import (
     ProviderInvocationRecord,
 )
 from agent_harness.state.product_catalog import ProductCatalog
-from agent_harness.state.tasks import receipt_is_settled, unknown_outcome_action_ids
+from agent_harness.state.tasks import (
+    immutable_task_inputs,
+    receipt_is_settled,
+    unknown_outcome_action_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -204,6 +216,9 @@ _OWNER_VISIT: ContextVar[_OwnerVisit | None] = ContextVar(
 
 
 class _ProcessUseLease(Protocol):
+    @property
+    def generation(self) -> str: ...
+
     def admission(self, generation: str) -> AbstractAsyncContextManager[None]: ...
 
 
@@ -225,6 +240,22 @@ class _Next:
     outcome: RunnerOutcome | None = None
     fresh_failure: str | None = None
     process_boundary: Literal["NOT_REQUIRED", "PROVEN_EMPTY", "UNPROVEN"] = "NOT_REQUIRED"
+
+
+@dataclass(frozen=True)
+class ProductTaskResumeDeliveryResult:
+    """Bounded result of one isolated Product Task resume visit."""
+
+    status: Literal["DEFERRED", "RECOVERY_PARKED", "DELIVERED"]
+    reason: (
+        Literal[
+            "REQUEST_NOT_QUEUED",
+            "PRIOR_CLAIM_REQUIRES_RECONCILIATION",
+            "PROCESS_USE_CLOSED",
+        ]
+        | None
+    ) = None
+    claim: ProductTaskResumeClaim | None = None
 
 
 class ProductRunner:
@@ -454,6 +485,318 @@ class ProductRunner:
                 recover,
                 lambda: self._closed_recovery_outcome(key),
             )
+
+    async def deliver_resume_request(
+        self,
+        request: StoredProductTaskResumeRequest,
+        key: TaskKey,
+        resume_store: ProductTaskResumeStore,
+        *,
+        runtime_id: str,
+        owner_generation: int,
+    ) -> ProductTaskResumeDeliveryResult:
+        """Recover then deliver one new queued resume under one Task lock and lease.
+
+        Retained claims are deliberately deferred until prior-claim crash reconciliation exists.
+        This facade is not wired into the Runtime owner loop.
+        """
+        if type(request) is not StoredProductTaskResumeRequest or type(key) is not TaskKey:
+            raise RunnerRefused("resume delivery requires exact stored request and TaskKey values")
+        if (
+            not isinstance(runtime_id, str)
+            or not runtime_id
+            or type(owner_generation) is not int
+            or owner_generation < 1
+        ):
+            raise RunnerRefused("resume delivery owner identity is invalid")
+        key = self._validated_key(key)
+        self._validate_resume_identity(request, key)
+        if resume_store is None:
+            raise RunnerRefused("resume delivery requires an existing request store")
+        generation = self._process_use_generation
+        if self._process_use_gate is None or generation is None:
+            return ProductTaskResumeDeliveryResult(status="DEFERRED", reason="PROCESS_USE_CLOSED")
+        if generation != str(owner_generation):
+            raise RunnerRefused("resume owner generation does not match the process-use lease")
+
+        with self._lock(key) as task_lock:
+
+            async def visit(lease: _ProcessUseLease | None) -> ProductTaskResumeDeliveryResult:
+                if lease is None:
+                    return ProductTaskResumeDeliveryResult(
+                        status="DEFERRED", reason="PROCESS_USE_CLOSED"
+                    )
+                task_lock.revalidate(key)
+                retained = self._require_queued_resume(resume_store, request)
+                if retained is None:
+                    return ProductTaskResumeDeliveryResult(
+                        status="DEFERRED", reason="REQUEST_NOT_QUEUED"
+                    )
+                if self._has_resume_claim(resume_store, request):
+                    return ProductTaskResumeDeliveryResult(
+                        status="DEFERRED",
+                        reason="PRIOR_CLAIM_REQUIRES_RECONCILIATION",
+                    )
+                if self._workspaces.has_product_identity_bindings:
+                    await self._call(self._workspaces.validate_binding, key.task_id)
+
+                recovery = await self._recover_only_locked(key, lease)
+                baseline = await self._resume_baseline(key, expected_task_state=recovery.task_state)
+                claim_id = self._digest_id(
+                    "rc",
+                    {
+                        "project_id": key.project_id,
+                        "task_id": key.task_id,
+                        "client_request_id": request.request.client_request_id,
+                        "runtime_id": runtime_id,
+                        "generation": owner_generation,
+                        "baseline": baseline.model_dump(mode="json", warnings=False),
+                    },
+                )
+                now = self._now()
+                if recovery.status == "RECOVERING":
+                    evidence = self._resume_evidence_digest(
+                        {"kind": "RECOVERY_PARKED", "baseline": baseline.model_dump(mode="json")}
+                    )
+                    event = ProductTaskResumeClaimEventDraft(
+                        event_id=self._digest_id(
+                            "re",
+                            {"claim_id": claim_id, "kind": "RECOVERY_PARKED"},
+                        ),
+                        event_kind="DELIVERED",
+                        recorded_at=now,
+                        outcome="RECOVERY_PARKED",
+                        task_revision=baseline.task_revision,
+                        run_scope=baseline.run_scope,
+                        run_revision=baseline.run_revision,
+                        evidence_sha256=evidence,
+                    )
+                    try:
+                        self._require_resume_lease(lease, generation, owner_generation)
+                        async with lease.admission(generation):
+                            claim = resume_store.record_recovery_delivery(
+                                key.project_id,
+                                key.task_id,
+                                request.request.client_request_id,
+                                claim_id=claim_id,
+                                runtime_id=runtime_id,
+                                generation=owner_generation,
+                                baseline=baseline,
+                                event=event,
+                            )
+                    except ProductProcessUseGateError:
+                        return ProductTaskResumeDeliveryResult(
+                            status="DEFERRED", reason="PROCESS_USE_CLOSED"
+                        )
+                    return ProductTaskResumeDeliveryResult(status="RECOVERY_PARKED", claim=claim)
+
+                try:
+                    self._require_resume_lease(lease, generation, owner_generation)
+                    async with lease.admission(generation):
+                        resume_store.admit_claim(
+                            key.project_id,
+                            key.task_id,
+                            request.request.client_request_id,
+                            claim_id=claim_id,
+                            runtime_id=runtime_id,
+                            generation=owner_generation,
+                            baseline=baseline,
+                        )
+                except ProductProcessUseGateError:
+                    return ProductTaskResumeDeliveryResult(
+                        status="DEFERRED", reason="PROCESS_USE_CLOSED"
+                    )
+
+                outcome = await self._run_locked(key, None, lease)
+                if outcome.status in {"RECOVERING", "DISPATCH_FENCED"}:
+                    return ProductTaskResumeDeliveryResult(
+                        status="DEFERRED",
+                        reason="PRIOR_CLAIM_REQUIRES_RECONCILIATION",
+                    )
+                final_baseline = await self._resume_baseline(
+                    key, expected_task_state=outcome.task_state
+                )
+                evidence = self._resume_evidence_digest(
+                    {
+                        "kind": "DELIVERED",
+                        "outcome": outcome.status,
+                        "task_state": outcome.task_state,
+                        "baseline": baseline.model_dump(mode="json", warnings=False),
+                        "final": final_baseline.model_dump(mode="json", warnings=False),
+                    }
+                )
+                terminal = ProductTaskResumeClaimEventDraft(
+                    event_id=self._digest_id("re", {"claim_id": claim_id, "kind": "DELIVERED"}),
+                    event_kind="DELIVERED",
+                    recorded_at=self._now(),
+                    outcome="NO_OP" if outcome.status == "CLOSED" else "FORWARD_VISIT",
+                    task_revision=final_baseline.task_revision,
+                    run_scope=final_baseline.run_scope,
+                    run_revision=final_baseline.run_revision,
+                    evidence_sha256=evidence,
+                )
+                try:
+                    self._require_resume_lease(lease, generation, owner_generation)
+                    async with lease.admission(generation):
+                        claim = resume_store.record_claim_event(
+                            key.project_id,
+                            key.task_id,
+                            request.request.client_request_id,
+                            claim_id,
+                            terminal,
+                        )
+                except ProductProcessUseGateError:
+                    return ProductTaskResumeDeliveryResult(
+                        status="DEFERRED", reason="PROCESS_USE_CLOSED"
+                    )
+                return ProductTaskResumeDeliveryResult(status="DELIVERED", claim=claim)
+
+            async def closed() -> ProductTaskResumeDeliveryResult:
+                return ProductTaskResumeDeliveryResult(
+                    status="DEFERRED", reason="PROCESS_USE_CLOSED"
+                )
+
+            return await self._with_process_use(
+                key,
+                task_lock,
+                visit,
+                closed,
+            )
+
+    def _validate_resume_identity(
+        self, request: StoredProductTaskResumeRequest, key: TaskKey
+    ) -> None:
+        body = request.request
+        if (
+            type(body) is not ProductTaskResumeRequest
+            or body.project_id != key.project_id
+            or body.task_id != key.task_id
+            or key.project_id != self._project_id
+            or request.receipt.delivery_state != "QUEUED"
+        ):
+            raise RunnerRefused("resume request is outside this queued PRODUCT Task scope")
+
+    @staticmethod
+    def _require_resume_lease(
+        lease: _ProcessUseLease, generation: str, owner_generation: int
+    ) -> None:
+        if generation != str(owner_generation) or lease.generation != generation:
+            raise RunnerRefused("resume owner generation no longer matches its process-use lease")
+
+    def _require_queued_resume(
+        self,
+        store: ProductTaskResumeStore,
+        request: StoredProductTaskResumeRequest,
+    ) -> StoredProductTaskResumeRequest | None:
+        body = request.request
+        current = store.get_by_identity(body.project_id, body.task_id, body.client_request_id)
+        if current is None or current.request != body:
+            raise RunnerConflict("stored resume request changed or is unavailable")
+        retained = current.receipt
+        observed = request.receipt
+        if (
+            retained.project_id != observed.project_id
+            or retained.task_id != observed.task_id
+            or retained.client_request_id != observed.client_request_id
+            or retained.sequence != observed.sequence
+            or retained.request_sha256 != observed.request_sha256
+            or retained.recorded_at != observed.recorded_at
+        ):
+            raise RunnerConflict("stored resume receipt identity changed")
+        if current.receipt.delivery_state != "QUEUED":
+            return None
+        return current
+
+    @staticmethod
+    def _has_resume_claim(
+        store: ProductTaskResumeStore,
+        request: StoredProductTaskResumeRequest,
+    ) -> bool:
+        body = request.request
+        claims = store.list_claims(
+            body.project_id,
+            body.task_id,
+            body.client_request_id,
+            page_size=1,
+        )
+        return bool(claims.items)
+
+    async def _resume_baseline(
+        self, key: TaskKey, *, expected_task_state: TaskState | None = None
+    ) -> ProductTaskResumeBaseline:
+        head = await self._head(key)
+        if expected_task_state is not None and head.task.state != expected_task_state:
+            raise RunnerConflict("resume Task state changed outside the observed owner visit")
+        scope = head.current_run
+        if scope is None:
+            return ProductTaskResumeBaseline(task_revision=head.storage_revision)
+        if scope.project_id != key.project_id or scope.task_id != key.task_id:
+            raise RunnerConflict("resume Task Run scope does not match the exact Task")
+        stored = await self._bundle(scope)
+        if (
+            stored.scope != scope
+            or stored.bundle.run.scope != scope
+            or stored.bundle.task.project_id != key.project_id
+            or stored.bundle.task.task_id != key.task_id
+            or stored.bundle.task.runner_kind != "PRODUCT"
+            or stored.bundle.snapshot.snapshot_id != head.task.snapshot_id
+            or stored.bundle.run.snapshot_id != head.task.snapshot_id
+            or immutable_task_inputs(stored.bundle.task) != immutable_task_inputs(head.task)
+        ):
+            raise RunnerConflict("resume Task and Run evidence disagree")
+        baselines: list[ProductTaskResumeAttemptBaseline] = []
+        for attempt in stored.bundle.attempts:
+            step_ordinal = next(
+                (
+                    index
+                    for index, item in enumerate(stored.bundle.steps, 1)
+                    if item.step_id == attempt.step_id
+                ),
+                None,
+            )
+            if step_ordinal is None:
+                raise RunnerConflict("resume Attempt has no exact Step lineage")
+            invocation_key = ProviderInvocationKey(
+                scope=scope,
+                attempt_id=attempt.attempt_id,
+                request_id=f"request.{step_ordinal}.{attempt.attempt_number}",
+            )
+            invocation = await self._invocation(scope, attempt.attempt_id)
+            if invocation is None:
+                observation: Literal["ABSENT", "PRESENT"] = "ABSENT"
+                digest = None
+            else:
+                if invocation.key != invocation_key:
+                    raise RunnerConflict("resume invocation identity does not match its Attempt")
+                observation = "PRESENT"
+                digest = self._resume_evidence_digest(
+                    invocation.model_dump(mode="json", warnings=False)
+                )
+            baselines.append(
+                ProductTaskResumeAttemptBaseline(
+                    attempt_id=attempt.attempt_id,
+                    invocation_key=invocation_key,
+                    invocation_observation=observation,
+                    invocation_sha256=digest,
+                )
+            )
+        return ProductTaskResumeBaseline(
+            task_revision=head.storage_revision,
+            run_scope=scope,
+            run_revision=stored.storage_revision,
+            attempts=tuple(baselines),
+        )
+
+    @staticmethod
+    def _resume_evidence_digest(value: object) -> str:
+        encoded = json.dumps(
+            value,
+            ensure_ascii=True,
+            allow_nan=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("ascii")
+        return hashlib.sha256(encoded).hexdigest()
 
     async def record_review(
         self,

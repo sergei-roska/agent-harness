@@ -4654,3 +4654,28 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
   [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
   [focused API tests](../tests/unit/test_product_task_submission_api.py).
+
+## 254. M2-T1 ProductRunner Task-resume facade implemented offline (2026-11-10)
+
+- Added `ProductRunner.deliver_resume_request` as an isolated core facade. It validates the exact
+  queued Product Task request, acquires the ordinary Task lock and one generation process-use
+  lease, recovers first, captures the exact post-recovery Task/Run/Attempt/invocation baseline, and
+  records bounded claim events inside short admission sections. A READY visit writes ADMITTED
+  before calling the internal forward path; RECOVERING records the direct recovery-only delivery
+  event. It does not call the public `run()` or `recover()` methods recursively.
+- A request with a retained claim is deferred before recovery or dispatch. STOP before ADMITTED
+  leaves the request queued without a claim. STOP after the forward visit or an exception after
+  ADMITTED leaves the request queued with its retained claim for future reconciliation. This
+  facade is not wired into the Runtime owner loop, and prior-claim crash reconciliation remains a
+  prerequisite to owner delivery. Do not claim integrated or restart-safe resume delivery yet.
+- Verification: the new facade plus focused ProductRunner recovery, owner-seam and process-use-gate
+  suites passed 127 tests. The sandboxed async run stalled before the existing `submit` helper
+  completed; the same fake-only command passed outside the managed sandbox using the existing
+  Python 3.13.12 project virtualenv. Ruff lint/format, focused mypy, `git diff --check`, 7-bit ASCII
+  and local Markdown-link validation passed. Independent architecture review approved the facade
+  and the four added STOP, exception, terminal-projection and present-invocation regressions. No
+  Runtime owner, provider, model turn, account or paid operation was used.
+- See the [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
+  [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
+  [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
+  [focused facade tests](../tests/unit/test_product_runner_resume.py).

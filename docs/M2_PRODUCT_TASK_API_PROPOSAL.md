@@ -97,7 +97,11 @@ The separate resume-store and crash-delivery design is independently reviewed an
 offline implementation protocol in [Task resume storage](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
 Its standalone SQLite store and v3 fixed-resource binding are implemented and independently
 reviewed. The route stores requests received while Runtime is STOPPED or STOPPING for the next
-START; it does not make them dispatchable in the stopping generation. Owner delivery remains open.
+START; it does not make them dispatchable in the stopping generation. A standalone
+`ProductRunner.deliver_resume_request` facade now performs recovery-first delivery under the Task
+lock and one process-use lease, with exact baseline evidence and bounded claim IDs. It is not wired
+into the Runtime owner loop and defers requests with any retained claim. Prior-claim crash
+reconciliation and owner delivery remain open.
 
 The resume POST body contains only `client_request_id`; Project and Task IDs come from the path.
 Before registration the API resolves the exact Project-scoped Task and refuses missing or fixture

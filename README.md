@@ -118,8 +118,10 @@ generation. Task-scoped resume storage and delivery are separate from the implem
 queue path. The pure `ProductTaskResumeRequest` envelope and standalone SQLite resume store are
 implemented and independently accepted offline. The resume database is now an explicitly
 provisioned ninth fixed Product Runtime resource pinned by digest v3. A queue-only Task resume route
-records an exact Project/Task/request identity and returns its durable receipt; owner-delivery
-integration remains open. See the accepted
+records an exact Project/Task/request identity and returns its durable receipt. A ProductRunner core
+facade now performs recovery-first delivery under one Task lock and process-use lease, records
+bounded claims, and defers requests with prior claims. It is not wired into the Runtime owner loop;
+prior-claim crash reconciliation and owner delivery remain open. See the accepted
 [resume-store protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
 The pure submission request envelope and a separate SQLite Product submission queue are implemented
 and independently accepted offline. The queue pins canonical request data, snapshot and Task ID,
@@ -160,8 +162,8 @@ snapshot selector. The launcher
 exposes these routes only in an explicit Product mode configured with an existing state root,
 Runtime ID and exact Project-revision snapshot bindings. Startup refuses missing resources and
 invocation-store migration; it does not start Runtime. The default launcher and fixture mode do not
-compose Product resources. Cancel, review, resume owner delivery, and Product UI routes are not
-implemented.
+compose Product resources. Cancel/review and Product UI routes are not implemented. Resume requests
+remain queue-only until prior-claim reconciliation and owner-loop integration are complete.
 The accepted [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines
 its boundary.
 Submission and resume store provisioning remain explicit setup operations; Runtime open never
@@ -170,9 +172,10 @@ resume store is provisioned. An abandoned or recovery-fenced v2 owner must be re
 implementation while its original eight stores remain intact; the v3 digest intentionally refuses
 old abandoned-owner recovery. A v1 owner must first complete the earlier v1-to-v2 submission-store
 transition.
-Cancellation/review persistence, resume owner delivery, and end-to-end Task delivery remain open.
-The pure resume request envelope, standalone SQLite resume store, v3 fixed-resource binding, and
-queue-only resume route are implemented. See the
+Cancellation/review persistence, prior-claim reconciliation, resume owner delivery, and end-to-end
+Task delivery remain open. The pure resume request envelope, standalone SQLite resume store, v3
+fixed-resource binding, queue-only resume route, and unintegrated ProductRunner facade are
+implemented. See the
 [Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
 [MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09),
 [section 244](docs/MASTER_PLAN.md#244-m2-t1-queue-only-product-submission-http-route-implemented-2026-11-09),
@@ -181,7 +184,11 @@ queue-only resume route are implemented. See the
 [section 247](docs/MASTER_PLAN.md#247-m2-t1-read-only-product-task-detail-api-implemented-2026-11-09),
 [section 248](docs/MASTER_PLAN.md#248-m2-t1-verified-product-task-artifact-byte-api-implemented-2026-11-09),
 [section 249](docs/MASTER_PLAN.md#249-m2-t1-task-resume-storage-and-delivery-protocol-accepted-offline-2026-11-09),
-and [section 250](docs/MASTER_PLAN.md#250-m2-t1-pure-product-task-resume-request-envelope-implemented-2026-11-09).
+and [section 250](docs/MASTER_PLAN.md#250-m2-t1-pure-product-task-resume-request-envelope-implemented-2026-11-09),
+[section 251](docs/MASTER_PLAN.md#251-m2-t1-standalone-sqlite-task-resume-store-implemented-2026-11-09),
+[section 252](docs/MASTER_PLAN.md#252-m2-t1-task-resume-store-bound-to-product-runtime-resources-v3-2026-11-09),
+[section 253](docs/MASTER_PLAN.md#253-m2-t1-product-task-resume-request-api-implemented-offline-2026-11-09),
+and [section 254](docs/MASTER_PLAN.md#254-m2-t1-productrunner-task-resume-facade-implemented-offline-2026-11-10).
 The user approved Reviewer/Tester
 definition v1 in [docs/roles/reviewer-tester.md](docs/roles/reviewer-tester.md); its passive source
 is independently reviewed but has no catalog entry or active permissions. M2 remains in progress.

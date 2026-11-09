@@ -1493,7 +1493,9 @@ reused IDs with multiple Run scopes. It returns bytes only after exact metadata,
 SHA-256 verification; unsafe MIME or missing/corrupt/oversize content fails closed. Range headers
 receive the full artifact, not a partial response. Default and fixture launcher modes do not compose
 Product resources. Startup refuses missing resources and invocation-store migration; it does not
-start Runtime. Cancel, review, resume owner delivery and Product UI remain unimplemented. The pure
+start Runtime. Cancel, review and Product UI remain unimplemented. ProductRunner now has a tested
+core resume facade, but the Runtime owner loop does not call it. The facade defers requests with
+retained claims; prior-claim crash reconciliation and owner delivery remain open. The pure
 `ProductTaskResumeRequest` envelope and standalone SQLite request/claim store are implemented and
 independently accepted offline. The store has bounded Project scans, immutable request and claim
 history, atomic event/projection writes, recovery-only delivery, and no dispatch authority. A
