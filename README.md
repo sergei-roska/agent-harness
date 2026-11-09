@@ -16,9 +16,11 @@ Task-pinned profile and rechecks it across asynchronous restrictions and quota o
 does not make the check atomic with later use. M2-S1 and live admission remain open pending the
 remaining enforcement evidence and separate authorization. See [MASTER_PLAN section 225](docs/MASTER_PLAN.md#225-m2-s1-profile-drift-refused-during-selection-offline-2026-11-09).
 
-The current local CLI reports `codex-cli 0.167.0`, while the adapter remains pinned to `0.166.0`.
-No App Server handshake or live check was run; reconcile this version before M2-S2. See [MASTER_PLAN
-section 228](docs/MASTER_PLAN.md#228-current-local-codex-cli-version-does-not-match-supported-pin-2026-11-09).
+PATH resolves to `codex-cli 0.167.0`, outside the adapter pin `0.166.0`. An explicit release-directory
+candidate at `/home/sr/.codex/packages/standalone/releases/0.166.0-x86_64-unknown-linux-musl/bin/codex`
+reported `codex-cli 0.166.0` under isolated `--version`. No App Server handshake or live check was
+run; S2 still needs exact `initialize.userAgent` verification and new bounded authorization. See
+[MASTER_PLAN section 230](docs/MASTER_PLAN.md#230-pinned-codex-cli-candidate-found-2026-11-09).
 
 M2-P2b-2w through 2aa now provide a private process-bound ProductRuntime composition path across
 START registration, fixed child bootstrap, exact binding checks, generation launch, active cleanup,
