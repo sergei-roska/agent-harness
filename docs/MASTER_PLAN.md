@@ -4307,3 +4307,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   credentials, provider, model turn, paid operation or external write was used.
 - See the [P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain)
   and [focused manager-context tests](../tests/unit/test_codex_manager_context.py).
+
+## 241. M2-T1 one-record submission owner reconciliation helper accepted offline (2026-11-09)
+
+- `ProductSubmissionReconciler` processes at most the oldest queued Project submission per call and
+  holds the generation lifetime lease and admission section from queue read through reconciliation
+  marker. Closed admission defers before reading the queue.
+- The helper calls only idempotent `ProductRunner.submit`; it verifies the exact Task inputs and
+  stable initial `run.1` record from authoritative Task and execution stores before recording the
+  Task revision and initial Run ID. It never dispatches or recovers a Task.
+- Focused reconciler and SQLite Product submission store suites passed 35 tests. Scoped Ruff lint,
+  format, and mypy passed. Independent read-only review approved the primitive; its focused 11-test
+  suite also passed.
+- Unit fakes do not establish integration with the SQLite stores and real ProductRunner, a real-gate
+  STOP/cancellation race, owner-loop or Runtime resource wiring, or HTTP routes. Those remain open.
+  No live provider, model turn, account mutation, paid operation, or external write was used.
+- See the [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path),
+  [queue protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md),
+  [reconciler](../src/agent_harness/runtime/product_submission_reconciliation.py), and
+  [focused tests](../tests/unit/test_product_submission_reconciliation.py).

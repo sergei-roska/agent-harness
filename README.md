@@ -118,9 +118,14 @@ generation.
 The pure submission request envelope and a separate SQLite Product submission queue are implemented
 and independently accepted offline. The queue pins canonical request data, snapshot and Task ID,
 supports bounded Project pages, and records caller-verified `QUEUED` to `RECONCILED` evidence. It
-does not create Tasks or Runs or connect to the owner/API. The accepted
+does not create Tasks or Runs by itself or connect to the owner/API. A one-record owner-side
+reconciler is implemented and independently accepted offline. It calls idempotent `submit`, verifies
+the authoritative Task and initial Run, and writes the reconciliation receipt while generation
+admission is open; it does not dispatch. The reconciler is not wired to Product Runtime resources,
+the owner loop, or HTTP routes. The accepted
 [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines its boundary.
-Owner reconciliation and HTTP routes remain open. The user approved Reviewer/Tester
+Runtime/API integration, cancellation and review persistence, and end-to-end Task delivery remain
+open. The user approved Reviewer/Tester
 definition v1 in [docs/roles/reviewer-tester.md](docs/roles/reviewer-tester.md); its passive source
 is independently reviewed but has no catalog entry or active permissions. M2 remains in progress.
 
