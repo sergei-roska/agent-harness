@@ -46,6 +46,7 @@ from agent_harness.contracts.execution import (
     TaskRecord,
     TaskState,
 )
+from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
 from agent_harness.contracts.providers import (
     CapabilityDeclaration,
     CapabilityEvidence,
@@ -123,6 +124,7 @@ __all__ = [
     "ProviderProgressPayload",
     "ProviderTerminalPayload",
     "ProjectDefinition",
+    "ProductTaskSubmissionRequest",
     "ReservePercent",
     "RunRecord",
     "RunScope",

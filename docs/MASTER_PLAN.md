@@ -4200,3 +4200,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - The user has already chosen to retain submissions until the next START and include a Task-scoped
   resume route. Delivery of an explicit resume request while Runtime is STOPPED or STOPPING remains
   pending user review. T1 implementation and independent contract acceptance remain open.
+
+## 236. M2-T1 API decisions and Reviewer/Tester boundaries accepted (2026-11-09)
+
+- Independent read-only review and user approval closed the T1 behavior decisions in section 234.
+  The user approved the recommended request identity and canonical comparison, exact-revision
+  snapshot selection, durable delivery, status, cancellation, review, artifact access and local
+  operator defaults. The user separately decided that Task-scoped resume requests received while
+  Runtime is STOPPED or STOPPING are durably queued until the next START.
+- The pure `ProductTaskSubmissionRequest` contract is implemented. It validates the Project and
+  caller request IDs, expected revision, goal, acceptance criteria and constraints; emits bounded
+  canonical JSON and an index SHA-256. It creates no Task, storage record, route or dispatch
+  authority. Focused checks passed; durable Product request storage, owner reconciliation and the
+  HTTP surface remain open.
+- The user accepted the proposed Reviewer/Tester boundaries in section 233. The draft now records
+  the agreed purpose, workspace and read-only inspection limits, checks, verdict, tools, permissions
+  and skills. It remains a proposal until converted into a versioned Role definition; no Role has
+  been registered or activated.
+- See the [T1 proposal](M2_PRODUCT_TASK_API_PROPOSAL.md), [delivery plan](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path)
+  and [Reviewer/Tester draft](roles/reviewer-tester.md).

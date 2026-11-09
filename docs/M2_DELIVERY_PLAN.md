@@ -1455,17 +1455,16 @@ open. See the [quota-wait reconciliation protocol](QUOTA_WAIT_RECONCILIATION_PRO
 
 ### M2-T1. Expose the Product task and result path
 
-Status: an additive local API contract proposal is available at
-[M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md). The original route and storage
-boundary passed independent read-only review on 2026-11-09; the recommended defaults remain
-unreviewed proposals. User decision on 2026-11-09: retain accepted submissions while Runtime is
-stopped until the next START and include a Task-scoped resume route. Recommended defaults for
-request identity, status, cancellation, review, result access, authorization and owner delivery are
-prepared for user review in the proposal; no Product HTTP route is implemented.
+Status: the Product Task API behavior contract is independently reviewed and user-approved on
+2026-11-09; see [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md). Accepted
+submissions and Task-scoped resume requests received while Runtime is STOPPED or STOPPING are
+durably queued until the next START. The pure submission request envelope is implemented and
+focused-tested; Product request storage, owner reconciliation, HTTP routes, cancellation storage,
+review actor mapping and UI are not implemented.
 Depends on: P3 and accepted Product catalog/runner contracts. Boundary: `control_plane/` Product
 service/API/operator surface, using existing catalog, Task/Run journals and Runtime command service.
-Agree the additive request/status/cancellation/review contract before implementation. Keep fixture
-routes and fixture provenance separate; no default catalog/store creation or ambient profile import.
+Implement the accepted additive request/status/cancellation/review contract. Keep fixture routes
+and fixture provenance separate; no default catalog/store creation or ambient profile import.
 Result: validated Product submission, queued/running/waiting/recovering status, cancel, artifacts
 and stored acceptance/review are reachable through one supported operator/API path.
 Accept: duplicate submission, cross-Project access, missing approval, stale configuration, STOP,
@@ -1486,14 +1485,15 @@ authorized scope. Claim only the behavior actually observed, with remaining gaps
 
 ### M2-W1. Agree Reviewer/Tester individually
 
-Status: a draft proposal is available at [docs/roles/reviewer-tester.md](roles/reviewer-tester.md)
-for individual user review. It is not an approved Role definition or an active catalog entry.
+Status: the user accepted the proposed Reviewer/Tester boundaries on 2026-11-09. The accepted draft
+is recorded at [docs/roles/reviewer-tester.md](roles/reviewer-tester.md); it has not yet been
+converted into a versioned Role definition or active catalog entry.
 Depends on: the user participating in R0; discussion can proceed alongside infrastructure.
-Boundary: one proposed `docs/roles/reviewer-tester.md`, followed by one versioned Role change.
-Result: agree purpose, inputs/output verdict and findings, instructions, tools, permissions, skills,
-limits and how it inspects Developer artifacts without editing them. Resolve whether it uses the
-Developer workspace or a read-only snapshot. Do not invent an approved Role or derive it from the
-development-session critic. Record the user's accepted version before activation.
+Boundary: one versioned Reviewer/Tester Role change based on the accepted draft.
+Result: implement a versioned Role definition from the user's accepted draft, covering purpose,
+inputs/output verdict and findings, instructions, tools, permissions, skills, limits and read-only
+inspection of Developer artifacts. Do not derive it from the development-session critic. Record the
+accepted version before activation.
 Accept: definition review and mechanical permission tests; no Role evaluation/calibration Tasks.
 
 ### M2-W2. Implement the bounded Developer -> Reviewer/Tester workflow
