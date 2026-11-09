@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status (2026-11-09; planning baseline `8c05c55`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices including a hard-crash check after ClaimStart, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, private P2b-2w ProductRuntime composition preparation with fresh manager-anchor pin validation, and the P2b-2x private-injection child startup test path. Ordinary Product startup remains `FIXED_FAKE_V1`; production parent/controller START selection, recovery-backed typed Task boundary, full P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
+Status (2026-11-09; planning baseline `37ab7ac`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices including a hard-crash check after ClaimStart, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, private P2b-2w ProductRuntime composition preparation with fresh manager-anchor pin validation, the P2b-2x private-injection child startup test path, the P2b-2y active-generation recovery-pass contract, and the P2b-2z ProductRunner proof-consumer gate. Ordinary Product startup remains `FIXED_FAKE_V1`; production parent/controller START selection, issuer and active recovery-pass integration, full P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
 Current execution maps: [remaining M2](M2_DELIVERY_PLAN.md) and [M3-M7](POST_M2_DELIVERY_PLAN.md). These maps refine the backlog below without changing product requirements or accepting unimplemented behavior. Dated entries from section 11 onward preserve historical handoffs and evidence; their old next-step and quota status is not current operational authority.
 
@@ -3797,7 +3797,7 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 
 ## 215. M2-P2b-2y active-generation Task-boundary recovery-pass contract accepted offline (2026-11-09)
 
-- Proposed contract amendment: keep ordinary live cleanup distinct from active Task/Attempt
+- Accepted protocol amendment: keep ordinary live cleanup distinct from active Task/Attempt
   recovery. After exact cleanup, descriptor closure, `RESOLVED`, and child/helper joins, the active
   recovery pass acquires the capsule-pinned profile recovery lock and gathers fresh final evidence
   before appending and reading back the exact `PROVEN_EMPTY` event.
@@ -3809,3 +3809,21 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Independent contract review accepted the protocol. No implementation or startup selector is
   accepted; the current-generation Task boundary remains fail-closed. See the [2y delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2y-accept-the-active-generation-task-boundary-recovery-pass-contract)
   and [accepted protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-active-generation-task-boundary-recovery-pass-contract).
+
+## 216. M2-P2b-2z ProductRunner proof-consumer gate implemented offline (2026-11-09)
+
+- Added an optional `ProcessBoundaryProofConsumerV2` port. ProductRunner requires it to be paired
+  with a typed boundary and a generation process-use gate. Existing typed-boundary callers without a
+  consumer retain their behavior.
+- Automatic Attempt recovery and explicit reconciliation call the consumer under lease admission,
+  after fresh Task/Attempt/invocation checks and before proof-dependent writes. False or raised
+  consumption refuses the write; admission closed before consumption leaves the Attempt unresolved.
+- Five isolated tests cover automatic recovery, explicit reconciliation, refusal, consumer
+  exception, STOP-before-admission and pairing requirements. The standalone test module passed all
+  five; scoped Ruff/format and mypy for four changed Python files passed. A focused integration test
+  in `test_product_runner_recovery.py` stalls in this environment; the existing typed-recovery
+  selector also stalled on unchanged `develop`, so those integration tests are not acceptance
+  evidence. Independent review approved the bounded consumer-port slice.
+- The ProductRuntime generation does not configure an issuer or this consumer; its active Task
+  boundary remains fail-closed. The issuer, profile-recovery-lock pass, fresh `PROVEN_EMPTY` evidence,
+  complete P2/P3 acceptance and live gates remain open. See the [2z delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2z-consume-typed-boundary-candidates-under-generation-admission).

@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `8c05c55`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `37ab7ac`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -886,6 +886,31 @@ pass, fresh evidence and stable journal, exact append/readback, lock retention t
 single-use consumption under admission, no issuance for quota or unresolved paths, owner/Task/Attempt
 revalidation, STOP and cancellation races, and recovery fallback. The runtime remains fail-closed.
 See the [accepted protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-active-generation-task-boundary-recovery-pass-contract).
+
+#### M2-P2b-2z. Consume typed boundary candidates under generation admission
+
+Status: implemented and independently approved offline on 2026-11-09. The issuer and active
+recovery pass remain open. Boundary: `core/product_runner.py`,
+`core/product_runner_types.py`, and focused ProductRunner tests. ProductRunner accepts an optional
+typed proof-consumer port only alongside a typed boundary and generation process-use gate. Automatic
+Attempt recovery and explicit reconciliation call the consumer under lease admission after fresh
+Task/Attempt/invocation checks and before proof-dependent Task writes. A false or raised consumer
+refuses the write; a STOP admission closure before consumption does not call the consumer. Existing
+typed recovery callers without a consumer retain their behavior. No ProductRuntime generation is
+wired to this port, so the active-generation boundary remains fail-closed.
+
+Evidence: `test_product_boundary_proof_consumer.py` passed 5 tests covering automatic recovery,
+explicit reconciliation, consumer refusal/exception, STOP-before-admission, and configuration
+pairing. Scoped Ruff check/format, mypy for the four changed Python files, `git diff --check`, and
+ASCII checks passed. The integration tests added to `test_product_runner_recovery.py` were not run to
+completion: a focused existing typed-recovery selector stalls on unchanged `develop` in this
+environment. Those tests are not acceptance evidence. Independent review approved the isolated
+consumer-port slice and confirmed that no issuer or generation wiring was added.
+
+This slice implements only the under-admission consumption hook. It does not implement the issuer,
+profile recovery-lock pass, fresh `PROVEN_EMPTY` evidence, or active-generation Task-boundary proof.
+See [MASTER_PLAN section 216](MASTER_PLAN.md#216-m2-p2b-2z-productrunner-proof-consumer-gate-implemented-offline-2026-11-09)
+and the [2y recovery-pass contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-active-generation-task-boundary-recovery-pass-contract).
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 

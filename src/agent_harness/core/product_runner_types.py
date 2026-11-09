@@ -175,8 +175,11 @@ class ProcessBoundaryProofV2:
             raise TypeError("typed process-boundary proof fields are invalid")
 
 
+# A configured typed resolver is authoritative; its candidate is consumed separately.
 ProcessBoundaryV2 = Callable[[ProcessBoundaryRequest], Awaitable[ProcessBoundaryProofV2]]
-"""Exact Attempt-level process-boundary resolver. A configured port is authoritative."""
+ProcessBoundaryProofConsumerV2 = Callable[
+    [ProcessBoundaryRequest, ProcessBoundaryProofV2], Awaitable[bool]
+]
 
 
 @dataclass(frozen=True)
@@ -308,6 +311,7 @@ __all__ = [
     "ProcessBoundaryProofV2",
     "ProcessBoundaryRequest",
     "ProcessBoundaryV2",
+    "ProcessBoundaryProofConsumerV2",
     "NoEligibleAgent",
     "ProcessBoundary",
     "ProductRunnerError",
