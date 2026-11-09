@@ -114,12 +114,11 @@ The Product Task API behavior contract is independently reviewed and user-approv
 [docs/M2_PRODUCT_TASK_API_PROPOSAL.md](docs/M2_PRODUCT_TASK_API_PROPOSAL.md). Submissions received
 while Runtime is STOPPED or STOPPING and Task-scoped resume requests received while Runtime is
 STOPPED or STOPPING wait durably for the next START. Neither request may dispatch in the stopping
-generation. Task-scoped resume storage and delivery are not part of the implemented submission
-queue path. The pure `ProductTaskResumeRequest` envelope is implemented and independently accepted.
-A separate Product
-resume-store protocol has passed independent review and is accepted as an offline design in
-[PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md). Its SQLite
-store, fixed-resource binding, route schemas and owner delivery remain unimplemented.
+generation. Task-scoped resume storage and delivery are separate from the implemented submission
+queue path. The pure `ProductTaskResumeRequest` envelope and standalone SQLite resume store are
+implemented and independently accepted offline. The store is not yet a fixed Product Runtime
+resource and has no HTTP route schemas or owner-delivery integration. See the accepted
+[resume-store protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
 The pure submission request envelope and a separate SQLite Product submission queue are implemented
 and independently accepted offline. The queue pins canonical request data, snapshot and Task ID,
 supports bounded Project pages, and records caller-verified `QUEUED` to `RECONCILED` evidence. It
@@ -158,12 +157,15 @@ invocation-store migration; it does not start Runtime. The default launcher and 
 compose Product resources. Cancel, review, resume, and Product UI routes are not implemented.
 The accepted [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines
 its boundary.
-Queue provisioning remains an explicit setup operation; Runtime open never creates it. A cleanly
-STOPPED v1 owner can start on the new v2 resource digest after provisioning. An abandoned or
-recovery-fenced v1 owner must be recovered with the old seven-store implementation before the new
-queue is provisioned; the v2 digest intentionally refuses old abandoned-owner recovery.
-Cancellation/review persistence, resume storage/delivery, and end-to-end Task delivery
-remain open; only the pure resume request envelope is implemented. See the [Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
+Product submission queue provisioning remains an explicit setup operation; Runtime open never
+creates it. A cleanly STOPPED v1 owner can start on the new v2 resource digest after provisioning.
+An abandoned or recovery-fenced v1 owner must be recovered with the old seven-store implementation
+before the new queue is provisioned; the v2 digest intentionally refuses old abandoned-owner
+recovery.
+Cancellation/review persistence and end-to-end Task delivery remain open; the pure resume request
+envelope and standalone SQLite resume store are implemented,
+but fixed-resource provisioning, route schemas and owner delivery remain open. See the
+[Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
 [MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09),
 [section 244](docs/MASTER_PLAN.md#244-m2-t1-queue-only-product-submission-http-route-implemented-2026-11-09),
 [section 245](docs/MASTER_PLAN.md#245-m2-t1-explicit-existing-resource-product-api-launcher-composition-2026-11-09),
@@ -628,6 +630,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Product Runtime owner protocol](docs/PRODUCT_RUNTIME_OWNER_PROTOCOL.md) | Accepted offline owner design; child START and fake-only scheduler/STOP drain are implemented; existing process-bound owners use typed Task/Attempt recovery binding, while fixed-child launch wiring and restart acceptance remain open |
 | [Product Runtime control protocol](docs/PRODUCT_RUNTIME_CONTROL_PROTOCOL.md) | Accepted immutable PRODUCT_DISPATCH mode; command registration, fake-only child START/READY, STOP/ConfirmStop coordination, fixed-resource digest, execution-basis and optional capsule-digest history are implemented |
 | [Product Runtime resource and binding protocol](docs/PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md) | Accepted fake-only manifest/resource boundary and generation-persisted digest; Task workspace identity, recovery scan and typed Task/Attempt binding for existing process-bound owners are implemented, while fixed-child launch wiring and restart acceptance remain open |
+| [Product Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) | Standalone SQLite request/claim store independently accepted offline; fixed-resource provisioning, route schemas and owner delivery remain open |
 | [Task closure evidence](docs/TASK_CLOSURE.md) | Post-Run terminal Task states bound to an exact terminal Run revision, the retained receipt and a decoded verified report; journal-side validation on every read |
 | [Task closure coordinator](docs/TASK_CLOSURE_COORDINATOR.md) | Fixture-gated derivation of closure evidence, report selection and recomputation, idempotent terminal Task write |
 | [Fixture Task graph](docs/FIXTURE_TASK_RUNNER.md) | Re-entrant LangGraph task graph over the accepted steps, runner lock, read-only preflight and whole-path crash matrix; fixture only |

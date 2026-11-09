@@ -14,7 +14,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
 | Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222 | Ordinary startup remains fixed-fake; an installed-wheel regression covers one active fake Task STOP/drain and one interrupted-owner recovery with both `PROVEN_EMPTY` records; full recovery, refusal, and end-to-end acceptance remain open |
-| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-248 | Standalone request storage and one-record reconciliation are independently accepted; tracked owner-loop queue delivery with pristine partial-submission recovery is implemented offline. The existing-only queue is a pinned fixed Product Runtime resource. Queue-only POST, bounded Task list GET, read-only Task detail GET, and Task-declared verified artifact-byte GET are implemented. Cancellation/review persistence, resume storage/delivery, UI, and end-to-end API Task delivery remain open |
+| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [Task-resume store](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), MASTER_PLAN 236-251 | Standalone submission and resume stores and one-record submission reconciliation are independently accepted; tracked submission delivery with pristine partial-submission recovery is implemented offline. The submission queue is a pinned fixed Product Runtime resource. Queue-only POST, bounded Task list GET, read-only Task detail GET, and Task-declared verified artifact-byte GET are implemented. Resume fixed-resource provisioning/routes/owner delivery, cancellation/review persistence, UI, and end-to-end API Task delivery remain open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence |
@@ -1493,17 +1493,19 @@ reused IDs with multiple Run scopes. It returns bytes only after exact metadata,
 SHA-256 verification; unsafe MIME or missing/corrupt/oversize content fails closed. Range headers
 receive the full artifact, not a partial response. Default and fixture launcher modes do not compose
 Product resources. Startup refuses missing resources and invocation-store migration; it does not
-start Runtime. Cancel, review, resume storage/delivery and Product UI remain unimplemented. A
-pure `ProductTaskResumeRequest` envelope is implemented in `contracts/`; it does not persist or
-deliver requests; its shared contract passed independent review. A separate Task-resume storage
-and crash-delivery protocol is independently reviewed and accepted as an offline design in
+start Runtime. Cancel, review, resume routes and Product UI remain unimplemented. The pure
+`ProductTaskResumeRequest` envelope and standalone SQLite request/claim store are implemented and
+independently accepted offline. The store has bounded Project scans, immutable request and claim
+history, atomic event/projection writes, recovery-only delivery, and no dispatch authority. A
+separate Task-resume storage and crash-delivery protocol is independently reviewed and accepted in
 [PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md); it proposes a
 ninth fixed Product database and digest v3 without changing the accepted STOPPED/STOPPING behavior.
-Queue initialization remains
-separate from Runtime open. A cleanly STOPPED v1 owner may start with
+Product submission queue initialization remains separate from Runtime open. A cleanly STOPPED v1
+owner may start with
 the v2 resource set; an abandoned or recovery-fenced v1 owner must be recovered with the original
-seven-store implementation before provisioning the queue. Cancellation storage, review actor
-mapping, UI, and integrated Task delivery remain open.
+seven-store implementation before provisioning the queue. Fixed-resource resume provisioning,
+resume route schemas, owner delivery, cancellation storage, review actor mapping, UI, and integrated
+Task delivery remain open.
 Depends on: P3 and accepted Product catalog/runner contracts. Boundary: `control_plane/` Product
 service/API/operator surface, using existing catalog, Task/Run journals and Runtime command service.
 Implement the accepted additive request/status/cancellation/review contract. Keep fixture routes

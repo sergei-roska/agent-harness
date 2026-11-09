@@ -37,8 +37,9 @@ Project-revision snapshot selector. They do not create Product resources, Tasks 
 Runtime, or dispatch.
 The launcher exposes them only through explicit Product flags and refuses missing resources or
 invocation-store migration. Its default and fixture modes do not compose Product resources.
-Cancellation storage, review actor mapping, Task-scoped resume storage/delivery, and UI actions
-remain unimplemented. The existing fixture API remains test-only
+Cancellation storage, review actor mapping, fixed-resource resume provisioning, resume routes and
+owner delivery, and UI actions remain unimplemented. The standalone resume store is independently
+accepted offline. The existing fixture API remains test-only
 and is not a Product Task interface.
 
 ## Scope
@@ -82,12 +83,14 @@ These additive routes live under `/api/v1/product/`; they do not reuse fixture r
 | `POST /projects/{project_id}/tasks/{task_id}/resume` | Ask the existing owner path to recover or continue this Task; never retry an unresolved provider invocation. |
 
 The Task-scoped resume route and its stopped-owner delivery reflect the 2026-11-09 user decisions.
-The pure `ProductTaskResumeRequest` identity envelope is implemented and independently accepted;
-HTTP request/response schemas and delivery storage still need to be implemented and tested. Product
-and fixture stores, responses and provenance remain distinct.
+The pure `ProductTaskResumeRequest` identity envelope and standalone SQLite request/claim store are
+implemented and independently accepted offline. HTTP request/response schemas, fixed-resource
+provisioning, and owner delivery still need implementation and tests. Product and fixture stores,
+responses and provenance remain distinct.
 The separate resume-store and crash-delivery design is independently reviewed and accepted as an
 offline implementation protocol in [Task resume storage](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
-It does not change the accepted STOPPED/STOPPING behavior and is not implemented.
+Its standalone SQLite store is implemented and independently reviewed; fixed-resource provisioning,
+API schemas and owner delivery remain open. It preserves the accepted STOPPED/STOPPING behavior.
 
 ## Submission and retry
 
@@ -195,14 +198,15 @@ the accepted Task, Run, artifact, owner and loopback API contracts.
 | Review identity and replay | Derive the actor from a Harness-owned local operator identity, never the request body. Bind the first decision to the exact artifact ID, digest and workspace head. Exact replay after commit resumes fixed-point closure; a changed decision or artifact conflicts. | `ProductRunner.record_review` already serializes review and Task closure. If the API cannot obtain an authenticated local operator identity, keep review writes unavailable until that boundary is defined. |
 | Result bytes | Return only Task-declared, digest-verified bytes with media type, content length and SHA-256 metadata. Apply the artifact store's 16 MiB hard ceiling and do not produce range responses. | The route uses the shared byte-verification function, validates media types before header construction, and never exposes its storage path. A missing media type defaults to `application/octet-stream`. |
 | Project authorization | Preserve the current trusted local loopback model and HTTP write guards. Scope every route by Project and return the same not-found result for foreign Task identifiers. Do not accept caller-selected Role, profile, model or workspace values. | Approved scope is one trusted local operator. It adds no multi-user authentication or per-Project ACLs. |
-| Resume while stopped | Future API work must durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. Resume storage/delivery is not part of the implemented Product submission queue. |
+| Resume while stopped | Future API work must durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. A separate standalone resume store is implemented; it is not part of the Product submission queue and is not yet bound to Runtime or an API. |
 
 All defaults in this table are user-approved. Standalone submission storage, a bounded owner
 reconciliation helper, tracked owner-loop submission delivery, and the explicitly composed Product
 submission POST, Task list GET, Task detail GET, and verified artifact-byte GET routes are implemented offline. The launcher can
 explicitly compose existing Product resources with fixed Project-revision snapshot bindings; the
-default and fixture modes do not enable these routes. Task-scoped resume storage/delivery,
-cancellation storage, review actor mapping, and UI actions remain unimplemented.
+default and fixture modes do not enable these routes. Fixed-resource resume provisioning, resume
+route schemas and owner delivery, cancellation storage, review actor mapping, and UI actions remain
+unimplemented.
 
 ## Acceptance gates
 

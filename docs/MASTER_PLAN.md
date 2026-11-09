@@ -4564,3 +4564,35 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - See the [Product API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
   [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
   [focused Product API tests](../tests/unit/test_product_task_submission_api.py).
+
+## 251. M2-T1 standalone SQLite Task-resume store implemented (2026-11-09)
+
+- Implemented the separate existing-file-only `SQLiteProductTaskResumeStore` with explicit
+  initialization, immutable request and claim rows, append-only claim events, bounded Project
+  queue scans, request-scoped claim history, and a separate versioned SQLite file format. Request,
+  claim, event and delivery projection writes use transaction boundaries and retained digests.
+- The claim baseline retains Task and optional Run revisions, ordered Attempt IDs, exact provider
+  invocation keys and observed invocation digests. A proven `NO_DISPATCH` leaves the request queued
+  for a later claim. `DELIVERED` and `UNRESOLVED` are terminal. Recovery-only `RECOVERING` delivery
+  records one direct `DELIVERED/RECOVERY_PARKED` event without fabricating an `ADMITTED` forward
+  claim. The store validates caller-supplied facts but does not establish their truth or authorize
+  dispatch.
+- Queue reads scan at most 256 immutable Project/request index rows before returning a cursor; they
+  validate each delivery projection before filtering and may return an empty page with a progressing
+  cursor. The Project/sequence covering index avoids an unbounded table scan and temporary sort.
+- Verification: 53 focused resume-contract, resume-store and adjacent Product-submission tests
+  passed, including concurrent registration, corrupted delivery identity, recovery-only delivery,
+  bounded cursor progress, and subprocess exits before/after request, claim, and terminal-event
+  commits. Scoped Ruff lint/format and mypy passed. Independent architecture review returned PASS
+  after the delivery-projection and recovery-only-transition regressions; the final bounded scan and
+  commit-boundary additions were re-reviewed with no blockers. `git diff --check`, 7-bit ASCII and
+  local Markdown link checks passed. `uv run --locked` could not fetch `truststore` because network
+  DNS is unavailable; checks used the existing Python 3.13.12 project virtualenv with `PYTHONPATH`
+  set to the topic worktree's source. The full repository suite was not run. No Runtime, provider,
+  model, account or paid operation was used.
+- This is standalone offline storage only. Fixed-resource v3 provisioning, API schemas and
+  STOPPED/STOPPING owner delivery remain open. The accepted rule still queues submissions and
+  Task-scoped resume requests until the next START; neither dispatches in the stopping generation.
+- See the [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
+  [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), and
+  [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).

@@ -1,6 +1,6 @@
 # Configuration, execution and provider contracts
 
-Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. M1-05a pure Runtime lifecycle contracts and M1-05e1 pure fixture submission request data are also independently accepted. M2-T1 adds implemented and independently accepted pure Product submission and Task-resume request envelopes; the separate SQLite Product submission queue is independently accepted offline. The envelopes are not database formats, execution APIs, product Role catalog entries, or authorization mechanisms; see the [Product submission storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) and [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
+Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. M1-05a pure Runtime lifecycle contracts and M1-05e1 pure fixture submission request data are also independently accepted. M2-T1 adds implemented and independently accepted pure Product submission and Task-resume request envelopes; the separate SQLite Product submission queue and standalone SQLite Task-resume store are independently accepted offline. Neither store is a Runtime resource or dispatch authority by itself. The envelopes are not database formats, execution APIs, product Role catalog entries, or authorization mechanisms; see the [Product submission storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) and [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
 
 ## Common model rules
 
@@ -136,8 +136,9 @@ This envelope accepts no Task state, Run or Attempt ID, workspace path, provider
 profile, model, credential or retry policy. It does not verify that the scoped Task exists, persist
 or deliver a resume request, acquire owner admission, recover or run a Task, or grant dispatch
 authority. The separate [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md)
-defines the planned Product-only queue and owner boundary; its storage and delivery are not
-implemented by this contract slice.
+defines the Product-only queue and owner boundary. Its standalone SQLite store is independently
+accepted offline; fixed-resource provisioning, route schemas and owner delivery remain separate
+implementation gates.
 
 ## Limits of these contracts
 

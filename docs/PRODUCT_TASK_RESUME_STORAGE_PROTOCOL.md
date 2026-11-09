@@ -1,11 +1,13 @@
 # Product Task resume storage and delivery protocol
 
-Status: offline design independently reviewed and accepted on 2026-11-09. The pure
-`ProductTaskResumeRequest` envelope is implemented; storage, route schemas and owner delivery are
-not. The user-approved API behavior remains in
+Status: storage/delivery design independently reviewed and accepted on 2026-11-09. The pure
+`ProductTaskResumeRequest` envelope and standalone SQLite request/claim store are implemented and
+independently accepted offline. Fixed Product Runtime resource binding, route schemas and owner
+delivery are not implemented. The user-approved API behavior remains in
 [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md): a Task-scoped resume accepted
 while Runtime is STOPPED or STOPPING is durably retained until the next START, and it cannot be
-dispatched in the stopping generation. This protocol does not claim an implementation.
+dispatched in the stopping generation. Standalone storage acceptance does not claim Runtime or API
+integration.
 
 ## Scope and invariants
 
@@ -27,14 +29,21 @@ boundaries. Unknown effects are never retried by this protocol.
 
 ## Product-only storage and resource binding
 
-Provision a new `product-task-resumes.sqlite` file explicitly as a Product Runtime resource. Add a
-standalone `SQLiteProductTaskResumeStore` with an exact format ID and version, an existing-file-only
-Runtime constructor, a separate initializer, canonical bounded request JSON, SHA-256 consistency
-checks, a monotone signed-64-bit sequence, immutable request and claim rows, append-only claim
-events, and bounded Project-scoped ordered pages. Claim-event append and the corresponding request
-state projection use one SQLite transaction with compare-and-set checks. Duplicate registration and
-uncertain commit lookup are transactional and idempotent. Opening, GET, route composition and
-Runtime startup must not create, migrate, repair, or initialize this file.
+Provision a new `product-task-resumes.sqlite` file explicitly as a Product Runtime resource. The
+standalone `SQLiteProductTaskResumeStore` is implemented with a separate initializer and an
+existing-file-only constructor, canonical bounded request JSON, SHA-256 consistency checks, a
+monotone signed-64-bit sequence, immutable request and claim rows, append-only claim events, and
+bounded Project-scoped ordered pages. Claim-event append and the corresponding request state
+projection use one SQLite transaction with compare-and-set checks. Duplicate registration and
+uncertain commit lookup are transactional and idempotent. Recovery-only `RECOVERING` delivery is
+stored as one direct `DELIVERED/RECOVERY_PARKED` claim event without an `ADMITTED` forward claim.
+Runtime resource provisioning and parent/child binding remain unimplemented. Runtime opening, GET,
+route composition and Runtime startup must not create, migrate, repair, or initialize this file.
+
+The bounded Project cursor pins the acceptance high-water mark and advances over at most 256
+request-index rows per read, including terminal rows validated before queue filtering. A page may
+contain no queued items and still return a cursor so the next bounded read can continue. The request
+Project/sequence index bounds this scan and avoids a temporary sort.
 
 Do not add resume rows or delivery markers to `product-submissions.sqlite`. The two queues have
 different request identities, authoritative facts, crash points, and recovery rules. Do not reuse
@@ -68,12 +77,14 @@ The request row uses these states:
 | `DELIVERED` | The owner performed the requested recovery/forward visit or established a durable no-op outcome. This is not a Task outcome. |
 | `UNRESOLVED` | Store or journal evidence cannot safely establish whether the requested visit may be repeated. The same request is not automatically replayed. |
 
-Keep each delivery claim in an immutable claim row with append-only events: `ADMITTED`,
-`NO_DISPATCH`, `DELIVERED`, or `UNRESOLVED`. One request may have only one claim whose latest event
-is `ADMITTED`. A later claim is allowed only when the prior claim's latest event is `NO_DISPATCH`;
-the request remains `QUEUED` across that proven-safe retry. The request state projection moves only
-from `QUEUED` to `DELIVERED` or `UNRESOLVED` and never regresses. A new caller request ID is required
-for a later explicit resume after an unresolved request and safe Task reconciliation.
+Keep each delivery attempt in an immutable claim row with append-only events: `ADMITTED`,
+`NO_DISPATCH`, `DELIVERED`, or `UNRESOLVED`. A forward visit begins with `ADMITTED`; the
+recovery-only `RECOVERING` case records a single direct `DELIVERED/RECOVERY_PARKED` event and must
+not fabricate forward admission. One request may have only one claim whose latest event is
+`ADMITTED`. A later claim is allowed only when the prior claim's latest event is `NO_DISPATCH`; the
+request remains `QUEUED` across that proven-safe retry. The request state projection moves only from
+`QUEUED` to `DELIVERED` or `UNRESOLVED` and never regresses. A new caller request ID is required for
+a later explicit resume after an unresolved request and safe Task reconciliation.
 
 | Current request / claim | Evidence and event | Next request / claim |
 | --- | --- | --- |
@@ -185,7 +196,12 @@ Task state. Store initialization and format migration remain explicit provisioni
 
 ## Acceptance evidence
 
-Implementation requires focused pure-contract, SQLite, API and owner-loop suites. Cover exact retry,
+Standalone SQLite acceptance covers exact request/claim retry, Project and Task scope, recovery-only
+delivery, bounded queue and history pages, corruption and busy storage, concurrent registration,
+and subprocess exits before and after request, claim, and terminal-event commits. It does not verify
+caller-supplied Task/provider evidence, provision the Runtime resource, expose an API, or dispatch.
+
+Full implementation requires focused pure-contract, SQLite, API and owner-loop suites. Cover exact retry,
 stable request identity, Task and Project scoping, bounded pagination, retention, malformed schema
 and digests, store busy/unavailable behavior, every crash boundary above, START/STOPPING races,
 queue-before-scheduler ordering, admission closure, same-Task scheduler/review serialization,
