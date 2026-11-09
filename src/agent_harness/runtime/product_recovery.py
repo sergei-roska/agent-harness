@@ -10,6 +10,10 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
 
+from agent_harness.contracts import ConfigurationSnapshot
+from agent_harness.contracts.evaluation import UserReviewPlan, product_task_input_sha256
+from agent_harness.contracts.execution import ExecutionBundle, RunScope
+from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
 from agent_harness.contracts.runtime import RuntimeOwnerIdentity
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import (
@@ -41,10 +45,17 @@ from agent_harness.runtime.local import (
 )
 from agent_harness.runtime.product_resources import ProductRuntimeResources, _fake_quota_observer
 from agent_harness.runtime.product_scheduler import ProductProjectBinding
+from agent_harness.state.execution import ExecutionStore, StoredExecutionBundle
+from agent_harness.state.interfaces import ConfigurationStore
 from agent_harness.state.invocations import (
     ProcessUseJournalStore,
     ProviderProcessUseCursor,
     ProviderProcessUsePage,
+)
+from agent_harness.state.product_submissions import (
+    ProductSubmissionReceipt,
+    ProductSubmissionStore,
+    StoredProductSubmission,
 )
 from agent_harness.state.runtime_control import RecoverAbandoned, RuntimeControlWriteRequest
 from agent_harness.state.tasks import TaskKey, TaskPage, TaskPageCursor
@@ -557,7 +568,9 @@ async def _scan_projects(
         )
         for index, base in enumerate(resources.bindings)
     )
-    return await _scan_bindings(bindings)
+    return await _scan_bindings(
+        bindings, resources.submissions, resources.execution, resources.configuration
+    )
 
 
 async def _fixed_fake_process_boundary(_profile_id: str) -> BoundaryProof:
@@ -566,6 +579,9 @@ async def _fixed_fake_process_boundary(_profile_id: str) -> BoundaryProof:
 
 async def _scan_bindings(
     bindings: Sequence[ProductProjectBinding],
+    submissions: ProductSubmissionStore | None = None,
+    execution: ExecutionStore | None = None,
+    configuration: ConfigurationStore | None = None,
 ) -> ProductRecoveryAssessment:
     task_count = parked_count = 0
     for binding in bindings:
@@ -620,9 +636,56 @@ async def _scan_bindings(
                 return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="Task page read failed")
             for record in page.items:
                 task = record.task
-                if task.runner_kind != "PRODUCT" or task.state in _TERMINAL_TASK_STATES:
+                is_recovery_task = (
+                    task.runner_kind == "PRODUCT" and task.state not in _TERMINAL_TASK_STATES
+                )
+                if is_recovery_task:
+                    task_count += 1
+                if submissions is not None:
+                    try:
+                        queued = submissions.get_by_task(binding.project_id, task.task_id)
+                    except Exception:
+                        return ProductRecoveryAssessment(
+                            "GLOBAL_UNSAFE",
+                            task_count,
+                            parked_count,
+                            "submission queue read failed",
+                        )
+                    if queued is not None:
+                        if type(queued) is not StoredProductSubmission:
+                            return ProductRecoveryAssessment(
+                                "GLOBAL_UNSAFE",
+                                task_count,
+                                parked_count,
+                                "submission queue record is invalid",
+                            )
+                        if not _submission_matches_task(record, queued):
+                            return ProductRecoveryAssessment(
+                                "GLOBAL_UNSAFE",
+                                task_count,
+                                parked_count,
+                                "submission queue scope or Task inputs differ",
+                            )
+                        if queued.receipt.delivery_state == "QUEUED":
+                            if not _is_pristine_queued_submission(
+                                record, queued, execution, configuration
+                            ):
+                                return ProductRecoveryAssessment(
+                                    "GLOBAL_UNSAFE",
+                                    task_count,
+                                    parked_count,
+                                    "queued submission lineage is not pristine",
+                                )
+                            continue
+                        if queued.receipt.delivery_state != "RECONCILED":
+                            return ProductRecoveryAssessment(
+                                "GLOBAL_UNSAFE",
+                                task_count,
+                                parked_count,
+                                "submission delivery state is invalid",
+                            )
+                if not is_recovery_task:
                     continue
-                task_count += 1
                 try:
                     outcome: RecoveryOutcome = await binding.runner.recover(
                         TaskKey(project_id=binding.project_id, task_id=task.task_id)
@@ -645,6 +708,137 @@ async def _scan_bindings(
             after = cursor
     status: Literal["READY", "SAFELY_PARKED"] = "SAFELY_PARKED" if parked_count else "READY"
     return ProductRecoveryAssessment(status, task_count, parked_count)
+
+
+def _is_pristine_queued_submission(
+    head: object,
+    queued: StoredProductSubmission,
+    execution: ExecutionStore | None,
+    configuration: ConfigurationStore | None,
+) -> bool:
+    """Recognize only exact ProductRunner.submit crash points before any Task visit."""
+    from agent_harness.state.tasks import StoredTaskRecord
+
+    if type(head) is not StoredTaskRecord or type(queued) is not StoredProductSubmission:
+        return False
+    task = head.task
+    request = queued.request
+    receipt = queued.receipt
+    if (
+        not _submission_matches_task(head, queued)
+        or type(request) is not ProductTaskSubmissionRequest
+        or type(receipt) is not ProductSubmissionReceipt
+        or receipt.delivery_state != "QUEUED"
+        or request.project_id != task.project_id
+        or receipt.project_id != task.project_id
+        or receipt.task_id != task.task_id
+        or receipt.snapshot_id != task.snapshot_id
+        or task.runner_kind != "PRODUCT"
+        or task.state not in ("PENDING", "RUNNING")
+        or (task.state == "PENDING" and head.storage_revision != 1)
+        or (task.state == "RUNNING" and head.storage_revision != 2)
+        or (task.state == "PENDING" and task.updated_at != task.created_at)
+        or task.finished_at is not None
+        or task.goal != request.goal
+        or task.constraints != request.constraints
+        or task.acceptance_criteria != request.acceptance_criteria
+        or head.closure is not None
+        or head.review is not None
+        or task.result_artifact_refs
+        or task.validation_artifact_refs
+        or head.evaluation_plan_sha256
+        != UserReviewPlan(task_input_sha256=product_task_input_sha256(task)).plan_sha256
+    ):
+        return False
+
+    if configuration is None:
+        return False
+    try:
+        snapshot = configuration.get_snapshot(task.project_id, receipt.snapshot_id)
+    except Exception:
+        return False
+    if (
+        type(snapshot) is not ConfigurationSnapshot
+        or snapshot.snapshot_id != receipt.snapshot_id
+        or snapshot.project.project_id != task.project_id
+        or snapshot.project.config_revision != request.expected_project_revision
+    ):
+        return False
+
+    current = head.current_run
+    initial_scope = RunScope(project_id=task.project_id, task_id=task.task_id, run_id="run.1")
+    if execution is None or not (
+        (task.state == "RUNNING" and current == initial_scope)
+        or (task.state == "PENDING" and current is None)
+    ):
+        return False
+    try:
+        stored_bundle = execution.get_run_bundle(initial_scope)
+    except Exception:
+        return False
+    if stored_bundle is None:
+        return task.state == "PENDING" and current is None
+    if type(stored_bundle) is not StoredExecutionBundle:
+        return False
+    bundle = stored_bundle.bundle
+    if type(bundle) is not ExecutionBundle:
+        return False
+    bundled_task = bundle.task
+    run = bundle.run
+    return not (
+        bundle.snapshot != snapshot
+        or bundled_task.project_id != task.project_id
+        or bundled_task.task_id != task.task_id
+        or bundled_task.snapshot_id != receipt.snapshot_id
+        or bundled_task.runner_kind != "PRODUCT"
+        or bundled_task.goal != request.goal
+        or bundled_task.constraints != request.constraints
+        or bundled_task.acceptance_criteria != request.acceptance_criteria
+        or bundled_task.state != "PENDING"
+        or bundled_task.finished_at is not None
+        or bundled_task.result_artifact_refs
+        or bundled_task.validation_artifact_refs
+        or bundled_task.created_at != task.created_at
+        or bundled_task.updated_at < task.created_at
+        or run.scope != initial_scope
+        or run.snapshot_id != receipt.snapshot_id
+        or run.state != "RUNNING"
+        or run.finished_at is not None
+        or run.created_at < task.created_at
+        or bundled_task.updated_at != run.created_at
+        or run.updated_at != run.created_at
+        or (task.state == "RUNNING" and run.updated_at > task.updated_at)
+        or bundle.steps
+        or bundle.attempts
+        or bundle.actions
+        or bundle.approvals
+        or bundle.artifacts
+    )
+
+
+def _submission_matches_task(head: object, queued: StoredProductSubmission) -> bool:
+    """Validate queue row scope and immutable Task inputs for every delivery state."""
+    from agent_harness.state.tasks import StoredTaskRecord
+
+    if type(head) is not StoredTaskRecord or type(queued) is not StoredProductSubmission:
+        return False
+    task = head.task
+    request = queued.request
+    receipt = queued.receipt
+    return (
+        type(request) is ProductTaskSubmissionRequest
+        and type(receipt) is ProductSubmissionReceipt
+        and head.key.project_id == task.project_id
+        and head.key.task_id == task.task_id
+        and request.project_id == task.project_id
+        and receipt.project_id == task.project_id
+        and receipt.task_id == task.task_id
+        and receipt.snapshot_id == task.snapshot_id
+        and task.runner_kind == "PRODUCT"
+        and task.goal == request.goal
+        and task.constraints == request.constraints
+        and task.acceptance_criteria == request.acceptance_criteria
+    )
 
 
 def _write_id(prefix: str) -> str:

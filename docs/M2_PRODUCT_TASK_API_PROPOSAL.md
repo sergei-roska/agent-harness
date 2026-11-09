@@ -5,10 +5,10 @@ Status: T1 API behavior contract accepted after independent read-only review and
 Runtime is STOPPED or STOPPING and for Task-scoped resume requests received while Runtime is STOPPED
 or STOPPING. Neither request type may dispatch in the stopping generation. The standalone SQLite
 Product submission queue and one-record owner reconciler are implemented and independently accepted
-offline; the existing-only queue is also pinned as a fixed Product Runtime resource. Owner-loop
-queue consumption, Product HTTP routes, cancellation storage, review actor mapping and UI actions
-remain unimplemented. The existing fixture API remains test-only and is not a Product Task
-interface.
+offline; the existing-only queue is pinned as a fixed Product Runtime resource, and tracked owner-loop
+submission delivery is implemented offline. Task-scoped resume storage/delivery, Product HTTP routes,
+cancellation storage, review actor mapping and UI actions remain unimplemented. The existing fixture
+API remains test-only and is not a Product Task interface.
 
 ## Scope
 
@@ -74,9 +74,8 @@ The HTTP request persists a submission request and never performs the first prov
 When Runtime is stopped, the request waits for the next START. The owner, not the HTTP handler,
 later reconciles the request into the Task and initial Run and admits its visit. A resume request
 accepted while Runtime is STOPPED or STOPPING is durably queued until the next START and cannot
-dispatch in the stopping generation. For a new submission received while Runtime is STOPPING, the
-API must either queue it durably for a later START or refuse it with a stable retryable response;
-this choice remains open before route implementation.
+dispatch in the stopping generation. A new submission received while Runtime is STOPPING is queued
+durably for a later START; refusal is not an alternative to the user-approved behavior.
 
 The idempotency record and Task creation must have a defined crash/reconciliation protocol before
 implementation. Separate Task and submission writes cannot be assumed atomic. Response loss after
@@ -153,11 +152,12 @@ the accepted Task, Run, artifact, owner and loopback API contracts.
 | Review identity and replay | Derive the actor from a Harness-owned local operator identity, never the request body. Bind the first decision to the exact artifact ID, digest and workspace head. Exact replay after commit resumes fixed-point closure; a changed decision or artifact conflicts. | `ProductRunner.record_review` already serializes review and Task closure. If the API cannot obtain an authenticated local operator identity, keep review writes unavailable until that boundary is defined. |
 | Result bytes | Return only Task-declared, digest-verified bytes with media type, content length and SHA-256 metadata. Apply the artifact store's 16 MiB hard ceiling and omit range requests in the first API slice. | The content store verifies byte identity and never exposes its storage path. The response envelope and HTTP disposition still need user review. |
 | Project authorization | Preserve the current trusted local loopback model and HTTP write guards. Scope every route by Project and return the same not-found result for foreign Task identifiers. Do not accept caller-selected Role, profile, model or workspace values. | Approved scope is one trusted local operator. It adds no multi-user authentication or per-Project ACLs. |
-| Resume while stopped | Durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; it is delivered through the next generation's admission and Task lock. | User decision on 2026-11-09. The owner generation fence and STOP drain remain authoritative. |
+| Resume while stopped | Future API work must durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. Resume storage/delivery is not part of the implemented Product submission queue. |
 
-All defaults in this table are user-approved. Standalone submission storage and a bounded owner
-reconciliation helper are implemented offline, but Runtime owner-loop delivery, HTTP behavior,
-cancellation storage, review actor mapping, and UI actions remain unimplemented.
+All defaults in this table are user-approved. Standalone submission storage, a bounded owner
+reconciliation helper, and tracked owner-loop submission delivery are implemented offline. HTTP
+behavior, Task-scoped resume storage/delivery, cancellation storage, review actor mapping, and UI
+actions remain unimplemented.
 
 ## Acceptance gates
 

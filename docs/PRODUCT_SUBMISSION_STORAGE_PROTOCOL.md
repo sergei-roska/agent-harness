@@ -2,9 +2,10 @@
 
 Status: accepted after independent read-only review on 2026-11-09. It refines the user-approved T1
 behavior in [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md). A separate standalone
-Product SQLite queue implementation is independently accepted offline on 2026-11-09; owner
-reconciliation and HTTP routes are not integrated. The fixture submission catalog remains separate
-and is not a Product authority.
+Product SQLite queue implementation is independently accepted offline. Tracked Product owner-loop
+delivery is implemented offline: the owner checks queues before scheduler discovery and reconciles at
+most one request per owner turn; HTTP routes, cancellation/review persistence, and integrated API
+delivery remain open. The fixture submission catalog remains separate and is not a Product authority.
 
 ## Scope and ownership
 
@@ -143,6 +144,30 @@ The separate Task/Run and submission-store writes are never assumed atomic:
 | After reconciliation marker | Request is reconciled to the exact Task revision and Run | Owner verifies the retained references; missing or mismatched Task/Run is refused, not requeued or recreated |
 | After reconciliation, before provider visit | Reconciled Task and initial Run exist | The normal owner Task enumeration and admission path discovers the Task; STOP still drains admitted work |
 
+## Owner delivery and abandoned-generation recovery
+
+Each tracked owner turn visits the configured Project queues in bounded fair rotation before
+scheduler discovery. It reconciles at most one queued record. The reconciler holds the generation
+lifetime lease and admission section from queue read through Task/Run verification and the durable
+marker. After writing the marker, it returns without visiting the Task; a later tracked turn may let
+the scheduler discover it. A deferred admission or reconciliation failure fails the owner closed
+for that turn and does not run the scheduler. No detached queue worker is created.
+
+Abandoned-generation recovery queries the Product queue for every current Task before normal Task
+recovery. A QUEUED row is excluded from recovery only when it exactly matches a pristine
+`ProductRunner.submit` crash point: PENDING with no current Run and either no `run.1` bundle or the
+exact initial bundle, or RUNNING with `current_run=run.1` and that same exact initial bundle. The
+Task inputs, snapshot and Project revision, evaluation-plan digest, Task journal revision and
+timestamps, and empty Run contents are checked. Any advanced, cross-kind, malformed, or unreadable
+evidence yields `GLOBAL_UNSAFE`; it is never recovered or dispatched. Missing queue rows and exact
+RECONCILED rows follow normal abandoned Task recovery.
+
+Submissions received during STOPPING remain queued for the next START. The owner closes new
+admission and drains an already admitted submission reconciliation before confirming STOP. The
+user-approved policy also queues Task-scoped resumes received during STOPPING until the next START,
+but resume request storage and delivery are not implemented by this submission queue. Neither
+request type dispatches on the stopping generation.
+
 Never mark a request reconciled before verifying its Task and initial Run. Never clear a provider
 invocation, replay an unresolved effect, signal a PID, or dispatch outside the active generation.
 Submissions accepted while Runtime is STOPPED or STOPPING remain queued for the next START and
@@ -165,14 +190,14 @@ separate.
 
 ## Acceptance evidence
 
-Focused storage tests must cover exact replay, changed-content conflict, cross-Project key scope,
-snapshot pinning across replay, ordered pagination and high-water behavior, concurrent duplicate
-registration, canonical byte boundary, schema/index corruption, unsupported format, unavailable and
-busy storage, and process exit before/after registration and reconciliation commits. The separately
-gated owner integration must inject crashes across Task/Run creation and submission reconciliation,
-prove idempotent Task/Run completion with the same Task ID, refuse mismatched Task or Run evidence,
-and show that a reconciled record cannot be silently requeued. It must also exercise requests racing
-START, STOPPING, STOP, and an owner scheduler visit through the active-generation gate.
+Focused storage tests cover exact replay, changed-content conflict, cross-Project key scope, snapshot
+pinning across replay, ordered pagination and high-water behavior, concurrent duplicate registration,
+canonical byte boundary, schema/index corruption, unsupported format, unavailable and busy storage,
+and process exit before/after registration and reconciliation commits. Owner recovery and tracked-loop
+tests inject the accepted partial Task/Run crash states, refuse mismatched or advanced queue evidence,
+establish queue-before-scheduler delivery, and verify that STOP drains a real generation-gated
+reconciliation. Remaining API integration must exercise requests racing START, STOPPING, STOP,
+cancellation and a scheduler visit through the active-generation gate.
 
 Use fake-backed disposable local state. These tests do not run a live provider, account operation,
 model turn, paid action, or external write. Passing them does not close P3 host containment/recovery,

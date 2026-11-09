@@ -5132,6 +5132,112 @@ async def test_owner_loop_page_failure_requires_recovery_without_false_stop(
 
 
 @pytest.mark.asyncio
+async def test_owner_turn_reconciles_one_project_before_scheduler_and_rotates_fairly(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, _, _, generation = running_generation
+    events: list[str] = []
+
+    class RecordingScheduler:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def run_one(self, *_args: object, **_kwargs: object) -> object:
+            events.append("scheduler")
+            return type("Turn", (), {"status": "IDLE"})()
+
+    class Reconciler:
+        def __init__(self, project_id: str, outcomes: list[str]) -> None:
+            self.project_id = project_id
+            self.outcomes = outcomes
+
+        async def reconcile_one(self) -> object:
+            events.append(f"queue.{self.project_id}")
+            return type("Outcome", (), {"status": self.outcomes.pop(0)})()
+
+    monkeypatch.setattr(product_owner, "ProductRuntimeScheduler", RecordingScheduler)
+    owner = product_owner.ProductRuntimeOwnerLoop(generation)
+    owner._submission_reconcilers = (
+        Reconciler(PROJECTS[0], ["RECONCILED", "IDLE"]),
+        Reconciler(PROJECTS[1], ["RECONCILED", "IDLE"]),
+    )  # type: ignore[assignment]
+
+    first = await owner._run_owner_turn()
+    assert first.status == "RECONCILED"
+    assert events == [f"queue.{PROJECTS[0]}"]
+
+    second = await owner._run_owner_turn()
+    assert second.status == "RECONCILED"
+    assert events == [f"queue.{PROJECTS[0]}", f"queue.{PROJECTS[1]}"]
+
+    third = await owner._run_owner_turn()
+    assert third.status == "IDLE"
+    assert events[-3:] == [f"queue.{PROJECTS[0]}", f"queue.{PROJECTS[1]}", "scheduler"]
+
+
+@pytest.mark.asyncio
+async def test_owner_stop_waits_for_in_flight_submission_reconciliation(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, resources, _, _, generation = running_generation
+    reconcile_started = asyncio.Event()
+    reconcile_drained = asyncio.Event()
+    release_reconcile = asyncio.Event()
+
+    class BlockingReconciler:
+        async def reconcile_one(self) -> object:
+            reconcile_started.set()
+            await release_reconcile.wait()
+            reconcile_drained.set()
+            return type("Outcome", (), {"status": "RECONCILED"})()
+
+    class NeverVisitScheduler:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def run_one(self, *_args: object, **_kwargs: object) -> object:
+            raise AssertionError("scheduler must not run in a reconciliation turn")
+
+    monkeypatch.setattr(product_owner, "ProductRuntimeScheduler", NeverVisitScheduler)
+    owner = product_owner.ProductRuntimeOwnerLoop(
+        generation, poll_interval_seconds=0.01, drain_timeout_seconds=1
+    )
+    owner._submission_reconcilers = (BlockingReconciler(),)  # type: ignore[assignment]
+    original_apply = resources.control.apply
+
+    def verify_drain(request: RuntimeControlWriteRequest) -> RuntimeControlReceipt:
+        if request.operation.operation == "CONFIRM_STOP":
+            assert reconcile_drained.is_set()
+        return original_apply(request)
+
+    monkeypatch.setattr(resources.control, "apply", verify_drain)
+    task = asyncio.create_task(owner.run_until_stopped())
+    await asyncio.wait_for(reconcile_started.wait(), timeout=2)
+    _register_stop(resources.control)
+    await asyncio.sleep(0.03)
+    assert not task.done()
+    assert not reconcile_drained.is_set()
+    release_reconcile.set()
+    result = await asyncio.wait_for(task, timeout=2)
+    assert result.status == "STOPPED"
+    assert reconcile_drained.is_set()
+
+
+@pytest.mark.asyncio
 async def test_owner_loop_cancellation_waits_for_active_visit_to_drain(
     running_generation: tuple[
         Path,

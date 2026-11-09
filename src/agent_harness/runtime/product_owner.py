@@ -8,11 +8,16 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from agent_harness.runtime.local import read_current_process_identity
 from agent_harness.runtime.product_generation import ProductRuntimeGeneration
-from agent_harness.runtime.product_scheduler import ProductRuntimeScheduler
+from agent_harness.runtime.product_scheduler import ProductRuntimeScheduler, ProductSchedulerTurn
+from agent_harness.runtime.product_submission_reconciliation import (
+    ProductSubmissionReconciler,
+    ProductSubmissionReconciliationOutcome,
+    ProductSubmissionRunnerPort,
+)
 from agent_harness.state.runtime_control import (
     ConfirmStop,
     RuntimeControlCommandCursor,
@@ -74,7 +79,58 @@ class ProductRuntimeOwnerLoop:
             generation.bindings,
             owner_is_active=lambda: generation._generation_is_active(generation.generation),
         )
+        self._submission_reconcilers = self._make_submission_reconcilers()
+        self._next_submission_project = 0
         self._pending_tasks: set[asyncio.Task[Any]] = set()
+
+    def _make_submission_reconcilers(self) -> tuple[ProductSubmissionReconciler, ...]:
+        resources = self._generation.resources
+        reconcilers: list[ProductSubmissionReconciler] = []
+        for binding in self._generation.bindings:
+            project = resources.configuration.get_latest_project(binding.project_id)
+            if project is None:
+                raise ProductRuntimeOwnerLoopError(
+                    "submission reconciliation Project configuration is unavailable"
+                )
+            try:
+                reconcilers.append(
+                    ProductSubmissionReconciler(
+                        project=project,
+                        submission_store=resources.submissions,
+                        runner=cast(ProductSubmissionRunnerPort, binding.runner),
+                        task_store=binding.task_store,
+                        execution_store=resources.execution,
+                        process_use_gate=self._generation.process_use_gate,
+                        generation=self._generation.generation,
+                    )
+                )
+            except Exception as error:
+                raise ProductRuntimeOwnerLoopError(
+                    "submission reconciliation binding is invalid"
+                ) from error
+        if not reconcilers:
+            raise ProductRuntimeOwnerLoopError("submission reconciliation Projects are missing")
+        return tuple(reconcilers)
+
+    async def _run_owner_turn(
+        self,
+    ) -> ProductSchedulerTurn | ProductSubmissionReconciliationOutcome:
+        """Check every Project queue fairly before allowing one scheduler discovery/visit."""
+        count = len(self._submission_reconcilers)
+        start = self._next_submission_project
+        self._next_submission_project = (start + 1) % count
+        for offset in range(count):
+            reconciler = self._submission_reconcilers[(start + offset) % count]
+            outcome = await reconciler.reconcile_one()
+            if outcome.status == "RECONCILED":
+                return outcome
+            if outcome.status == "DEFERRED":
+                return ProductSchedulerTurn(status="FENCED")
+            if outcome.status != "IDLE":
+                raise ProductRuntimeOwnerLoopError("submission reconciliation outcome is invalid")
+        return await self._scheduler.run_one(
+            datetime.now(UTC), cancellation=self._generation.cancellation
+        )
 
     async def run_until_stopped(self) -> ProductRuntimeOwnerResult:
         """Run at most one scheduler visit at a time until STOP or uncertainty."""
@@ -107,11 +163,7 @@ class ProductRuntimeOwnerLoop:
                     if delay > 0:
                         await asyncio.sleep(min(delay, self._poll_interval))
                         continue
-                    active = asyncio.create_task(
-                        self._scheduler.run_one(
-                            datetime.now(UTC), cancellation=self._generation.cancellation
-                        )
-                    )
+                    active = asyncio.create_task(self._run_owner_turn())
                     self._pending_tasks.add(active)
                     active.add_done_callback(self._pending_tasks.discard)
 
@@ -196,7 +248,14 @@ class ProductRuntimeOwnerLoop:
                 self._generation.stop_committed and self._generation.cancellation.is_set()
             ):
                 return await self._uncertain("owner loop control or scheduler state is uncertain")
-            if status not in ("IDLE", "RECOVERING", "VISITED", "STOPPED", "FENCED"):
+            if status not in (
+                "IDLE",
+                "RECOVERING",
+                "VISITED",
+                "RECONCILED",
+                "STOPPED",
+                "FENCED",
+            ):
                 return await self._uncertain("owner loop control or scheduler state is uncertain")
 
         try:

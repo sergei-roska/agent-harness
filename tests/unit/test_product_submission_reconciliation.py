@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -19,7 +20,10 @@ from agent_harness.contracts import (
     TaskRecord,
 )
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
-from agent_harness.runtime.product_process_use_gate import ProductProcessUseGateError
+from agent_harness.runtime.product_process_use_gate import (
+    ProductProcessUseGate,
+    ProductProcessUseGateError,
+)
 from agent_harness.runtime.product_submission_reconciliation import (
     ProductSubmissionReconciler,
     ProductSubmissionReconciliationError,
@@ -350,6 +354,67 @@ async def test_admission_closed_after_lease_defers_before_queue_read() -> None:
     assert queue.reads == 0 and not queue.mark_calls
     assert not runner.calls and not tasks.heads and not execution.bundles
     assert gate.releases == 1
+
+
+@pytest.mark.asyncio
+async def test_real_generation_gate_drains_reconciliation_from_queue_read_through_marker() -> None:
+    row = stored_submission()
+    queue = FakeSubmissionStore((row,))
+    tasks = FakeTaskStore()
+    execution = FakeExecutionStore()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class WaitingRunner(FakeRunner):
+        async def submit(
+            self,
+            *,
+            task_id: str,
+            goal: str,
+            acceptance_criteria: Sequence[str],
+            snapshot_id: str,
+            constraints: Sequence[str] = (),
+        ) -> TaskKey:
+            entered.set()
+            await release.wait()
+            return await super().submit(
+                task_id=task_id,
+                goal=goal,
+                acceptance_criteria=acceptance_criteria,
+                snapshot_id=snapshot_id,
+                constraints=constraints,
+            )
+
+    runner = WaitingRunner(tasks, execution)
+    runner.queue = queue
+    gate = ProductProcessUseGate(GENERATION)
+    reconciler = ProductSubmissionReconciler(
+        project=project(),
+        submission_store=cast(ProductSubmissionStore, queue),
+        runner=runner,
+        task_store=cast(TaskStore, tasks),
+        execution_store=cast(ExecutionStore, execution),
+        process_use_gate=gate,
+        generation=GENERATION,
+    )
+
+    reconciliation = asyncio.create_task(reconciler.reconcile_one())
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    assert queue.reads == 1
+    assert queue.rows[0].receipt.delivery_state == "QUEUED"
+    close_admission = asyncio.create_task(gate.close_admission(GENERATION))
+    await asyncio.sleep(0)
+    assert gate.admission_closed
+    assert not close_admission.done()
+
+    release.set()
+    result = await asyncio.wait_for(reconciliation, timeout=1)
+    await asyncio.wait_for(close_admission, timeout=1)
+
+    assert result.status == "RECONCILED"
+    assert str(queue.rows[0].receipt.delivery_state) == "RECONCILED"
+    assert len(tasks.heads) == 1 and len(execution.bundles) == 1
+    assert not next(iter(execution.bundles.values())).bundle.steps
 
 
 @pytest.mark.asyncio

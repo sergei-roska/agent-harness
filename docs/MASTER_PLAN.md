@@ -4353,3 +4353,31 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [process-controller protocol](PRODUCT_RUNTIME_PROCESS_CONTROLLER_PROTOCOL.md),
   [submission storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), and
   [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
+
+## 243. M2-T1 owner-loop delivery and pristine recovery (2026-11-09)
+
+- The tracked Product owner turn now checks the configured Project submission queues in bounded
+  fair rotation before scheduler discovery. It reconciles at most one record per turn and returns
+  after the marker; a later tracked turn may visit the Task. Deferred admission or reconciliation
+  failure prevents scheduler work for that turn. No detached queue worker or HTTP route was added.
+- Abandoned-generation recovery reads queue evidence before recovery for every Task. It skips only
+  exact pristine `ProductRunner.submit` crash states: PENDING with no current Run and either no
+  `run.1` bundle or its exact initial bundle, or RUNNING with the exact initial `run.1` bundle.
+  Queue scope and immutable inputs, snapshot Project revision, evaluation-plan digest, Task journal
+  revision, timestamps and empty Run contents are checked. Cross-kind, terminal-QUEUED, mismatched,
+  advanced, malformed or unreadable evidence yields `GLOBAL_UNSAFE`.
+- Focused owner delivery, reconciliation and recovery tests passed 25 tests; the existing recovery
+  scan checks passed 3 tests. The tests establish one-record fair rotation, queue-before-scheduler
+  ordering, real generation-gate drain through marker, no dispatch during reconciliation, and
+  refusal of forged partial submissions. Scoped Ruff lint/format and mypy on the two source and
+  three test files, plus ASCII, local Markdown-link
+  and diff checks passed. The full recovery module, host-gated P3 integration and HTTP routes were
+  not verified by this slice.
+- User-approved STOPPING behavior remains explicit: submissions and Task-scoped resumes queue until
+  the next START and cannot dispatch in the stopping generation. Owner-loop queue delivery does not
+  implement cancellation or review persistence.
+- See the [T1 queue protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md),
+  [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), [M2 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path),
+  and focused [recovery](../tests/unit/test_product_runtime_submission_recovery.py),
+  [reconciliation](../tests/unit/test_product_submission_reconciliation.py), and
+  [owner-loop](../tests/unit/test_product_runtime_resource_factory.py) tests.
