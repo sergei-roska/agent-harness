@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `3e277e7`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `1cd2071`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1345,6 +1345,19 @@ test boundary and is not repeated. Independent security review passed for this r
 This does not implement credential provisioning, authentication eligibility,
 revocation, live admission, or S1 acceptance. See [MASTER_PLAN section
 224](MASTER_PLAN.md#224-m2-s1b-refuse-unsupported-codex-credential-references-offline-2026-11-09).
+
+An independently reviewed follow-on also requires ProductRunner's current full catalog profile to
+equal the Task-pinned profile before selection, after the asynchronous restriction check, and after
+quota observation plus the final restriction check. Missing, invalid, changed, or unreadable catalog
+profiles fail closed. This closes the observed profile-drift window at these selection boundaries;
+it does not make catalog check/use atomic or replace the Codex adapter factory's own full-profile
+comparison. See [MASTER_PLAN section 225](MASTER_PLAN.md#225-m2-s1-profile-drift-refused-during-selection-offline-2026-11-09).
+
+The profile-drift follow-on adds four focused regressions. The selector and pinned-reference subset
+passed 5 tests; Ruff check/format, scoped mypy, and diff checks passed. Independent read-only review
+approved the source and tests, accepting the lead's recorded test evidence after its own sandboxed
+pytest attempt stalled. This remains a narrow offline selection guard and does not close S1 or live
+admission.
 
 ### M2-S2. Obtain bounded current-path live evidence
 

@@ -4032,3 +4032,24 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   live admission, and the credential lifecycle remain open.
 - See the [M2-S1b delivery card](M2_DELIVERY_PLAN.md#m2-s1b-refuse-unsupported-codex-credential-references)
   and [credential protocol](CODEX_SECRET_PROVISIONING_PROTOCOL.md).
+
+## 225. M2-S1 profile drift refused during selection offline (2026-11-09)
+
+- ProductRunner selection now requires the current catalog result to be an exact `CatalogProfile`
+  whose complete `AccountProfile` equals the Task-pinned snapshot profile. Missing, malformed,
+  changed, or unreadable results skip the candidate and fail closed.
+- The full-profile comparison runs before selection work, again after the asynchronous restriction
+  check and before quota observation, and after quota observation plus the final asynchronous
+  restriction check before returning a selection. Four regressions cover drift before quota, during
+  the first restriction check, during quota observation, and during the final restriction check.
+- The focused pinned-reference/profile-drift selector passed 5 tests (`73 deselected`). Ruff check
+  and format, scoped mypy, and diff checks passed. Independent read-only review approved the source
+  and tests; its sandboxed pytest attempt stalled, so it accepted the lead's recorded focused test
+  result rather than counting a second test run.
+- This is not an atomic catalog check/use lease: a profile can change after the final read. The
+  Codex Task adapter factory retains its separate full-profile comparison. No secret reference is
+  resolved, authentication or eligibility is established, and ordinary startup remains
+  `FIXED_FAKE_V1`. No live provider, model turn, account, or paid operation was used. M2-S1, S2,
+  and full M2 acceptance remain open.
+- See the [M2-S1 delivery card](M2_DELIVERY_PLAN.md#m2-s1-close-live-admission-contracts-enforcement-and-evidence-gaps)
+  and the prior [credential-reference gate](MASTER_PLAN.md#224-m2-s1b-refuse-unsupported-codex-credential-references-offline-2026-11-09).
