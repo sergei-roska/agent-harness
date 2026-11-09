@@ -52,8 +52,10 @@ entrypoint. The complete fake-port `ProductOfflineComposition` remains unchanged
 real systemd/process-use launch, observation, cleanup and recovery to its own persisted basis; ordinary
 startup still selects `FIXED_FAKE_V1`. Cross-mode START/recovery checks refuse before host
 observations or Task scans. A host-gated installed-wheel test covers fake Task scope observation,
-STOP empty proof and same-mode clean restart. This sandbox lacks a reachable systemd user manager,
-so the installed-wheel test was explicitly skipped and no real Product owner scope result is claimed.
+STOP empty proof and same-mode clean restart. Its fixture now pins private copies of the local
+systemd tools and the actual user-manager/cgroup roots. The user manager is reachable on this host,
+but the supported Python 3.13.12 runtime has no `os.pidfd_open`, which the manager anchor requires,
+so the installed-wheel test skips. No real Product owner scope result is claimed.
 The SQLite Product control reducer and shared ClaimStart/RecoverAbandoned validators now retain and
 require the systemd-test basis capsule digest; an offline registration/claim/ready/reopen regression
 passes. Full P3 recovery, crash/refusal and cancellation acceptance remain open. See [MASTER_PLAN section
