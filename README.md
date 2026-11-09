@@ -27,17 +27,20 @@ A source-external Python 3.13.12 installed-wheel `-I` regression dispatches one 
 starts generation 2, dispatches a second fake Task, terminates the owner, starts generation 3 through
 process-bound recovery, verifies `PROVEN_EMPTY` for the Task and quota process-use records, and stops
 generation 3. The test skips when run from source
-or when the managed sandbox blocks asyncio socketpair writes. This is one offline recovery path;
-host process containment, the full P3 crash/refusal matrix, ordinary startup selection and complete
-P2/P3 acceptance remain open. See [MASTER_PLAN section 222](docs/MASTER_PLAN.md#222-m2-p2-offline-child-composition-implementation-in-progress),
+or when the managed sandbox blocks asyncio socketpair writes. Separately, 11 explicit systemd
+user-scope integration tests pass on this host with fake helpers, covering inherited locks, scope
+cleanup, escaped descendants, and unit refusal/isolation. This validates the scope-launch layer; it
+does not exercise the installed Product owner path with real scopes. The full P3 crash/refusal
+matrix, ordinary startup selection and complete P2/P3 acceptance remain open. See [MASTER_PLAN section 222](docs/MASTER_PLAN.md#222-m2-p2-offline-child-composition-implementation-in-progress)
+and [section 226](docs/MASTER_PLAN.md#226-m2-codex-systemd-scope-integration-evidence-2026-11-09),
 the [accepted transport amendment](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
 and the [M2 delivery map](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
 
 An additional installed-wheel recovery check injects an unknown profile-inventory entry after
 generation 2 owner death. Recovery leaves the START pending, retains generation 2 as
 `RECOVERY_REQUIRED`, keeps the owner lock available, and leaves both process-use journals at
-`OBSERVED`. Removing the entry and retrying the same START recovers generation 3. This test-only
-slice awaits independent review; it does not close P2 or P3 acceptance. See [MASTER_PLAN section
+`OBSERVED`. Removing the entry and retrying the same START recovers generation 3. Independent
+recovery review approved this refusal/retry slice; it does not close P2 or P3 acceptance. See [MASTER_PLAN section
 223](docs/MASTER_PLAN.md#223-m2-p2b-2ab-unknown-profile-inventory-refusal-and-retry-tested-offline-2026-11-09).
 
 The offline child-composition contract now also requires a complete code-owned set of fake process
