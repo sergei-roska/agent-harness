@@ -1381,9 +1381,12 @@ Depends on: S1 and P3 for process/restart claims. Boundary: explicit feasibility
 checks against the supported binary and Harness-owned profiles, not default tests.
 Before execution, record the user's authorized actions/model-turn allowance, accounts, cost
 classification, limits and stop conditions. The previous ten-turn allowance is exhausted.
-Current-host follow-up on 2026-11-09: `/home/sr/.local/bin/codex --version` reports `0.167.0`,
-while the code-level adapter pin is `0.166.0`; no App Server handshake was run. Resolve the supported
-binary mismatch before S2, then obtain a new bounded live-check authorization.
+Current-host follow-up on 2026-11-09: PATH resolves `/home/sr/.local/bin/codex` to `0.167.0`,
+while the adapter pin is `0.166.0`. The explicit release-directory candidate
+`/home/sr/.codex/packages/standalone/releases/0.166.0-x86_64-unknown-linux-musl/bin/codex`
+reported `codex-cli 0.166.0` under isolated `--version`; no App Server handshake was run. The
+supported-version executable is available, but exact `initialize.userAgent` verification and a new
+bounded live-check authorization remain required before S2.
 Result: verify missing current-path isolation, effective sandbox/mediation, cancellation, account
 billing/guard and provider error-signal claims. Use fixtures for destructive/exhaustion scenarios;
 never burn quota or credits merely to force a signal. Mark unobserved live behavior UNVERIFIED and

@@ -4093,8 +4093,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   is dated 2026-11-06. This citation establishes the upstream release identity, not compatibility
   with the Harness adapter.
 - Only `--version` ran. No App Server handshake, profile/authentication read, quota observation,
-  provider Task, model turn, account action or paid operation occurred. S2 remains open and also
-  needs a supported binary plus new bounded live-check authorization.
+  provider Task, model turn, account action or paid operation occurred. S2 remains open pending
+  current App Server version verification of a supported binary and new bounded live-check authorization.
 - See the [M2 live-admission inventory](M2_LIVE_ADMISSION.md#evidence-matrix), [runner pin](CODEX_RUNNER.md)
   and [S2 delivery card](M2_DELIVERY_PLAN.md#m2-s2-obtain-bounded-current-path-live-evidence).
 
@@ -4111,3 +4111,18 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   not the installed-wheel Product owner recovery/STOP path or complete M2-03/P3 acceptance.
 - See the [test module](../tests/unit/test_codex_product_runner.py), [P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain)
   and [scope evidence](MASTER_PLAN.md#226-m2-codex-systemd-scope-integration-evidence-2026-11-09).
+
+## 230. Pinned Codex CLI candidate found (2026-11-09)
+
+- PATH continues to resolve `/home/sr/.local/bin/codex` to `codex-cli 0.167.0`, outside the
+  adapter and vendored protocol pin `0.166.0`. A separate release-directory executable exists at
+  `/home/sr/.codex/packages/standalone/releases/0.166.0-x86_64-unknown-linux-musl/bin/codex`.
+- Invoking that explicit candidate with isolated empty `HOME` and `CODEX_HOME` and only `--version`
+  returned `codex-cli 0.166.0`. This confirms a candidate executable is available; it does not
+  establish its App Server `initialize.userAgent`, profile isolation or live admission behavior.
+- No App Server handshake, profile/authentication read, quota observation, provider Task, model turn,
+  account action or paid operation occurred. The previous ten-turn authorization remains exhausted.
+  M2-S2 still requires a new bounded authorization and current-path evidence; binary discovery alone
+  grants no permission.
+- See the [M2 live-admission inventory](M2_LIVE_ADMISSION.md#evidence-matrix), [runner pin](CODEX_RUNNER.md)
+  and [S2 delivery card](M2_DELIVERY_PLAN.md#m2-s2-obtain-bounded-current-path-live-evidence).
