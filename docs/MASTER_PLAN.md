@@ -4237,3 +4237,17 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   been registered or activated.
 - See the [T1 proposal](M2_PRODUCT_TASK_API_PROPOSAL.md), [delivery plan](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path)
   and [Reviewer/Tester draft](roles/reviewer-tester.md).
+
+## 237. M2 Reviewer/Tester definition v1 implemented offline (2026-11-09)
+
+- The user approved Reviewer/Tester Definition v1 on 2026-11-09. The exact accepted instructions
+  are recorded in [the Role definition](roles/reviewer-tester.md), with approval source `4c95999`.
+- The passive `reviewer_tester_role()` factory returns immutable `RoleDefinition` revision 1 with
+  empty capability and permission declarations. It performs no catalog registration or activation;
+  the Developer -> Reviewer workflow and runtime permission enforcement remain unimplemented.
+- Independent review approved the definition and its boundaries. Focused Role checks passed, and
+  the source instructions mechanically match the approved document. No Role Task or behavior trial
+  was created or run.
+- See the [W1 delivery card](M2_DELIVERY_PLAN.md#m2-w1-agree-reviewertester-individually),
+  [role source](../src/agent_harness/roles/reviewer_tester.py) and
+  [focused tests](../tests/unit/test_reviewer_tester_role.py).

@@ -1,7 +1,8 @@
-# Role proposal: Reviewer/Tester
+# Role: Reviewer/Tester
 
-Status: the user accepted these Reviewer/Tester boundaries on 2026-11-09. This accepted draft is
-not yet a versioned Role definition, catalog entry, activation, or permission grant. Do not use it
+Status: Definition v1 approved by the user on 2026-11-09; the accepted source is recorded at
+`4c95999`. Its passive source implementation is independently reviewed offline. Catalog registration
+and activation remain pending. This Role is not active and is not a permission grant. Do not use it
 for a real Task.
 
 ## Purpose
@@ -45,7 +46,7 @@ Return exactly one verdict, `APPROVE` or `REJECT`, followed by:
 scope. It does not mean the user accepted the result or that unobserved behavior is correct. `REJECT`
 must include actionable findings; style preferences without a requirement basis are not defects.
 
-## Accepted instructions
+## Base instructions (approved exact Role text)
 
 1. Read the exact Task, pinned Project instructions, Developer report, and change evidence before
    judging the result.
@@ -86,7 +87,7 @@ no network or external actions, and no default skills define the implementation 
 
 ## Activation and workflow limits
 
-This accepted draft authorizes no Role registration, activation, Task execution, or behavior trial.
-Do not create calibration Tasks. Implement and review the versioned Role as its own change, record
-the accepted version, and keep activation behind the applicable admission gates. Behavior is refined
-through the user's authorized real use, not pre-activation trials.
+This definition authorizes no Role registration, activation, Task execution, or behavior trial. Do
+not create calibration Tasks. Record the accepted version and keep activation behind the applicable
+admission gates. Behavior is refined through the user's authorized real use, not pre-activation
+trials.
