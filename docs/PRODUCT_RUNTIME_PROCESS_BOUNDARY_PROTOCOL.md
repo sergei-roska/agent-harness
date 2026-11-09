@@ -93,23 +93,29 @@ the accepted production selection boundary above or grant live execution authori
 
 The parent test composition is a code-owned private injection into the process controller. It
 selects `CODEX_PROCESS_BOUND_V1` only for one fixed offline fixture composition and supplies that
-composition's expected provider-runtime digest, fake AppServer content identity, and child
-bootstrap. It does not accept a user module path, serialized callable, registry name, environment
-selector, or arbitrary provider settings. Without this injection, command registration and child
-launch continue to accept only `FIXED_FAKE_V1`.
+composition's expected provider-runtime digest, fake AppServer content identity, and one fixed
+code-owned child bootstrap entrypoint. The entrypoint identity is a constant of the offline test
+composition; it is not a caller-selected module/script path or a general registry. The composition
+does not accept serialized callables, environment selectors, or arbitrary provider settings.
+Without this injection, command registration and child launch continue to accept only
+`FIXED_FAKE_V1`.
 
 The child bootstrap is fixed test code executed in a separate isolated interpreter against the
 installed Harness package. It supplies two fixed in-process test ports to child startup: fake manager
 capture and a fake process-use supervisor. The supervisor launches only the pinned fake AppServer
 and supplies its exact join, stop, observation, emptiness, and recovery behavior; it does not call
-host systemd or operate on host process scopes. No callable, module path, supervisor identity,
-manager snapshot, or composition selector is transported through child arguments or environment.
+host systemd or operate on host process scopes. No callable object, caller-selected module/script
+path, supervisor identity, manager snapshot, or composition selector is transported through child
+arguments or environment.
 The child still receives the exact START command and launch-binding fields needed to bind durable
 selection. Those values carry no authority by themselves: before claim, the child verifies the exact
 pending START, execution basis, resource and provider-runtime digests, retained V2 capsule, physical
 identities, complete Project/profile membership, fake AppServer identity, and fixed test bootstrap
-composition. Missing or mismatched composition evidence refuses before `CLAIM_START`; there is no
-fallback.
+composition. The bootstrap checks the fake AppServer content identity against the pinned provider
+settings before claim; it does not trust a caller-supplied digest. A fixed child bootstrap entrypoint
+may be present in the private `Popen` argv, but callers cannot choose or alter it, and it conveys no
+execution authority. Missing or mismatched composition evidence refuses before `CLAIM_START`; there
+is no fallback.
 
 The parent fixture and child bootstrap are restricted to disposable profiles without credentials,
 the exact fake AppServer executable pinned by content identity, fake manager observations, and the

@@ -3904,6 +3904,10 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Independent read-only review approved this bounded contract on 2026-11-09. No implementation or
   parent/controller selection exists yet. The contract grants no live provider/systemd/model/account/
   paid authority, does not prove process containment, and closes no M2 requirement.
+- The review clarified that one fixed code-owned bootstrap entrypoint may appear in the private
+  `Popen` argv; it cannot be caller-selected or altered, and it grants no execution authority. The
+  child checks fake AppServer content identity against its pinned provider settings before claim.
+  The clarification was independently approved on 2026-11-09.
 - Documentation verification: `git diff --check`, ASCII scan of added lines, and local Markdown path
   and anchor checks passed. No application tests or provider/process actions were run.
 - See the [accepted protocol amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment)
