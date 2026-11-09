@@ -56,14 +56,22 @@ For a clean STOPPED prior generation, the owner protocol's verified drain remain
 
 ## Fixed-resource digest upgrade boundary
 
-The Product fixed-resource digest v2 includes the existing-only submission queue. It does not
+The Product fixed-resource digest v2 included the existing-only submission queue and did not
 change the Runtime control-store schema or format. A v1 generation that reached verified STOPPED
 may move to v2 after explicit queue provisioning; the new START pins the v2 set and does not enter
 abandoned-owner recovery for the cleanly stopped owner. An abandoned, nonterminal, or
 recovery-fenced v1 owner must be recovered or cleanly stopped with the v1 implementation while its
 original seven-store set remains intact. After provisioning `product-submissions.sqlite`, v2
-recovery computes a different digest and refuses the retained v1 owner. There is no compatibility
-migration or safe digest inference in this slice.
+recovery computes a different digest and refuses the retained v1 owner.
+
+The current Product fixed-resource digest v3 adds the explicitly provisioned
+`product-task-resumes.sqlite` file and pins its device/inode in the parent/child binding. The
+Runtime control-store schema remains unchanged. A cleanly STOPPED v2 generation may move to v3 after
+explicit resume-store provisioning. An abandoned, nonterminal, or recovery-fenced v2 owner must be
+recovered or cleanly stopped with the v2 implementation while its original eight-store set remains
+intact. Once the resume store exists, v3 refuses recovery under the retained v2 digest. A v1 owner
+must first complete its v1-to-v2 transition. No compatibility migration or safe digest inference is
+implemented.
 
 ## Failure behavior
 

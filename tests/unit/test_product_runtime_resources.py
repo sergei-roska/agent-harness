@@ -144,6 +144,7 @@ def test_fixed_paths_are_derived_without_creating_stores(state_root: Path) -> No
     assert paths.invocations == state_root / "invocations.sqlite"
     assert paths.artifacts == state_root / "artifacts.sqlite"
     assert paths.product_submissions == state_root / "product-submissions.sqlite"
+    assert paths.product_task_resumes == state_root / "product-task-resumes.sqlite"
     assert paths.runner_locks == state_root / "runner-locks"
     assert paths.runner_quota_waits == state_root / "runner-quota-waits"
     assert paths.runner_quota_observation_retries == state_root / "runner-quota-observation-retries"

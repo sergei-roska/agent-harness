@@ -2,8 +2,9 @@
 
 Status: storage/delivery design independently reviewed and accepted on 2026-11-09. The pure
 `ProductTaskResumeRequest` envelope and standalone SQLite request/claim store are implemented and
-independently accepted offline. Fixed Product Runtime resource binding, route schemas and owner
-delivery are not implemented. The user-approved API behavior remains in
+independently accepted offline. Fixed Product Runtime resource v3 binding is implemented and
+independently accepted offline. Route schemas and owner delivery are not implemented. The
+user-approved API behavior remains in
 [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md): a Task-scoped resume accepted
 while Runtime is STOPPED or STOPPING is durably retained until the next START, and it cannot be
 dispatched in the stopping generation. Standalone storage acceptance does not claim Runtime or API
@@ -37,8 +38,9 @@ bounded Project-scoped ordered pages. Claim-event append and the corresponding r
 projection use one SQLite transaction with compare-and-set checks. Duplicate registration and
 uncertain commit lookup are transactional and idempotent. Recovery-only `RECOVERING` delivery is
 stored as one direct `DELIVERED/RECOVERY_PARKED` claim event without an `ADMITTED` forward claim.
-Runtime resource provisioning and parent/child binding remain unimplemented. Runtime opening, GET,
-route composition and Runtime startup must not create, migrate, repair, or initialize this file.
+`product-task-resumes.sqlite` is now a v3 fixed Product Runtime resource with parent/child identity
+binding. Setup still provisions it explicitly through its initializer. Runtime opening, GET, route
+composition and Runtime startup must not create, migrate, repair, or initialize this file.
 
 The bounded Project cursor pins the acceptance high-water mark and advances over at most 256
 request-index rows per read, including terminal rows validated before queue filtering. A page may

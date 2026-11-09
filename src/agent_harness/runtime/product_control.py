@@ -247,6 +247,7 @@ class ProductRuntimeCommandService:
                 "invocations.sqlite": paths.invocations,
                 "artifacts.sqlite": paths.artifacts,
                 "product-submissions.sqlite": paths.product_submissions,
+                "product-task-resumes.sqlite": paths.product_task_resumes,
             }
             database_identities = {
                 name: _preflight_file(path) for name, path in database_paths.items()

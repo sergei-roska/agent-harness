@@ -84,13 +84,14 @@ These additive routes live under `/api/v1/product/`; they do not reuse fixture r
 
 The Task-scoped resume route and its stopped-owner delivery reflect the 2026-11-09 user decisions.
 The pure `ProductTaskResumeRequest` identity envelope and standalone SQLite request/claim store are
-implemented and independently accepted offline. HTTP request/response schemas, fixed-resource
-provisioning, and owner delivery still need implementation and tests. Product and fixture stores,
-responses and provenance remain distinct.
+implemented and independently accepted offline. Its existing-only database is pinned by Product
+fixed-resource digest v3. HTTP request/response schemas and owner delivery still need implementation
+and tests. Product and fixture stores, responses and provenance remain distinct.
 The separate resume-store and crash-delivery design is independently reviewed and accepted as an
 offline implementation protocol in [Task resume storage](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
-Its standalone SQLite store is implemented and independently reviewed; fixed-resource provisioning,
-API schemas and owner delivery remain open. It preserves the accepted STOPPED/STOPPING behavior.
+Its standalone SQLite store and v3 fixed-resource binding are implemented and independently
+reviewed; API schemas and owner delivery remain open. It preserves the accepted STOPPED/STOPPING
+behavior.
 
 ## Submission and retry
 

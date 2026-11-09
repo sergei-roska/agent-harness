@@ -4532,6 +4532,35 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), and
   [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
 
+## 252. M2-T1 Task-resume store bound to Product Runtime resources v3 (2026-11-09)
+
+- Added the fixed `product-task-resumes.sqlite` path and existing-only
+  `SQLiteProductTaskResumeStore` handle to Product Runtime resources. Explicit setup initializes the
+  file; Runtime open, parent START binding, and child startup never create it. Missing, replaced,
+  symlinked, or foreign-format files fail closed.
+- Bumped the Product-only canonical fixed-resource digest to format v3 / binding version 3 and
+  added the ninth database. Parent metadata binding and child opened-resource validation cover the
+  same exact identity before ClaimStart. The Runtime control-store schema and
+  EMPTY_OWNER_ONLY/FIXTURE_DISPATCH payload bytes are unchanged.
+- Upgrade boundary: a cleanly STOPPED v2 owner can claim a v3 resource digest after explicit resume
+  store provisioning. An abandoned v2 owner is refused after provisioning because its retained
+  digest does not cover the new database. The original eight-store v2 set must remain available to
+  recover or cleanly stop such an owner before provisioning; a v1 owner first completes its earlier
+  v1-to-v2 submission-store transition. No digest inference or migration is implemented.
+- Verification: 34 Product Runtime resource and command-service tests, 8 targeted v3 resource and
+  upgrade tests, and 2 exact non-Product payload-preservation tests passed. Scoped Ruff lint/format,
+  mypy on the three changed runtime modules, `git diff --check`, 7-bit ASCII, and local Markdown
+  target checks passed. Independent architecture review returned PASS after correcting one stale
+  API-proposal status sentence. A broader full resource-factory module run stalled before producing
+  a result and was interrupted; it is not claimed as passing. The full repository suite was not run.
+  No Runtime owner, provider, model, account, paid action, or external write was used.
+- This slice adds no resume HTTP schemas or owner delivery. They remain separate T1 gates, alongside
+  cancellation/review persistence, Product UI and end-to-end API delivery.
+- See the [Product Runtime resource protocol](PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md),
+  [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
+  [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), and
+  [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
+
 ## 248. M2-T1 verified Product Task artifact-byte API implemented (2026-11-09)
 
 - Added `GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}` to

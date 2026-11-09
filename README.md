@@ -116,8 +116,9 @@ while Runtime is STOPPED or STOPPING and Task-scoped resume requests received wh
 STOPPED or STOPPING wait durably for the next START. Neither request may dispatch in the stopping
 generation. Task-scoped resume storage and delivery are separate from the implemented submission
 queue path. The pure `ProductTaskResumeRequest` envelope and standalone SQLite resume store are
-implemented and independently accepted offline. The store is not yet a fixed Product Runtime
-resource and has no HTTP route schemas or owner-delivery integration. See the accepted
+implemented and independently accepted offline. The resume database is now an explicitly
+provisioned ninth fixed Product Runtime resource pinned by digest v3. It still has no HTTP route
+schemas or owner-delivery integration. See the accepted
 [resume-store protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
 The pure submission request envelope and a separate SQLite Product submission queue are implemented
 and independently accepted offline. The queue pins canonical request data, snapshot and Task ID,
@@ -131,8 +132,9 @@ record per turn, and admits no scheduler visit until the durable marker exists. 
 recovery skips only the exact pristine QUEUED Task/Run states from `ProductRunner.submit`;
 mismatched, advanced, cross-kind, or unreadable queue evidence fails closed. Product Runtime
 resources open the queue at the fixed
-`product-submissions.sqlite` path, and the parent/child fixed-resource digest pins it. Product HTTP
-integration remains partial; cancellation/review persistence and end-to-end API delivery remain open.
+`product-submissions.sqlite` path, and the parent/child fixed-resource digest pins it. The separate
+`product-task-resumes.sqlite` store is also pinned by the v3 digest. Product HTTP integration remains
+partial; cancellation/review persistence and end-to-end API delivery remain open.
 Four protected Product Task routes are implemented in
 [control_plane/product_api.py](src/agent_harness/control_plane/product_api.py):
 `POST /api/v1/product/projects/{project_id}/tasks` and
@@ -157,14 +159,15 @@ invocation-store migration; it does not start Runtime. The default launcher and 
 compose Product resources. Cancel, review, resume, and Product UI routes are not implemented.
 The accepted [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines
 its boundary.
-Product submission queue provisioning remains an explicit setup operation; Runtime open never
-creates it. A cleanly STOPPED v1 owner can start on the new v2 resource digest after provisioning.
-An abandoned or recovery-fenced v1 owner must be recovered with the old seven-store implementation
-before the new queue is provisioned; the v2 digest intentionally refuses old abandoned-owner
-recovery.
+Submission and resume store provisioning remain explicit setup operations; Runtime open never
+creates either database. A cleanly STOPPED v2 owner can start on the v3 resource digest after the
+resume store is provisioned. An abandoned or recovery-fenced v2 owner must be recovered with the v2
+implementation while its original eight stores remain intact; the v3 digest intentionally refuses
+old abandoned-owner recovery. A v1 owner must first complete the earlier v1-to-v2 submission-store
+transition.
 Cancellation/review persistence and end-to-end Task delivery remain open; the pure resume request
-envelope and standalone SQLite resume store are implemented,
-but fixed-resource provisioning, route schemas and owner delivery remain open. See the
+envelope, standalone SQLite resume store, and v3 fixed-resource binding are implemented, but route
+schemas and owner delivery remain open. See the
 [Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
 [MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09),
 [section 244](docs/MASTER_PLAN.md#244-m2-t1-queue-only-product-submission-http-route-implemented-2026-11-09),
@@ -630,7 +633,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Product Runtime owner protocol](docs/PRODUCT_RUNTIME_OWNER_PROTOCOL.md) | Accepted offline owner design; child START and fake-only scheduler/STOP drain are implemented; existing process-bound owners use typed Task/Attempt recovery binding, while fixed-child launch wiring and restart acceptance remain open |
 | [Product Runtime control protocol](docs/PRODUCT_RUNTIME_CONTROL_PROTOCOL.md) | Accepted immutable PRODUCT_DISPATCH mode; command registration, fake-only child START/READY, STOP/ConfirmStop coordination, fixed-resource digest, execution-basis and optional capsule-digest history are implemented |
 | [Product Runtime resource and binding protocol](docs/PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md) | Accepted fake-only manifest/resource boundary and generation-persisted digest; Task workspace identity, recovery scan and typed Task/Attempt binding for existing process-bound owners are implemented, while fixed-child launch wiring and restart acceptance remain open |
-| [Product Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) | Standalone SQLite request/claim store independently accepted offline; fixed-resource provisioning, route schemas and owner delivery remain open |
+| [Product Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) | Standalone SQLite request/claim store and v3 fixed-resource binding independently accepted offline; route schemas and owner delivery remain open |
 | [Task closure evidence](docs/TASK_CLOSURE.md) | Post-Run terminal Task states bound to an exact terminal Run revision, the retained receipt and a decoded verified report; journal-side validation on every read |
 | [Task closure coordinator](docs/TASK_CLOSURE_COORDINATOR.md) | Fixture-gated derivation of closure evidence, report selection and recomputation, idempotent terminal Task write |
 | [Fixture Task graph](docs/FIXTURE_TASK_RUNNER.md) | Re-entrant LangGraph task graph over the accepted steps, runner lock, read-only preflight and whole-path crash matrix; fixture only |

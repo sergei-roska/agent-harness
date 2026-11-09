@@ -137,8 +137,8 @@ profile, model, credential or retry policy. It does not verify that the scoped T
 or deliver a resume request, acquire owner admission, recover or run a Task, or grant dispatch
 authority. The separate [Task-resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md)
 defines the Product-only queue and owner boundary. Its standalone SQLite store is independently
-accepted offline; fixed-resource provisioning, route schemas and owner delivery remain separate
-implementation gates.
+accepted offline, and its existing-only database is pinned by Product fixed-resource digest v3.
+Route schemas and owner delivery remain separate implementation gates.
 
 ## Limits of these contracts
 

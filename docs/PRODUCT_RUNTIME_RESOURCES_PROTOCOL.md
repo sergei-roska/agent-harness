@@ -3,9 +3,10 @@
 Status: accepted design. The strict manifest loader, fixed path derivation, Product-only Project
 workspace namespace, existing-store factory, fake-only Project/Role runner construction, and
 generation-persisted fixed-resource digest are implemented. The parent computes the digest from
-safe metadata reads without opening the other seven stores; the child compares it with opened
-resources before CLAIM_START. The existing Product submission queue is included in this fixed set
-and opened through its existing-only constructor; Runtime open does not initialize or consume it.
+safe metadata reads without opening the eight non-control stores; the child compares it with opened
+resources before CLAIM_START. The Product submission queue and Task-resume store are included in
+this fixed set and opened through existing-only constructors; Runtime open does not initialize or
+consume either queue.
 Product Runtime reconstruction requires all fixed directories to exist and never repairs or creates
 them. The control-only command service, child START handshake,
 fake-only owner loop, process entrypoint and parent controller are implemented. Product Task
@@ -121,15 +122,15 @@ auto-created by the owner process; an incomplete root is reported as a sanitized
 
 The parent pins a versioned SHA-256 digest for each new Product generation. The canonical compact,
 sorted ASCII JSON payload binds the state-root device/inode; exact manifest device/inode/byte digest;
-all eight fixed database device/inodes; owner-lock device/inode/owner/mode; all pre-provisioned
+all nine fixed database device/inodes; owner-lock device/inode/owner/mode; all pre-provisioned
 fixed directory device/inode/owner/mode values; Runtime ID; sorted explicit Project IDs;
-`PRODUCT_DISPATCH`; and binding format version 2. Filesystem identity values are bounded unsigned
-64-bit integers. The digest format is `agent-harness-product-fixed-resource-v2`. The eight stores
+`PRODUCT_DISPATCH`; and binding format version 3. Filesystem identity values are bounded unsigned
+64-bit integers. The digest format is `agent-harness-product-fixed-resource-v3`. The nine stores
 are control, configuration, Product catalog, Tasks, execution, provider invocations, artifacts,
-and `product-submissions.sqlite`.
+`product-submissions.sqlite`, and `product-task-resumes.sqlite`.
 
 The parent gathers those identities with metadata-only path checks. It does not open configuration,
-catalog, Task, Run, invocation, artifact or submission stores. The child computes the same digest
+catalog, Task, Run, invocation, artifact, submission or Task-resume stores. The child computes the same digest
 from the exact resources it opened and checks it, along with the existing root/manifest/control launch binding,
 before any owner mutation, Task discovery or CLAIM_START. A mismatch refuses startup without a
 generation. CLAIM_START stores the digest atomically in the immutable owner record; every owner
@@ -143,17 +144,21 @@ The fixed-resource digest change is Product-only. The Runtime control store sche
 version stay unchanged; `EMPTY_OWNER_ONLY` and `FIXTURE_DISPATCH` request and owner-history bytes
 remain unchanged. The Product queue path is exactly `product-submissions.sqlite` below the state
 root. Setup provisions it explicitly with
-`SQLiteProductSubmissionStore.initialize(paths.product_submissions)`. Product Runtime open,
-START, GET and API composition only open the existing file and never initialize it.
+`SQLiteProductSubmissionStore.initialize(paths.product_submissions)`. The separate Task-resume path
+is exactly `product-task-resumes.sqlite` below the state root. Setup provisions it explicitly with
+`SQLiteProductTaskResumeStore.initialize(paths.product_task_resumes)`. Product Runtime open, START,
+GET and API composition only open existing files and never initialize them. Owner-loop resume
+delivery is not wired by this resource slice.
 
-The fixed-resource digest format v2 intentionally does not infer or migrate a prior v1 binding. A
-prior Product generation that reached verified `STOPPED` may be upgraded after the queue is
-explicitly provisioned: the next START pins the v2 resource set as a new generation and does not
-run abandoned-generation recovery for the cleanly stopped owner. Before provisioning the eighth
-store, an abandoned or recovery-fenced v1 generation must be recovered or cleanly stopped using the
-v1 implementation and original seven-store set. Once the v2 queue exists, the changed fixed digest
-causes v1 abandoned recovery to fail closed. Do not remove the queue, reconstruct the old digest,
-or silently migrate the owner record to bypass that refusal.
+The fixed-resource digest format v3 intentionally does not infer or migrate a prior v2 binding. A
+prior Product generation that reached verified `STOPPED` may be upgraded after the Task-resume store
+is explicitly provisioned: the next START pins the v3 resource set as a new generation and does not
+run abandoned-generation recovery for the cleanly stopped owner. Before provisioning the ninth
+store, an abandoned or recovery-fenced v2 generation must be recovered or cleanly stopped using the
+v2 implementation and original eight-store set. Once the v3 resume store exists, the changed fixed
+digest causes v2 abandoned recovery to fail closed. Do not remove the store, reconstruct the old
+digest, or silently migrate the owner record to bypass that refusal. A v1 owner must first complete
+the earlier v1-to-v2 submission-store transition while its original seven-store set is intact.
 
 This digest covers only fixed startup resources. Dynamic Task workspace directories, worktree Git
 directories, source repositories and source repository Git directories have separate retained
