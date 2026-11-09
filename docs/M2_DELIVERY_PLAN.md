@@ -877,7 +877,8 @@ and the [startup protocol note](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#acc
 Implementation follow-up: the source now wires the complete private composition through parent
 registration, fixed child bootstrap, startup validation, generation launch, active cleanup, and
 abandoned recovery. It retains the concrete supervisor and real proof writer. Scoped Ruff and mypy
-pass, as do thirteen focused startup/composition and safety tests. Installed-wheel `-I` child
+pass, as do thirteen focused startup/composition and safety tests, including refusal before recovery
+when a process-bound START lacks its complete private composition. Installed-wheel `-I` child
 dispatch, STOP/drain, interrupted-owner recovery, and required refusal-path evidence remain
 unverified. New checks cover exact pending START and fake executable validation before recovery,
 exact PID/start-time observation and signaling, cancellation-settled process cleanup with pipe EOF,

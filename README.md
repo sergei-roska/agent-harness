@@ -24,8 +24,9 @@ has an accepted offline active Task-boundary recovery path. Parent/controller se
 recovery, and full P2/P3 acceptance remain open. See
 [MASTER_PLAN section 214](docs/MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09).
 
-The offline child-composition source path checks the exact pending START and configured fake
-executable before abandoned recovery; recovery then checks the interrupted owner's retained V2
+The offline child-composition source path checks the exact pending START, complete exact-type
+composition and compatible private ports, and configured fake executable before abandoned recovery;
+recovery then checks the interrupted owner's retained V2
 capsule before its first recovery write. Launch, cleanup and inventory use the pinned fake ports
 with the concrete process supervisor and durable proof path. Scoped Ruff, mypy, and focused
 composition/startup tests pass. Installed-wheel isolated-child dispatch, STOP/drain and full

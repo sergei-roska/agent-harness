@@ -1572,6 +1572,17 @@ def test_process_bound_abandoned_recovery_validates_pending_start_and_fake_binar
     next_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding(
         start_command_id=next_command.command_id
     )
+    with pytest.raises(ProductRuntimeStartupError) as missing_composition:
+        start_product_runtime(
+            root,
+            RUNTIME,
+            next_command.command_id,
+            expected_launch_binding=next_binding,
+        )
+    assert "complete private offline composition" in str(missing_composition.value.__cause__)
+    assert control.get_head() == before
+    assert recovery_calls == []
+
     with pytest.raises(ProductRuntimeStartupError) as missing_start:
         start_product_runtime(
             root,

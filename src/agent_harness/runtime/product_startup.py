@@ -66,6 +66,23 @@ def start_product_runtime(
         _require_launch_binding(resources, owner_lock, expected_launch_binding)
         head = resources.control.get_head()
         owner = head.owner
+        if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
+            from agent_harness.runtime.product_offline_composition import (
+                ProductOfflineComposition,
+            )
+
+            if type(_offline_composition) is not ProductOfflineComposition:
+                raise ProductRuntimeStartupError(
+                    "process-bound START requires the complete private offline composition"
+                )
+            if process_boundary is not None:
+                raise ProductRuntimeStartupError(
+                    "legacy process boundary cannot be combined with Codex process-bound startup"
+                )
+            if _manager_capture is not None:
+                raise ProductRuntimeStartupError(
+                    "manager capture alone cannot select process-bound START"
+                )
         if _offline_composition is not None:
             from agent_harness.runtime.product_offline_composition import (
                 ProductOfflineComposition,
@@ -111,26 +128,7 @@ def start_product_runtime(
                     "abandoned Product generation remains recovery-fenced"
                 )
         _validate_pending_start(resources, runtime_id, start_command_id, expected_launch_binding)
-        if (
-            expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1"
-            and process_boundary is not None
-        ):
-            raise ProductRuntimeStartupError(
-                "legacy process boundary cannot be combined with Codex process-bound startup"
-            )
         if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
-            from agent_harness.runtime.product_offline_composition import (
-                ProductOfflineComposition,
-            )
-
-            if type(_offline_composition) is not ProductOfflineComposition:
-                raise ProductRuntimeStartupError(
-                    "process-bound START requires the complete private offline composition"
-                )
-            if _manager_capture is not None:
-                raise ProductRuntimeStartupError(
-                    "manager capture alone cannot select process-bound START"
-                )
             try:
                 asyncio.get_running_loop()
             except RuntimeError:

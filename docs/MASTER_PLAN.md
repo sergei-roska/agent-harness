@@ -3951,7 +3951,8 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   passes no composition identity or authority through the environment.
 - Checks completed: scoped Ruff and mypy pass; thirteen focused process-bound START, composition,
   process identity, cleanup, and inventory tests pass; `git diff --check` passes. The tests verify
-  pending START and executable checks before recovery, positive PID/start-time binding, cleanup
+  pending START and executable checks before recovery, missing-composition refusal before recovery,
+  positive PID/start-time binding, cleanup
   through cancellation with both output pipes reaching EOF, and rejection of malformed profile
   inventory, plus the fixed offline launch's intent-before-spawn and exact `OBSERVED` readback. No
   live provider, host systemd, model, account, paid, or external action was run.
