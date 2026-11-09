@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `18712c4`, 2026-11-08. M2 is open. This is the
+Planning baseline: `develop` at `8c05c55`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -864,6 +864,28 @@ This is not parent/controller selection or production Codex startup. Recovery-ba
 boundary, installed-child recovery, full P2/P3 acceptance, and M2 live gates remain open. See
 [MASTER_PLAN section 214](MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09)
 and the [startup protocol note](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-private-offline-process-bound-startup-test-path).
+
+#### M2-P2b-2y. Accept the active-generation Task-boundary recovery-pass contract
+
+Status: contract amendment independently accepted offline on 2026-11-09; no implementation is
+accepted.
+The generation Task boundary remains fail-closed. The proposal separates ordinary live cleanup
+from active Task/Attempt recovery. After the exact cleanup reply, descriptor closure and child/helper
+joins, the recovery pass acquires the distinct capsule-pinned profile recovery lock, takes fresh
+manager/unit/cgroup evidence, validates the complete stable journal, and appends/readbacks the exact
+`PROVEN_EMPTY` event. A one-use capability then binds that exact event to the owner visit, Task lock,
+generation lease and invocation, and must be consumed by an issuer-backed port under generation
+admission before proof-dependent Task writes.
+
+The proposed amendment keeps durable `PROVEN_EMPTY` unavailable to ordinary success/abort cleanup;
+the distinct active recovery pass may append it under its fresh profile recovery lock. It must not
+infer Task success from `RESOLVED` or bypass normal prior-generation recovery after process death.
+
+Implementation review must verify both cleanup reply ordering and the later profile-recovery-lock
+pass, fresh evidence and stable journal, exact append/readback, lock retention through issuer-backed
+single-use consumption under admission, no issuance for quota or unresolved paths, owner/Task/Attempt
+revalidation, STOP and cancellation races, and recovery fallback. The runtime remains fail-closed.
+See the [accepted protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-active-generation-task-boundary-recovery-pass-contract).
 
 ### M2-P3a. Relaunch after fresh abandoned-owner inspection
 
