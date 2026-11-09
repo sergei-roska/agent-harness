@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `624a168`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `3db2431`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1306,11 +1306,16 @@ RecoverAbandoned validators enforce the same digest requirement. Offline registr
 reopen and missing-digest refusal tests passed for this basis; a reducer-only probe also confirmed
 its digest guard when contract validation is bypassed. Existing FIXED_FAKE_V1 and
 CODEX_PROCESS_BOUND_V1 tests still pass. The installed-wheel host fixture was corrected to use
-private copies of the local systemd tools and the actual user-manager and cgroup roots. The current
-user manager is reachable, but the supported Python 3.13.12 runtime does not expose
-`os.pidfd_open`, so the test now skips at this explicit prerequisite. No real Product owner scope
-result is claimed. The current host limitation is recorded in [MASTER_PLAN section
-235](MASTER_PLAN.md#235-m2-p3-host-gate-reports-python-pidfd-prerequisite-2026-11-09). The design
+private copies of the local systemd tools and the actual user-manager and cgroup roots. Since
+Python 3.13.12 does not expose `os.pidfd_open`, the manager anchor now uses the libc wrapper with
+bounded PID input, explicit ctypes signatures and errno mapping. The focused manager-context suite
+passes 42 tests. An attempted installed-wheel fake-owner smoke entered `RECOVERY_REQUIRED` during
+child START bootstrap after `PermissionError` opening the system manager's cgroup namespace, before
+any provider invocation. Read-only checks also confirmed that cgroup and mount namespace descriptors
+are inaccessible in this execution environment. The host gate now checks those prerequisites and
+skips the smoke here; this is not host owner Task, STOP, restart or containment evidence. Full P3
+recovery, crash/refusal, cancellation and process containment acceptance remain open. See [MASTER_PLAN
+section 240](MASTER_PLAN.md#240-m2-p3-libc-pidfd-fallback-and-manager-context-host-gate-2026-11-09). The design
 and implementation evidence are in [sections 231-232](MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09)
 and the [accepted P3 test-composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-design-m2-p3-systemd-backed-fake-owner-test-composition).
 

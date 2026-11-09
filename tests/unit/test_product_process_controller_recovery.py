@@ -14,7 +14,12 @@ from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
-from scope_support import PIDFD_OPEN_AVAILABLE, USER_MANAGER_AVAILABLE, stop_units
+from scope_support import (
+    MANAGER_CONTEXT_AVAILABLE,
+    PIDFD_OPEN_AVAILABLE,
+    USER_MANAGER_AVAILABLE,
+    stop_units,
+)
 from test_product_runtime_resource_factory import (
     RUNTIME,
     _configure_codex_capsule,
@@ -591,8 +596,8 @@ def test_systemd_test_owner_refuses_cross_mode_recovery_before_host_or_task_obse
 
 
 @pytest.mark.skipif(
-    not USER_MANAGER_AVAILABLE or not PIDFD_OPEN_AVAILABLE,
-    reason="requires a reachable systemd user manager and Python pidfd support",
+    not USER_MANAGER_AVAILABLE or not PIDFD_OPEN_AVAILABLE or not MANAGER_CONTEXT_AVAILABLE,
+    reason="requires a reachable user manager, pidfd support, and manager namespace access",
 )
 def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
     tmp_path: Path,

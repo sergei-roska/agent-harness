@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import errno
 import fcntl
 import os
 import stat
@@ -10,6 +12,7 @@ import sys
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,10 +25,12 @@ from agent_harness.providers.codex.manager_context import (
     MAX_SYSTEMCTL_OUTPUT_BYTES,
     ManagerAnchorSnapshot,
     ManagerContextUnavailableError,
+    _open_pidfd,
     _open_pinned_systemctl,
     _parse_proc_cgroup,
     _parse_proc_stat,
     _parse_property_output,
+    _recheck_pidfd,
     _run_systemctl_query,
     pinned_manager_anchor,
     prelaunch_manager_root,
@@ -38,6 +43,59 @@ from agent_harness.providers.codex.recovery_capsule import (
 
 def _manager_root(uid: int) -> str:
     return f"/user.slice/user-{uid}.slice/user@{uid}.service"
+
+
+def test_open_pidfd_uses_c_runtime_when_python_wrapper_is_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    libc_opener = getattr(ctypes.CDLL(None, use_errno=True), "pidfd_open", None)
+    if not callable(libc_opener):
+        pytest.skip("the local C runtime has no pidfd_open wrapper")
+    monkeypatch.setattr(os, "pidfd_open", None, raising=False)
+
+    fd = _open_pidfd(os.getpid())
+    try:
+        assert os.get_inheritable(fd) is False
+        _recheck_pidfd(fd)
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("pid", (0, -1, 2**31))
+def test_open_pidfd_rejects_out_of_range_pid_before_c_runtime_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+    pid: int,
+) -> None:
+    monkeypatch.setattr(os, "pidfd_open", None, raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "CDLL",
+        lambda *args, **kwargs: pytest.fail("out-of-range PID reached C runtime lookup"),
+    )
+
+    with pytest.raises(ManagerContextUnavailableError):
+        _open_pidfd(pid)
+
+
+def test_open_pidfd_maps_c_runtime_errno_to_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def libc_opener(_pid: int, _flags: int) -> int:
+        return -1
+
+    monkeypatch.setattr(os, "pidfd_open", None, raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "CDLL",
+        lambda *args, **kwargs: SimpleNamespace(pidfd_open=libc_opener),
+    )
+    monkeypatch.setattr(ctypes, "get_errno", lambda: errno.EPERM)
+
+    with pytest.raises(ManagerContextUnavailableError) as error:
+        _open_pidfd(os.getpid())
+
+    assert isinstance(error.value.__cause__, OSError)
+    assert error.value.__cause__.errno == errno.EPERM
 
 
 def _stat_bytes(pid: int, *, state: str = "S", start_time: int = 123456) -> bytes:

@@ -53,9 +53,16 @@ real systemd/process-use launch, observation, cleanup and recovery to its own pe
 startup still selects `FIXED_FAKE_V1`. Cross-mode START/recovery checks refuse before host
 observations or Task scans. A host-gated installed-wheel test covers fake Task scope observation,
 STOP empty proof and same-mode clean restart. Its fixture now pins private copies of the local
-systemd tools and the actual user-manager/cgroup roots. The user manager is reachable on this host,
-but the supported Python 3.13.12 runtime has no `os.pidfd_open`, which the manager anchor requires,
-so the installed-wheel test skips. No real Product owner scope result is claimed.
+systemd tools and the actual user-manager/cgroup roots. The supported Python 3.13.12 runtime has no
+`os.pidfd_open`, so the manager anchor now uses the libc `pidfd_open` wrapper with signed-32-bit PID
+validation, explicit ctypes signatures and errno handling. The focused manager-context suite passes
+42 tests. The installed-wheel fake-owner smoke was attempted, but child START bootstrap entered
+`RECOVERY_REQUIRED` after `PermissionError` opening the system manager's cgroup namespace, before
+any provider invocation. Read-only checks also found cgroup and mount namespace descriptors
+inaccessible in this execution environment. Its host gate now checks those prerequisites and skips
+the smoke here. No successful installed Product owner Task, STOP or restart result is claimed. The
+full P3 recovery, crash/refusal and cancellation acceptance remains open. See [MASTER_PLAN section
+240](docs/MASTER_PLAN.md#240-m2-p3-libc-pidfd-fallback-and-manager-context-host-gate-2026-11-09).
 The SQLite Product control reducer and shared ClaimStart/RecoverAbandoned validators now retain and
 require the systemd-test basis capsule digest; an offline registration/claim/ready/reopen regression
 passes. Full P3 recovery, crash/refusal and cancellation acceptance remain open. See [MASTER_PLAN section

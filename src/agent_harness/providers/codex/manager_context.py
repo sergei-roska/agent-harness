@@ -478,10 +478,23 @@ def _namespace_identity(fd: int) -> NamespaceDeviceInode:
 
 
 def _open_pidfd(pid: int) -> int:
-    if not hasattr(os, "pidfd_open"):
-        raise _unavailable("pidfd is unavailable on this runtime")
+    if type(pid) is not int or not 1 <= pid <= 2**31 - 1:
+        raise _unavailable("user-manager MainPID is outside the supported range")
     try:
-        return os.pidfd_open(pid, 0)
+        opener = getattr(os, "pidfd_open", None)
+        if callable(opener):
+            return cast(int, opener(pid, 0))
+
+        libc_opener = getattr(ctypes.CDLL(None, use_errno=True), "pidfd_open", None)
+        if not callable(libc_opener):
+            raise _unavailable("pidfd is unavailable in Python and the C runtime")
+        libc_opener.argtypes = [ctypes.c_int, ctypes.c_uint]
+        libc_opener.restype = ctypes.c_int
+        fd = cast(int, libc_opener(pid, 0))
+        if fd < 0:
+            error_number = ctypes.get_errno()
+            raise OSError(error_number, os.strerror(error_number))
+        return fd
     except (OSError, OverflowError, ValueError) as error:
         raise _unavailable("cannot pin the user-manager MainPID", error)
 

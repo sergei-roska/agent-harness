@@ -11,9 +11,26 @@ from pathlib import Path
 
 import pytest
 
+from agent_harness.providers.codex.manager_context import _open_pidfd
+
 _RUNTIME = f"/run/user/{os.getuid()}"
 _ENV = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": _RUNTIME}
-PIDFD_OPEN_AVAILABLE = hasattr(os, "pidfd_open")
+
+
+def _probe_pidfd_open() -> bool:
+    try:
+        fd = _open_pidfd(os.getpid())
+    except RuntimeError:
+        return False
+    try:
+        return os.get_inheritable(fd) is False
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+PIDFD_OPEN_AVAILABLE = _probe_pidfd_open()
 
 
 def _probe() -> bool:
@@ -36,6 +53,68 @@ def _probe() -> bool:
 
 
 USER_MANAGER_AVAILABLE = _probe()
+
+
+def _probe_manager_context() -> bool:
+    """True when the system manager process is inspectable for pinned boundaries."""
+    try:
+        done = subprocess.run(
+            [
+                "/usr/bin/systemctl",
+                "--system",
+                "show",
+                f"user@{os.getuid()}.service",
+                "--property=MainPID",
+                "--value",
+            ],
+            env=_ENV,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    main_pid_output = done.stdout
+    if (
+        done.returncode != 0
+        or not main_pid_output.endswith("\n")
+        or "\n" in main_pid_output[:-1]
+        or "\r" in main_pid_output
+    ):
+        return False
+    main_pid_text = main_pid_output[:-1]
+    if (
+        not main_pid_text.isascii()
+        or not main_pid_text.isdecimal()
+        or main_pid_text.startswith("0")
+    ):
+        return False
+
+    main_pid = int(main_pid_text)
+    if main_pid > 2**31 - 1:
+        return False
+    pidfd = -1
+    namespace_fds: list[int] = []
+    try:
+        pidfd = _open_pidfd(main_pid)
+        if os.get_inheritable(pidfd):
+            return False
+        for namespace in ("cgroup", "mnt"):
+            namespace_fds.append(
+                os.open(f"/proc/{main_pid}/ns/{namespace}", os.O_RDONLY | os.O_CLOEXEC)
+            )
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+    finally:
+        for fd in namespace_fds:
+            os.close(fd)
+        if pidfd >= 0:
+            os.close(pidfd)
+
+
+MANAGER_CONTEXT_AVAILABLE = USER_MANAGER_AVAILABLE and _probe_manager_context()
 
 requires_user_manager = pytest.mark.skipif(
     not USER_MANAGER_AVAILABLE, reason="no reachable systemd user manager"

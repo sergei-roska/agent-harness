@@ -4285,3 +4285,26 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   choice.
 - See the [storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [state contracts](CONTRACTS.md),
   [focused tests](../tests/unit/test_sqlite_product_submissions.py), and [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
+
+## 240. M2-P3 libc pidfd fallback and manager-context host gate (2026-11-09)
+
+- The supported Python 3.13.12 runtime does not expose `os.pidfd_open`. The manager-context helper
+  now prefers that Python API when present and otherwise calls libc `pidfd_open` through ctypes with
+  an explicit signature. It rejects non-integer and out-of-range PIDs before either call and maps
+  libc errno failures to the existing unavailable error.
+- Tests force the libc fallback, check descriptor non-inheritance and liveness, reject invalid PIDs
+  before C lookup, and verify errno mapping. The focused manager-context suite passed 42 tests;
+  scoped Ruff lint/format and mypy passed. Independent read-only review approved the fallback and
+  bounds.
+- The installed-wheel host gate now also checks the actual system manager MainPID and read-only
+  access to its cgroup and mount namespace descriptors. An attempted fake-only smoke entered
+  `RECOVERY_REQUIRED` during process-bound child START bootstrap with `PermissionError` opening
+  `/proc/<manager-pid>/ns/cgroup`, before any provider invocation. Direct read-only checks also
+  denied both namespace opens in this execution environment. The exact smoke now skips here at the
+  required manager-context capability. Independent review approved that skip gate. It is a test
+  preflight only and provides no manager identity proof or process-containment authority.
+- No successful installed Product owner Task, STOP, restart or host containment result is claimed.
+  The full P3 crash/refusal, cancellation and containment matrix remains open. No real Codex CLI,
+  credentials, provider, model turn, paid operation or external write was used.
+- See the [P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain)
+  and [focused manager-context tests](../tests/unit/test_codex_manager_context.py).
