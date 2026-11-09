@@ -13,6 +13,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from agent_harness.providers.codex.launch import (
     LaunchBoundaryUnavailableError,
@@ -64,6 +65,7 @@ class ProcessUseLaunchContext:
     invocation_key: ProviderInvocationKey | None = None
     quota_observation_id: str | None = None
     expected_manager_anchor_identity: ManagerAnchorSnapshot | None = None
+    offline_composition: object | None = None
     _used: bool = False
     _use_lock: LockType = field(init=False, repr=False)
 
@@ -100,6 +102,7 @@ def new_task_launch_context(
     profile_id: str,
     *,
     expected_manager_anchor_identity: ManagerAnchorSnapshot | None = None,
+    offline_composition: object | None = None,
 ) -> ProcessUseLaunchContext:
     return ProcessUseLaunchContext(
         capsule,
@@ -107,6 +110,7 @@ def new_task_launch_context(
         new_process_use_unit_identity(profile_id),
         invocation_key=invocation_key,
         expected_manager_anchor_identity=expected_manager_anchor_identity,
+        offline_composition=offline_composition,
     )
 
 
@@ -117,6 +121,7 @@ def new_quota_launch_context(
     profile_id: str,
     *,
     expected_manager_anchor_identity: ManagerAnchorSnapshot | None = None,
+    offline_composition: object | None = None,
 ) -> ProcessUseLaunchContext:
     return ProcessUseLaunchContext(
         capsule,
@@ -124,6 +129,7 @@ def new_quota_launch_context(
         new_process_use_unit_identity(profile_id),
         quota_observation_id=quota_observation_id,
         expected_manager_anchor_identity=expected_manager_anchor_identity,
+        offline_composition=offline_composition,
     )
 
 
@@ -258,6 +264,23 @@ async def journaled_spawn_scoped(
         ) from error
     _check_scope_context(scope, context, argv)
     capsule = context.capsule
+    offline_composition = context.offline_composition
+    if offline_composition is not None:
+        from agent_harness.runtime.product_offline_composition import (
+            ProductOfflineComposition,
+        )
+
+        if type(offline_composition) is not ProductOfflineComposition:
+            raise LaunchBoundaryUnavailableError("offline process-use composition is invalid")
+        offline_composition.validate_process_use(scope, argv, env, cwd)
+        _manager_capture = offline_composition.capture_manager
+
+        async def unit_inventory(settings: Any, profile_id: str) -> tuple[str, ...]:
+            return await offline_composition.observe_profile_units(settings, profile_id, capsule)
+
+        _unit_inventory = unit_inventory
+        _unit_observer = offline_composition.observe_exact_unit
+        _spawn = offline_composition.spawn_fake_app_server
     verify_capsule_physical_identities(capsule)
     inventory = list_profile_units if _unit_inventory is None else _unit_inventory
     existing_units = await inventory(scope.settings, scope.lock.profile_id)
@@ -311,6 +334,8 @@ async def journaled_spawn_scoped(
             if decoded != typed_intent or readback.events:
                 raise ValueError("retained process-use intent is not the exact unresolved intent")
             validate_process_use_intent_v2(decoded, readback.intent, capsule)
+            if offline_composition is not None:
+                offline_composition.retain_launch_intent(decoded, readback.intent)
         except Exception as error:
             raise LaunchBoundaryUnavailableError(
                 "process-use intent was not durably acknowledged; launch was refused"

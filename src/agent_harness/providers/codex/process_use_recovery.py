@@ -503,6 +503,7 @@ async def recover_profile_process_uses(
     target_invocation_key: ProviderInvocationKey | None = None,
     _locked_result_consumer: _LockedResultConsumer | None = None,
     _authority_check: Callable[[], None] | None = None,
+    _offline_composition: object | None = None,
 ) -> ProcessUseRecoveryResult:
     """Run recovery and release its profile lock before returning, for compatibility."""
     async with recover_profile_process_use_session(
@@ -523,6 +524,7 @@ async def recover_profile_process_uses(
         target_invocation_key=target_invocation_key,
         _locked_result_consumer=_locked_result_consumer,
         _authority_check=_authority_check,
+        _offline_composition=_offline_composition,
     ) as session:
         return session.result
 
@@ -553,6 +555,7 @@ async def recover_profile_process_use_session(
     target_invocation_key: ProviderInvocationKey | None = None,
     _locked_result_consumer: _LockedResultConsumer | None = None,
     _authority_check: Callable[[], None] | None = None,
+    _offline_composition: object | None = None,
 ) -> AsyncIterator[ProcessUseRecoverySession]:
     """Recover every retained V2 process use for one profile under caller-owned fences.
 
@@ -583,6 +586,18 @@ async def recover_profile_process_use_session(
         raise ProcessUseRecoveryError("target invocation key is invalid")
     if _authority_check is not None and not callable(_authority_check):
         raise ProcessUseRecoveryError("recovery authority check is invalid")
+    if _offline_composition is not None:
+        from agent_harness.runtime.product_offline_composition import (
+            ProductOfflineComposition,
+        )
+
+        if type(_offline_composition) is not ProductOfflineComposition:
+            raise ProcessUseRecoveryError("offline recovery composition is invalid")
+        _manager_factory = _offline_composition.open_manager_anchor
+        _stopper = _offline_composition.stop_exact_unit
+        _unit_observer = _offline_composition.observe_exact_unit
+        _subtree_observer = _offline_composition.observe_subtree
+        _inventory_observer = _offline_composition.observe_profile_inventory
 
     def check_authority() -> None:
         if _authority_check is not None:

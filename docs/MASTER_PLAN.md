@@ -3939,3 +3939,25 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   actions were run for this contract change. It closes no M2 criterion.
 - See the accepted [protocol amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-os-port-completeness-amendment)
   and [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
+
+## 222. M2-P2 offline child-composition implementation in progress
+
+- Implemented the private code-owned composition path across parent START registration, fixed child
+  bootstrap, pre-recovery/pre-claim validation, generation launch, active cleanup, and abandoned
+  recovery. The composition supplies fixed fake manager/anchor, unit, subtree/inventory, and fake
+  AppServer ports while preserving the concrete `ProcessScopeSupervisor` and real proof journal.
+- Ordinary command registration, normal controller construction, CLI, and environment remain
+  fixed-fake. The private controller path pins the code-owned child bootstrap module in argv and
+  passes no composition identity or authority through the environment.
+- Checks completed: scoped Ruff and mypy pass; six focused process-bound START and composition tests
+  pass; `git diff --check` passes. No live provider, host systemd, model, account, paid, or external
+  action was run.
+- Installed-wheel isolated child dispatch, STOP/drain, interrupted recovery, and full specified
+  refusal coverage remain unverified. `uv build --wheel` cannot resolve the pinned Hatchling build
+  dependency without network access; the available cached Hatchling version is not the locked
+  version and was not substituted. A fixed-fake controller STOP test timed out in this environment
+  and remains under investigation. This is partial implementation evidence and closes no M2/P2/P3
+  acceptance criterion.
+- See the accepted [transport amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
+  [OS-port amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-os-port-completeness-amendment),
+  and [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).

@@ -88,10 +88,23 @@ class _Candidate:
 class ProductRuntimeProcessController:
     """Register and observe Product commands without owning child lifecycle authority."""
 
-    def __init__(self, state_root: Path, runtime_id: str) -> None:
+    def __init__(
+        self,
+        state_root: Path,
+        runtime_id: str,
+        *,
+        _offline_composition: object | None = None,
+    ) -> None:
         if not isinstance(state_root, Path):
             raise ProductRuntimeProcessControllerInvalidInput("state_root must be a pathlib.Path")
         try:
+            if _offline_composition is not None:
+                from agent_harness.runtime.product_offline_composition import (
+                    ProductOfflineComposition,
+                )
+
+                if type(_offline_composition) is not ProductOfflineComposition:
+                    raise ValueError("offline test composition is invalid")
             valid_runtime_id = _ID.validate_python(runtime_id)
             self._service = ProductRuntimeCommandService(state_root, valid_runtime_id)
             self._service.pin_launch_binding()
@@ -105,6 +118,7 @@ class ProductRuntimeProcessController:
             ) from error
         self._root = state_root
         self._runtime_id = valid_runtime_id
+        self._offline_composition = _offline_composition
         self._candidates: list[_Candidate] = []
         self._owned_children: dict[tuple[str, int, str], subprocess.Popen[bytes]] = {}
 
@@ -118,7 +132,11 @@ class ProductRuntimeProcessController:
         current = self._read_command(valid.command_id)
         if current is None:
             return self._result(registration, valid.command_id, "TIMED_OUT", False)
-        if current.command.execution_basis != "FIXED_FAKE_V1":
+        if current.command.execution_basis not in (
+            ("FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1")
+            if self._offline_composition is not None
+            else ("FIXED_FAKE_V1",)
+        ):
             return self._result(registration, valid.command_id, "RESOLVED", False)
         valid = current.command
         if current.outcome not in ("PENDING", "SUCCEEDED"):
@@ -269,7 +287,13 @@ class ProductRuntimeProcessController:
         if time.monotonic() >= registration_end:
             raise ProductRuntimeProcessControllerError("command registration budget expired")
         try:
-            receipt = self._service.register(command)
+            receipt = (
+                self._service.register(command)
+                if self._offline_composition is None
+                else self._service.register_offline_test_start(
+                    command, composition=self._offline_composition
+                )
+            )
         except ProductRuntimeCommandError as error:
             raise ProductRuntimeProcessControllerError(
                 "Runtime command registration is unresolved"
@@ -336,16 +360,37 @@ class ProductRuntimeProcessController:
         if (
             command.execution_basis is None
             or binding.execution_basis != command.execution_basis
-            or binding.execution_basis != "FIXED_FAKE_V1"
+            or binding.execution_basis
+            not in (
+                ("FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1")
+                if self._offline_composition is not None
+                else ("FIXED_FAKE_V1",)
+            )
         ):
             raise ProductRuntimeProcessControllerError(
                 "child launch basis does not match a fixed-fake pending START"
             )
+        child_module = (
+            "agent_harness.runtime.product_owner_process"
+            if binding.execution_basis == "FIXED_FAKE_V1"
+            else "agent_harness.runtime.product_offline_owner_process"
+        )
+        if binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
+            if self._offline_composition is None:
+                raise ProductRuntimeProcessControllerError(
+                    "process-bound START requires a private offline composition"
+                )
+            try:
+                self._offline_composition.validate_service(self._service, command)
+            except Exception as error:
+                raise ProductRuntimeProcessControllerError(
+                    "private offline composition pins changed before child launch"
+                ) from error
         argv = [
             sys.executable,
             "-I",
             "-m",
-            "agent_harness.runtime.product_owner_process",
+            child_module,
             "--state-root",
             str(self._root),
             "--runtime-id",
@@ -401,7 +446,12 @@ class ProductRuntimeProcessController:
             or current.outcome != "PENDING"
             or current.command != command
             or inspection.command != current
-            or command.execution_basis != "FIXED_FAKE_V1"
+            or command.execution_basis
+            not in (
+                ("FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1")
+                if self._offline_composition is not None
+                else ("FIXED_FAKE_V1",)
+            )
             or head is None
             or head.runtime_id != self._runtime_id
             or head.last_generation != command.target_generation

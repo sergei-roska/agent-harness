@@ -49,6 +49,7 @@ def start_product_runtime(
     expected_launch_binding: ProductRuntimeLaunchBinding,
     process_boundary: ProcessBoundary | None = None,
     _manager_capture: Any = None,
+    _offline_composition: Any = None,
 ) -> ProductRuntimeGeneration:
     """Claim one pending START, acknowledge READY, and retain its owner lock."""
     owner_lock = LocalOwnerLock(state_root, existing_only=True)
@@ -65,6 +66,27 @@ def start_product_runtime(
         _require_launch_binding(resources, owner_lock, expected_launch_binding)
         head = resources.control.get_head()
         owner = head.owner
+        if _offline_composition is not None:
+            from agent_harness.runtime.product_offline_composition import (
+                ProductOfflineComposition,
+            )
+
+            if type(_offline_composition) is not ProductOfflineComposition:
+                raise ProductRuntimeStartupError("private offline composition is invalid")
+            try:
+                _offline_composition.validate(resources, expected_launch_binding)
+            except Exception as error:
+                raise ProductRuntimeStartupError(
+                    "private offline composition pins do not match before recovery or claim"
+                ) from error
+        if (
+            owner is not None
+            and owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+            and _offline_composition is None
+        ):
+            raise ProductRuntimeStartupError(
+                "process-bound abandoned owner requires its private offline composition"
+            )
         if owner is not None and (
             owner.state in ("STARTING", "RUNNING", "STOPPING", "RECOVERY_REQUIRED")
             or head.recovery_only
@@ -74,6 +96,7 @@ def start_product_runtime(
                 owner_lock,
                 expected_resource_digest=expected_launch_binding.resource_digest,
                 process_boundary=process_boundary,
+                offline_composition=_offline_composition,
             )
             if assessment.status == "GLOBAL_UNSAFE":
                 raise ProductRuntimeStartupError(
@@ -88,9 +111,17 @@ def start_product_runtime(
                 "legacy process boundary cannot be combined with Codex process-bound startup"
             )
         if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
-            if not callable(_manager_capture):
+            from agent_harness.runtime.product_offline_composition import (
+                ProductOfflineComposition,
+            )
+
+            if type(_offline_composition) is not ProductOfflineComposition:
                 raise ProductRuntimeStartupError(
-                    "process-bound START requires a private offline manager capture injection"
+                    "process-bound START requires the complete private offline composition"
+                )
+            if _manager_capture is not None:
+                raise ProductRuntimeStartupError(
+                    "manager capture alone cannot select process-bound START"
                 )
             try:
                 asyncio.get_running_loop()
@@ -118,6 +149,7 @@ def start_product_runtime(
             start_command_id,
             expected_launch_binding,
             capsule_digest,
+            _offline_composition=_offline_composition,
         )
         _apply_ready(
             resources,
@@ -127,6 +159,7 @@ def start_product_runtime(
             start_command_id,
             expected_launch_binding,
             capsule_digest,
+            _offline_composition=_offline_composition,
         )
         if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
             generation = asyncio.run(
@@ -134,7 +167,7 @@ def start_product_runtime(
                     resources,
                     owner_lock,
                     owner_identity,
-                    _manager_capture=_manager_capture,
+                    _offline_composition=_offline_composition,
                 )
             )
         else:
@@ -210,6 +243,8 @@ def _apply_claim(
     command_id: str,
     expected_launch_binding: ProductRuntimeLaunchBinding,
     capsule_digest: str | None,
+    *,
+    _offline_composition: Any = None,
 ) -> None:
     for _attempt in range(_MAX_CAS_ATTEMPTS):
         _validate_owner_prerequisites(
@@ -220,6 +255,7 @@ def _apply_claim(
             command_id,
             expected_launch_binding,
             capsule_digest,
+            _offline_composition=_offline_composition,
         )
         head = resources.control.get_head()
         try:
@@ -253,6 +289,8 @@ def _apply_ready(
     command_id: str,
     expected_launch_binding: ProductRuntimeLaunchBinding,
     capsule_digest: str | None,
+    *,
+    _offline_composition: Any = None,
 ) -> None:
     for _attempt in range(_MAX_CAS_ATTEMPTS):
         _validate_owner_prerequisites(
@@ -264,6 +302,7 @@ def _apply_ready(
             expected_launch_binding,
             capsule_digest,
             allow_claimed=True,
+            _offline_composition=_offline_composition,
         )
         head = resources.control.get_head()
         if (
@@ -298,6 +337,7 @@ def _validate_owner_prerequisites(
     capsule_digest: str | None,
     *,
     allow_claimed: bool = False,
+    _offline_composition: Any = None,
 ) -> None:
     _validate_pending_start(
         resources,
@@ -326,6 +366,8 @@ def _validate_owner_prerequisites(
             owner_identity.generation,
             expected_sha256=capsule_digest,
         )
+        if _offline_composition is not None:
+            _offline_composition.validate_capsule(capsule)
         project_ids = {binding.project_id for binding in resources.bindings}
         capsule_pairs = (
             tuple(sorted(capsule.project_profiles)) if type(capsule) is RecoveryCapsuleV2 else ()

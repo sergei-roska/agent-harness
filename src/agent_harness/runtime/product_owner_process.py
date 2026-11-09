@@ -111,6 +111,19 @@ def _emit_failure() -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run only the fixed Product child lifecycle; imports perform no work."""
+    return _main(argv, offline_composition=None)
+
+
+def _offline_test_main(argv: Sequence[str] | None = None) -> int:
+    """Private fixed child bootstrap for the pinned offline fake composition."""
+    from agent_harness.runtime.product_offline_composition import (
+        ProductOfflineComposition,
+    )
+
+    return _main(argv, offline_composition=ProductOfflineComposition())
+
+
+def _main(argv: Sequence[str] | None, *, offline_composition: object | None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     argument_lists = (
@@ -155,6 +168,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             runtime_id,
             start_command_id,
             expected_launch_binding=launch_binding,
+            _offline_composition=offline_composition,
         )
     except (Exception, KeyboardInterrupt):
         return _emit_failure()

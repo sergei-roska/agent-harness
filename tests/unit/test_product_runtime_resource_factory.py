@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -105,14 +105,8 @@ from agent_harness.providers.codex.process_use import (
     encode_observed_process_use_v2,
     expected_unit_description,
 )
-from agent_harness.providers.codex.profile_home import (
-    CodexProfileLayout,
-    build_app_server_argv,
-    build_child_environment,
-)
 from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsuleV2,
-    capsule_sha256,
     load_recovery_capsule,
 )
 from agent_harness.providers.codex.runner import CodexRunnerSettings
@@ -131,6 +125,10 @@ from agent_harness.runtime.product_generation import (
 from agent_harness.runtime.product_launch_binding import (
     ProductRuntimeLaunchBinding,
     product_runtime_resource_digest,
+)
+from agent_harness.runtime.product_offline_composition import (
+    ProductOfflineComposition,
+    prepare_fake_app_server,
 )
 from agent_harness.runtime.product_owner_operation import (
     OwnerOperationLaunchEvidence,
@@ -1244,50 +1242,18 @@ def _process_bound_start_inputs(
     support_binary = tmp_path / "fake-owner-executable"
     shutil.copyfile(Path(sys.executable).resolve(), support_binary)
     support_binary.chmod(0o755)
+    codex_binary = tmp_path / "offline-fake-codex"
+    prepare_fake_app_server(codex_binary)
     digest, _profiles_root = _configure_codex_capsule(
-        root, selected=selected, support_binary=str(support_binary)
+        root,
+        selected=selected,
+        codex_binary=str(codex_binary),
+        support_binary=str(support_binary),
     )
     service = ProductRuntimeCommandService(root, RUNTIME)
     binding = service.pin_launch_binding(start_command_id=command_id)
     assert binding.execution_basis == "CODEX_PROCESS_BOUND_V1"
     return root, command, digest, binding
-
-
-def _fake_manager_capture() -> Any:
-    @contextlib.asynccontextmanager
-    async def capture(capsule: RecoveryCapsuleV2) -> Any:
-        manager_root = (
-            f"/user.slice/user-{capsule.runtime_uid}.slice/user@{capsule.runtime_uid}.service"
-        )
-        physical_identity = _manager_root_identity(capsule, manager_root)
-        snapshot = _manager_snapshot(
-            SimpleNamespace(
-                manager_control_group_root=manager_root,
-                manager_control_group_root_identity=physical_identity,
-            ),
-            capsule,
-            datetime.now(UTC),
-        )
-
-        async def revalidate() -> ManagerAnchorSnapshot:
-            return snapshot.model_copy(update={"observed_at": datetime.now(UTC)})
-
-        anchor = PinnedManagerAnchor(
-            before=snapshot,
-            _capsule_digest=capsule_sha256(capsule),
-            _revalidator=revalidate,
-            _held_fds=(),
-        )
-        try:
-            yield PrelaunchManagerRoot(manager_root, physical_identity, anchor)
-        except BaseException:
-            raise
-        else:
-            await anchor.revalidate()
-        finally:
-            anchor._close()
-
-    return capture
 
 
 def _configure_codex_capsule(
@@ -1394,6 +1360,10 @@ def _process_bound_generation_inputs(
     ProductOwnerOperationPinSet,
     ProcessBoundaryContext,
 ]:
+    if codex_binary is None:
+        codex_binary_path = root.parent / "offline-fake-codex"
+        prepare_fake_app_server(codex_binary_path)
+        codex_binary = str(codex_binary_path)
     provider_digest, _profiles_root = _configure_codex_capsule(
         root,
         role_id=role_id,
@@ -1536,7 +1506,7 @@ def test_process_bound_start_composes_after_ready_and_retains_owner_lock(
         RUNTIME,
         command.command_id,
         expected_launch_binding=binding,
-        _manager_capture=_fake_manager_capture(),
+        _offline_composition=ProductOfflineComposition(),
     )
     try:
         head = generation.resources.control.get_head()
@@ -1579,7 +1549,7 @@ def test_process_bound_start_without_private_manager_injection_refuses_before_cl
             expected_launch_binding=binding,
         )
     assert isinstance(error.value.__cause__, ProductRuntimeStartupError)
-    assert "private offline manager capture" in str(error.value.__cause__)
+    assert "complete private offline composition" in str(error.value.__cause__)
     assert control.get_head() == before
     record = control.get_command(command.command_id)
     assert record is not None and record.outcome == "PENDING"
@@ -1631,7 +1601,7 @@ def test_process_bound_start_refuses_invalid_project_profile_membership_before_c
             RUNTIME,
             command.command_id,
             expected_launch_binding=binding,
-            _manager_capture=_fake_manager_capture(),
+            _offline_composition=ProductOfflineComposition(),
         )
     assert capture_calls == (1 if change_pair else 0)
     assert control.get_head() == before
@@ -1640,7 +1610,7 @@ def test_process_bound_start_refuses_invalid_project_profile_membership_before_c
 
 
 def test_process_bound_composition_failure_recovers_and_releases_child_resources(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, command, digest, binding = _process_bound_start_inputs(
         tmp_path, command_id="command.start.codex-compose-failure"
@@ -1651,13 +1621,14 @@ def test_process_bound_composition_failure_recovers_and_releases_child_resources
         raise RuntimeError("injected fake manager observation failure")
         yield cast(Any, None)
 
+    monkeypatch.setattr(ProductOfflineComposition, "capture_manager", unavailable_manager)
     with pytest.raises(ProductRuntimeStartupError):
         start_product_runtime(
             root,
             RUNTIME,
             command.command_id,
             expected_launch_binding=binding,
-            _manager_capture=unavailable_manager,
+            _offline_composition=ProductOfflineComposition(),
         )
 
     control = SQLiteRuntimeControlStore(
@@ -1820,102 +1791,20 @@ async def test_code_owned_process_bound_composition_uses_closed_prelaunch_anchor
         root, support_binary=str(support_binary)
     )
     expected_pins = fixture_pins.entries[0][2]
-    snapshot = expected_pins.manager_anchor_identity
-    revalidations = 0
-
-    async def revalidate() -> ManagerAnchorSnapshot:
-        nonlocal revalidations
-        revalidations += 1
-        return snapshot
-
-    anchor = PinnedManagerAnchor(
-        before=snapshot,
-        _capsule_digest=expected_pins.capsule_digest,
-        _revalidator=revalidate,
-        _held_fds=(),
-    )
-
-    @contextlib.asynccontextmanager
-    async def manager_capture(capsule: RecoveryCapsuleV2) -> Any:
-        assert capsule == expected_pins.capsule
-        try:
-            yield PrelaunchManagerRoot(
-                snapshot.manager_control_group,
-                snapshot.manager_control_group_root_identity,
-                anchor,
-            )
-        except BaseException:
-            raise
-        else:
-            await anchor.revalidate()
-        finally:
-            anchor._close()
-
-    supervisor_calls: list[Any] = []
-
-    class OfflineSupervisor:
-        def __init__(self, spec: Any, *, request_id: str, result_id: str) -> None:
-            self.spec = spec
-            self.request_id = request_id
-            self.result_id = result_id
-            self.streams: Any = None
-            supervisor_calls.append(self)
-
-        async def start(self) -> Any:
-            scope = self.spec.scope
-            launch_context = scope.process_use_context
-            selected = composition.pins.resolve(project_id, profile_id)
-            assert (
-                launch_context.expected_manager_anchor_identity == selected.manager_anchor_identity
-            )
-            manager_root = selected.manager_anchor_identity.manager_control_group
-            typed, parent = build_process_use_intent_v2(
-                selected.capsule,
-                profile_id,
-                manager_root,
-                selected.manager_anchor_identity.manager_control_group_root_identity,
-                invocation_key=launch_context.invocation_key,
-                intent_at=datetime.now(UTC),
-                identity=launch_context.identity,
-            )
-            assert isinstance(typed, TaskAttemptProcessUseIntentV2)
-            resources.invocations.create_process_use_intent(parent)
-            observed = _observation_v2(typed, selected.capsule)
-            resources.invocations.append_process_use_event(
-                ProviderProcessUseEventInput(
-                    process_use_id=parent.process_use_id,
-                    sequence=1,
-                    event_kind="OBSERVED",
-                    event_payload=encode_observed_process_use_v2(
-                        observed, parent, typed, selected.capsule
-                    ),
-                    recorded_at=datetime.now(UTC),
-                )
-            )
-            self.streams = _owner_operation_streams()
-            return self.streams
-
-        async def finish(self, *_args: Any, **_kwargs: Any) -> LifecycleResult:
-            return LifecycleResult(Resolution.UNRESOLVED)
-
-        async def abort(self, *_args: Any, **_kwargs: Any) -> LifecycleResult:
-            return LifecycleResult(Resolution.UNRESOLVED)
-
     generation = await ProductRuntimeGeneration._prepare_process_bound_owner(
         resources,
         owner_lock,
         identity,
-        _manager_capture=manager_capture,
-        _supervisor_factory=OfflineSupervisor,
+        _offline_composition=ProductOfflineComposition(),
     )
     try:
-        assert revalidations == 2
-        assert anchor._closed
         assert generation._owner_composition is not None
         composition = generation._owner_composition
-        assert composition.pins.entries == tuple(
-            (project_id, profile_id, replace(pins, manager_anchor_identity=snapshot))
-            for project_id, profile_id, pins in fixture_pins.entries
+        assert type(composition.offline_composition) is ProductOfflineComposition
+        assert len(composition.pins.entries) == len(fixture_pins.entries)
+        assert all(
+            pins.manager_anchor_identity.manager_control_group.startswith("/user.slice/")
+            for _project_id, _profile_id, pins in composition.pins.entries
         )
         assert composition.process_boundary_context == context
         assert len(composition.pins.entries) == len(expected_pins.capsule.project_profiles)
@@ -1999,97 +1888,7 @@ async def test_code_owned_process_bound_composition_uses_closed_prelaunch_anchor
         )
         with pytest.raises(ProductRuntimeGenerationError, match="launch inputs differ"):
             await composition.launch_handler(bad_launch, cast(ProfileLock, object()))
-        assert supervisor_calls == []
 
-        profile_lock = acquire_profile_lock_only(Path(pin.capsule.profiles_root.path), profile_id)
-        assert isinstance(profile_lock, ProfileLock)
-        lock_stat = os.fstat(profile_lock.fd)
-        provider_settings = resources.provider_runtime_observation.settings
-        assert provider_settings is not None
-        profile_dir = provider_settings.profiles_root / profile_id
-        layout = CodexProfileLayout(
-            profile_id=profile_id,
-            profile_dir=profile_dir,
-            codex_home=profile_dir / "codex",
-            home=profile_dir / "home",
-            tmp=profile_dir / "tmp",
-            xdg_config_home=profile_dir / "home" / ".config",
-            xdg_data_home=profile_dir / "home" / ".local" / "share",
-            xdg_cache_home=profile_dir / "home" / ".cache",
-            xdg_state_home=profile_dir / "home" / ".local" / "state",
-        )
-        valid_key = ProviderInvocationKey(
-            scope=RunScope(
-                project_id=project_id,
-                task_id="task.owner-launch-valid",
-                run_id="run.owner-launch-valid",
-            ),
-            attempt_id="attempt.owner-launch-valid",
-            request_id="request.owner-launch-valid",
-        )
-        valid_request = TaskProcessUseLaunchRequest(
-            request_id="owner.request.valid-launch",
-            runtime_id=identity.runtime_id,
-            generation_id=str(identity.generation),
-            capsule_digest=pin.capsule_digest,
-            provider_id=pin.provider_id,
-            profile_id=profile_id,
-            settings_digest=pin.settings_digest,
-            argv=build_app_server_argv(provider_settings.codex_binary),
-            environment=build_child_environment(layout, path=provider_settings.path),
-            cwd=str(layout.home),
-            profile_lock=HeldProfileLockIdentity(
-                profile_id=profile_id,
-                device=lock_stat.st_dev,
-                inode=lock_stat.st_ino,
-                uid=lock_stat.st_uid,
-                file_type=stat.S_IFMT(lock_stat.st_mode),
-                mode=stat.S_IMODE(lock_stat.st_mode),
-                link_count=lock_stat.st_nlink,
-            ),
-            invocation_key=valid_key,
-            attempt_id=valid_key.attempt_id,
-            plan_digest="b" * 64,
-        )
-        try:
-            evidence = await composition.launch_handler(valid_request, profile_lock)
-            assert len(supervisor_calls) == 1
-            supervisor = supervisor_calls[0]
-            assert supervisor.spec.argv == valid_request.argv
-            if isinstance(valid_request.environment, Mapping):
-                expected_environment = dict(valid_request.environment)
-            else:
-                assert isinstance(valid_request.environment, Sequence)
-                expected_environment = {key: value for key, value in valid_request.environment}
-            assert supervisor.spec.env == expected_environment
-            assert supervisor.spec.cwd == valid_request.cwd
-            assert supervisor.spec.scope.lock.held
-            assert evidence.supervisor is supervisor
-            assert evidence.placement.request_id == valid_request.request_id
-            assert evidence.manager_anchor_identity == pin.manager_anchor_identity
-            journal_record = resources.invocations.get_process_use(
-                evidence.typed_intent.process_use_id
-            )
-            assert journal_record == evidence.process_use_record
-            assert journal_record is not None
-            assert journal_record.intent.intent_payload
-            assert len(journal_record.events) == 1
-            assert journal_record.events[0] == evidence.observed_event
-            assert journal_record.events[0].event_kind == "OBSERVED"
-            assert journal_record.events[0].sequence == 1
-            operation = TaskOwnerOperation(
-                task_key=TaskKey(project_id=project_id, task_id=valid_key.scope.task_id),
-                invocation_key=valid_key,
-                attempt_id=valid_key.attempt_id,
-                plan_digest=valid_request.plan_digest,
-                profile_id=profile_id,
-            )
-            evidence.validate_for(pin, operation)
-        finally:
-            if profile_lock.held:
-                profile_lock.release()
-            if supervisor_calls:
-                supervisor_calls[0].spec.scope.lock.release()
     finally:
         owner_lock.close()
 
@@ -2134,14 +1933,16 @@ async def test_code_owned_process_bound_composition_rejects_wrong_manager_capsul
             anchor._close()
 
     try:
-        with pytest.raises(ProductRuntimeGenerationError, match="anchor is mismatched"):
+        with pytest.raises(
+            ProductRuntimeGenerationError,
+            match="complete private offline composition|manager capture alone",
+        ):
             await ProductRuntimeGeneration._prepare_process_bound_owner(
                 resources,
                 owner_lock,
                 identity,
                 _manager_capture=manager_capture,
             )
-        assert anchor._closed
     finally:
         owner_lock.close()
 

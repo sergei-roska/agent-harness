@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from agent_harness.contracts.common import ContractModel
 from agent_harness.providers.codex.manager_context import PinnedManagerAnchor
@@ -94,7 +94,7 @@ async def request_stop_exact_unit(
     checked = validate_process_use_intent(intent, parent, capsule)
     if anchor.capsule_digest != capsule_sha256(capsule):
         raise ExactUnitObservationError("manager anchor is bound to another recovery capsule")
-    anchor._require_stop_unit(checked.unit_name)
+    anchor._validate_stop_unit(checked.unit_name)
     verify_capsule_physical_identities(capsule)
     if observed is not None:
         observed = validate_observed_process_use_v2(observed, parent, checked, capsule)
@@ -148,6 +148,8 @@ async def request_stop_exact_unit(
 async def _request_stop_active_exact_unit(
     guard: object,
     anchor: PinnedManagerAnchor,
+    *,
+    _unit_observer: Any = observe_exact_unit,
 ) -> UnitStopResult:
     """Stop one OBSERVED unit under the Product coordinator's active owner guard."""
     from agent_harness.runtime.product_owner_operation import (
@@ -178,11 +180,11 @@ async def _request_stop_active_exact_unit(
         exclude={"observed_at"}
     ):
         raise ExactUnitObservationError("live manager anchor differs from retained identity")
-    anchor._require_stop_unit(checked.unit_name)
+    anchor._validate_stop_unit(checked.unit_name)
     verify_capsule_physical_identities(capsule)
 
     await guard.revalidate(anchor)
-    first = await observe_exact_unit(checked, parent, capsule, anchor)
+    first = await _unit_observer(checked, parent, capsule, anchor)
     if isinstance(first, UnitAbsentObservation):
         await guard.revalidate(anchor)
         return UnitStopResult(status="NO_STOP", unit_name=checked.unit_name)
@@ -218,7 +220,7 @@ async def _request_stop_active_exact_unit(
         raise ExactUnitObservationError("fresh unit differs from retained OBSERVED identity")
 
     await guard.revalidate(anchor)
-    final = await observe_exact_unit(checked, parent, capsule, anchor)
+    final = await _unit_observer(checked, parent, capsule, anchor)
     final_active = _active_identity(final, checked)
     if (
         final_active.invocation_id != initial_active.invocation_id

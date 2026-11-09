@@ -116,6 +116,8 @@ class PinnedManagerAnchor:
     _revalidator: Callable[[], Awaitable[ManagerAnchorSnapshot]]
     _held_fds: tuple[int, ...]
     _stop_capability: _ExactUnitStopCapability | None = None
+    _stop_callback: Callable[[str], Awaitable[None]] | None = None
+    _stop_unit_name: str | None = None
     _release_callback: Callable[[], None] | None = None
     after: ManagerAnchorSnapshot | None = None
     _closed: bool = False
@@ -161,10 +163,23 @@ class PinnedManagerAnchor:
             raise ManagerContextUnavailableError("manager anchor is bound to another exact unit")
         return capability
 
+    def _validate_stop_unit(self, expected_unit_name: str) -> None:
+        if self._stop_callback is not None:
+            if expected_unit_name != self._stop_unit_name:
+                raise ManagerContextUnavailableError(
+                    "manager anchor is bound to another exact unit"
+                )
+            return
+        self._require_stop_unit(expected_unit_name)
+
     async def _stop_exact_unit(self, expected_unit_name: str) -> None:
         """Run the one fixed exact-unit stop operation through this anchor's sealed snapshot."""
         if self._closed:
             raise ManagerContextUnavailableError("pinned manager context is already closed")
+        if self._stop_callback is not None:
+            self._validate_stop_unit(expected_unit_name)
+            await self._stop_callback(expected_unit_name)
+            return
         capability = self._require_stop_unit(expected_unit_name)
         unit_name = capability.unit_name
         if (

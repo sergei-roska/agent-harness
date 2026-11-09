@@ -548,6 +548,7 @@ class ProductOwnerOperationCoordinator:
         resolution_handler: ResolutionHandler,
         *,
         generation_source: object | None = None,
+        offline_composition: object | None = None,
     ) -> None:
         if type(generation) is not str or not generation:
             raise ProductOwnerOperationError("generation identity is required")
@@ -572,6 +573,14 @@ class ProductOwnerOperationCoordinator:
             if generation_source.generation != generation:
                 raise ProductOwnerOperationError("generation source differs from coordinator")
         self._generation_source = generation_source
+        if offline_composition is not None:
+            from agent_harness.runtime.product_offline_composition import (
+                ProductOfflineComposition,
+            )
+
+            if type(offline_composition) is not ProductOfflineComposition:
+                raise ProductOwnerOperationError("offline process-use composition is invalid")
+        self._offline_composition = offline_composition
         self._active_binding: _OwnerOperationBinding | None = None
         self._completed_task_cleanup: _OwnerOperationBinding | None = None
         self._owner_visit_finalizers: list[
@@ -873,12 +882,26 @@ class ProductOwnerOperationCoordinator:
         guard = self._issue_active_cleanup_guard()
         evidence = guard._evidence()
         parent = evidence.process_use_record.intent
-        context = pinned_manager_anchor(evidence.typed_intent, parent, guard._binding.pins.capsule)
+        context = (
+            pinned_manager_anchor(evidence.typed_intent, parent, guard._binding.pins.capsule)
+            if self._offline_composition is None
+            else self._offline_composition.open_manager_anchor(
+                evidence.typed_intent, parent, guard._binding.pins.capsule
+            )
+        )
         try:
             anchor = await context.__aenter__()
             binding.manager_anchor_context = context
             binding.manager_anchor = anchor
-            result = await _request_stop_active_exact_unit(guard, anchor)
+            result = await _request_stop_active_exact_unit(
+                guard,
+                anchor,
+                _unit_observer=(
+                    observe_exact_unit
+                    if self._offline_composition is None
+                    else self._offline_composition.observe_exact_unit
+                ),
+            )
         except BaseException:
             binding.unresolved = True
             raise
@@ -1240,13 +1263,22 @@ class ProductOwnerOperationCoordinator:
         source.validate(binding, for_launch=False)
         manager_before = await anchor.revalidate()
         await self._validate_cleanup_after_await(binding, anchor)
-        before = await observe_exact_unit(intent, parent, capsule, anchor)
+        observe_unit = (
+            observe_exact_unit
+            if self._offline_composition is None
+            else self._offline_composition.observe_exact_unit
+        )
+        before = await observe_unit(intent, parent, capsule, anchor)
         await self._validate_cleanup_after_await(binding, anchor)
-        snapshot = observe_cgroup_v2_subtree_snapshot(intent, parent, capsule)
+        snapshot = (
+            observe_cgroup_v2_subtree_snapshot(intent, parent, capsule)
+            if self._offline_composition is None
+            else self._offline_composition.observe_subtree(intent, parent, capsule)
+        )
         self._validate_unit_and_snapshot(binding, before, snapshot)
         self._require_owner_binding(binding)
         source.validate(binding, for_launch=False)
-        after = await observe_exact_unit(intent, parent, capsule, anchor)
+        after = await observe_unit(intent, parent, capsule, anchor)
         await self._validate_cleanup_after_await(binding, anchor)
         manager_after = await anchor.revalidate()
         await self._validate_cleanup_after_await(binding, anchor)

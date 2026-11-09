@@ -213,6 +213,7 @@ def recover_abandoned_product_generation(
     *,
     expected_resource_digest: str,
     process_boundary: ProcessBoundary | None = None,
+    offline_composition: object | None = None,
 ) -> ProductRecoveryAssessment:
     """Fence an abandoned owner, scan all Projects, then seal recovery completion."""
     owner_lock.validate_for_root(
@@ -250,6 +251,21 @@ def recover_abandoned_product_generation(
             return ProductRecoveryAssessment(
                 "GLOBAL_UNSAFE", detail="process-bound capsule or journal is unavailable"
             )
+        if offline_composition is not None:
+            from agent_harness.runtime.product_offline_composition import (
+                ProductOfflineComposition,
+            )
+
+            if type(offline_composition) is not ProductOfflineComposition:
+                return ProductRecoveryAssessment(
+                    "GLOBAL_UNSAFE", detail="offline recovery composition is invalid"
+                )
+            try:
+                offline_composition.validate_capsule(process_bound_capsule)
+            except Exception:
+                return ProductRecoveryAssessment(
+                    "GLOBAL_UNSAFE", detail="retained fake AppServer identity changed"
+                )
     completed = head.recovery_only and owner.state == "FAILED"
     if head.recovery_only and not completed and owner.state != "RECOVERY_REQUIRED":
         return ProductRecoveryAssessment("GLOBAL_UNSAFE", detail="recovery fence is inconsistent")
@@ -311,6 +327,7 @@ def recover_abandoned_product_generation(
                     resources.invocations,
                     recovery_fence=authority.recovery_fence(),
                     stop_guard=authority,
+                    _offline_composition=offline_composition,
                 )
                 if type(result) is not ProcessUseRecoveryResult:
                     raise ValueError("profile recovery returned an invalid result")

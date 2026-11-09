@@ -96,6 +96,36 @@ class ProductRuntimeCommandService:
                 )
             command = command.model_copy(update={"execution_basis": "FIXED_FAKE_V1"})
 
+        return self._register_validated(command)
+
+    def register_offline_test_start(
+        self, command: RuntimeCommand, *, composition: object
+    ) -> RuntimeControlReceipt:
+        """Private fixture-only START registration guarded by the exact code-owned composition."""
+        from agent_harness.runtime.product_offline_composition import (
+            ProductOfflineComposition,
+        )
+
+        if type(composition) is not ProductOfflineComposition:
+            raise ProductRuntimeCommandError("offline test composition is invalid")
+        if (
+            not isinstance(command, RuntimeCommand)
+            or command.operation != "START"
+            or command.runtime_id != self._runtime_id
+            or command.execution_basis not in (None, "CODEX_PROCESS_BOUND_V1")
+        ):
+            raise ProductRuntimeCommandError("offline test START input is invalid")
+        try:
+            composition.validate_service(self, command)
+        except Exception as error:
+            raise ProductRuntimeCommandError("offline test composition pins are invalid") from error
+        return self._register_validated(
+            command.model_copy(update={"execution_basis": "CODEX_PROCESS_BOUND_V1"})
+        )
+
+    def _register_validated(self, command: RuntimeCommand) -> RuntimeControlReceipt:
+        """Persist a command whose execution basis was selected by an allowed private path."""
+
         for _attempt in range(_MAX_CAS_ATTEMPTS):
             self._revalidate()
             head = self._control.get_head()

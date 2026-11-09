@@ -207,6 +207,7 @@ class _ProductRuntimeOwnerComposition:
     process_boundary_context: ProcessBoundaryContext
     runner_composition: CodexRunnerComposition
     supervisors: dict[tuple[str, str], ProcessScopeSupervisor]
+    offline_composition: Any
 
 
 @dataclass(slots=True)
@@ -499,6 +500,9 @@ class ProductRuntimeGeneration:
                 if _test_composition is not None
                 else cast(_ProductRuntimeOwnerComposition, _owner_composition).resolution_handler,
                 generation_source=self._operation_source,
+                offline_composition=(
+                    None if _owner_composition is None else _owner_composition.offline_composition
+                ),
             )
             if _test_composition is not None or _owner_composition is not None
             else None
@@ -587,15 +591,29 @@ class ProductRuntimeGeneration:
         *,
         cancellation: asyncio.Event | None = None,
         _manager_capture: Any = prelaunch_manager_root,
-        _supervisor_factory: Any = ProcessScopeSupervisor,
+        _offline_composition: Any = None,
     ) -> ProductRuntimeGeneration:
         """Prepare code-owned process-bound runners for an already RUNNING owner."""
-        if _manager_capture is not prelaunch_manager_root and not callable(_manager_capture):
-            raise ProductRuntimeGenerationError("private manager capture is invalid")
-        if _supervisor_factory is not ProcessScopeSupervisor and not callable(_supervisor_factory):
-            raise ProductRuntimeGenerationError("private supervisor factory is invalid")
+        from agent_harness.runtime.product_offline_composition import (
+            ProductOfflineComposition,
+        )
+
+        if type(_offline_composition) is not ProductOfflineComposition:
+            raise ProductRuntimeGenerationError(
+                "process-bound owner requires the complete private offline composition"
+            )
+        if _manager_capture is not prelaunch_manager_root:
+            raise ProductRuntimeGenerationError(
+                "manager capture alone cannot select process-bound composition"
+            )
+        try:
+            _offline_composition.validate(resources)
+        except Exception as error:
+            raise ProductRuntimeGenerationError(
+                "private offline process composition pins are invalid"
+            ) from error
         pins, context, runner_composition = await cls._derive_owner_composition(
-            resources, owner_lock, owner_identity, _manager_capture
+            resources, owner_lock, owner_identity, _offline_composition
         )
         supervisors: dict[tuple[str, str], ProcessScopeSupervisor] = {}
         placements: dict[tuple[str, str], ProcessUseLaunchPlacement] = {}
@@ -652,6 +670,7 @@ class ProductRuntimeGeneration:
                     request.invocation_key,
                     request.profile_id,
                     expected_manager_anchor_identity=selected.manager_anchor_identity,
+                    offline_composition=_offline_composition,
                 )
             else:
                 launch_context = new_quota_launch_context(
@@ -660,6 +679,7 @@ class ProductRuntimeGeneration:
                     request.observation_id,
                     request.profile_id,
                     expected_manager_anchor_identity=selected.manager_anchor_identity,
+                    offline_composition=_offline_composition,
                 )
             duplicate = lock.duplicate_for_supervisor()
             scope = ScopeLaunch(
@@ -675,7 +695,7 @@ class ProductRuntimeGeneration:
                 scope=scope,
             )
             result_id = f"owner.result.{secrets.token_hex(16)}"
-            supervisor = _supervisor_factory(
+            supervisor = ProcessScopeSupervisor(
                 launch_spec, request_id=request.request_id, result_id=result_id
             )
             supervisors[(request.request_id, result_id)] = supervisor
@@ -741,6 +761,7 @@ class ProductRuntimeGeneration:
             process_boundary_context=context,
             runner_composition=runner_composition,
             supervisors=supervisors,
+            offline_composition=_offline_composition,
         )
         return cls(
             resources,
@@ -756,7 +777,7 @@ class ProductRuntimeGeneration:
         resources: ProductRuntimeResources,
         owner_lock: LocalOwnerLock,
         owner_identity: RuntimeOwnerIdentity,
-        manager_capture: Any,
+        offline_composition: Any,
     ) -> tuple[
         ProductOwnerOperationPinSet,
         ProcessBoundaryContext,
@@ -809,7 +830,7 @@ class ProductRuntimeGeneration:
             ):
                 raise ProductRuntimeGenerationError("retained capsule membership is incomplete")
             verify_capsule_physical_identities(capsule)
-            async with manager_capture(capsule) as manager_root:
+            async with offline_composition.capture_manager(capsule) as manager_root:
                 if (
                     type(manager_root) is not PrelaunchManagerRoot
                     or manager_root.anchor.capsule_digest != capsule_sha256(capsule)
@@ -1004,6 +1025,7 @@ class ProductRuntimeGeneration:
                 _authority_check=lambda: coordinator._validate_claimed_task_cleanup(
                     binding, request.invocation_key, active_task_recovery=True
                 ),
+                _offline_composition=composition.offline_composition,
             )
             candidate_id: int | None = None
             try:
