@@ -1316,6 +1316,34 @@ root, profile and Codex directory replacement probes with auth both present and 
 remains separate from S1 acceptance, live authentication and authorization. See [MASTER_PLAN
 section 187](MASTER_PLAN.md#187-m2-s1a-codex-auth-file-metadata-preflight-accepted-offline-2026-11-08).
 
+#### M2-S1b. Refuse unsupported Codex credential references
+
+Status: accepted offline. Boundary:
+`providers/codex/runner.py`, `providers/codex/adapter.py`,
+`core/product_runner_select.py`, ProductRuntime Codex composition, and focused tests.
+The Codex Task adapter factory compares the pinned AccountProfile with the current
+Harness catalog profile and refuses a changed profile or any non-null
+`credential_ref`. The adapter itself refuses a pinned non-null reference before
+launch. Quota composition checks the current catalog profile before invoking the
+quota observer and fails closed if the lookup is absent, invalid, belongs to a
+different profile/provider, or has a non-null reference. It does not compare the
+complete current profile with the Task-pinned profile. ProductRunner selection skips pinned profiles with a
+non-null reference before quota observation. The gate resolves no credentials and
+does not alter `auth.json`.
+
+Verification on 2026-11-09: all Codex runner and ProductRunner tests passed (98
+tests), the two selected Codex adapter refusal checks passed, and the ProductRuntime
+composition wiring check passed. Repository-wide Ruff check and format passed;
+scoped mypy passed on all eight changed Python files. Repository-wide mypy reported
+32 errors in unchanged `tests/unit/test_product_generation_active_recovery.py`;
+that file is outside this change. `git diff --check` and ASCII checks passed. A
+separate 12-test integration command also ran five tests guarded by the real systemd
+user-manager availability probe; all 12 passed. This exceeded the intended offline
+test boundary and is not repeated. Independent security review passed for this refusal scope.
+This does not implement credential provisioning, authentication eligibility,
+revocation, live admission, or S1 acceptance. See [MASTER_PLAN section
+224](MASTER_PLAN.md#224-m2-s1b-refuse-unsupported-codex-credential-references-offline-2026-11-09).
+
 ### M2-S2. Obtain bounded current-path live evidence
 
 Depends on: S1 and P3 for process/restart claims. Boundary: explicit feasibility report and opt-in

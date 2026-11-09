@@ -209,7 +209,12 @@ def build_codex_env(
         ),
         developer_control=developer_control,
     )
-    composition = compose_codex_runner(settings)
+
+    def current_profile(requested_profile_id: str) -> AccountProfile | None:
+        record = catalog.get_profile(requested_profile_id)
+        return None if record is None else record.profile
+
+    composition = compose_codex_runner(settings, profile_lookup=current_profile)
 
     async def allow_action(intent: Any) -> ActionPolicyDecision:
         return ActionPolicyDecision(allowed=True, reason="disposable fake-server acceptance")

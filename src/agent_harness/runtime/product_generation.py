@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from agent_harness.contracts import AccountProfile
 from agent_harness.contracts.runtime import RuntimeOwnerIdentity
 from agent_harness.core.product_dispatch import GenerationDispatchHandoff
 from agent_harness.core.product_runner import ProductRunner
@@ -107,6 +108,13 @@ from agent_harness.state.runtime_control import (
 
 class ProductRuntimeGenerationError(Exception):
     """The current Product Runtime generation is fenced or cannot stop safely."""
+
+
+def _current_account_profile(
+    resources: ProductRuntimeResources, profile_id: str
+) -> AccountProfile | None:
+    record = resources.catalog.get_profile(profile_id)
+    return None if record is None else record.profile
 
 
 def _resolve_owner_profile_pin(
@@ -884,7 +892,16 @@ class ProductRuntimeGeneration:
                 owner_generation=owner_identity.generation,
                 capsule_digest=capsule_sha256(capsule),
             )
-            return pins, context, compose_codex_runner(settings)
+            return (
+                pins,
+                context,
+                compose_codex_runner(
+                    settings,
+                    profile_lookup=lambda profile_id: _current_account_profile(
+                        resources, profile_id
+                    ),
+                ),
+            )
         except ProductRuntimeGenerationError:
             raise
         except Exception as error:
@@ -1279,7 +1296,12 @@ class ProductRuntimeGeneration:
                 and composition.expected_codex_settings != codex_settings
             ):
                 raise ProductRuntimeGenerationError("injected Codex settings differ from resources")
-            return compose_codex_runner(codex_settings)
+            return compose_codex_runner(
+                codex_settings,
+                profile_lookup=lambda profile_id: _current_account_profile(
+                    self.resources, profile_id
+                ),
+            )
         except ProductRuntimeGenerationError:
             raise
         except Exception as error:

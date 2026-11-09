@@ -6,10 +6,12 @@ homes, providers or a Codex executable version from the environment.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from agent_harness.contracts import AccountProfile
 from agent_harness.contracts.providers import QuotaObservation
 from agent_harness.core.product_runner_types import (
     AdapterContext,
@@ -118,11 +120,35 @@ class CodexRunnerComposition:
     runner_settings: ProductRunnerSettings
 
 
-def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerComposition:
+def compose_codex_runner(
+    settings: CodexRunnerSettings,
+    *,
+    profile_lookup: Callable[[str], AccountProfile | None] | None = None,
+) -> CodexRunnerComposition:
     """Build the scoped Codex ports without starting a process or observing quota."""
 
     if settings.cli_version != PROVIDER_VERSION:
         raise CodexCompositionRefused("Codex CLI version does not match the adapter protocol pin")
+
+    def checked_profile(
+        profile_id: str, *, expected: AccountProfile | None = None
+    ) -> AccountProfile:
+        if profile_lookup is None:
+            raise CodexCompositionRefused("Codex profile credential preflight is unavailable")
+        try:
+            profile = profile_lookup(profile_id)
+        except Exception:
+            raise CodexCompositionRefused("Codex profile credential preflight failed") from None
+        if (
+            type(profile) is not AccountProfile
+            or profile.profile_id != profile_id
+            or profile.provider_id != PROVIDER_ID
+            or (expected is not None and profile != expected)
+        ):
+            raise CodexCompositionRefused("Codex profile credential binding is not current")
+        if profile.credential_ref is not None:
+            raise CodexCompositionRefused("Codex credential references are unsupported")
+        return profile
 
     def adapter_factory(context: AdapterContext) -> CodexAppServerAdapter:
         if (
@@ -131,6 +157,7 @@ def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerCompositio
             or context.agent.profile_id != context.profile.profile_id
         ):
             raise CodexCompositionRefused("selected Agent and Profile are not Codex lineage")
+        checked_profile(context.profile.profile_id, expected=context.profile)
         if context.agent.role_id == "role.developer":
             control = settings.developer_control
             policy = (
@@ -167,6 +194,7 @@ def compose_codex_runner(settings: CodexRunnerSettings) -> CodexRunnerCompositio
         owner_process_use_port: OwnerProcessUsePort | None = None,
         owner_process_use_observation_id: str | None = None,
     ) -> QuotaReading:
+        checked_profile(profile_id)
         owner_mode = (
             owner_process_use_port is not None,
             owner_process_use_observation_id is not None,

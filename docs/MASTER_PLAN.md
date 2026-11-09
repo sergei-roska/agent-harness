@@ -4001,3 +4001,27 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   prove host process containment or complete P2/P3/M2 acceptance.
 - See [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child)
   and [the test](../tests/unit/test_product_process_controller_recovery.py).
+
+## 224. M2-S1b refuse unsupported Codex credential references offline (2026-11-09)
+
+- Codex composition now requires a current Harness profile lookup for Task adapter creation and
+  quota observation. Task adapter creation refuses when the lookup is missing, invalid, differs
+  from the full pinned Task profile, or reports a non-null `credential_ref`. Quota observation
+  refuses when the lookup is missing, invalid, belongs to another profile/provider, or reports a
+  non-null reference; it does not compare the full Task-pinned profile. The direct Codex adapter
+  also refuses a pinned profile with a reference before starting a provider process. ProductRunner
+  selection skips pinned profiles with a non-null reference before quota observation.
+- No credential value or auth-file contents are read by this gate. It does not resolve references,
+  provision authentication, establish profile eligibility, or change ordinary FIXED_FAKE_V1 startup.
+- All Codex runner and ProductRunner tests passed (98 tests), two selected Codex adapter refusal
+  checks passed, and the ProductRuntime composition wiring check passed. Repository-wide Ruff
+  check/format and scoped mypy for all eight changed Python files passed. Repository-wide mypy
+  reported 32 errors in unchanged `tests/unit/test_product_generation_active_recovery.py`; that
+  file is outside this change. `git diff --check` and ASCII checks passed. A separate 12-test
+  integration command included five tests guarded by the real systemd user-manager availability
+  probe; all 12 passed. This exceeded the intended offline test boundary and is not repeated. No
+  live provider, model turn, account, paid operation, or external write was used.
+- Independent security review passed for this refusal scope. This is one offline enforcement gap only; M2-S1,
+  live admission, and the credential lifecycle remain open.
+- See the [M2-S1b delivery card](M2_DELIVERY_PLAN.md#m2-s1b-refuse-unsupported-codex-credential-references)
+  and [credential protocol](CODEX_SECRET_PROVISIONING_PROTOCOL.md).

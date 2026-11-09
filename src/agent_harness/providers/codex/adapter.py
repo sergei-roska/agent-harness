@@ -515,6 +515,16 @@ class CodexAppServerAdapter:
             validate_request_lineage(request, snapshot, attempt)
         except (ValueError, TypeError) as error:
             return self._refusal(request, "INVALID_REQUEST", str(error), now)
+        selected_profile = next(
+            (item for item in snapshot.profiles if item.profile_id == request.profile_id), None
+        )
+        if selected_profile is None or selected_profile.credential_ref is not None:
+            return self._refusal(
+                request,
+                "UNSUPPORTED_CAPABILITY",
+                "Codex credential references are unsupported",
+                now,
+            )
         selected_agent = next(item for item in snapshot.agents if item.agent_id == request.agent_id)
         developer_policy: DeveloperToolPolicy | None = None
         if selected_agent.role_id == "role.developer":

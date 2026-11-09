@@ -656,6 +656,25 @@ async def test_malformed_observation_is_a_distinct_selection_failure(tmp_path: P
     assert calls == ["profile.alpha"]
 
 
+async def test_pinned_credential_reference_skips_quota_observation(tmp_path: Path) -> None:
+    from product_runner_support import ROLE
+
+    from agent_harness.contracts import SecretReference
+    from agent_harness.core.product_runner_select import select_agent
+    from agent_harness.core.product_runner_types import NoEligibleAgent
+
+    env = make_env(tmp_path, profiles=("alpha",))
+    profile = env.snapshot.profiles[0].model_copy(
+        update={"credential_ref": SecretReference(namespace="secrets", key="codex-profile")}
+    )
+    snapshot = env.snapshot.model_copy(update={"profiles": (profile,)})
+
+    result = await select_agent(env.catalog, snapshot, env.observer, role_id=ROLE, role_revision=1)
+
+    assert isinstance(result, NoEligibleAgent)
+    assert env.observer.calls == []
+
+
 async def test_unknown_observation_identity_skips_catalog_known_shared_account(
     tmp_path: Path,
 ) -> None:

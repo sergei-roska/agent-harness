@@ -32,6 +32,7 @@ from agent_harness.contracts.configuration import (
     GlobalInstructionBundle,
     ProjectDefinition,
     RoleDefinition,
+    SecretReference,
 )
 from agent_harness.contracts.execution import (
     ActionIntent,
@@ -1046,6 +1047,26 @@ async def test_request_validation_refuses_before_any_process(rig: Rig) -> None:
         assert result.error is not None and result.error.kind == kind
         assert result.effects == "NONE" and result.provider_session_ref is None
     assert not rig.log.exists()  # no process was ever started
+
+
+async def test_unsupported_credential_reference_refuses_before_any_process(rig: Rig) -> None:
+    profile = (
+        make_snapshot()
+        .profiles[0]
+        .model_copy(
+            update={"credential_ref": SecretReference(namespace="secrets", key="codex-profile")}
+        )
+    )
+    snapshot = make_snapshot().model_copy(update={"profiles": (profile,)})
+
+    result = result_of(await rig.adapter().execute(make_request(), snapshot, make_attempt()))
+
+    assert result.outcome == "FAILED"
+    assert result.error is not None
+    assert result.error.kind == "UNSUPPORTED_CAPABILITY"
+    assert result.effects == "NONE"
+    assert result.provider_session_ref is None
+    assert not rig.log.exists()
 
 
 @pytest.mark.parametrize(

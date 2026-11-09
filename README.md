@@ -9,6 +9,11 @@ and the [M3-M7 execution map](docs/POST_M2_DELIVERY_PLAN.md). They identify depe
 boundaries, failure evidence and user decisions. They are planning documents; product support and
 milestone acceptance still require the evidence recorded below and in MASTER_PLAN.
 
+The accepted M2-S1b offline gate refuses Codex Task and quota operations when the selected
+profile has a non-null `credential_ref`; it does not resolve secret references or establish
+authentication. M2-S1 and live admission remain open pending the remaining enforcement evidence and
+separate authorization. See [MASTER_PLAN section 224](docs/MASTER_PLAN.md#224-m2-s1b-refuse-unsupported-codex-credential-references-offline-2026-11-09).
+
 M2-P2b-2w through 2aa now provide a private process-bound ProductRuntime composition path across
 START registration, fixed child bootstrap, exact binding checks, generation launch, active cleanup,
 Task-boundary recovery, and abandoned-owner recovery. Ordinary command registration, controller

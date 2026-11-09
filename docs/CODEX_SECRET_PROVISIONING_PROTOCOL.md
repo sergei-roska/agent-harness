@@ -1,8 +1,10 @@
 # Codex credential provisioning protocol
 
 Status: proposed; independent review accepted this draft. Product acceptance and
-implementation remain open. No live authentication evidence, account mutation,
-or permission to use credentials is established here. M2-S1 remains open.
+complete lifecycle implementation remain open. The accepted M2-S1b offline slice adds
+offline refusal for non-null Codex credential references; it does not resolve
+references or establish authentication. No live authentication evidence, account
+mutation, or permission to use credentials is established here. M2-S1 remains open.
 
 ## Evidence and scope
 
@@ -25,6 +27,10 @@ Implemented facts in the current repository:
 - The configuration contract permits an optional `credential_ref`; the reference
   identifies a secret namespace/key and does not contain a credential or prove
   that a safe storage mechanism exists. See [configuration contracts](CONTRACTS.md#configuration-models).
+- Codex Product composition now refuses an unsupported non-null `credential_ref`
+  before its Task adapter or quota observer performs provider work. ProductRunner
+  also skips a pinned snapshot profile containing such a reference. The current
+  implementation is an offline refusal gate only; no secret resolver exists.
 - The 2026-11-04 live record began with an already logged-in profile and tested no
   provisioning, account switch, or login. See the opening scope in the
   [live verification record](research/CODEX_LIVE_VERIFICATION.md).

@@ -12,7 +12,7 @@ from test_codex_recovery_capsule import _make_v2_capsule
 
 import agent_harness.providers.codex.launch as launch_module
 import agent_harness.providers.codex.runner as runner_module
-from agent_harness.contracts import AccountProfile, AgentDefinition
+from agent_harness.contracts import AccountProfile, AgentDefinition, SecretReference
 from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
 from agent_harness.core.product_runner_types import AdapterContext
 from agent_harness.providers.codex.adapter import (
@@ -30,7 +30,9 @@ from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
 from agent_harness.providers.codex.runner import (
     CodexCompositionRefused,
     CodexRunnerSettings,
-    compose_codex_runner,
+)
+from agent_harness.providers.codex.runner import (
+    compose_codex_runner as _compose_codex_runner,
 )
 from agent_harness.state.invocations import ProcessUseJournalStore
 
@@ -45,6 +47,19 @@ def settings(tmp_path: Path, *, version: str = "0.166.0") -> CodexRunnerSettings
         cli_version=version,
         scope=ScopeSettings(),
     )
+
+
+def _profile_lookup(profile_id: str) -> AccountProfile:
+    return AccountProfile(
+        profile_id=profile_id,
+        revision=1,
+        name="Codex",
+        provider_id=PROVIDER_ID,
+    )
+
+
+def compose_codex_runner(settings: CodexRunnerSettings) -> Any:
+    return _compose_codex_runner(settings, profile_lookup=_profile_lookup)
 
 
 def context(
@@ -95,6 +110,34 @@ def test_composition_is_lazy_and_binds_each_adapter_to_task_context(tmp_path: Pa
     assert adapter._settings.scope is not None
     assert adapter._settings.codex_binary == tmp_path / "codex"
     assert adapter._settings.profiles_root == tmp_path / "profiles"
+
+
+def test_factory_refuses_unsupported_or_changed_profile_credential_reference(
+    tmp_path: Path,
+) -> None:
+    base = context(tmp_path)
+    referenced = base.profile.model_copy(
+        update={"credential_ref": SecretReference(namespace="secrets", key="codex-profile")}
+    )
+    referenced_context = AdapterContext(
+        task_key=base.task_key,
+        agent=base.agent,
+        profile=referenced,
+        workspace_resolver=base.workspace_resolver,
+    )
+
+    with pytest.raises(CodexCompositionRefused, match="credential references are unsupported"):
+        _compose_codex_runner(
+            settings(tmp_path), profile_lookup=lambda _profile_id: referenced
+        ).adapter_factory(referenced_context)
+
+    with pytest.raises(CodexCompositionRefused, match="binding is not current"):
+        _compose_codex_runner(
+            settings(tmp_path),
+            profile_lookup=lambda _profile_id: _profile_lookup("profile.codex").model_copy(
+                update={"revision": 2}
+            ),
+        ).adapter_factory(base)
 
 
 def test_composition_passes_explicit_process_use_context_to_task_adapter(tmp_path: Path) -> None:
@@ -187,6 +230,47 @@ async def test_composition_passes_explicit_process_use_context_to_quota(
     composition = compose_codex_runner(configured)
     reading = await composition.observe_quota("profile.codex")
     assert reading.observation.availability == "UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_quota_refuses_unsupported_credential_reference_before_observer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    async def observe(_settings: Any, profile_id: str) -> Any:
+        calls.append(profile_id)
+        return None
+
+    monkeypatch.setattr(runner_module, "observe_codex_quota_scoped", observe)
+    referenced = _profile_lookup("profile.codex").model_copy(
+        update={"credential_ref": SecretReference(namespace="secrets", key="codex-profile")}
+    )
+    composition = _compose_codex_runner(
+        settings(tmp_path), profile_lookup=lambda _profile_id: referenced
+    )
+
+    with pytest.raises(CodexCompositionRefused, match="credential references are unsupported"):
+        await composition.observe_quota("profile.codex")
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_quota_refuses_when_profile_credential_preflight_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[bool] = []
+
+    async def observe(*_args: Any, **_kwargs: Any) -> Any:
+        calls.append(True)
+        return None
+
+    monkeypatch.setattr(runner_module, "observe_codex_quota_scoped", observe)
+    composition = _compose_codex_runner(settings(tmp_path))
+
+    with pytest.raises(CodexCompositionRefused, match="preflight is unavailable"):
+        await composition.observe_quota("profile.codex")
+    assert calls == []
 
 
 @pytest.mark.asyncio

@@ -73,6 +73,7 @@ async def select_agent(
     permit an Attempt for it, and the restrictions are read once more after the observation.
     """
     excluded_accounts = {account_key(catalog, snapshot, item) for item in exclude_profile_ids}
+    pinned_profiles = {profile.profile_id: profile for profile in snapshot.profiles}
     attempted = set() if attempted_profiles is None else attempted_profiles
     seen = set(excluded_accounts) if seen_accounts is None else seen_accounts
     seen.update(excluded_accounts)
@@ -83,6 +84,9 @@ async def select_agent(
         if only_agent_id is not None and agent.agent_id != only_agent_id:
             continue
         if agent.profile_id in exclude_profile_ids:
+            continue
+        profile = pinned_profiles.get(agent.profile_id)
+        if profile is None or profile.credential_ref is not None:
             continue
         key = account_key(catalog, snapshot, agent.profile_id)
         if agent.profile_id in attempted or key in seen:
