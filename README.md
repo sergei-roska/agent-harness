@@ -9,38 +9,22 @@ and the [M3-M7 execution map](docs/POST_M2_DELIVERY_PLAN.md). They identify depe
 boundaries, failure evidence and user decisions. They are planning documents; product support and
 milestone acceptance still require the evidence recorded below and in MASTER_PLAN.
 
-M2-P2b-2w adds a private async ProductRuntime composition preparer from the retained V2 capsule,
-provider digest and a closed, revalidated manager snapshot. Journaled Task/quota launches compare
-the fresh manager snapshot with that pin before persisting intent or spawning. This remains partial
-offline evidence: ordinary startup still selects `FIXED_FAKE_V1`, the typed Task boundary refuses
-without accepted current-pass recovery evidence, and parent/controller START selection and installed
-recovery remain open.
-See [MASTER_PLAN section 213](docs/MASTER_PLAN.md#213-m2-p2b-2w-private-process-bound-owner-composition-accepted-offline-2026-11-09).
+M2-P2b-2w through 2aa now provide a private process-bound ProductRuntime composition path across
+START registration, fixed child bootstrap, exact binding checks, generation launch, active cleanup,
+Task-boundary recovery, and abandoned-owner recovery. Ordinary command registration, controller
+construction, and CLI remain fixed-fake; the private process-bound path is selected only by explicit
+offline test injection.
 
-M2-P2b-2x now exercises process-bound child startup only with an explicit private offline manager
-capture injection. The ordinary command service remains fixed-fake, and the CLI cannot supply the
-injection, so a Codex START through the CLI refuses before claim. The private owner composition now
-has an accepted offline active Task-boundary recovery path. Parent/controller selection, installed
-recovery, and full P2/P3 acceptance remain open. See
-[MASTER_PLAN section 214](docs/MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09).
-
-The offline child-composition source path checks the exact pending START, complete exact-type
-composition and compatible private ports, and configured fake executable before abandoned recovery;
-recovery then checks the interrupted owner's retained V2 capsule before its first recovery write.
-Launch, cleanup and inventory use the pinned fake ports with the concrete process supervisor and
-durable proof path. A source-external Python 3.13.12 installed-wheel `-I` test proves private START,
-empty child environment, and idle-owner STOP/drain. Two active-Task probes remain diagnostic only.
-The first recorded one `TASK_ATTEMPT` and two `QUOTA_OBSERVATION` intents with only exact
-`OBSERVED` events; the Task remained RUNNING and STOP timed out. The later probe recorded three
-settled `NOT_STARTED` / `NEVER_DISPATCHED` Attempt receipts and a FAILED Task, with three
-`TASK_ATTEMPT` and four `QUOTA_OBSERVATION` intents ending only in `OBSERVED`. It was interrupted
-before STOP, so it provides no STOP/drain evidence; the owner record remained RUNNING although its
-process was absent. Neither probe recorded `PROVEN_EMPTY`. Successful fake Task dispatch, active
-Task STOP/drain, interrupted-owner recovery, and full refusal coverage remain unverified. Scoped
-Ruff, mypy, and focused composition/startup tests pass.
-Ordinary command service and CLI remain `FIXED_FAKE_V1`. See the
-[accepted amendment](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment)
-and [M2 delivery map](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
+A source-external Python 3.13.12 installed-wheel `-I` regression dispatches one fake Codex Task to
+`WAITING_FOR_APPROVAL`, stops generation 1 with exit code 0, and verifies lock release. It then
+starts generation 2, dispatches a second fake Task, terminates the owner, starts generation 3 through
+process-bound recovery, verifies `PROVEN_EMPTY` for the Task and quota process-use records, and stops
+generation 3. The test skips when run from source
+or when the managed sandbox blocks asyncio socketpair writes. This is one offline recovery path;
+host process containment, the full P3 crash/refusal matrix, ordinary startup selection and complete
+P2/P3 acceptance remain open. See [MASTER_PLAN section 222](docs/MASTER_PLAN.md#222-m2-p2-offline-child-composition-implementation-in-progress),
+the [accepted transport amendment](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
+and the [M2 delivery map](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
 
 The offline child-composition contract now also requires a complete code-owned set of fake process
 ports before abandoned recovery or ClaimStart: manager/anchor capture, exact-unit stop and

@@ -3972,10 +3972,14 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   process-bound START resolved recovery, appended `PROVEN_EMPTY` for both Task and quota records,
   started generation 2, and a later STOP exited with code 0 and released the lock. The Task remained
   `WAITING_FOR_APPROVAL`. These probes establish one active Task STOP/drain and one interrupted-owner
-  recovery path. They do not establish host process containment or cover the full P3 crash/refusal
-  matrix. Full refusal coverage and independent acceptance remain open. The wheel was built offline
-  with the exact locked Hatchling; no dependency substitution was made. This is partial evidence and
-  closes no M2/P2/P3 acceptance criterion.
+  recovery path. Added
+  `test_installed_wheel_private_active_task_stop_and_interrupted_recovery` to reproduce both paths
+  from an installed wheel; the focused pytest selector passed once outside the managed sandbox. The
+  test explicitly skips when run from source or when the sandbox denies socketpair writes. These probes
+  do not establish host process containment or cover the full P3 crash/refusal matrix. Full refusal
+  coverage and independent acceptance remain open. The wheel was built offline with the exact locked
+  Hatchling; no dependency substitution was made. This is partial evidence and closes no M2/P2/P3
+  acceptance criterion.
 - See the accepted [transport amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
   [OS-port amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-os-port-completeness-amendment),
   and [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -481,6 +484,187 @@ def test_installed_wheel_private_process_bound_child_starts_and_drains_stop(
     assert stopped.command.runtime_state == "STOPPED"
     assert stopped.child_exit_code == 0
     assert stopped.inspection.lock_status == "AVAILABLE"
+
+
+def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed-wheel interpreter")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    try:
+        writer, reader = socket.socketpair()
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks local socketpair creation")
+    try:
+        writer.send(b"x")
+        assert reader.recv(1) == b"x"
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks the asyncio socketpair wakeup")
+    finally:
+        writer.close()
+        reader.close()
+
+    fixture_role_id = "role.codex.test-fixture"
+    root = _valid_root(tmp_path, role_id=fixture_role_id)
+    LocalOwnerLock(root).acquire().close()
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-fake-codex"
+    prepare_fake_app_server(fake_codex)
+    provider_digest, _profiles_root = _configure_codex_capsule(
+        root,
+        role_id=fixture_role_id,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+
+    from agent_harness.contracts import GlobalInstructionBundle
+    from agent_harness.core.product_runner import ProductRunner
+    from agent_harness.core.product_snapshot import build_product_snapshot
+
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=provider_digest
+    ).open_existing()
+    project_id = "project.alpha"
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.codex", "agent.fake"),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.installed-active-recovery",
+            revision=1,
+            text="Run only the local fixed fake AppServer fixture.",
+        ),
+        snapshot_id="snapshot.installed-active-recovery",
+        created_at=datetime.now(UTC),
+    )
+
+    controller = ProductRuntimeProcessController(
+        root,
+        RUNTIME,
+        _offline_composition=ProductOfflineComposition(),
+    )
+    try:
+        started = controller.start(
+            _runtime_command("command.installed-active-recovery.start", "START", 0)
+        )
+        assert started.wait_status == "RESOLVED"
+        assert started.command is not None and started.command.outcome == "SUCCEEDED"
+        first_owner = started.inspection.head.owner if started.inspection.head is not None else None
+        assert first_owner is not None and first_owner.state == "RUNNING"
+        assert first_owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+
+        runner = next(
+            binding.runner for binding in resources.bindings if binding.project_id == project_id
+        )
+        assert isinstance(runner, ProductRunner)
+
+        def submit_and_wait(task_id: str) -> Any:
+            task_key = asyncio.run(
+                runner.submit(
+                    task_id=task_id,
+                    goal="Complete one local fake Codex Task.",
+                    acceptance_criteria=("The offline fake Task reaches its normal review state.",),
+                    snapshot_id="snapshot.installed-active-recovery",
+                )
+            )
+            deadline = time.monotonic() + 30
+            stored = None
+            while time.monotonic() < deadline:
+                stored = resources.tasks.get_task(task_key)
+                if stored is not None and stored.task.state in (
+                    "WAITING_FOR_APPROVAL",
+                    "COMPLETED",
+                    "FAILED",
+                    "CANCELLED",
+                ):
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail("the installed private fake Task did not reach a terminal review state")
+            assert stored is not None
+            assert stored.task.state == "WAITING_FOR_APPROVAL"
+            return task_key
+
+        task_key = submit_and_wait("task.installed-active-recovery")
+        stopped_first = controller.stop(
+            _runtime_command("command.installed-active-recovery.active-stop", "STOP", 1)
+        )
+        assert stopped_first.wait_status == "RESOLVED"
+        assert stopped_first.command is not None and stopped_first.command.outcome == "SUCCEEDED"
+        assert stopped_first.child_exit_code == 0
+        assert stopped_first.inspection.lock_status == "AVAILABLE"
+        first_page = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+        assert first_page.next_cursor is None
+        assert len(first_page.records) == 2
+        assert all(
+            len(record.events) == 1 and record.events[0].event_kind == "OBSERVED"
+            for record in first_page.records
+        )
+
+        restarted = controller.start(
+            _runtime_command("command.installed-active-recovery.second-start", "START", 1)
+        )
+        assert restarted.wait_status == "RESOLVED"
+        assert restarted.command is not None and restarted.command.outcome == "SUCCEEDED"
+        second_owner = (
+            restarted.inspection.head.owner if restarted.inspection.head is not None else None
+        )
+        assert second_owner is not None and second_owner.state == "RUNNING"
+        assert second_owner.identity.generation == 2
+
+        second_task_key = submit_and_wait("task.installed-active-recovery.second")
+
+        second_process = controller._candidates[-1].process
+        second_process.terminate()
+        assert second_process.wait(timeout=10) is not None
+
+        recovered = controller.start(
+            _runtime_command("command.installed-active-recovery.retry", "START", 2)
+        )
+        assert recovered.wait_status == "RESOLVED"
+        assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
+        third_owner = (
+            recovered.inspection.head.owner if recovered.inspection.head is not None else None
+        )
+        assert third_owner is not None and third_owner.state == "RUNNING"
+        assert third_owner.identity.generation == 3
+
+        page = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
+        assert page.next_cursor is None
+        assert len(page.records) == 2
+        assert all(
+            len(record.events) == 2 and record.events[-1].event_kind == "PROVEN_EMPTY"
+            for record in page.records
+        )
+        purposes = {json.loads(record.intent.intent_payload)["purpose"] for record in page.records}
+        assert purposes == {"TASK_ATTEMPT", "QUOTA_OBSERVATION"}
+        first_task = resources.tasks.get_task(task_key)
+        assert first_task is not None
+        assert first_task.task.state == "WAITING_FOR_APPROVAL"
+        recovered_task = resources.tasks.get_task(second_task_key)
+        assert recovered_task is not None
+        assert recovered_task.task.state == "WAITING_FOR_APPROVAL"
+
+        stopped = controller.stop(
+            _runtime_command("command.installed-active-recovery.final-stop", "STOP", 3)
+        )
+        assert stopped.wait_status == "RESOLVED"
+        assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+        assert stopped.child_exit_code == 0
+        assert stopped.inspection.lock_status == "AVAILABLE"
+    finally:
+        for candidate in controller._candidates:
+            if candidate.process.poll() is None:
+                candidate.process.terminate()
+                candidate.process.wait(timeout=10)
 
 
 def test_installed_wheel_controller_recovers_partial_proof_and_drains_stop(
