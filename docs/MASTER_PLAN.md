@@ -4187,3 +4187,16 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   tools, permissions, skills and limits still require the user's approval.
 - This is not an approved Role definition, registration, activation or behavior trial. No Role or
   workflow implementation has begun; W1 and W2 remain open.
+
+## 234. M2-T1 Product Task API defaults prepared for user review (2026-11-09)
+
+- The [T1 API proposal](M2_PRODUCT_TASK_API_PROPOSAL.md) now recommends defaults for request
+  identity and retention, canonical request comparison, Project revision pinning, durable owner
+  delivery, Task status projection, cancellation, review identity/replay, artifact bytes and local
+  Project authorization.
+- The recommendations preserve the existing TaskStore, ProductRunner, artifact-content and Runtime
+  owner boundaries. They are unaccepted proposals; no Product route, request store, cancellation
+  storage, review actor mapping or UI action is implemented.
+- The user has already chosen to retain submissions until the next START and include a Task-scoped
+  resume route. Delivery of an explicit resume request while Runtime is STOPPED or STOPPING remains
+  pending user review. T1 implementation and independent contract acceptance remain open.
