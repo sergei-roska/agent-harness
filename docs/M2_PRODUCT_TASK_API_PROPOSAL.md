@@ -1,11 +1,11 @@
 # M2 Product Task API proposal
 
-Status: draft for user review. Independent read-only contract review passed on 2026-11-09 for the
-original route and storage boundary. The recommended defaults added below have not yet had separate
-independent contract review. User decision on 2026-11-09: persist accepted submissions while
-Runtime is stopped and wait for the next START; include a Task-scoped `POST .../resume` route. Other
-contract decisions remain open. No Product HTTP route or UI action is implemented by this document.
-The existing fixture API remains test-only and is not a Product Task interface.
+Status: T1 API behavior contract accepted after independent read-only review and user approval on
+2026-11-09. The user approved the recommended defaults and decided to retain accepted submissions
+while Runtime is stopped until the next START, include a Task-scoped resume route, and durably queue
+resume requests received while Runtime is STOPPED or STOPPING until the next START. No Product HTTP
+route, Product request storage, cancellation storage, review actor mapping or UI action is
+implemented yet. The existing fixture API remains test-only and is not a Product Task interface.
 
 ## Scope
 
@@ -26,10 +26,10 @@ side effect of API import, GET/list, or request handling.
 Dispatch and recovery remain under the Product owner. An HTTP handler must not call
 `ProductRunner.run` or `recover` as an independent background action. It records a request or
 returns a read; the installed owner admits the exact Task visit while its generation gate is open,
-holds the Task lock and process-use lease, and drains the visit before STOP completes. A request
-arriving while STOPPING is either durably retained for a later owner or refused with a stable
-retryable response; it cannot dispatch on the stopping generation. Concurrent scheduler, resume,
-cancellation and recovery visits must converge through the same Task lock and owner admission
+holds the Task lock and process-use lease, and drains the visit before STOP completes. Accepted
+submission and resume requests received while the Runtime is STOPPED or STOPPING remain durably
+queued for a later START; they cannot dispatch on the stopping generation. Concurrent scheduler,
+resume, cancellation and recovery visits must converge through the same Task lock and owner admission
 path. Review writes serialize against the same Task lock and may not start dispatch.
 
 ## Proposed routes
@@ -46,14 +46,13 @@ These additive routes live under `/api/v1/product/`; they do not reuse fixture r
 | `POST /projects/{project_id}/tasks/{task_id}/review` | Record the user's decision over the exact published result, then allow existing Product closure to finish. |
 | `POST /projects/{project_id}/tasks/{task_id}/resume` | Ask the existing owner path to recover or continue this Task; never retry an unresolved provider invocation. |
 
-The Task-scoped resume route reflects the 2026-11-09 user decision. Its exact path, request and
-response contract, and delivery behavior when Runtime is stopped or STOPPING remain open review
-points. Other paths remain proposals. Product and fixture stores, responses and provenance remain
-distinct.
+The Task-scoped resume route and its stopped-owner delivery reflect the 2026-11-09 user decisions.
+The request and response schemas still need to be implemented and tested. Product and fixture
+stores, responses and provenance remain distinct.
 
 ## Submission and retry
 
-The proposed body carries a stable caller request ID, an expected Project revision, goal, at least
+The accepted body contract carries a stable caller request ID, an expected Project revision, goal, at least
 one non-blank acceptance criterion, and optional bounded constraints. It does not accept
 `scenario`, `test_only`, arbitrary `snapshot_id`, Role/Agent overrides, profile selection, model
 choice, Task state, Run IDs, workspace paths or provider parameters.
@@ -67,10 +66,11 @@ Task. Reuse with different content returns a stable conflict and cannot create a
 An unavailable catalog, stale revision, missing approved Role, unsafe workspace or failed durable
 write returns an error without claiming submission.
 
-Submission may persist a Task and initial Run before owner dispatch. The HTTP request never performs
-the first provider visit inline. User decision: when Runtime is stopped, persist the accepted
-submission and wait for the next START. The owner, not the HTTP handler, later admits its visit.
-Delivery of a resume request while Runtime is stopped or STOPPING remains open.
+The HTTP request persists a submission request and never performs the first provider visit inline.
+When Runtime is stopped, the request waits for the next START. The owner, not the HTTP handler,
+later reconciles the request into the Task and initial Run and admits its visit. A resume request
+accepted while Runtime is STOPPED or STOPPING is durably queued until the next START and cannot
+dispatch in the stopping generation.
 
 The idempotency record and Task creation must have a defined crash/reconciliation protocol before
 implementation. Separate Task and submission writes cannot be assumed atomic. Response loss after
@@ -101,9 +101,9 @@ action can remain `REQUESTED` or `UNRESOLVED`. The API never signals an arbitrar
 workspace, clears an invocation, fabricates a terminal Task state, or authorizes replay of an
 unknown effect.
 
-The Product cancellation record format, owner polling/notification boundary, idempotency key and
-exact response-loss protocol are open contracts. Fixture cancellation storage is not implicitly
-Product-compatible.
+The cancellation record format and owner polling/notification mechanism remain implementation
+work. The accepted Task-scoped request identity, replay behavior and separation from Task outcome
+must be preserved. Fixture cancellation storage is not implicitly Product-compatible.
 
 ## Review and result
 
@@ -125,46 +125,42 @@ Review does not need a provider process-use lease if its implementation only hol
 per-Task lock, performs no dispatch or recovery, and serializes with owner visits. If closure work
 cannot meet those conditions, route it through the owner operation coordinator instead.
 
-Result access is scoped to the Task's declared artifacts and verified content records. The proposed
-artifact read returns an explicit metadata envelope or an attachment with its verified digest; it
-never returns a storage path. Content type, maximum response bytes, disposition, and whether range
-requests are needed remain review points. Unknown or partial external effects stay visible as
+Result access is scoped to the Task's declared artifacts and verified content records. The first
+artifact response includes verified bytes with media type, content length and SHA-256 metadata; it
+never returns a storage path. The existing artifact store's 16 MiB hard ceiling applies, and range
+requests are omitted from the first API slice. Unknown or partial external effects stay visible as
 unresolved evidence, not a successful review target.
 
-## Recommended defaults for user review
+## Approved defaults
 
-These are recommendations derived from the accepted Task, Run, artifact, owner and loopback API
-contracts. They are not accepted Product API behavior. The user must review them and the remaining
-product choices before implementation.
+These defaults were independently reviewed and approved by the user on 2026-11-09. They derive from
+the accepted Task, Run, artifact, owner and loopback API contracts.
 
-| Decision | Recommended default | Basis and limit |
+| Decision | Approved behavior | Basis and limit |
 | --- | --- | --- |
 | Request identity and retention | Scope the caller's request ID to one Project. Exact replay of the normalized request returns the same Task identity; reuse with different content conflicts. Retain the request index for at least the lifetime of its Task and history; do not expire retry identity independently. | Task keys are Project-scoped. Separate Task and request writes are not atomic, so the Product path needs its own durable idempotency index and reconciliation. The fixture submission catalog is not Product storage. |
 | Request digest | Validate a typed bounded request, retain its complete normalized canonical JSON, and use SHA-256 as an index check. Ignore JSON whitespace and object key order when comparing equivalent accepted inputs. | Reuse the repository's established canonical JSON encoding; it is not a signature and equality must not rely on the digest alone. |
 | Project revision and snapshot | Require the caller's expected Project revision. The server selects and pins the accepted snapshot for that exact revision. A stale revision conflicts; never silently choose the newest snapshot. | `ProductRunner.submit` requires a pinned snapshot, and accepted configuration revisions are immutable. |
-| Durable submission delivery | Persist an immutable Product submission request and stable Task identity before acknowledging acceptance. The Product owner later reconciles that request into the Task and initial Run through an idempotent path. Keep the request delivery state separate from Task state until the Task journal exists. | The user selected retention until the next START for stopped Runtime submissions. HTTP must not call `ProductRunner.run` or `recover`; the fixture catalog/store cannot be reused as Product authority. |
+| Durable submission delivery | Persist an immutable Product submission request and stable Task identity before acknowledging acceptance. The Product owner later reconciles that request into the Task and initial Run through an idempotent path. Keep the request delivery state separate from Task state until the Task journal exists. | User-approved retention until the next START for stopped Runtime submissions. HTTP must not call `ProductRunner.run` or `recover`; fixture storage cannot be reused as Product authority. |
 | Status projection | Once a Task record exists, report its exact TaskStore state. Before then, report a separate delivery state such as `QUEUED_FOR_START` and no synthesized Task state. Keep owner/process observations, freshness and read errors separate. | The current `TaskState` already represents Product lifecycle states. A final provider message or unread journal is not Task closure. |
-| Cancellation | Use a stable cancellation request ID scoped to the Task. Exact retry returns the original request; changed content conflicts. Keep request status separate from Task state, and let the owner record any execution outcome. | Cancellation is an intent, not proof of a stopped provider or terminal Task. Product cancellation needs its own accepted storage and owner-delivery contract; fixture cancellation data is not reused. |
+| Cancellation | Use a stable cancellation request ID scoped to the Task. Exact retry returns the original request; changed content conflicts. Keep request status separate from Task state, and let the owner record any execution outcome. | Cancellation is an intent, not proof of a stopped provider or terminal Task. Product cancellation storage remains separate from fixture cancellation data. |
 | Review identity and replay | Derive the actor from a Harness-owned local operator identity, never the request body. Bind the first decision to the exact artifact ID, digest and workspace head. Exact replay after commit resumes fixed-point closure; a changed decision or artifact conflicts. | `ProductRunner.record_review` already serializes review and Task closure. If the API cannot obtain an authenticated local operator identity, keep review writes unavailable until that boundary is defined. |
 | Result bytes | Return only Task-declared, digest-verified bytes with media type, content length and SHA-256 metadata. Apply the artifact store's 16 MiB hard ceiling and omit range requests in the first API slice. | The content store verifies byte identity and never exposes its storage path. The response envelope and HTTP disposition still need user review. |
-| Project authorization | Preserve the current trusted local loopback model and HTTP write guards. Scope every route by Project and return the same not-found result for foreign Task identifiers. Do not accept caller-selected Role, profile, model or workspace values. | This proposes the existing single-local-operator trust boundary; it does not add multi-user authentication or per-Project ACLs. If either is required, define that before route implementation. |
-| Resume while stopped | Recommended: durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; it is delivered through the next generation's admission and Task lock. | The owner generation fence and STOP drain remain authoritative. This recommendation is still awaiting the user's answer to the separate resume-delivery question. |
+| Project authorization | Preserve the current trusted local loopback model and HTTP write guards. Scope every route by Project and return the same not-found result for foreign Task identifiers. Do not accept caller-selected Role, profile, model or workspace values. | Approved scope is one trusted local operator. It adds no multi-user authentication or per-Project ACLs. |
+| Resume while stopped | Durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; it is delivered through the next generation's admission and Task lock. | User decision on 2026-11-09. The owner generation fence and STOP drain remain authoritative. |
 
-The user has already decided to retain accepted submissions while Runtime is stopped until the next
-START and to include a Task-scoped resume route. That decision does not decide resume delivery while
-STOPPED or STOPPING, request identity, cancellation, status, review actor, result response, or
-authorization.
+All defaults in this table are user-approved. Their durable storage, owner reconciliation and
+HTTP behavior remain unimplemented.
 
 ## Acceptance gates
 
-Before implementation, decide and independently review: request ID scope and retention; request
-digest canonicalization; snapshot selection and stale-revision behavior; submission commit/recovery
-ordering; cancellation storage and owner delivery; status vocabulary and partial-read projection;
-review actor identity and replay rules; result-byte access; exact Project authorization; and whether
-the Task-scoped resume request is delivered when the owner is stopped or STOPPING, and how queued
-control requests interact with START, STOPPING, STOP and a concurrent scheduler visit. Runtime-stopped
-submission retention until START is already decided. Preserve the owner's generation fence and drain
-rule for every path that can dispatch or reconcile.
+Implementation must preserve the accepted request ID scope and retention, canonical request
+comparison, exact-revision snapshot selection, durable request-before-Task ordering, separate
+delivery and Task status, cancellation intent semantics, review identity/replay, verified result
+bytes, local Project authorization, and durable submission/resume delivery while the owner is
+stopped. Exercise how queued requests interact with START, STOPPING, STOP and a concurrent scheduler
+visit. Preserve the owner's generation fence and drain rule for every path that can dispatch or
+reconcile.
 
 Implementation acceptance should cover same-key/same-normalized-request retry,
 same-key/different-normalized-request refusal, cross-Project reads/writes, artifact digest and

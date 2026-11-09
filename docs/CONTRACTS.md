@@ -1,6 +1,6 @@
 # Configuration, execution and provider contracts
 
-Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. M1-05a pure Runtime lifecycle contracts and M1-05e1 pure fixture submission request data are also independently accepted. These are versioned in-memory and JSON schemas; they are not a database format, execution API, product Role catalog, or authorization mechanism.
+Status: M0-02 configuration/execution contracts and M0-03 provider exchange contracts passed independent acceptance; the execution slice also passed 50 targeted adversarial probes. M1-05a pure Runtime lifecycle contracts and M1-05e1 pure fixture submission request data are also independently accepted. M2-T1 adds an implemented pure Product submission request envelope; it does not implement the Product API or durable request storage. These are versioned in-memory and JSON schemas; they are not a database format, execution API, product Role catalog, or authorization mechanism.
 
 ## Common model rules
 
@@ -110,6 +110,20 @@ ConfigurationSnapshot.model_validate({"created_at": 1798156800})
 Other invalid configurations include duplicate IDs, a stale or missing Role revision, an Agent/Profile provider mismatch, extra pinned Profiles or definitions, a dangling or repeated override target, or missing/extra extension pins. The focused unit tests exercise these cases using non-production fixture definitions.
 
 Execution-record failures include cross-scope references, duplicate per-Step attempt numbers, missing current-run artifacts, invalid completion evidence, invalid terminal chronology, stale approval fingerprints, missing or ill-ordered grant expiry, ambiguous argument JSON, and attempted fingerprint injection. External JSON should use `model_validate` or `model_validate_json`, not Python object mutation. Historical expired grants remain valid data records; effective authorization requires a future live policy check.
+
+## Product Task submission request (M2-T1)
+
+`ProductTaskSubmissionRequest` is a pure validated request envelope for the additive Product Task
+API. It contains a Project ID, caller request ID, expected Project revision, nonblank goal, at least
+one nonblank acceptance criterion, and optional constraints. It rejects unknown fields through the
+common contract model. Normalized canonical JSON sorts keys, uses compact ASCII JSON and is capped
+at 131072 bytes. SHA-256 is an index digest only; idempotency equality must also compare the full
+canonical JSON.
+
+The model does not select a configuration snapshot, create a Task or Run, persist a request, grant
+Role approval, authorize dispatch or define an HTTP route. Product request persistence and owner
+reconciliation remain separate implementation work. It is independent of the fixture submission
+catalog.
 
 ## Limits of these contracts
 
