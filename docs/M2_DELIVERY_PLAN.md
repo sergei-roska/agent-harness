@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `0c58666`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `1c192f7`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1484,6 +1484,8 @@ authorized scope. Claim only the behavior actually observed, with remaining gaps
 
 ### M2-W1. Agree Reviewer/Tester individually
 
+Status: a draft proposal is available at [docs/roles/reviewer-tester.md](roles/reviewer-tester.md)
+for individual user review. It is not an approved Role definition or an active catalog entry.
 Depends on: the user participating in R0; discussion can proceed alongside infrastructure.
 Boundary: one proposed `docs/roles/reviewer-tester.md`, followed by one versioned Role change.
 Result: agree purpose, inputs/output verdict and findings, instructions, tools, permissions, skills,

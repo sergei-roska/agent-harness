@@ -4176,3 +4176,14 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - See the [P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain),
   [accepted design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-design-m2-p3-systemd-backed-fake-owner-test-composition)
   and [systemd scope evidence](MASTER_PLAN.md#226-m2-codex-systemd-scope-integration-evidence-2026-11-09).
+
+## 233. M2-W1 Reviewer/Tester proposal prepared for user review (2026-11-09)
+
+- Prepared [docs/roles/reviewer-tester.md](roles/reviewer-tester.md) as a draft for individual user
+  collaboration. It recommends a read-only review of one exact Developer result, criterion-linked
+  findings, and an `APPROVE` or `REJECT` verdict without editing the result or replacing user review.
+- The proposal recommends a read-only snapshot pinned to the Developer result commit and no tools
+  or skills by default. Workspace choice, permitted checks, verdict format, exact instructions,
+  tools, permissions, skills and limits still require the user's approval.
+- This is not an approved Role definition, registration, activation or behavior trial. No Role or
+  workflow implementation has begun; W1 and W2 remain open.
