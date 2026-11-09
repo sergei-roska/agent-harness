@@ -4251,3 +4251,37 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - See the [W1 delivery card](M2_DELIVERY_PLAN.md#m2-w1-agree-reviewertester-individually),
   [role source](../src/agent_harness/roles/reviewer_tester.py) and
   [focused tests](../tests/unit/test_reviewer_tester_role.py).
+
+## 238. M2-T1 durable submission queue protocol accepted (2026-11-09)
+
+- The [Product submission queue storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) passed
+  independent read-only design review. It defines project-scoped idempotency, canonical request
+  retention, snapshot and Task ID pinning, bounded queue pages, exact Task/Run reconciliation, and
+  cross-store crash ordering in a dedicated Product storage format.
+- It preserves owner-only Task reconciliation and active-generation dispatch admission. Runtime/API
+  composition may open only an existing configured store. The fixture submission catalog remains
+  separate. The standalone SQLite queue implementation is recorded in section 239.
+- User-selected STOPPED submission retention and STOPPED/STOPPING resume queueing are recorded.
+  Whether a new submission during STOPPING is queued or receives a stable retryable refusal remains
+  undecided before route implementation.
+- See the [M2-T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path)
+  and [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md).
+
+## 239. M2-T1 standalone Product submission store implemented and accepted offline (2026-11-09)
+
+- A separate Product SQLite store implements explicit initialization, existing-file-only opening,
+  canonical request validation, Project-scoped exact replay, pinned snapshot and stable Task IDs,
+  bounded queued pages, and monotone reconciliation evidence. It does not create Task or Run records,
+  authorize submissions, or grant owner dispatch authority.
+- Independent review approved the implementation and its store-specific failure matrix. Focused
+  coverage includes request boundaries, replay and conflict, Project scope, snapshot pinning, page
+  high-water behavior, reconciliation, schema and row corruption, SQLite busy handling, concurrent
+  duplicate registration, and process exit before and after registration/reconciliation commits.
+- The Product store, request contract and fixture submission storage suites passed together: 59
+  tests. Scoped Ruff lint/format, mypy, ASCII, local Markdown-target and diff checks passed.
+- The Product API, owner reconciliation, STOPPING submission behavior, cancellation/review storage,
+  cross-store Task/Run crash ordering, and UI remain open. The user-approved STOPPED submission and
+  STOPPED/STOPPING resume queueing choices remain distinct from the unresolved STOPPING submission
+  choice.
+- See the [storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [state contracts](CONTRACTS.md),
+  [focused tests](../tests/unit/test_sqlite_product_submissions.py), and [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
