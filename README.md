@@ -130,17 +130,24 @@ mismatched, advanced, cross-kind, or unreadable queue evidence fails closed. Pro
 resources open the queue at the fixed
 `product-submissions.sqlite` path, and the parent/child fixed-resource digest pins it. Product HTTP
 integration remains partial; cancellation/review persistence and end-to-end API delivery remain open.
-Two protected Product Task routes are implemented in
+Three protected Product Task routes are implemented in
 [control_plane/product_api.py](src/agent_harness/control_plane/product_api.py):
 `POST /api/v1/product/projects/{project_id}/tasks` and
-`GET /api/v1/product/projects/{project_id}/tasks`. POST queues only. GET reads a bounded page of
-current Product Task journal records and omits queued submissions without a Task record. Both are
-available only when the application is explicitly composed with existing Product Runtime resources;
-POST also requires a server-owned Project-revision snapshot selector. The launcher exposes these
-routes only in an explicit Product mode configured with an existing state root, Runtime ID and
-exact Project-revision snapshot bindings. Startup refuses missing resources and invocation-store
-migration; it does not start Runtime. The default launcher and fixture mode do not compose Product
-resources. No Task detail, artifact, cancel, review, resume or Product UI routes are implemented.
+`GET /api/v1/product/projects/{project_id}/tasks`, and
+`GET /api/v1/product/projects/{project_id}/tasks/{task_id}`. POST queues only. The list reads a
+bounded page of current Product Task journal records and omits queued submissions without a Task
+record. Detail returns the exact Task journal snapshot ID, inputs, state, revision, and timestamps;
+it returns the exact current Run summary when its scoped execution bundle resolves, and bounded metadata for Task-declared result and
+validation artifacts found in execution history. Artifact bytes, paths, unrelated provider details,
+and byte verification are not exposed or claimed. Missing or mismatched Run/artifact history fails
+closed. The detail read does not write, reconcile, dispatch, recover, or start an owner. All three
+routes are available only when the application is explicitly composed with existing Product Runtime
+resources; POST also requires a server-owned Project-revision snapshot selector. The launcher
+exposes these routes only in an explicit Product mode configured with an existing state root,
+Runtime ID and exact Project-revision snapshot bindings. Startup refuses missing resources and
+invocation-store migration; it does not start Runtime. The default launcher and fixture mode do not
+compose Product resources. Artifact-byte, cancel, review, resume, and Product UI routes are not
+implemented.
 The accepted [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines
 its boundary.
 Queue provisioning remains an explicit setup operation; Runtime open never creates it. A cleanly
@@ -151,7 +158,8 @@ The remaining Task API routes, cancellation and review persistence, and end-to-e
 remain open. See [MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09),
 [section 244](docs/MASTER_PLAN.md#244-m2-t1-queue-only-product-submission-http-route-implemented-2026-11-09),
 [section 245](docs/MASTER_PLAN.md#245-m2-t1-explicit-existing-resource-product-api-launcher-composition-2026-11-09),
-and [section 246](docs/MASTER_PLAN.md#246-m2-t1-bounded-product-task-list-api-implemented-2026-11-09).
+[section 246](docs/MASTER_PLAN.md#246-m2-t1-bounded-product-task-list-api-implemented-2026-11-09),
+and [section 247](docs/MASTER_PLAN.md#247-m2-t1-read-only-product-task-detail-api-implemented-2026-11-09).
 The user approved Reviewer/Tester
 definition v1 in [docs/roles/reviewer-tester.md](docs/roles/reviewer-tester.md); its passive source
 is independently reviewed but has no catalog entry or active permissions. M2 remains in progress.

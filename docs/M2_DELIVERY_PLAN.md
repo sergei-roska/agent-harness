@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `fdd3cd2`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `9c34024`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -14,7 +14,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
 | Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222 | Ordinary startup remains fixed-fake; an installed-wheel regression covers one active fake Task STOP/drain and one interrupted-owner recovery with both `PROVEN_EMPTY` records; full recovery, refusal, and end-to-end acceptance remain open |
-| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-243 | Standalone request storage and one-record reconciliation are independently accepted; tracked owner-loop queue delivery with pristine partial-submission recovery is implemented offline. The existing-only queue is a pinned fixed Product Runtime resource. HTTP routes, cancellation/review persistence, UI, and end-to-end API Task delivery remain open |
+| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-247 | Standalone request storage and one-record reconciliation are independently accepted; tracked owner-loop queue delivery with pristine partial-submission recovery is implemented offline. The existing-only queue is a pinned fixed Product Runtime resource. Queue-only POST, bounded Task list GET, and read-only Task detail GET with Task/current-Run revision evidence and declared artifact metadata are implemented. Artifact bytes, cancellation/review persistence, resume storage/delivery, UI, and end-to-end API Task delivery remain open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence |
@@ -1478,13 +1478,21 @@ does not dispatch; the scheduler can discover the Task on a later turn. Abandone
 skips only exact pristine QUEUED submit crash states and fails closed on mismatched, advanced,
 cross-kind, or unreadable evidence. Product Runtime resources open the explicitly provisioned
 existing queue and pin its file identity in the parent/child fixed-resource digest v2. One
-protected queue-only Product POST route and bounded Project-scoped Task list GET are implemented in
+protected queue-only Product POST route, bounded Project-scoped Task list GET, and read-only Task
+detail GET are implemented in
 an explicitly composed app and exposed by the launcher only through explicit Product flags; they
 require existing Product Runtime resources, and POST also requires server-owned exact-revision
 snapshot bindings. GET reads current TaskStore heads only and omits queued submissions without a
-Task record. Default and fixture launcher modes do not compose Product resources. Startup refuses
-missing resources and invocation-store migration; it does not start Runtime. Task detail/artifact
-routes, cancel, review, resume and Product UI remain unimplemented. Queue initialization remains
+Task record. The detail GET returns exact Task journal facts including the pinned snapshot ID, the
+current Run summary only when its exact scope resolves, and up to 128 Task-declared artifact metadata records from exact execution
+history lookup; it exposes no paths or bytes and does not claim byte verification. Snapshot ID and
+journal revisions do not provide complete configuration, review, or closure provenance. It fails
+closed on
+missing or mismatched history and gives fixture/foreign Tasks the same not-found response. Default
+and fixture launcher modes do not compose Product resources. Startup refuses
+missing resources and invocation-store migration; it does not start Runtime. Artifact-byte routes,
+cancel, review, resume storage/delivery and Product UI remain unimplemented.
+Queue initialization remains
 separate from Runtime open. A cleanly STOPPED v1 owner may start with
 the v2 resource set; an abandoned or recovery-fenced v1 owner must be recovered with the original
 seven-store implementation before provisioning the queue. Cancellation storage, review actor

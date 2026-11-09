@@ -12,6 +12,7 @@ import binascii
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Protocol, cast
@@ -23,12 +24,14 @@ from starlette.concurrency import run_in_threadpool
 
 from agent_harness.contracts.common import NonBlankText, OpaqueId, PositiveRevision
 from agent_harness.contracts.configuration import ConfigurationSnapshot, ProjectDefinition
+from agent_harness.contracts.execution import ArtifactRecord, ArtifactReference, RunScope
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
 from agent_harness.core.product_snapshot import (
     PRODUCT_WORKSPACE_REF,
     ProductSnapshotError,
     require_product_snapshot,
 )
+from agent_harness.state.execution import StoredExecutionBundle
 from agent_harness.state.interfaces import StorageError
 from agent_harness.state.product_catalog import ProductCatalog, SnapshotProvenance
 from agent_harness.state.product_submissions import (
@@ -37,7 +40,13 @@ from agent_harness.state.product_submissions import (
     ProductSubmissionStoreFull,
     StoredProductSubmission,
 )
-from agent_harness.state.tasks import TaskPage, TaskPageCursor
+from agent_harness.state.tasks import (
+    StoredTaskRecord,
+    TaskKey,
+    TaskPage,
+    TaskPageCursor,
+    immutable_task_inputs,
+)
 
 _API_PREFIX = "/api/v1"
 
@@ -46,6 +55,7 @@ _REVISION = TypeAdapter(PositiveRevision)
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _CURSOR_TOKEN = re.compile(r"^[A-Za-z0-9_-]{1,512}$")
 _MAX_TASK_PAGE_SIZE = 128
+_MAX_TASK_ARTIFACTS = 128
 _DEFAULT_TASK_PAGE_SIZE = 50
 
 
@@ -140,6 +150,8 @@ class _ProductTaskSubmissionStore(Protocol):
 
 
 class _ProductTaskStore(Protocol):
+    def get_task(self, key: TaskKey) -> StoredTaskRecord | None: ...
+
     def list_project_tasks(
         self,
         project_id: str,
@@ -147,6 +159,12 @@ class _ProductTaskStore(Protocol):
         after: TaskPageCursor | None,
         page_size: int,
     ) -> TaskPage: ...
+
+
+class _ProductTaskExecutionStore(Protocol):
+    def get_run_bundle(self, scope: RunScope) -> StoredExecutionBundle | None: ...
+
+    def get_artifact(self, reference: ArtifactReference) -> ArtifactRecord | None: ...
 
 
 class _ProductTaskApiResources(Protocol):
@@ -161,6 +179,9 @@ class _ProductTaskApiResources(Protocol):
 
     @property
     def tasks(self) -> _ProductTaskStore: ...
+
+    @property
+    def execution(self) -> _ProductTaskExecutionStore: ...
 
     @property
     def bindings(self) -> Sequence[_ProductTaskProjectBinding]: ...
@@ -341,6 +362,7 @@ class ProductTaskSubmissionService:
             )
         except Exception as error:
             raise _unavailable() from error
+
         if (
             project is None
             or project.project_id != valid_project_id
@@ -378,6 +400,132 @@ class ProductTaskSubmissionService:
             return page
         except Exception as error:
             raise _unavailable() from error
+
+    def get_task(self, project_id: str, task_id: str) -> dict[str, Any]:
+        """Return one exact Product Task journal head and only its declared history metadata."""
+        try:
+            valid_project_id = _ID.validate_python(project_id, strict=True)
+            valid_task_id = _ID.validate_python(task_id, strict=True)
+        except (ValidationError, TypeError, ValueError) as error:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Product Project or Task identifier is invalid"
+            ) from error
+
+        try:
+            self._resources.validate()
+            project = self._resources.configuration.get_latest_project(valid_project_id)
+            binding = next(
+                (item for item in self._resources.bindings if item.project_id == valid_project_id),
+                None,
+            )
+        except Exception as error:
+            raise _unavailable() from error
+        if (
+            project is None
+            or project.project_id != valid_project_id
+            or binding is None
+            or binding.role_id not in project.enabled_role_ids
+        ):
+            raise ProductTaskApiError(404, "not_found", "the Product Task was not found")
+
+        key = TaskKey(project_id=valid_project_id, task_id=valid_task_id)
+        try:
+            stored = self._resources.tasks.get_task(key)
+            if (
+                stored is None
+                or stored.task.project_id != valid_project_id
+                or stored.task.task_id != valid_task_id
+            ):
+                raise ProductTaskApiError(404, "not_found", "the Product Task was not found")
+            if stored.task.runner_kind != "PRODUCT":
+                raise ProductTaskApiError(404, "not_found", "the Product Task was not found")
+            if stored.storage_revision <= 0:
+                raise ValueError("TaskStore returned an invalid journal revision")
+
+            current_run: dict[str, Any] | None = None
+            run_storage_revision: int | None = None
+            if stored.current_run is not None:
+                scope = stored.current_run
+                if scope.project_id != valid_project_id or scope.task_id != valid_task_id:
+                    raise ValueError("TaskStore returned a mismatched current Run scope")
+                bundle = self._resources.execution.get_run_bundle(scope)
+                if (
+                    not isinstance(bundle, StoredExecutionBundle)
+                    or bundle.scope != scope
+                    or bundle.bundle.run.scope != scope
+                    or bundle.bundle.task.project_id != valid_project_id
+                    or bundle.bundle.task.task_id != valid_task_id
+                    or bundle.bundle.task.runner_kind != "PRODUCT"
+                    or bundle.bundle.snapshot.snapshot_id != stored.task.snapshot_id
+                    or bundle.bundle.run.snapshot_id != stored.task.snapshot_id
+                    or immutable_task_inputs(bundle.bundle.task)
+                    != immutable_task_inputs(stored.task)
+                ):
+                    raise ValueError("current Run history is missing or mismatched")
+                run_storage_revision = bundle.storage_revision
+                run = bundle.bundle.run
+                current_run = {
+                    "run_id": run.scope.run_id,
+                    "state": run.state,
+                    "storage_revision": bundle.storage_revision,
+                    "created_at": _timestamp(run.created_at),
+                    "updated_at": _timestamp(run.updated_at),
+                    "finished_at": None if run.finished_at is None else _timestamp(run.finished_at),
+                }
+
+            if (
+                len(stored.task.result_artifact_refs) + len(stored.task.validation_artifact_refs)
+                > _MAX_TASK_ARTIFACTS
+            ):
+                raise ValueError("Task artifact summary exceeds its bound")
+            references = (
+                *(("RESULT", reference) for reference in stored.task.result_artifact_refs),
+                *(("VALIDATION", reference) for reference in stored.task.validation_artifact_refs),
+            )
+            artifacts: list[dict[str, Any]] = []
+            for category, reference in references:
+                if (
+                    reference.scope.project_id != valid_project_id
+                    or reference.scope.task_id != valid_task_id
+                ):
+                    raise ValueError("Task artifact reference is outside its scope")
+                artifact = self._resources.execution.get_artifact(reference)
+                if (
+                    not isinstance(artifact, ArtifactRecord)
+                    or artifact.artifact_id != reference.artifact_id
+                    or artifact.scope != reference.scope
+                ):
+                    raise ValueError("declared artifact history is missing or mismatched")
+                artifacts.append(_artifact_summary(artifact, category))
+
+            task = stored.task
+            return {
+                "task": {
+                    "project_id": task.project_id,
+                    "task_id": task.task_id,
+                    "snapshot_id": task.snapshot_id,
+                    "goal": task.goal,
+                    "constraints": task.constraints,
+                    "acceptance_criteria": task.acceptance_criteria,
+                    "state": task.state,
+                    "revision": stored.storage_revision,
+                    "created_at": _timestamp(task.created_at),
+                    "updated_at": _timestamp(task.updated_at),
+                    "finished_at": (
+                        None if task.finished_at is None else _timestamp(task.finished_at)
+                    ),
+                },
+                "current_run": current_run,
+                "artifacts": artifacts,
+                "evidence": {
+                    "task_journal_revision": stored.storage_revision,
+                    "current_run_storage_revision": run_storage_revision,
+                },
+            }
+        except ProductTaskApiError:
+            raise
+        except Exception as error:
+            raise _detail_unavailable() from error
 
     def _validate_snapshot(
         self,
@@ -454,6 +602,28 @@ def _unavailable() -> ProductTaskApiError:
     return ProductTaskApiError(
         503, "product_storage_unavailable", "the Product submission could not be recorded"
     )
+
+
+def _detail_unavailable() -> ProductTaskApiError:
+    return ProductTaskApiError(
+        503, "product_storage_unavailable", "the Product Task details are unavailable"
+    )
+
+
+def _timestamp(value: datetime) -> str:
+    return value.isoformat().replace("+00:00", "Z")
+
+
+def _artifact_summary(artifact: ArtifactRecord, category: str) -> dict[str, Any]:
+    return {
+        "artifact_id": artifact.artifact_id,
+        "run_id": artifact.scope.run_id,
+        "sha256": artifact.content_sha256,
+        "byte_count": artifact.byte_count,
+        "media_type": artifact.media_type,
+        "created_at": _timestamp(artifact.created_at),
+        "category": category,
+    }
 
 
 def _decode_task_page_cursor(token: str | None, project_id: str) -> TaskPageCursor | None:
@@ -625,6 +795,19 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
             },
             headers={"Cache-Control": "no-store"},
         )
+
+    @router.get(
+        "/projects/{project_id}/tasks/{task_id}",
+        summary="Read one Product Task",
+        description=(
+            "Returns the exact current Product Task journal record, its exact current Run summary "
+            "when retained history resolves, and bounded metadata for Task-declared artifacts. "
+            "Artifact bytes and storage paths are never returned."
+        ),
+    )
+    async def get_product_task(request: Request, project_id: str, task_id: str) -> JSONResponse:
+        detail = await run_in_threadpool(_service(request).get_task, project_id, task_id)
+        return JSONResponse(detail, headers={"Cache-Control": "no-store"})
 
     app.include_router(router)
 

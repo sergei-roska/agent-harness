@@ -4456,3 +4456,38 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path),
   [queue protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), and focused
   [Product API tests](../tests/unit/test_product_task_submission_api.py).
+
+## 247. M2-T1 read-only Product Task detail API implemented (2026-11-09)
+
+- Added `GET /api/v1/product/projects/{project_id}/tasks/{task_id}` to the explicitly composed
+  Product router. It validates both opaque IDs and pinned resources, then confirms the current
+  configured Project/Role binding before one exact Project/Task TaskStore lookup. Absent, foreign,
+  and fixture Tasks return the same sanitized no-store not-found response; the handler does not
+  scan other Projects or Tasks.
+- The response projects the exact Task journal snapshot ID, goal, constraints, acceptance criteria,
+  state, revision, and timestamps. A present current Run pointer must resolve to the exact scoped bundle,
+  match the Task snapshot and immutable inputs, and have PRODUCT Task provenance; otherwise the
+  detail read fails closed. Run state, timestamps, and storage revision are read from that bundle.
+- At most 128 Task-declared result/validation references are resolved individually through exact
+  execution history lookup. The response includes artifact ID, producing Run ID, SHA-256, byte
+  count, media type, timestamp, and category. It exposes no bytes or paths and does not claim byte
+  verification. Evidence names the Task journal revision and the current Run storage revision when
+  present. This is limited snapshot/revision evidence, not complete configuration, review or closure
+  provenance. The route performs no writes, reconciliation, dispatch, recovery, or owner startup.
+- Verification: the focused Product API module passed 32 tests using in-memory Product ports and
+  direct ASGI requests, including 129-reference rejection, foreign and mismatched artifact
+  evidence, and sanitized TaskStore/Run-store read failures. Scoped Ruff lint/format and mypy passed
+  for the API and test module;
+  `git diff --check`, 7-bit ASCII, and local Markdown link checks passed. The regular `uv run`
+  attempt could not fetch the locked `langsmith==0.14.12` wheel because network DNS is unavailable;
+  the passing checks used the existing Python 3.13.12 project virtualenv with `PYTHONPATH` pinned to
+  this worktree's `src`. These tests do not establish SQLite-through-HTTP integration. No full
+  repository suite or live provider operation was run. The initial implementation review returned
+  APPROVE with no blockers; the later snapshot-ID response addition has not had a separate review.
+- Artifact-byte GET, cancellation, review, resume storage/delivery, Product UI, and end-to-end
+  SQLite owner delivery remain open. The user-approved STOPPED/STOPPING decision remains: queued
+  submissions and future Task-scoped resume requests wait for the next START; neither dispatches in
+  the stopping generation.
+- See the [Product API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
+  [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
+  [focused Product API tests](../tests/unit/test_product_task_submission_api.py).
