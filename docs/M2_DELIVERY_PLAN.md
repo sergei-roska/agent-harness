@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `9f38077`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `ee5d638`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1425,8 +1425,10 @@ open. See the [quota-wait reconciliation protocol](QUOTA_WAIT_RECONCILIATION_PRO
 ### M2-T1. Expose the Product task and result path
 
 Status: an additive local API contract proposal is available at
-[M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md). It awaits user review after an
-independent read-only PASS on 2026-11-09; no Product HTTP route is implemented.
+[M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md). Independent read-only review
+passed on 2026-11-09. User decision on 2026-11-09: retain accepted submissions while Runtime is
+stopped until the next START and include a Task-scoped resume route. Remaining request, status,
+cancellation, review and owner-delivery choices await user review; no Product HTTP route is implemented.
 Depends on: P3 and accepted Product catalog/runner contracts. Boundary: `control_plane/` Product
 service/API/operator surface, using existing catalog, Task/Run journals and Runtime command service.
 Agree the additive request/status/cancellation/review contract before implementation. Keep fixture

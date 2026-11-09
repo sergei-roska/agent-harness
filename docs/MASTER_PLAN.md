@@ -4070,3 +4070,15 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   integration acceptance remain open; do not infer it from these component tests.
 - See the [M2-P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain)
   and the [scope-launch tests](../tests/unit/test_codex_scope_launch.py).
+
+## 227. M2-T1 submission and resume surface decision (2026-11-09)
+
+- User decision: an accepted Product Task submission received while Runtime is stopped is persisted
+  and waits for the next START. Include a Task-scoped resume route in the Product Task API.
+- The HTTP handler still cannot dispatch or recover a Task directly; the existing Product owner
+  retains admission, recovery and drain authority. Behavior for a resume request while Runtime is
+  stopped or STOPPING remains undecided.
+- This resolves only those two T1 product choices. Request idempotency, exact status projection,
+  cancellation and review replay, result-byte response details, authorization and owner queue
+  delivery still require contract review. No Product HTTP route is implemented.
+- See the [T1 API proposal](M2_PRODUCT_TASK_API_PROPOSAL.md) and [delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
