@@ -40,6 +40,11 @@ and [section 226](docs/MASTER_PLAN.md#226-m2-codex-systemd-scope-integration-evi
 the [accepted transport amendment](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
 and the [M2 delivery map](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
 
+The direct ProductRunner/Codex adapter path also passed 7 tests with the fake AppServer and real
+disposable systemd user scopes, including artifact publication and review closure. It does not
+exercise installed-wheel Product owner recovery or real Codex execution. See [MASTER_PLAN section
+229](docs/MASTER_PLAN.md#229-m2-productrunner-fake-appserver-path-passed-with-real-scopes-2026-11-09).
+
 An additional installed-wheel recovery check injects an unknown profile-inventory entry after
 generation 2 owner death. Recovery leaves the START pending, retains generation 2 as
 `RECOVERY_REQUIRED`, keeps the owner lock available, and leaves both process-use journals at
