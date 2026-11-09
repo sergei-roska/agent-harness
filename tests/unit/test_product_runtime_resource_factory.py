@@ -1263,6 +1263,12 @@ def _configure_codex_capsule(
     role_id: str = ROLE,
     codex_binary: str | None = None,
     support_binary: str | None = None,
+    systemd_run_binary: str | None = None,
+    systemctl_binary: str | None = None,
+    busctl_binary: str | None = None,
+    env_binary: str | None = None,
+    runtime_directory: str | None = None,
+    cgroup_root_path: str | None = None,
     client_limits: dict[str, object] | None = None,
 ) -> tuple[str, Path]:
     profiles_root = root.parent / "codex-profiles"
@@ -1273,10 +1279,16 @@ def _configure_codex_capsule(
     (profile_root / "home").mkdir(mode=0o700)
     (profile_root / "profile.lock").touch(mode=0o600)
     (profile_root / "profile.lock").chmod(0o600)
-    runtime_dir = root.parent / "runtime-dir"
-    runtime_dir.mkdir(mode=0o700)
-    cgroup_root = root.parent / "cgroup-root"
-    cgroup_root.mkdir(mode=0o700)
+    runtime_dir = (
+        Path(runtime_directory) if runtime_directory is not None else root.parent / "runtime-dir"
+    )
+    if runtime_directory is None:
+        runtime_dir.mkdir(mode=0o700)
+    cgroup_root = (
+        Path(cgroup_root_path) if cgroup_root_path is not None else root.parent / "cgroup-root"
+    )
+    if cgroup_root_path is None:
+        cgroup_root.mkdir(mode=0o700)
     value = _provider_runtime_config()
     settings = cast(dict[str, object], value["settings"])
     settings["profiles_root"] = str(profiles_root)
@@ -1289,12 +1301,12 @@ def _configure_codex_capsule(
     settings["codex_binary"] = codex_binary or executable
     if client_limits is not None:
         cast(dict[str, object], settings["client_limits"]).update(client_limits)
-    settings["busctl_binary"] = executable
+    settings["busctl_binary"] = busctl_binary or executable
     scope = cast(dict[str, object], settings["scope"])
     scope.update(
-        systemd_run=executable,
-        systemctl=executable,
-        env_binary=executable,
+        systemd_run=systemd_run_binary or executable,
+        systemctl=systemctl_binary or executable,
+        env_binary=env_binary or executable,
         runtime_dir=str(runtime_dir),
         cgroup_root=str(cgroup_root),
     )

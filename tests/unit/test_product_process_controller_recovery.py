@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
-from scope_support import USER_MANAGER_AVAILABLE, stop_units
+from scope_support import PIDFD_OPEN_AVAILABLE, USER_MANAGER_AVAILABLE, stop_units
 from test_product_runtime_resource_factory import (
     RUNTIME,
     _configure_codex_capsule,
@@ -590,7 +590,10 @@ def test_systemd_test_owner_refuses_cross_mode_recovery_before_host_or_task_obse
     assert host_calls == []
 
 
-@pytest.mark.skipif(not USER_MANAGER_AVAILABLE, reason="no reachable systemd user manager")
+@pytest.mark.skipif(
+    not USER_MANAGER_AVAILABLE or not PIDFD_OPEN_AVAILABLE,
+    reason="requires a reachable systemd user manager and Python pidfd support",
+)
 def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
     tmp_path: Path,
 ) -> None:
@@ -607,6 +610,38 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
     support_binary = tmp_path / "fake-owner-python"
     shutil.copyfile(Path(sys.executable).resolve(), support_binary)
     support_binary.chmod(0o755)
+    systemd_run_binary = shutil.which("systemd-run")
+    systemctl_binary = shutil.which("systemctl")
+    busctl_binary = shutil.which("busctl")
+    env_binary = shutil.which("env")
+    if (
+        systemd_run_binary is None
+        or systemctl_binary is None
+        or busctl_binary is None
+        or env_binary is None
+    ):
+        pytest.skip("installed-wheel systemd test requires the local systemd tools")
+    systemd_run_binary = str(Path(systemd_run_binary).resolve(strict=True))
+    systemctl_binary = str(Path(systemctl_binary).resolve(strict=True))
+    busctl_binary = str(Path(busctl_binary).resolve(strict=True))
+    env_binary = str(Path(env_binary).resolve(strict=True))
+    copied_systemd_tools = tmp_path / "systemd-tools"
+    copied_systemd_tools.mkdir(mode=0o700)
+    copied_binaries: dict[str, str] = {}
+    for name, source in (
+        ("systemd-run", systemd_run_binary),
+        ("systemctl", systemctl_binary),
+        ("busctl", busctl_binary),
+        ("env", env_binary),
+    ):
+        destination = copied_systemd_tools / name
+        shutil.copyfile(source, destination)
+        destination.chmod(Path(source).stat().st_mode & 0o777)
+        copied_binaries[name] = str(destination)
+    systemd_run_binary = copied_binaries["systemd-run"]
+    systemctl_binary = copied_binaries["systemctl"]
+    busctl_binary = copied_binaries["busctl"]
+    env_binary = copied_binaries["env"]
     fake_codex = tmp_path / "offline-fake-codex"
     prepare_fake_app_server(fake_codex)
     provider_digest, _profiles_root = _configure_codex_capsule(
@@ -614,6 +649,12 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
         role_id=fixture_role_id,
         codex_binary=str(fake_codex),
         support_binary=str(support_binary),
+        systemd_run_binary=systemd_run_binary,
+        systemctl_binary=systemctl_binary,
+        busctl_binary=busctl_binary,
+        env_binary=env_binary,
+        runtime_directory=f"/run/user/{os.getuid()}",
+        cgroup_root_path="/sys/fs/cgroup",
     )
 
     from agent_harness.contracts import GlobalInstructionBundle

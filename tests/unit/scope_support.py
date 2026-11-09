@@ -13,6 +13,7 @@ import pytest
 
 _RUNTIME = f"/run/user/{os.getuid()}"
 _ENV = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": _RUNTIME}
+PIDFD_OPEN_AVAILABLE = hasattr(os, "pidfd_open")
 
 
 def _probe() -> bool:
