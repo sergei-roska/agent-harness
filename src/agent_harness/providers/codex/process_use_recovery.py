@@ -54,6 +54,7 @@ from agent_harness.providers.codex.unit_stopper import (
 )
 from agent_harness.state.invocations import (
     ProcessUseJournalStore,
+    ProviderInvocationKey,
     ProviderProcessUseCursor,
     ProviderProcessUseEvent,
     ProviderProcessUseEventInput,
@@ -108,6 +109,9 @@ _SubtreeObserver = Callable[..., CgroupV2SubtreeSnapshot]
 _InventoryObserver = Callable[..., CgroupV2ProfileScopeInventory]
 _LockAcquirer = Callable[[RecoveryCapsuleV2, str], HeldProfileRecoveryLock]
 _Stopper = Callable[..., Awaitable[UnitStopResult]]
+_LockedResultConsumer = Callable[
+    [ProcessUseRecoveryResult, HeldProfileRecoveryLock], Awaitable[bool]
+]
 
 
 def _validate_record(
@@ -234,6 +238,58 @@ def _read_profile_records(
         for item in selected
     }
     if len(roots) != 1:
+        raise ProcessUseRecoveryError("profile process-use records have mismatched manager roots")
+    return tuple(selected)
+
+
+def _read_generation_records(
+    journal: ProcessUseJournalStore,
+    capsule: RecoveryCapsuleV2,
+    runtime_id: str,
+    owner_generation: int,
+) -> tuple[_ValidatedRecord, ...]:
+    cursor: ProviderProcessUseCursor | None = None
+    watermark: int | None = None
+    seen_ids: set[str] = set()
+    selected: list[_ValidatedRecord] = []
+    while True:
+        page = journal.list_process_uses(runtime_id, owner_generation, limit=64, cursor=cursor)
+        for record in page.records:
+            parent = record.intent
+            if parent.runtime_id != runtime_id or parent.owner_generation != owner_generation:
+                raise ProcessUseRecoveryError("process-use page crossed its generation boundary")
+            if parent.process_use_id in seen_ids:
+                raise ProcessUseRecoveryError("process-use pagination repeated an identity")
+            seen_ids.add(parent.process_use_id)
+            if parent.profile_id not in {item.profile_id for item in capsule.profiles}:
+                raise ProcessUseRecoveryError("process-use profile is absent from the capsule")
+            selected.append(
+                _validate_record(record, capsule, runtime_id, owner_generation, parent.profile_id)
+            )
+        next_cursor = page.next_cursor
+        if next_cursor is None:
+            break
+        if (
+            next_cursor.runtime_id != runtime_id
+            or next_cursor.owner_generation != owner_generation
+            or (
+                cursor is not None
+                and next_cursor.after_process_use_id <= cursor.after_process_use_id
+            )
+            or (watermark is not None and next_cursor.snapshot_rowid != watermark)
+        ):
+            raise ProcessUseRecoveryError("process-use pagination cursor is inconsistent")
+        watermark = next_cursor.snapshot_rowid
+        cursor = next_cursor
+    roots_by_profile: dict[str, set[tuple[object, object]]] = {}
+    for item in selected:
+        roots_by_profile.setdefault(item.intent.profile_id, set()).add(
+            (
+                item.intent.manager_control_group_root,
+                item.intent.manager_control_group_root_identity,
+            )
+        )
+    if any(len(roots) != 1 for roots in roots_by_profile.values()):
         raise ProcessUseRecoveryError("profile process-use records have mismatched manager roots")
     return tuple(selected)
 
@@ -435,12 +491,17 @@ async def recover_profile_process_uses(
         observe_cgroup_v2_profile_scope_inventory
     ),
     _clock: Callable[[], datetime] | None = None,
+    target_invocation_key: ProviderInvocationKey | None = None,
+    _locked_result_consumer: _LockedResultConsumer | None = None,
 ) -> ProcessUseRecoveryResult:
     """Recover every retained V2 process use for one profile under caller-owned fences.
 
     The caller supplies and holds the Runtime recovery fence. This coordinator grants no Product
-    Runtime authority. Exact stop also requires the caller's RecoveryStopGuard. Valid terminal
-    records are idempotently retained; unresolved records are handled as one profile batch.
+    Runtime authority. Exact stop also requires the caller's RecoveryStopGuard. Without a target,
+    unresolved records are handled as one profile batch. An exact Task target may be paired with a
+    private consumer callback, which runs only after proof append/readback and while the profile
+    recovery lock and caller fence remain held. The callback receives the held lock so a future
+    admission-bound issuer can revalidate it at its own consumption boundary.
     """
     if type(capsule) is not RecoveryCapsuleV2:
         raise ProcessUseRecoveryError("recovery requires an exact V2 capsule")
@@ -451,12 +512,45 @@ async def recover_profile_process_uses(
         or stop_guard is None
     ):
         raise ProcessUseRecoveryError("recovery identity, caller fence, or stop guard is invalid")
+    if (target_invocation_key is None) != (_locked_result_consumer is None):
+        raise ProcessUseRecoveryError(
+            "exact Task invocation and lock-held result consumer must be supplied together"
+        )
+    if (
+        target_invocation_key is not None
+        and type(target_invocation_key) is not ProviderInvocationKey
+    ):
+        raise ProcessUseRecoveryError("target invocation key is invalid")
     clock: Callable[[], datetime] = (lambda: datetime.now(UTC)) if _clock is None else _clock
 
     async with recovery_fence:
         verify_capsule_physical_identities(capsule)
-        records = _read_profile_records(journal, capsule, runtime_id, owner_generation, profile_id)
-        pending = tuple(item for item in records if not item.terminal)
+        generation_records: tuple[_ValidatedRecord, ...] | None = None
+        if target_invocation_key is None:
+            records = _read_profile_records(
+                journal, capsule, runtime_id, owner_generation, profile_id
+            )
+        else:
+            generation_records = _read_generation_records(
+                journal, capsule, runtime_id, owner_generation
+            )
+            records = tuple(
+                item for item in generation_records if item.intent.profile_id == profile_id
+            )
+        selected_records = records
+        if target_invocation_key is not None:
+            matches = tuple(
+                item
+                for item in generation_records or ()
+                if isinstance(item.intent, TaskAttemptProcessUseIntentV2)
+                and item.intent.invocation_key == target_invocation_key
+            )
+            if len(matches) != 1 or matches[0].intent.profile_id != profile_id:
+                raise ProcessUseRecoveryError(
+                    "exact Task invocation does not select one retained process use"
+                )
+            selected_records = matches
+        pending = tuple(item for item in selected_records if not item.terminal)
         known_units = {item.intent.unit_name for item in records}
         initial_snapshots: dict[str, CgroupV2SubtreeSnapshot] = {}
 
@@ -466,6 +560,10 @@ async def recover_profile_process_uses(
             async with _manager_factory(item.intent, item.parent, capsule) as anchor:
                 initial_unit = await _unit_observer(item.intent, item.parent, capsule, anchor)
                 if isinstance(initial_unit, UnitPresentActiveObservation):
+                    if target_invocation_key is not None:
+                        raise ProcessUseRecoveryError(
+                            "exact Task recovery requires prior owner cleanup of the active unit"
+                        )
                     stop_result = await _stopper(
                         item.intent,
                         item.parent,
@@ -492,7 +590,7 @@ async def recover_profile_process_uses(
         with ExitStack() as resources:
             profile_lock = resources.enter_context(_lock_acquirer(capsule, profile_id))
             profile_lock.revalidate()
-            for item in records:
+            for item in selected_records:
                 async with _manager_factory(item.intent, item.parent, capsule) as anchor:
                     manager_before = await anchor.revalidate()
                     before = await _unit_observer(item.intent, item.parent, capsule, anchor)
@@ -575,10 +673,15 @@ async def recover_profile_process_uses(
 
             # Ensure no history changed after the initial full-page validation. Terminal records
             # stay terminal; newly appended proofs are re-read and validated on the next pass.
-            latest_records = _read_profile_records(
-                journal, capsule, runtime_id, owner_generation, profile_id
+            latest_records = (
+                _read_generation_records(journal, capsule, runtime_id, owner_generation)
+                if generation_records is not None
+                else _read_profile_records(
+                    journal, capsule, runtime_id, owner_generation, profile_id
+                )
             )
-            if latest_records != records:
+            expected_records = generation_records if generation_records is not None else records
+            if latest_records != expected_records:
                 raise ProcessUseRecoveryError("profile process-use history changed during recovery")
 
             for item in pending:
@@ -607,16 +710,50 @@ async def recover_profile_process_uses(
                     readback is None
                     or readback.intent != item.parent
                     or len(readback.events) != len(item.record.events) + 1
+                    or readback.events[:-1] != item.record.events
                     or readback.events[-1] != stored
                 ):
                     raise ProcessUseRecoveryError("PROVEN_EMPTY append readback differs")
                 appended.append(stored)
 
-        return ProcessUseRecoveryResult(
-            events=tuple(appended),
-            recovered_process_use_ids=tuple(event.process_use_id for event in appended),
-            already_proven_empty_ids=tuple(
-                item.intent.process_use_id for item in records if item.terminal
-            ),
-            profile_inventory=inventory,
-        )
+            if generation_records is not None:
+                post_append_records = _read_generation_records(
+                    journal, capsule, runtime_id, owner_generation
+                )
+                expected_record_map = {
+                    item.record.intent.process_use_id: item.record for item in generation_records
+                }
+                for item in pending:
+                    stored = next(
+                        event
+                        for event in appended
+                        if event.process_use_id == item.intent.process_use_id
+                    )
+                    expected_record_map[item.intent.process_use_id] = item.record.model_copy(
+                        update={"events": (*item.record.events, stored)}
+                    )
+                if len(post_append_records) != len(expected_record_map) or any(
+                    expected_record_map.get(item.record.intent.process_use_id) != item.record
+                    for item in post_append_records
+                ):
+                    raise ProcessUseRecoveryError(
+                        "generation process-use history changed during proof persistence"
+                    )
+
+            result = ProcessUseRecoveryResult(
+                events=tuple(appended),
+                recovered_process_use_ids=tuple(event.process_use_id for event in appended),
+                already_proven_empty_ids=tuple(
+                    item.intent.process_use_id for item in selected_records if item.terminal
+                ),
+                profile_inventory=inventory,
+            )
+            if _locked_result_consumer is not None:
+                profile_lock.revalidate()
+                consumed = await _locked_result_consumer(result, profile_lock)
+                profile_lock.revalidate()
+                if not consumed:
+                    raise ProcessUseRecoveryError(
+                        "lock-held proof consumer refused the recovery result"
+                    )
+        return result

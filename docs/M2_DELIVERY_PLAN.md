@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `37ab7ac`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `cb8587c`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -886,6 +886,15 @@ pass, fresh evidence and stable journal, exact append/readback, lock retention t
 single-use consumption under admission, no issuance for quota or unresolved paths, owner/Task/Attempt
 revalidation, STOP and cancellation races, and recovery fallback. The runtime remains fail-closed.
 See the [accepted protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-active-generation-task-boundary-recovery-pass-contract).
+
+Implementation progress: a standalone private recovery path now selects exactly one retained Task
+process use by `ProviderInvocationKey`, validates the complete generation journal, and retains the
+capsule-pinned profile recovery lock through a typed result-consumer callback. It refuses an active
+unit and requires prior owner cleanup. It writes no other pending profile record and rechecks full
+generation membership after target append before consumer entry. The callback receives the held
+lock for consumption-boundary revalidation. This does not establish
+RUNNING-owner authority, completed cleanup, issuer capability, admission wiring, or ProductRuntime
+behavior. Batch recovery remains compatible.
 
 #### M2-P2b-2z. Consume typed boundary candidates under generation admission
 

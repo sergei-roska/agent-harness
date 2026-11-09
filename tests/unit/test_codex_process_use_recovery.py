@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import hashlib
 import os
@@ -59,6 +60,7 @@ from agent_harness.providers.codex.profile_recovery_lock import (
 from agent_harness.providers.codex.recovery_capsule import capsule_sha256
 from agent_harness.providers.codex.unit_stopper import UnitStopResult
 from agent_harness.state.invocations import (
+    ProviderInvocationKey,
     ProviderProcessUseCursor,
     ProviderProcessUseEvent,
     ProviderProcessUseEventInput,
@@ -528,6 +530,263 @@ async def test_recovery_stops_exact_active_unit_then_appends_under_lock_and_fenc
         i for i, value in enumerate(operations) if value == "manager"
     )
     assert operations[-1] == "fence-exit"
+    lock = acquire_profile_recovery_lock(capsule, intent.profile_id)
+    lock.release()
+
+
+@pytest.mark.asyncio
+async def test_exact_task_recovery_keeps_profile_lock_through_result_consumer(
+    tmp_path: Path,
+) -> None:
+    capsule, intent, _parent, journal = _setup(tmp_path)
+    operations: list[str] = []
+    unit_observer, subtree, inventory = _batch_observers(capsule, (intent,), operations)
+    consumed: list[Any] = []
+
+    async def consume(result: Any, held_lock: Any) -> bool:
+        assert result.recovered_process_use_ids == (intent.process_use_id,)
+        assert journal.lock_path is not None
+        held_lock.revalidate()
+        fd = os.open(journal.lock_path, os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+        consumed.append(result)
+        return True
+
+    result = await recover_profile_process_uses(
+        intent.runtime_id,
+        intent.owner_generation,
+        intent.profile_id,
+        capsule,
+        journal,
+        recovery_fence=_fence(journal, operations),
+        stop_guard=_StopGuard(),
+        _manager_factory=_factory(intent, capsule, operations),
+        _unit_observer=unit_observer,
+        _subtree_observer=subtree,
+        _inventory_observer=inventory,
+        _clock=lambda: NOW + timedelta(seconds=30),
+        target_invocation_key=intent.invocation_key,
+        _locked_result_consumer=consume,
+    )
+
+    assert consumed == [result]
+    assert result.events[0].event_kind == "PROVEN_EMPTY"
+    lock = acquire_profile_recovery_lock(capsule, intent.profile_id)
+    lock.release()
+
+
+@pytest.mark.asyncio
+async def test_exact_task_recovery_refuses_missing_invocation_before_observation(
+    tmp_path: Path,
+) -> None:
+    capsule, intent, _parent, journal = _setup(tmp_path)
+    operations: list[str] = []
+    wrong_key = ProviderInvocationKey.model_validate(
+        {
+            **intent.invocation_key.model_dump(mode="python"),
+            "request_id": "request.other",
+        }
+    )
+
+    async def consume(_result: Any, _held_lock: Any) -> bool:
+        raise AssertionError("missing invocation must not reach the consumer")
+
+    with pytest.raises(ProcessUseRecoveryError, match="does not select one"):
+        await recover_profile_process_uses(
+            intent.runtime_id,
+            intent.owner_generation,
+            intent.profile_id,
+            capsule,
+            journal,
+            recovery_fence=_fence(journal, operations),
+            stop_guard=_StopGuard(),
+            target_invocation_key=wrong_key,
+            _locked_result_consumer=consume,
+        )
+
+    assert journal.appended == []
+
+
+@pytest.mark.asyncio
+async def test_exact_task_recovery_does_not_stop_active_unit(tmp_path: Path) -> None:
+    capsule, intent, _parent, journal = _setup(tmp_path)
+    operations: list[str] = []
+
+    async def unit_observer(*_args: Any) -> Any:
+        return _active(intent, NOW)
+
+    async def consume(_result: Any, _held_lock: Any) -> bool:
+        raise AssertionError("active unit must not reach the consumer")
+
+    async def stopper(*_args: Any) -> UnitStopResult:
+        raise AssertionError("active exact-target recovery must not stop the unit")
+
+    with pytest.raises(ProcessUseRecoveryError, match="prior owner cleanup"):
+        await recover_profile_process_uses(
+            intent.runtime_id,
+            intent.owner_generation,
+            intent.profile_id,
+            capsule,
+            journal,
+            recovery_fence=_fence(journal, operations),
+            stop_guard=_StopGuard(),
+            _manager_factory=_factory(intent, capsule, operations),
+            _stopper=stopper,
+            _unit_observer=unit_observer,
+            target_invocation_key=intent.invocation_key,
+            _locked_result_consumer=consume,
+        )
+
+    assert journal.appended == []
+
+
+@pytest.mark.asyncio
+async def test_exact_task_recovery_rejects_duplicate_invocation_in_generation(
+    tmp_path: Path,
+) -> None:
+    capsule, intent, _parent, journal = _setup(tmp_path)
+    duplicate = _typed_intent_v2(capsule)
+    duplicate_parent = _parent_v2(duplicate)
+    journal.add_record(
+        ProviderProcessUseRecord(
+            intent=duplicate_parent,
+            intent_digest=hashlib.sha256(duplicate_parent.intent_payload).hexdigest(),
+            events=(),
+        )
+    )
+    operations: list[str] = []
+
+    async def consume(_result: Any, _held_lock: Any) -> bool:
+        raise AssertionError("duplicate invocation must not reach the consumer")
+
+    with pytest.raises(ProcessUseRecoveryError, match="does not select one"):
+        await recover_profile_process_uses(
+            intent.runtime_id,
+            intent.owner_generation,
+            intent.profile_id,
+            capsule,
+            journal,
+            recovery_fence=_fence(journal, operations),
+            stop_guard=_StopGuard(),
+            target_invocation_key=intent.invocation_key,
+            _locked_result_consumer=consume,
+        )
+
+    assert journal.appended == []
+
+
+@pytest.mark.asyncio
+async def test_exact_task_recovery_rechecks_complete_journal_after_append(
+    tmp_path: Path,
+) -> None:
+    capsule, intent, _parent, journal = _setup(tmp_path)
+    other = _typed_intent_v2(capsule).model_copy(
+        update={
+            "invocation_key": ProviderInvocationKey.model_validate(
+                {
+                    **intent.invocation_key.model_dump(mode="python"),
+                    "request_id": "request.other",
+                }
+            )
+        }
+    )
+    other_parent = _parent_v2(other)
+    journal.add_record(
+        ProviderProcessUseRecord(
+            intent=other_parent,
+            intent_digest=hashlib.sha256(other_parent.intent_payload).hexdigest(),
+            events=(),
+        )
+    )
+    original_append = journal.append_process_use_event
+
+    def append_then_change_other_record(
+        event: ProviderProcessUseEventInput,
+    ) -> ProviderProcessUseEvent:
+        stored = original_append(event)
+        other_record = journal.records[other.process_use_id]
+        changed_parent = other_record.intent.model_copy(
+            update={"intent_at": NOW + timedelta(seconds=1)}
+        )
+        journal.records[other.process_use_id] = other_record.model_copy(
+            update={"intent": changed_parent}
+        )
+        return stored
+
+    journal.append_process_use_event = append_then_change_other_record  # type: ignore[method-assign]
+    operations: list[str] = []
+    unit_observer, subtree, inventory = _batch_observers(capsule, (intent,), operations)
+
+    async def consume(_result: Any, _held_lock: Any) -> bool:
+        raise AssertionError("changed generation journal must not reach the consumer")
+
+    with pytest.raises(ProcessUseRecoveryError, match="changed during proof persistence"):
+        await recover_profile_process_uses(
+            intent.runtime_id,
+            intent.owner_generation,
+            intent.profile_id,
+            capsule,
+            journal,
+            recovery_fence=_fence(journal, operations),
+            stop_guard=_StopGuard(),
+            _manager_factory=_factory(intent, capsule, operations),
+            _unit_observer=unit_observer,
+            _subtree_observer=subtree,
+            _inventory_observer=inventory,
+            _clock=lambda: NOW + timedelta(seconds=30),
+            target_invocation_key=intent.invocation_key,
+            _locked_result_consumer=consume,
+        )
+
+    assert journal.appended[0].event_kind == "PROVEN_EMPTY"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ("refusal", "exception", "cancellation"))
+async def test_exact_task_recovery_releases_lock_after_consumer_failure(
+    tmp_path: Path, failure: str
+) -> None:
+    capsule, intent, _parent, journal = _setup(tmp_path)
+    operations: list[str] = []
+    unit_observer, subtree, inventory = _batch_observers(capsule, (intent,), operations)
+
+    async def consume(_result: Any, _held_lock: Any) -> bool:
+        if failure == "exception":
+            raise RuntimeError("injected consumer failure")
+        if failure == "cancellation":
+            raise asyncio.CancelledError
+        return False
+
+    expected_error = (
+        ProcessUseRecoveryError
+        if failure == "refusal"
+        else asyncio.CancelledError
+        if failure == "cancellation"
+        else RuntimeError
+    )
+    with pytest.raises(expected_error):
+        await recover_profile_process_uses(
+            intent.runtime_id,
+            intent.owner_generation,
+            intent.profile_id,
+            capsule,
+            journal,
+            recovery_fence=_fence(journal, operations),
+            stop_guard=_StopGuard(),
+            _manager_factory=_factory(intent, capsule, operations),
+            _unit_observer=unit_observer,
+            _subtree_observer=subtree,
+            _inventory_observer=inventory,
+            _clock=lambda: NOW + timedelta(seconds=30),
+            target_invocation_key=intent.invocation_key,
+            _locked_result_consumer=consume,
+        )
+
+    assert journal.appended[0].event_kind == "PROVEN_EMPTY"
     lock = acquire_profile_recovery_lock(capsule, intent.profile_id)
     lock.release()
 
