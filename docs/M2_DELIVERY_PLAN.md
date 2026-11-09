@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `ad5f53f`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `ad1c7b8`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1283,6 +1283,12 @@ unit refusal, and crash-held lock release. This verifies the existing Codex scop
 the current host, not installed-wheel Product owner composition using real scopes. The complete P3
 matrix and owner STOP/cancellation/restart integration remain open. See
 [MASTER_PLAN section 226](MASTER_PLAN.md#226-m2-codex-systemd-scope-integration-evidence-2026-11-09).
+
+The direct ProductRunner/Codex adapter integration module also passed 7 tests with the fake
+AppServer and actual disposable systemd user scopes. It covers quota and thread exchange, Task
+artifacts and review closure, same-profile continuation, generation handoff, and refusal paths.
+This is direct ProductRunner evidence, not the installed-wheel Product owner recovery/STOP path or
+real Codex execution. See [MASTER_PLAN section 229](MASTER_PLAN.md#229-m2-productrunner-fake-appserver-path-passed-with-real-scopes-2026-11-09).
 
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 

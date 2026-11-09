@@ -4097,3 +4097,17 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   needs a supported binary plus new bounded live-check authorization.
 - See the [M2 live-admission inventory](M2_LIVE_ADMISSION.md#evidence-matrix), [runner pin](CODEX_RUNNER.md)
   and [S2 delivery card](M2_DELIVERY_PLAN.md#m2-s2-obtain-bounded-current-path-live-evidence).
+
+## 229. M2 ProductRunner fake-AppServer path passed with real scopes (2026-11-09)
+
+- `/home/sr/.local/bin/uv run --locked pytest -q tests/unit/test_codex_product_runner.py` passed
+  7 tests. The user-manager-gated cases used the fake AppServer in actual disposable systemd user
+  scopes; test state remained in temporary directories and the fixtures stopped their units.
+- Coverage includes the Codex adapter and quota path through ProductRunner, Task and Run evidence,
+  an approval-backed artifact and review closure, same-profile continuation with a fresh thread and
+  checkpoint, generation handoff binding, guard refusal and TEST_ONLY provenance refusal.
+- No real Codex CLI, provider-backed App Server, profile credentials, account, model turn or paid
+  operation was used. This verifies direct ProductRunner with the fake server and real host scopes,
+  not the installed-wheel Product owner recovery/STOP path or complete M2-03/P3 acceptance.
+- See the [test module](../tests/unit/test_codex_product_runner.py), [P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain)
+  and [scope evidence](MASTER_PLAN.md#226-m2-codex-systemd-scope-integration-evidence-2026-11-09).
