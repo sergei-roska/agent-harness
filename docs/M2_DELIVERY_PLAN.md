@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `cb8587c`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `cc83665`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -889,10 +889,11 @@ See the [accepted protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepte
 
 Implementation progress: a standalone private recovery path now selects exactly one retained Task
 process use by `ProviderInvocationKey`, validates the complete generation journal, and retains the
-capsule-pinned profile recovery lock through a typed result-consumer callback. It refuses an active
-unit and requires prior owner cleanup. It writes no other pending profile record and rechecks full
-generation membership after target append before consumer entry. The callback receives the held
-lock for consumption-boundary revalidation. This does not establish
+capsule-pinned profile recovery lock through its async session context. It refuses an active unit and
+requires prior owner cleanup. It writes no other pending profile record and rechecks full generation
+membership after target append before consumer entry. The legacy batch API remains a wrapper that
+releases its lock before returning. A typed result-consumer callback can also revalidate the held
+lock. This does not establish
 RUNNING-owner authority, completed cleanup, issuer capability, admission wiring, or ProductRuntime
 behavior. Batch recovery remains compatible.
 

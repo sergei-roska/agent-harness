@@ -27,10 +27,11 @@ An offline contract for active-generation Task-boundary recovery is accepted. It
 profile recovery-lock pass, stable journal proof, and issuer-backed one-use consumption under
 admission; the implementation remains fail-closed. See [MASTER_PLAN section 215](docs/MASTER_PLAN.md#215-m2-p2b-2y-active-generation-task-boundary-recovery-pass-contract-accepted-offline-2026-11-09).
 
-A private offline recovery primitive can now select one Task process use by exact invocation key,
-validate the complete generation journal, and retain the profile recovery lock through its result
-consumer. It does not provide active-owner authority, a cleanup-completed witness, issuer capability,
-or ProductRuntime wiring. See
+A private offline recovery session can now select one Task process use by exact invocation key,
+validate the complete generation journal, and retain the caller fence and profile recovery lock
+until the caller exits its async context. The legacy batch API still releases its lock before
+returning. This does not provide active-owner authority, a cleanup-completed witness, issuer
+capability, or ProductRuntime wiring. See
 [MASTER_PLAN section 217](docs/MASTER_PLAN.md#217-m2-p2b-2y-exact-invocation-lock-held-recovery-primitive-implemented-offline-2026-11-09).
 
 M2-P2b-2z adds an optional typed proof-consumer port to ProductRunner. When configured, automatic

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, ExitStack
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -83,6 +83,14 @@ class ProcessUseRecoveryResult:
     recovered_process_use_ids: tuple[str, ...]
     already_proven_empty_ids: tuple[str, ...]
     profile_inventory: CgroupV2ProfileScopeInventory
+
+
+@dataclass(frozen=True)
+class ProcessUseRecoverySession:
+    """Exact recovery result and lock capability retained until context exit."""
+
+    result: ProcessUseRecoveryResult
+    profile_lock: HeldProfileRecoveryLock
 
 
 @dataclass(frozen=True)
@@ -494,6 +502,54 @@ async def recover_profile_process_uses(
     target_invocation_key: ProviderInvocationKey | None = None,
     _locked_result_consumer: _LockedResultConsumer | None = None,
 ) -> ProcessUseRecoveryResult:
+    """Run recovery and release its profile lock before returning, for compatibility."""
+    async with recover_profile_process_use_session(
+        runtime_id,
+        owner_generation,
+        profile_id,
+        capsule,
+        journal,
+        recovery_fence=recovery_fence,
+        stop_guard=stop_guard,
+        _manager_factory=_manager_factory,
+        _lock_acquirer=_lock_acquirer,
+        _stopper=_stopper,
+        _unit_observer=_unit_observer,
+        _subtree_observer=_subtree_observer,
+        _inventory_observer=_inventory_observer,
+        _clock=_clock,
+        target_invocation_key=target_invocation_key,
+        _locked_result_consumer=_locked_result_consumer,
+    ) as session:
+        return session.result
+
+
+@asynccontextmanager
+async def recover_profile_process_use_session(
+    runtime_id: str,
+    owner_generation: int,
+    profile_id: str,
+    capsule: RecoveryCapsuleV2,
+    journal: ProcessUseJournalStore,
+    *,
+    recovery_fence: AbstractAsyncContextManager[None],
+    stop_guard: RecoveryStopGuard,
+    _manager_factory: Callable[..., AbstractAsyncContextManager[PinnedManagerAnchor]] = (
+        pinned_manager_anchor
+    ),
+    _lock_acquirer: Callable[..., HeldProfileRecoveryLock] = acquire_profile_recovery_lock,
+    _stopper: Callable[..., Awaitable[UnitStopResult]] = request_stop_exact_unit,
+    _unit_observer: Callable[..., Awaitable[UnitObservation]] = observe_exact_unit,
+    _subtree_observer: Callable[..., CgroupV2SubtreeSnapshot] = (
+        observe_cgroup_v2_subtree_snapshot
+    ),
+    _inventory_observer: Callable[..., CgroupV2ProfileScopeInventory] = (
+        observe_cgroup_v2_profile_scope_inventory
+    ),
+    _clock: Callable[[], datetime] | None = None,
+    target_invocation_key: ProviderInvocationKey | None = None,
+    _locked_result_consumer: _LockedResultConsumer | None = None,
+) -> AsyncIterator[ProcessUseRecoverySession]:
     """Recover every retained V2 process use for one profile under caller-owned fences.
 
     The caller supplies and holds the Runtime recovery fence. This coordinator grants no Product
@@ -756,4 +812,4 @@ async def recover_profile_process_uses(
                     raise ProcessUseRecoveryError(
                         "lock-held proof consumer refused the recovery result"
                     )
-        return result
+            yield ProcessUseRecoverySession(result=result, profile_lock=profile_lock)
