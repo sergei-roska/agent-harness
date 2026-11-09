@@ -4082,3 +4082,18 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   cancellation and review replay, result-byte response details, authorization and owner queue
   delivery still require contract review. No Product HTTP route is implemented.
 - See the [T1 API proposal](M2_PRODUCT_TASK_API_PROPOSAL.md) and [delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
+
+## 228. Current local Codex CLI version does not match supported pin (2026-11-09)
+
+- A read-only `/home/sr/.local/bin/codex --version` check returned `codex-cli 0.167.0`. The
+  code-level adapter and vendored protocol remain pinned to `0.166.0`; `CODEX_RUNNER.md` states
+  that unknown, older and newer versions are refused. The installed local binary therefore cannot
+  be used for current-path M2-S2 evidence without a separate compatibility update.
+- The official [Codex CLI 0.167.0 release](https://github.com/openai/codex/releases/tag/rust-v0.167.0)
+  is dated 2026-11-06. This citation establishes the upstream release identity, not compatibility
+  with the Harness adapter.
+- Only `--version` ran. No App Server handshake, profile/authentication read, quota observation,
+  provider Task, model turn, account action or paid operation occurred. S2 remains open and also
+  needs a supported binary plus new bounded live-check authorization.
+- See the [M2 live-admission inventory](M2_LIVE_ADMISSION.md#evidence-matrix), [runner pin](CODEX_RUNNER.md)
+  and [S2 delivery card](M2_DELIVERY_PLAN.md#m2-s2-obtain-bounded-current-path-live-evidence).

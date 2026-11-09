@@ -17,13 +17,20 @@ live acceptance of the hardened path.
 | Billing classification and in-turn guard | Offline quota classification fails closed for METERED/UNKNOWN; the subscription guard checks safe billing and availability and the adapter's in-turn subscription guard is tested with fakes. See [quota rules](CODEX_QUOTA.md#L64), [guard](../src/agent_harness/providers/codex/quota.py#L520), and [adapter preflight](../src/agent_harness/providers/codex/adapter.py#L851). Capability `billing.metered_controls` remains UNKNOWN. | The record observed a plus plan with no credits and no reached-type signal; it did not trigger exhaustion or billing changes. See [quota record](research/CODEX_LIVE_VERIFICATION.md#L38) and [signal limits](research/CODEX_LIVE_VERIFICATION.md#L191). | No current live billing classification, exhaustion handling, or in-turn guard behavior is established. Subscription labels and quota availability do not establish billing enforcement; UNKNOWN/METERED remain refused. |
 | Cancellation and provider error signals | Offline code drains cleanup on cancellation and maps `unauthorized` and `usageLimitExceeded` to explicit failure classes. See [adapter cleanup](../src/agent_harness/providers/codex/adapter.py#L640) and [error mapping](../src/agent_harness/providers/codex/adapter.py#L1574). | The live probes did not trigger logout, usage exhaustion, or those error signals. See [live limits](research/CODEX_LIVE_VERIFICATION.md#L191). | Current real signals, teardown behavior under current scoped composition, and classification after interrupted/ambiguous effects remain unverified live. Offline fake tests are not live evidence. |
 
+Current-host follow-up (2026-11-09): a read-only `codex --version` resolved
+`/home/sr/.local/bin/codex` and returned `codex-cli 0.167.0`. This does not match the supported
+adapter and vendored protocol pin `0.166.0`, so the installed binary is not eligible for M2-S2.
+The check invoked only `--version`; it did not start App Server, read a profile, inspect
+authentication, observe quota, or make a model turn. See the official [Codex CLI 0.167.0 release](https://github.com/openai/codex/releases/tag/rust-v0.167.0).
+
 ## Current boundary
 
 The 2026-11-04 authorization covered at most ten subscription threads on Codex
 Home, with no credits, reset-credit use, login, or account switching. All ten were
 used. No new live model-turn allowance is currently recorded. Any new bounded
 live-check authorization, including the binary/profile and action limits, must be
-obtained before probes; it is not implied by the earlier authorization.
+obtained before probes; it is not implied by the earlier authorization. The supported binary
+version mismatch above must also be resolved before any live check.
 
 Only two decisions remain user-owned for this inventory: the paid-use scope (if
 any), and authorization limits for a new bounded live check. Exact CLI candidates,
