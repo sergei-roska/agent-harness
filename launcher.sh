@@ -3,24 +3,36 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: ./launcher.sh [--port PORT] [--fixture-root ABSOLUTE_PATH] [--help]
+Usage: ./launcher.sh [--port PORT] [--fixture-root ABSOLUTE_PATH |
+  --product-state-root ABSOLUTE_PATH --product-runtime-id ID
+  --product-snapshot-binding PROJECT:REVISION:SNAPSHOT ...] [--help]
 
 Start the local Agent Harness Control Plane bootstrap.
   --port PORT                    Bind to localhost on PORT (1-65535; default: 8000)
   --fixture-root ABSOLUTE_PATH   Enable the offline test-only fixture API. An absent
                                  directory is created (mode 0700); an existing one is
                                  only validated. Without it only /api/v1/status answers.
+  --product-state-root ABSOLUTE_PATH
+                                 Enable the queue-only Product submission API using an
+                                 existing Product Runtime root. It is never created or migrated.
+  --product-runtime-id ID        Product Runtime identity for the existing root.
+  --product-snapshot-binding PROJECT:REVISION:SNAPSHOT
+                                 Server-owned existing snapshot binding; repeat per Project.
   --help                         Show this help without syncing dependencies
 
-UI is available at /ui/. The root redirects to it. Health is at /health, the fixture
-API is under /api/v1/ and API docs are at /docs. There is no product Runtime; the
-fixture Runtime runs only after an explicit START and only with the offline fake
-provider.
+UI is available at /ui/. The root redirects to it. Health is at /health, APIs are
+under /api/v1/, and API docs are at /docs. Fixture and Product roots cannot be enabled
+together. Product mode only queues submissions; it does not start Runtime or dispatch.
+Product resources must already exist, use the supported offline fake boundary, and have
+the selected snapshots bound to exact Project revisions.
 EOF
 }
 
 port=8000
 fixture_root=
+product_state_root=
+product_runtime_id=
+product_snapshot_bindings=()
 while (($#)); do
     case "$1" in
         --help|-h)
@@ -58,12 +70,62 @@ while (($#)); do
                 exit 2
             fi
             ;;
+        --product-state-root)
+            if (($# < 2)); then
+                printf 'Error: --product-state-root requires a value.\n' >&2
+                exit 2
+            fi
+            product_state_root=$2
+            shift 2
+            if [[ -z $product_state_root || $product_state_root != /* || $product_state_root == *$'\n'* ]]; then
+                printf 'Error: --product-state-root must be a non-empty absolute path.\n' >&2
+                exit 2
+            fi
+            ;;
+        --product-runtime-id)
+            if (($# < 2)); then
+                printf 'Error: --product-runtime-id requires a value.\n' >&2
+                exit 2
+            fi
+            product_runtime_id=$2
+            shift 2
+            if [[ -z $product_runtime_id || $product_runtime_id == *$'\n'* ]]; then
+                printf 'Error: --product-runtime-id must be non-empty.\n' >&2
+                exit 2
+            fi
+            ;;
+        --product-snapshot-binding)
+            if (($# < 2)); then
+                printf 'Error: --product-snapshot-binding requires a value.\n' >&2
+                exit 2
+            fi
+            product_snapshot_bindings+=("$2")
+            shift 2
+            if [[ -z ${product_snapshot_bindings[-1]} || ${product_snapshot_bindings[-1]} == *$'\n'* ]]; then
+                printf 'Error: --product-snapshot-binding must be non-empty.\n' >&2
+                exit 2
+            fi
+            ;;
         *)
             printf 'Error: unknown option: %s\n' "$1" >&2
             exit 2
             ;;
     esac
 done
+
+if [[ -n $fixture_root && -n $product_state_root ]]; then
+    printf 'Error: --fixture-root and --product-state-root are mutually exclusive.\n' >&2
+    exit 2
+fi
+if [[ -n $product_state_root ]]; then
+    if [[ -z $product_runtime_id || ${#product_snapshot_bindings[@]} -lt 1 || ${#product_snapshot_bindings[@]} -gt 16 ]]; then
+        printf 'Error: Product mode requires a Runtime ID and 1 to 16 snapshot bindings.\n' >&2
+        exit 2
+    fi
+elif [[ -n $product_runtime_id || ${#product_snapshot_bindings[@]} -gt 0 ]]; then
+    printf 'Error: Product Runtime ID and snapshot bindings require --product-state-root.\n' >&2
+    exit 2
+fi
 
 script_path=${BASH_SOURCE[0]}
 if [[ $script_path == */* ]]; then
@@ -109,6 +171,9 @@ if [[ -n $fixture_root ]]; then
 else
     printf 'Fixture API is not configured (pass --fixture-root ABSOLUTE_PATH); no execution is started.\n'
 fi
+if [[ -n $product_state_root ]]; then
+    printf 'Queue-only Product API enabled for existing Runtime %s; no Runtime is started.\n' "$product_runtime_id"
+fi
 # Uvicorn's CLI consumes UVICORN_* and WEB_CONCURRENCY environment settings.
 while IFS= read -r name; do
     unset "$name"
@@ -117,5 +182,11 @@ unset WEB_CONCURRENCY FORWARDED_ALLOW_IPS
 serve_arguments=(--port "$port")
 if [[ -n $fixture_root ]]; then
     serve_arguments+=(--fixture-root "$fixture_root")
+fi
+if [[ -n $product_state_root ]]; then
+    serve_arguments+=(--product-state-root "$product_state_root" --product-runtime-id "$product_runtime_id")
+    for binding in "${product_snapshot_bindings[@]}"; do
+        serve_arguments+=(--product-snapshot-binding "$binding")
+    done
 fi
 exec "$python" -I -m agent_harness.control_plane.serve "${serve_arguments[@]}"

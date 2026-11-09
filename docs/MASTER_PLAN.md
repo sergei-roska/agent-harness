@@ -4412,3 +4412,25 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - See the [Product API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
   [submission storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), and focused
   [route tests](../tests/unit/test_product_task_submission_api.py).
+
+## 245. M2-T1 explicit existing-resource Product API launcher composition (2026-11-09)
+
+- Added launcher flags for an existing Product state root, Runtime ID and bounded server-owned
+  Project-revision snapshot bindings. This enables only the queue-only Product submission route;
+  default and fixture modes remain separate, and startup does not start Runtime or dispatch Tasks.
+- Composition pins the pre-existing Runtime binding before and after resource open, validates that
+  selected Projects belong to the Runtime, and refuses invocation-store migration before opening
+  constructors. It never provisions or repairs Product state. Startup errors are sanitized.
+- The focused checks cover exact binding selection, malformed and duplicate binding refusal,
+  existing-resource composition, root binding drift, CLI argument combinations, and refusal to
+  migrate invocation store formats v2 and v3 without writes, plus a successful v4 open without file
+  changes. Locked scoped Ruff, format and mypy checks and launcher syntax/help checks passed.
+  Independent architecture review returned PASS. Full repository tests were not run.
+- The explicit mode is documented as offline fake-only. No Product UI, Runtime start, Task
+  dispatch, resume route, cancellation/review route, live provider, model turn, account mutation,
+  paid operation or external write is enabled.
+- See the [Product API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
+  [submission storage protocol](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md),
+  [delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path),
+  [launcher](../launcher.sh), and focused
+  [serve composition checks](../tests/unit/test_product_task_api_serve.py).

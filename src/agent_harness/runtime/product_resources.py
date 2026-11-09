@@ -1174,6 +1174,7 @@ class ProductRuntimeResourceFactory:
         runtime_id: str,
         *,
         expected_provider_runtime_digest: str = "ABSENT",
+        allow_invocation_migrations: bool = True,
     ) -> None:
         self._state_root = state_root
         self._runtime_id = runtime_id
@@ -1191,6 +1192,9 @@ class ProductRuntimeResourceFactory:
                 "provider-runtime launch digest is invalid"
             )
         self._expected_provider_runtime_digest = expected_provider_runtime_digest
+        if type(allow_invocation_migrations) is not bool:
+            raise ValueError("allow_invocation_migrations must be a bool")
+        self._allow_invocation_migrations = allow_invocation_migrations
 
     def open_existing(self) -> ProductRuntimeResources:
         loader = ProductRuntimeManifestLoader(self._state_root)
@@ -1225,6 +1229,11 @@ class ProductRuntimeResourceFactory:
             )
             if store_format.filename == "invocations.sqlite":
                 invocation_version = version
+
+        if not self._allow_invocation_migrations and invocation_version != 4:
+            raise ProductResourceStoreError(
+                "Product invocation format requires an explicit Runtime migration"
+            )
 
         project_ids = tuple(binding.project_id for binding in observation.manifest.projects)
         directory_identities = _check_resource_directories(paths, project_ids, allow_missing=False)

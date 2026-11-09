@@ -6,9 +6,12 @@ Product SQLite queue implementation is independently accepted offline. Tracked P
 delivery is implemented offline: the owner checks queues before scheduler discovery and reconciles at
 most one request per owner turn. A protected queue-only Product submission POST route is implemented
 for an explicitly composed FastAPI app; it requires existing Product Runtime resources and a
-server-owned exact-revision snapshot selector. The default launcher does not compose it. Product
-read/status routes, cancellation/review persistence and integrated API delivery remain open. The
-fixture submission catalog remains separate and is not a Product authority.
+server-owned exact-revision snapshot selector. The launcher exposes it only with explicit Product
+flags; its default and fixture modes do not compose Product resources. Product read/status routes,
+cancellation/review persistence and end-to-end owner delivery through HTTP remain open. The Product
+mode requires an existing state root, Runtime ID and exact-revision snapshot bindings. Startup
+refuses missing resources and invocation-store migration.
+The fixture submission catalog remains separate and is not a Product authority.
 
 ## Scope and ownership
 

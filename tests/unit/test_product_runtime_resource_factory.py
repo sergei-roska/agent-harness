@@ -553,6 +553,33 @@ def test_existing_factory_preflights_all_stores_before_migrating_v2_invocations(
         assert connection.execute("PRAGMA user_version").fetchone() == (2,)
 
 
+@pytest.mark.parametrize("invocation_version", [2, 3])
+def test_existing_factory_can_refuse_invocation_migration_without_writes(
+    tmp_path: Path, invocation_version: int
+) -> None:
+    root = _valid_root(tmp_path, invocation_version=invocation_version)
+    before = _file_hashes(root)
+    with pytest.raises(ProductResourceStoreError):
+        ProductRuntimeResourceFactory(
+            root, RUNTIME, allow_invocation_migrations=False
+        ).open_existing()
+    assert _file_hashes(root) == before
+
+
+def test_existing_factory_opens_v4_without_invocation_migration_or_writes(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path, invocation_version=4)
+    before = _file_hashes(root)
+
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, allow_invocation_migrations=False
+    ).open_existing()
+
+    assert resources.paths.invocations.exists()
+    with sqlite3.connect(resources.paths.invocations) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (4,)
+    assert _file_hashes(root) == before
+
+
 def test_parent_launch_binding_uses_metadata_without_opening_other_stores(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

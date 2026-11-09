@@ -7,6 +7,10 @@ and only records immutable requests; Product owner delivery remains in the Runti
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 from fastapi import APIRouter, FastAPI, Request
@@ -34,6 +38,7 @@ from agent_harness.state.product_submissions import (
 _API_PREFIX = "/api/v1"
 
 _ID = TypeAdapter(OpaqueId)
+_REVISION = TypeAdapter(PositiveRevision)
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -53,9 +58,56 @@ class ProductTaskSnapshotSelector(Protocol):
     def select_snapshot(self, project_id: str, project_revision: int) -> str | None: ...
 
 
-class _ProductTaskProjectBinding(Protocol):
+@dataclass(frozen=True, slots=True)
+class ProductTaskSnapshotBinding:
+    """One operator-configured existing snapshot for the selected Project revision."""
+
     project_id: str
-    role_id: str
+    project_revision: int
+    snapshot_id: str
+
+    def __post_init__(self) -> None:
+        try:
+            _ID.validate_python(self.project_id, strict=True)
+            _REVISION.validate_python(self.project_revision, strict=True)
+            _ID.validate_python(self.snapshot_id, strict=True)
+        except (ValidationError, TypeError, ValueError) as error:
+            raise ValueError("Product snapshot binding is invalid") from error
+
+
+class PinnedProductTaskSnapshotSelector:
+    """Immutable, server-owned snapshot selection for the lifetime of one API process."""
+
+    def __init__(self, bindings: Sequence[ProductTaskSnapshotBinding]) -> None:
+        if not isinstance(bindings, (tuple, list)) or not 1 <= len(bindings) <= 16:
+            raise ValueError("Product snapshot bindings must contain 1 to 16 entries")
+        by_revision: dict[tuple[str, int], str] = {}
+        project_ids: set[str] = set()
+        for binding in bindings:
+            if not isinstance(binding, ProductTaskSnapshotBinding):
+                raise ValueError("Product snapshot binding is invalid")
+            if binding.project_id in project_ids:
+                raise ValueError("each Product Project can have one snapshot binding")
+            project_ids.add(binding.project_id)
+            by_revision[(binding.project_id, binding.project_revision)] = binding.snapshot_id
+        self._by_revision = MappingProxyType(by_revision)
+        self._bindings = tuple(bindings)
+        self.project_ids = frozenset(project_ids)
+
+    @property
+    def bindings(self) -> tuple[ProductTaskSnapshotBinding, ...]:
+        return self._bindings
+
+    def select_snapshot(self, project_id: str, project_revision: int) -> str | None:
+        return self._by_revision.get((project_id, project_revision))
+
+
+class _ProductTaskProjectBinding(Protocol):
+    @property
+    def project_id(self) -> str: ...
+
+    @property
+    def role_id(self) -> str: ...
 
 
 class _ProductTaskConfiguration(Protocol):
@@ -81,10 +133,17 @@ class _ProductTaskSubmissionStore(Protocol):
 
 
 class _ProductTaskApiResources(Protocol):
-    configuration: _ProductTaskConfiguration
-    catalog: _ProductTaskCatalog
-    submissions: _ProductTaskSubmissionStore
-    bindings: tuple[_ProductTaskProjectBinding, ...]
+    @property
+    def configuration(self) -> _ProductTaskConfiguration: ...
+
+    @property
+    def catalog(self) -> _ProductTaskCatalog: ...
+
+    @property
+    def submissions(self) -> _ProductTaskSubmissionStore: ...
+
+    @property
+    def bindings(self) -> Sequence[_ProductTaskProjectBinding]: ...
 
     def validate(self) -> None: ...
 
@@ -263,6 +322,47 @@ class ProductTaskSubmissionService:
         return snapshot
 
 
+class ProductTaskApiCompositionError(Exception):
+    """Existing Product resources could not be composed for the queue-only API."""
+
+
+def open_existing_product_task_submission_service(
+    state_root: Path,
+    runtime_id: str,
+    *,
+    snapshot_selector: PinnedProductTaskSnapshotSelector,
+) -> ProductTaskSubmissionService:
+    """Open pinned Product resources without Runtime startup or invocation-store migration."""
+    from agent_harness.runtime.product_control import ProductRuntimeCommandService
+    from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+
+    if not isinstance(state_root, Path):
+        raise ProductTaskApiCompositionError("Product API state root is invalid")
+    if not isinstance(snapshot_selector, PinnedProductTaskSnapshotSelector):
+        raise ProductTaskApiCompositionError("Product API snapshot bindings are invalid")
+    try:
+        commands = ProductRuntimeCommandService(state_root, runtime_id)
+        before = commands.pin_launch_binding()
+        resources = ProductRuntimeResourceFactory(
+            state_root,
+            runtime_id,
+            expected_provider_runtime_digest=before.provider_runtime_digest,
+            allow_invocation_migrations=False,
+        ).open_existing()
+        resources.validate()
+        after = commands.pin_launch_binding()
+        if before != after:
+            raise ValueError("Product Runtime resources changed during API composition")
+        project_ids = {binding.project_id for binding in resources.bindings}
+        if not snapshot_selector.project_ids.issubset(project_ids):
+            raise ValueError("a snapshot binding names a Project outside the Product Runtime")
+        return ProductTaskSubmissionService(resources, snapshot_selector=snapshot_selector)
+    except Exception as error:
+        raise ProductTaskApiCompositionError(
+            "existing Product API resources are unavailable or changed"
+        ) from error
+
+
 def _unavailable() -> ProductTaskApiError:
     return ProductTaskApiError(
         503, "product_storage_unavailable", "the Product submission could not be recorded"
@@ -322,9 +422,13 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
 
 
 __all__ = [
+    "PinnedProductTaskSnapshotSelector",
+    "ProductTaskApiCompositionError",
     "ProductTaskApiError",
+    "ProductTaskSnapshotBinding",
     "ProductTaskSnapshotSelector",
     "ProductTaskSubmissionBody",
     "ProductTaskSubmissionService",
     "install_product_api",
+    "open_existing_product_task_submission_service",
 ]

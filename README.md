@@ -134,16 +134,20 @@ One protected Product submission route is implemented in
 [control_plane/product_api.py](src/agent_harness/control_plane/product_api.py):
 `POST /api/v1/product/projects/{project_id}/tasks`. It queues only, and it is available only when
 the application is explicitly composed with existing Product Runtime resources and a server-owned
-Project-revision snapshot selector. The default launcher does not compose this Product API; no
-Task/list/detail/artifact, cancel, review, resume or Product UI routes are implemented. The accepted
+Project-revision snapshot selector. The launcher exposes this route only in an explicit Product
+mode configured with an existing state root, Runtime ID and exact Project-revision snapshot
+bindings. Startup refuses missing resources and invocation-store migration; it does not start
+Runtime. The default launcher and fixture mode do not compose Product resources. No Task list,
+detail, artifact, cancel, review, resume or Product UI routes are implemented. The accepted
 [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines its boundary.
 Queue provisioning remains an explicit setup operation; Runtime open never creates it. A cleanly
 STOPPED v1 owner can start on the new v2 resource digest after provisioning. An abandoned or
 recovery-fenced v1 owner must be recovered with the old seven-store implementation before the new
 queue is provisioned; the v2 digest intentionally refuses old abandoned-owner recovery.
 The remaining Task API routes, cancellation and review persistence, and end-to-end Task delivery
-remain open. See [MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09)
-and [section 244](docs/MASTER_PLAN.md#244-m2-t1-queue-only-product-submission-http-route-implemented-2026-11-09).
+remain open. See [MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09),
+[section 244](docs/MASTER_PLAN.md#244-m2-t1-queue-only-product-submission-http-route-implemented-2026-11-09),
+and [section 245](docs/MASTER_PLAN.md#245-m2-t1-explicit-existing-resource-product-api-launcher-composition-2026-11-09).
 The user approved Reviewer/Tester
 definition v1 in [docs/roles/reviewer-tester.md](docs/roles/reviewer-tester.md); its passive source
 is independently reviewed but has no catalog entry or active permissions. M2 remains in progress.
@@ -695,12 +699,17 @@ From the repository root, start the local bootstrap with:
 ./launcher.sh
 ./launcher.sh --port 8123
 ./launcher.sh --fixture-root /absolute/path/to/fixture-root
+./launcher.sh --product-state-root /absolute/path/to/existing-root \
+  --product-runtime-id runtime.main \
+  --product-snapshot-binding project.main:3:snapshot.main
 ```
 
-`--fixture-root` (an absolute path) enables the offline, test-only fixture API under `/api/v1` and the integrated UI. An absent directory is created with mode 0700; an existing one is only validated and never repaired. With an explicit fixture root the SUCCESS, HOLD, UNSAFE_ACTION and PROVIDER_AUTH_ERROR fake scenarios are enabled; without it only `/api/v1/status` answers and every other API route returns 503. A root provisioned before the cancellation database (`cancellations.sqlite`) existed is refused at startup (fail closed, never repaired or completed in place) and must be recreated. Starting the launcher does not start a Runtime: START is an explicit UI/API action that launches a fixture owner with the fake provider. The candidate is not accepted.
+`--fixture-root` (an absolute path) enables the offline, test-only fixture API under `/api/v1` and the integrated UI. An absent directory is created with mode 0700; an existing one is only validated and never repaired. With an explicit fixture root the SUCCESS, HOLD, UNSAFE_ACTION and PROVIDER_AUTH_ERROR fake scenarios are enabled. Without a fixture or Product configuration only `/api/v1/status` answers and every other API route returns 503. A root provisioned before the cancellation database (`cancellations.sqlite`) existed is refused at startup (fail closed, never repaired or completed in place) and must be recreated. Starting the fixture launcher does not start a Runtime: START is an explicit UI/API action that launches a fixture owner with the fake provider. The candidate is not accepted.
+
+`--product-state-root`, `--product-runtime-id` and one or more `--product-snapshot-binding PROJECT_ID:REVISION:SNAPSHOT_ID` options enable only the queue-only Product submission route. The absolute Product root, its fixed stores, Runtime manifest and ownership files must already exist and pass validation. The server refuses invocation-store format migration and snapshot bindings that do not match the configured Runtime Projects. Product mode does not provision or repair the root or fixed stores, start Runtime, dispatch Tasks, or enable the fixture UI. It writes accepted requests to the existing Product submission queue. Product resources must use the supported offline fake boundary. Do not configure live provider resources with this mode. Fixture and Product roots are mutually exclusive.
 
 The script also works when invoked by its path from another current directory.
-The default URL is `http://127.0.0.1:8000/`, which redirects to the local UI shell at `/ui/`; technical API docs remain at `/docs`. `/health` reports process liveness and explicitly reports that product Runtime is not implemented. The launcher binds only to `127.0.0.1` and does not open a browser. Stop it with Ctrl-C or SIGTERM. Without `--fixture-root` the UI shell has no Project, Task or Runtime data to show.
+The default URL is `http://127.0.0.1:8000/`, which redirects to the local UI shell at `/ui/`; technical API docs remain at `/docs`. `/health` reports process liveness and explicitly reports that product Runtime is not implemented. The launcher binds only to `127.0.0.1` and does not open a browser. Stop it with Ctrl-C or SIGTERM. Product mode does not populate the UI shell with Product Project, Task or Runtime data.
 
 The accepted local operator uses the same locked installed package, independently
 of the bootstrap server:
