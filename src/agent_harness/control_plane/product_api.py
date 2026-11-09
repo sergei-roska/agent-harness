@@ -1,8 +1,8 @@
-"""Queue-only Product Task submission and bounded list API.
+"""Product Task submission, bounded reads, and verified artifact API.
 
 This router is separate from the fixture API. It requires an explicitly composed Product service
-and leaves submission delivery in the Product Runtime owner loop. Its Task list reads only current
-TaskStore heads and does not expose request or execution-store records.
+and leaves submission delivery in the Product Runtime owner loop. Its read endpoints use exact
+Task-scoped journal and artifact references without exposing storage locators.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 from fastapi import APIRouter, FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
 
@@ -31,6 +31,7 @@ from agent_harness.core.product_snapshot import (
     ProductSnapshotError,
     require_product_snapshot,
 )
+from agent_harness.state.artifacts import ArtifactContentStore, read_verified_artifact
 from agent_harness.state.execution import StoredExecutionBundle
 from agent_harness.state.interfaces import StorageError
 from agent_harness.state.product_catalog import ProductCatalog, SnapshotProvenance
@@ -54,6 +55,7 @@ _ID = TypeAdapter(OpaqueId)
 _REVISION = TypeAdapter(PositiveRevision)
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _CURSOR_TOKEN = re.compile(r"^[A-Za-z0-9_-]{1,512}$")
+_MIME_TYPE = re.compile(r"^[A-Za-z0-9!#$%&'+.^_`|~-]{1,64}/[A-Za-z0-9!#$%&'+.^_`|~-]{1,64}$")
 _MAX_TASK_PAGE_SIZE = 128
 _MAX_TASK_ARTIFACTS = 128
 _DEFAULT_TASK_PAGE_SIZE = 50
@@ -167,6 +169,10 @@ class _ProductTaskExecutionStore(Protocol):
     def get_artifact(self, reference: ArtifactReference) -> ArtifactRecord | None: ...
 
 
+class _ProductTaskArtifactContentStore(Protocol):
+    def read_artifact(self, record: ArtifactRecord) -> bytes | None: ...
+
+
 class _ProductTaskApiResources(Protocol):
     @property
     def configuration(self) -> _ProductTaskConfiguration: ...
@@ -182,6 +188,9 @@ class _ProductTaskApiResources(Protocol):
 
     @property
     def execution(self) -> _ProductTaskExecutionStore: ...
+
+    @property
+    def artifacts(self) -> _ProductTaskArtifactContentStore: ...
 
     @property
     def bindings(self) -> Sequence[_ProductTaskProjectBinding]: ...
@@ -527,6 +536,93 @@ class ProductTaskSubmissionService:
         except Exception as error:
             raise _detail_unavailable() from error
 
+    def get_artifact(
+        self, project_id: str, task_id: str, artifact_id: str
+    ) -> tuple[bytes, ArtifactRecord, str]:
+        """Return verified bytes for one unambiguous artifact declared by the exact Task."""
+        try:
+            valid_project_id = _ID.validate_python(project_id, strict=True)
+            valid_task_id = _ID.validate_python(task_id, strict=True)
+            valid_artifact_id = _ID.validate_python(artifact_id, strict=True)
+        except (ValidationError, TypeError, ValueError) as error:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Product artifact identifiers are invalid"
+            ) from error
+
+        try:
+            self._resources.validate()
+            project = self._resources.configuration.get_latest_project(valid_project_id)
+            binding = next(
+                (item for item in self._resources.bindings if item.project_id == valid_project_id),
+                None,
+            )
+        except Exception as error:
+            raise _artifact_unavailable() from error
+        if (
+            project is None
+            or project.project_id != valid_project_id
+            or binding is None
+            or binding.role_id not in project.enabled_role_ids
+        ):
+            raise ProductTaskApiError(404, "not_found", "the Product Task was not found")
+
+        try:
+            stored = self._resources.tasks.get_task(
+                TaskKey(project_id=valid_project_id, task_id=valid_task_id)
+            )
+            if (
+                stored is None
+                or stored.task.project_id != valid_project_id
+                or stored.task.task_id != valid_task_id
+                or stored.task.runner_kind != "PRODUCT"
+            ):
+                raise ProductTaskApiError(404, "not_found", "the Product Task was not found")
+            references = (
+                *stored.task.result_artifact_refs,
+                *stored.task.validation_artifact_refs,
+            )
+            if len(references) > _MAX_TASK_ARTIFACTS:
+                raise ValueError("Task artifact reference count exceeds its bound")
+            selected: dict[tuple[str, str, str, str], ArtifactReference] = {}
+            for reference in references:
+                if reference.artifact_id != valid_artifact_id:
+                    continue
+                scope = reference.scope
+                if scope.project_id != valid_project_id or scope.task_id != valid_task_id:
+                    raise ValueError("declared artifact reference is outside its Task scope")
+                key = (reference.artifact_id, scope.project_id, scope.task_id, scope.run_id)
+                selected[key] = reference
+            if not selected:
+                raise ProductTaskApiError(404, "not_found", "the Product artifact was not found")
+            if len(selected) > 1:
+                raise ProductTaskApiError(
+                    409,
+                    "artifact_ambiguous",
+                    "the Product artifact ID resolves to multiple Run scopes",
+                )
+            reference = next(iter(selected.values()))
+
+            record = self._resources.execution.get_artifact(reference)
+            if (
+                not isinstance(record, ArtifactRecord)
+                or record.artifact_id != reference.artifact_id
+                or record.scope != reference.scope
+            ):
+                raise ValueError("declared artifact history is missing or mismatched")
+            media_type = _safe_media_type(record.media_type)
+            content = read_verified_artifact(
+                reference,
+                self._resources.execution,
+                cast(ArtifactContentStore, self._resources.artifacts),
+            )
+            if self._resources.execution.get_artifact(reference) != record:
+                raise ValueError("artifact history changed during verified content read")
+            return content, record, media_type
+        except ProductTaskApiError:
+            raise
+        except Exception as error:
+            raise _artifact_unavailable() from error
+
     def _validate_snapshot(
         self,
         snapshot: ConfigurationSnapshot | None,
@@ -608,6 +704,20 @@ def _detail_unavailable() -> ProductTaskApiError:
     return ProductTaskApiError(
         503, "product_storage_unavailable", "the Product Task details are unavailable"
     )
+
+
+def _artifact_unavailable() -> ProductTaskApiError:
+    return ProductTaskApiError(
+        503, "product_artifact_unavailable", "the declared Product artifact is unavailable"
+    )
+
+
+def _safe_media_type(value: str | None) -> str:
+    if value is None:
+        return "application/octet-stream"
+    if not isinstance(value, str) or not _MIME_TYPE.fullmatch(value):
+        raise ValueError("artifact media type is unsafe for an HTTP header")
+    return value
 
 
 def _timestamp(value: datetime) -> str:
@@ -808,6 +918,32 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
     async def get_product_task(request: Request, project_id: str, task_id: str) -> JSONResponse:
         detail = await run_in_threadpool(_service(request).get_task, project_id, task_id)
         return JSONResponse(detail, headers={"Cache-Control": "no-store"})
+
+    @router.get(
+        "/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}",
+        summary="Read a verified Product Task artifact",
+        description=(
+            "Returns bytes only for an artifact declared by the exact Product Task and only after "
+            "its historical metadata and content digest verify. Range requests are not supported."
+        ),
+    )
+    async def get_product_task_artifact(
+        request: Request, project_id: str, task_id: str, artifact_id: str
+    ) -> Response:
+        content, record, media_type = await run_in_threadpool(
+            _service(request).get_artifact, project_id, task_id, artifact_id
+        )
+        return Response(
+            content=content,
+            headers={
+                "Content-Type": media_type,
+                "Content-Length": str(len(content)),
+                "X-Content-SHA256": record.content_sha256,
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": f'attachment; filename="{record.artifact_id}"',
+            },
+        )
 
     app.include_router(router)
 

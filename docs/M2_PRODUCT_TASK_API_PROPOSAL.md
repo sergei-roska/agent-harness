@@ -7,22 +7,38 @@ or STOPPING. Neither request type may dispatch in the stopping generation. The s
 Product submission queue and one-record owner reconciler are implemented and independently accepted
 offline; the existing-only queue is pinned as a fixed Product Runtime resource, and tracked owner-loop
 submission delivery is implemented offline. The protected submission POST, bounded Task list GET,
-and read-only Task detail GET are implemented. `POST /api/v1/product/projects/{project_id}/tasks`
+read-only Task detail GET, and verified artifact-byte GET are implemented.
+`POST /api/v1/product/projects/{project_id}/tasks`
 queues a request; `GET /api/v1/product/projects/{project_id}/tasks` reads current TaskStore heads;
-`GET /api/v1/product/projects/{project_id}/tasks/{task_id}` reads one exact Product Task. The list
+`GET /api/v1/product/projects/{project_id}/tasks/{task_id}` reads one exact Product Task;
+`GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}` reads a declared
+artifact. The list
 omits queued submissions without a Task record and does not expose goal text. Detail returns the
 Task's pinned snapshot ID and exact journal inputs, state, revision and timestamps; it resolves a
 current Run only by its exact scope and returns at most 128 Task-declared artifact metadata records found by exact
 ArtifactReference history lookup. It returns no paths or bytes and does not claim byte verification.
-A present but missing/mismatched Run or artifact history fails closed. Foreign and fixture Tasks use
-the same not-found response. Snapshot ID and journal revisions are limited evidence, not complete
+A present but missing/mismatched Run or artifact history fails closed. The artifact route locates
+the exact requested ID only among the Task's result and validation references. More than 128 total
+references fails closed; repeated identical references collapse to one candidate, while the same ID
+at multiple Run scopes returns a sanitized conflict. Missing declarations return the same not-found
+response without route-level artifact-history/content lookup after the exact Task head is returned.
+TaskStore may itself validate retained history while reading that head; the API tests do not claim
+zero transitive TaskStore reads. The route calls `read_verified_artifact`, which checks exact
+history identity, locator, byte count, the 16 MiB hard ceiling and SHA-256 before returning bytes.
+Missing/corrupt content fails closed without partial bytes. Media types must be bounded ASCII
+type/subtype tokens; absent media type becomes `application/octet-stream`. The response sets
+Content-Type, Content-Length, X-Content-SHA256, no-store, nosniff, and a safe attachment filename.
+It never exposes a path. Range headers are ignored and receive the complete response. These direct
+ASGI tests do not claim SQLite-through-HTTP integration. Foreign and fixture Tasks use the same
+not-found response. Snapshot ID and journal revisions are limited evidence, not complete
 configuration, review, or closure provenance. The routes are available only when an application is
-explicitly composed with existing Product Runtime resources; POST also requires a server-owned Project-revision
-snapshot selector. They do not create Product resources, Tasks or Runs, start Runtime, or dispatch.
+explicitly composed with existing Product Runtime resources; POST also requires a server-owned
+Project-revision snapshot selector. They do not create Product resources, Tasks or Runs, start
+Runtime, or dispatch.
 The launcher exposes them only through explicit Product flags and refuses missing resources or
 invocation-store migration. Its default and fixture modes do not compose Product resources.
-Artifact-byte routes, cancellation storage, review actor mapping, Task-scoped resume
-storage/delivery, and UI actions remain unimplemented. The existing fixture API remains test-only
+Cancellation storage, review actor mapping, Task-scoped resume storage/delivery, and UI actions
+remain unimplemented. The existing fixture API remains test-only
 and is not a Product Task interface.
 
 ## Scope
@@ -173,16 +189,16 @@ the accepted Task, Run, artifact, owner and loopback API contracts.
 | Status projection | Once a Task record exists, report its exact TaskStore state. Before then, report a separate delivery state such as `QUEUED_FOR_START` and no synthesized Task state. Keep owner/process observations, freshness and read errors separate. | The current `TaskState` already represents Product lifecycle states. A final provider message or unread journal is not Task closure. |
 | Cancellation | Use a stable cancellation request ID scoped to the Task. Exact retry returns the original request; changed content conflicts. Keep request status separate from Task state, and let the owner record any execution outcome. | Cancellation is an intent, not proof of a stopped provider or terminal Task. Product cancellation storage remains separate from fixture cancellation data. |
 | Review identity and replay | Derive the actor from a Harness-owned local operator identity, never the request body. Bind the first decision to the exact artifact ID, digest and workspace head. Exact replay after commit resumes fixed-point closure; a changed decision or artifact conflicts. | `ProductRunner.record_review` already serializes review and Task closure. If the API cannot obtain an authenticated local operator identity, keep review writes unavailable until that boundary is defined. |
-| Result bytes | Return only Task-declared, digest-verified bytes with media type, content length and SHA-256 metadata. Apply the artifact store's 16 MiB hard ceiling and omit range requests in the first API slice. | The content store verifies byte identity and never exposes its storage path. The response envelope and HTTP disposition still need user review. |
+| Result bytes | Return only Task-declared, digest-verified bytes with media type, content length and SHA-256 metadata. Apply the artifact store's 16 MiB hard ceiling and do not produce range responses. | The route uses the shared byte-verification function, validates media types before header construction, and never exposes its storage path. A missing media type defaults to `application/octet-stream`. |
 | Project authorization | Preserve the current trusted local loopback model and HTTP write guards. Scope every route by Project and return the same not-found result for foreign Task identifiers. Do not accept caller-selected Role, profile, model or workspace values. | Approved scope is one trusted local operator. It adds no multi-user authentication or per-Project ACLs. |
 | Resume while stopped | Future API work must durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. Resume storage/delivery is not part of the implemented Product submission queue. |
 
 All defaults in this table are user-approved. Standalone submission storage, a bounded owner
 reconciliation helper, tracked owner-loop submission delivery, and the explicitly composed Product
-submission POST, Task list GET, and Task detail GET routes are implemented offline. The launcher can
+submission POST, Task list GET, Task detail GET, and verified artifact-byte GET routes are implemented offline. The launcher can
 explicitly compose existing Product resources with fixed Project-revision snapshot bindings; the
-default and fixture modes do not enable these routes. Artifact-byte routes, Task-scoped resume
-storage/delivery, cancellation storage, review actor mapping, and UI actions remain unimplemented.
+default and fixture modes do not enable these routes. Task-scoped resume storage/delivery,
+cancellation storage, review actor mapping, and UI actions remain unimplemented.
 
 ## Acceptance gates
 
@@ -191,8 +207,12 @@ submission, request replay/conflict handling, exact-revision snapshot validation
 Project-scoped TaskStore paging, loopback protection, owner/fixture separation, and explicit
 existing-resource launcher composition. The detail slice establishes exact Task identity and
 immutable Run binding, bounded Task-declared artifact metadata lookup, and fail-closed history
-handling. None claims artifact-byte delivery or end-to-end Task delivery through the SQLite store
-and owner.
+handling. The artifact-byte slice verifies only exact declared references, refuses ambiguity, unsafe
+headers, missing/corrupt content and over-bound records, and returns bytes only after digest
+verification. Undeclared and ambiguous references trigger no additional route-level
+artifact-history/content lookup after the exact Task head is returned; TaskStore may perform its own
+transitive validation reads while producing that head. Neither slice establishes end-to-end Task
+delivery through the SQLite store and owner.
 
 Route implementation must durably queue a new submission received during STOPPING until the next
 START; it cannot dispatch on the stopping generation. Implementation must preserve the accepted

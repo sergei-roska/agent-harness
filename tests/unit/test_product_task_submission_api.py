@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import MutableMapping
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from agent_harness.control_plane import product_api
 from agent_harness.control_plane.app import create_app
 from agent_harness.control_plane.product_api import ProductTaskSubmissionService
 from agent_harness.core.product_snapshot import PRODUCT_WORKSPACE_REF
+from agent_harness.state.artifacts import artifact_locator
 from agent_harness.state.execution import StoredExecutionBundle
 from agent_harness.state.product_catalog import (
     ProvenanceAgent,
@@ -237,6 +239,7 @@ class FakeResources:
         self.submissions = FakeSubmissions()
         self.tasks = FakeTasks()
         self.execution = FakeExecution()
+        self.artifacts = FakeArtifactContentStore()
         self.bindings = (FakeBinding(project_id=PROJECT_ID, role_id=ROLE_ID),)
         self.validate_calls = 0
 
@@ -253,7 +256,7 @@ class FakeBinding:
 class FakeExecution:
     def __init__(self) -> None:
         self.runs: dict[RunScope, StoredExecutionBundle] = {}
-        self.artifacts: dict[tuple[str, str, str], ArtifactRecord] = {}
+        self.artifacts: dict[tuple[str, str, str, str], ArtifactRecord] = {}
         self.run_calls: list[RunScope] = []
         self.artifact_calls: list[Any] = []
         self.run_error: Exception | None = None
@@ -270,7 +273,32 @@ class FakeExecution:
         if self.artifact_error is not None:
             raise self.artifact_error
         return self.artifacts.get(
-            (reference.scope.project_id, reference.scope.task_id, reference.artifact_id)
+            (
+                reference.scope.project_id,
+                reference.scope.task_id,
+                reference.scope.run_id,
+                reference.artifact_id,
+            )
+        )
+
+
+class FakeArtifactContentStore:
+    def __init__(self) -> None:
+        self.contents: dict[tuple[str, str, str, str], bytes] = {}
+        self.read_calls: list[ArtifactRecord] = []
+        self.error: Exception | None = None
+
+    def read_artifact(self, record: ArtifactRecord) -> bytes | None:
+        self.read_calls.append(record)
+        if self.error is not None:
+            raise self.error
+        return self.contents.get(
+            (
+                record.scope.project_id,
+                record.scope.task_id,
+                record.scope.run_id,
+                record.artifact_id,
+            )
         )
 
 
@@ -319,6 +347,7 @@ def request(
     method: str,
     path: str,
     body: dict[str, Any] | None = None,
+    extra_headers: dict[bytes, bytes] | None = None,
 ) -> LocalResponse:
     request_path, _, query = path.partition("?")
     raw_body = b"" if body is None else json.dumps(body).encode("utf-8")
@@ -340,7 +369,8 @@ def request(
             (b"host", f"127.0.0.1:{PORT}".encode("ascii")),
             (b"content-type", b"application/json"),
             (b"x-agent-harness", b"1"),
-        ],
+        ]
+        + ([] if extra_headers is None else list(extra_headers.items())),
         "client": ("127.0.0.1", 50000),
         "server": ("127.0.0.1", PORT),
     }
@@ -692,9 +722,9 @@ def test_product_task_detail_returns_exact_task_run_and_declared_artifact_metada
     stored = stored.model_copy(update={"task": task})
     resources.tasks.records[(PROJECT_ID, stored.task.task_id)] = stored
     resources.execution.runs[run_scope] = _detail_run(stored)
-    resources.execution.artifacts[(PROJECT_ID, stored.task.task_id, artifact.artifact_id)] = (
-        artifact
-    )
+    resources.execution.artifacts[
+        (PROJECT_ID, stored.task.task_id, artifact.scope.run_id, artifact.artifact_id)
+    ] = artifact
 
     response = request(
         make_app(service),
@@ -925,20 +955,25 @@ def test_product_task_detail_refuses_foreign_or_mismatched_artifact_history(
     assert stored.current_run is not None
     resources.execution.runs[stored.current_run] = _detail_run(_detail_task())
     if history_mode == "mismatched_history":
-        resources.execution.artifacts[(PROJECT_ID, stored.task.task_id, reference.artifact_id)] = (
-            ArtifactRecord(
-                artifact_id=reference.artifact_id,
-                scope=RunScope(
-                    project_id=PROJECT_ID,
-                    task_id=stored.task.task_id,
-                    run_id="run.product-api.different",
-                ),
-                locator="private/path/never-returned",
-                content_sha256="b" * 64,
-                byte_count=3,
-                media_type="text/plain",
-                created_at=NOW,
+        resources.execution.artifacts[
+            (
+                PROJECT_ID,
+                stored.task.task_id,
+                reference.scope.run_id,
+                reference.artifact_id,
             )
+        ] = ArtifactRecord(
+            artifact_id=reference.artifact_id,
+            scope=RunScope(
+                project_id=PROJECT_ID,
+                task_id=stored.task.task_id,
+                run_id="run.product-api.different",
+            ),
+            locator="private/path/never-returned",
+            content_sha256="b" * 64,
+            byte_count=3,
+            media_type="text/plain",
+            created_at=NOW,
         )
 
     response = request(
@@ -987,6 +1022,400 @@ def test_product_task_detail_openapi_documents_read_only_route() -> None:
 
     assert operation["summary"] == "Read one Product Task"
     assert {item["name"] for item in operation["parameters"]} == {"project_id", "task_id"}
+
+
+def _task_with_artifact(
+    content: bytes,
+    *,
+    category: str = "result",
+    artifact_id: str = "artifact.product-api.download",
+    run_id: str = "run.product-api.prior",
+    media_type: str | None = "text/plain",
+) -> tuple[StoredTaskRecord, ArtifactRecord, bytes]:
+    stored = _detail_task()
+    scope = RunScope(
+        project_id=PROJECT_ID,
+        task_id=stored.task.task_id,
+        run_id=run_id,
+    )
+    digest = hashlib.sha256(content).hexdigest()
+    record = ArtifactRecord(
+        artifact_id=artifact_id,
+        scope=scope,
+        locator=artifact_locator(digest),
+        content_sha256=digest,
+        byte_count=len(content),
+        media_type=media_type,
+        created_at=NOW,
+    )
+    reference = ArtifactReference(artifact_id=artifact_id, scope=scope)
+    task = (
+        stored.task.model_copy(update={"result_artifact_refs": (reference,)})
+        if category == "result"
+        else stored.task.model_copy(update={"validation_artifact_refs": (reference,)})
+    )
+    return stored.model_copy(update={"task": task}), record, content
+
+
+def _register_artifact(
+    resources: FakeResources,
+    stored: StoredTaskRecord,
+    record: ArtifactRecord,
+    content: bytes | None,
+) -> None:
+    reference_key = (
+        record.scope.project_id,
+        record.scope.task_id,
+        record.scope.run_id,
+        record.artifact_id,
+    )
+    resources.tasks.records[(stored.task.project_id, stored.task.task_id)] = stored
+    resources.execution.artifacts[reference_key] = record
+    if content is not None:
+        resources.artifacts.contents[reference_key] = content
+
+
+@pytest.mark.parametrize("category", ["result", "validation"])
+def test_product_task_artifact_returns_exact_verified_declared_bytes_and_headers(
+    category: str,
+) -> None:
+    service, resources, _ = make_service()
+    expected = b"verified product artifact bytes\n"
+    stored, record, content = _task_with_artifact(expected, category=category)
+    _register_artifact(resources, stored, record, content)
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+        f"/artifacts/{record.artifact_id}",
+        extra_headers={b"range": b"bytes=0-3"},
+    )
+
+    assert response.status_code == 200
+    assert response.content == expected
+    assert response.headers["content-type"] == "text/plain"
+    assert response.headers["content-length"] == str(len(expected))
+    assert response.headers["x-content-sha256"] == record.content_sha256
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["content-disposition"] == (
+        f'attachment; filename="{record.artifact_id}"'
+    )
+    assert "content-range" not in response.headers
+    assert resources.tasks.get_calls == [(PROJECT_ID, stored.task.task_id)]
+    assert len(resources.execution.artifact_calls) == 3
+    assert len(resources.artifacts.read_calls) == 1
+
+
+def test_product_task_artifact_uses_octet_stream_when_media_type_is_absent() -> None:
+    service, resources, _ = make_service()
+    stored, record, content = _task_with_artifact(b"binary", media_type=None)
+    _register_artifact(resources, stored, record, content)
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+        f"/artifacts/{record.artifact_id}",
+    )
+
+    assert response.status_code == 200
+    assert response.content == content
+    assert response.headers["content-type"] == "application/octet-stream"
+
+
+def test_product_task_artifact_undeclared_id_returns_404_without_route_artifact_lookup() -> None:
+    service, resources, _ = make_service()
+    stored, record, content = _task_with_artifact(b"declared")
+    _register_artifact(resources, stored, record, content)
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+        "/artifacts/artifact.product-api.undeclared",
+    )
+
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "not_found"
+    assert len(resources.tasks.get_calls) == 1
+    assert resources.execution.artifact_calls == []
+    assert resources.artifacts.read_calls == []
+
+
+def test_product_task_artifact_refuses_129_references_before_artifact_history_lookup() -> None:
+    service, resources, _ = make_service()
+    stored = _detail_task()
+    references = tuple(
+        ArtifactReference(
+            artifact_id=f"artifact.product-api.bound-{index}",
+            scope=RunScope(
+                project_id=PROJECT_ID,
+                task_id=stored.task.task_id,
+                run_id="run.product-api.prior",
+            ),
+        )
+        for index in range(129)
+    )
+    stored = stored.model_copy(
+        update={"task": stored.task.model_copy(update={"result_artifact_refs": references})}
+    )
+    resources.tasks.records[(PROJECT_ID, stored.task.task_id)] = stored
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+        "/artifacts/artifact.product-api.bound-0",
+    )
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_artifact_unavailable"
+    assert resources.execution.artifact_calls == []
+    assert resources.artifacts.read_calls == []
+
+
+def test_product_task_artifact_refuses_ambiguous_id_before_route_artifact_lookup() -> None:
+    service, resources, _ = make_service()
+    stored, record, _ = _task_with_artifact(b"first")
+    second_scope = RunScope(
+        project_id=PROJECT_ID,
+        task_id=stored.task.task_id,
+        run_id="run.product-api.other",
+    )
+    second_reference = ArtifactReference(artifact_id=record.artifact_id, scope=second_scope)
+    stored = stored.model_copy(
+        update={
+            "task": stored.task.model_copy(update={"validation_artifact_refs": (second_reference,)})
+        }
+    )
+    resources.tasks.records[(PROJECT_ID, stored.task.task_id)] = stored
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+        f"/artifacts/{record.artifact_id}",
+    )
+
+    assert response.status_code == 409
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "artifact_ambiguous"
+    assert resources.execution.artifact_calls == []
+    assert resources.artifacts.read_calls == []
+
+
+def test_product_task_artifact_deduplicates_identical_references() -> None:
+    service, resources, _ = make_service()
+    stored, record, content = _task_with_artifact(b"same reference")
+    reference = ArtifactReference(artifact_id=record.artifact_id, scope=record.scope)
+    stored = stored.model_copy(
+        update={
+            "task": stored.task.model_copy(
+                update={
+                    "result_artifact_refs": (reference, reference),
+                    "validation_artifact_refs": (reference,),
+                }
+            )
+        }
+    )
+    _register_artifact(resources, stored, record, content)
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+        f"/artifacts/{record.artifact_id}",
+    )
+
+    assert response.status_code == 200
+    assert response.content == content
+    assert len(resources.artifacts.read_calls) == 1
+
+
+def test_product_task_artifact_hides_absent_foreign_and_fixture_tasks() -> None:
+    service, resources, _ = make_service()
+    app = make_app(service)
+    absent = request(
+        app,
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/task.absent/artifacts/artifact.absent",
+    )
+    foreign_project = request(
+        app,
+        "GET",
+        "/api/v1/product/projects/project.foreign/tasks/task.hidden/artifacts/artifact.hidden",
+    )
+    assert foreign_project.status_code == 404
+    assert resources.tasks.get_calls == [(PROJECT_ID, "task.absent")]
+    foreign = _detail_task(task_id="task.foreign")
+    resources.tasks.records[(PROJECT_ID, foreign.task.task_id)] = foreign.model_copy(
+        update={"task": foreign.task.model_copy(update={"project_id": "project.foreign"})}
+    )
+    foreign_task = request(
+        app,
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/task.foreign/artifacts/artifact.hidden",
+    )
+    fixture = _detail_task(task_id="task.fixture")
+    resources.tasks.records[(PROJECT_ID, fixture.task.task_id)] = fixture.model_copy(
+        update={"task": fixture.task.model_copy(update={"runner_kind": "FIXTURE"})}
+    )
+    fixture_task = request(
+        app,
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/task.fixture/artifacts/artifact.hidden",
+    )
+
+    for response in (absent, foreign_project, foreign_task, fixture_task):
+        assert response.status_code == 404
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == absent.json()
+    assert resources.execution.artifact_calls == []
+    assert resources.artifacts.read_calls == []
+
+
+def test_product_task_artifact_validates_ids_before_task_access() -> None:
+    service, resources, _ = make_service()
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/task.valid/artifacts/bad%20id",
+    )
+
+    assert response.status_code == 422
+    assert response.headers["cache-control"] == "no-store"
+    assert resources.tasks.get_calls == []
+    assert resources.execution.artifact_calls == []
+    assert resources.artifacts.read_calls == []
+
+
+@pytest.mark.parametrize("failure", ["missing", "digest", "length", "content_error"])
+def test_product_task_artifact_fails_closed_without_returning_unverified_bytes(
+    failure: str,
+) -> None:
+    service, resources, _ = make_service()
+    stored, record, content = _task_with_artifact(b"expected bytes")
+    stored_bytes: bytes | None = content
+    if failure == "missing":
+        stored_bytes = None
+    elif failure == "digest":
+        stored_bytes = b"Expected bytes"
+    elif failure == "length":
+        stored_bytes = b"short"
+    if failure == "digest":
+        assert stored_bytes is not None
+        assert stored_bytes != content
+        assert len(stored_bytes) == record.byte_count
+    _register_artifact(resources, stored, record, stored_bytes)
+    if failure == "content_error":
+        resources.artifacts.error = RuntimeError("/private/content-store.sqlite")
+
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+        f"/artifacts/{record.artifact_id}",
+    )
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_artifact_unavailable"
+    assert b"expected bytes" not in response.content
+    assert b"/private/" not in response.content
+
+
+def test_product_task_artifact_rejects_mismatched_history_before_content_read() -> None:
+    service, resources, _ = make_service()
+    stored, record, _ = _task_with_artifact(b"expected bytes")
+    wrong_scope = RunScope(
+        project_id=PROJECT_ID,
+        task_id=stored.task.task_id,
+        run_id="run.product-api.wrong",
+    )
+    resources.tasks.records[(PROJECT_ID, stored.task.task_id)] = stored
+    resources.execution.artifacts[
+        (PROJECT_ID, stored.task.task_id, record.scope.run_id, record.artifact_id)
+    ] = record.model_copy(update={"scope": wrong_scope})
+
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+        f"/artifacts/{record.artifact_id}",
+    )
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_artifact_unavailable"
+    assert resources.artifacts.read_calls == []
+
+
+def test_product_task_artifact_rejects_crlf_media_type_before_content_read() -> None:
+    service, resources, _ = make_service()
+    stored, record, _ = _task_with_artifact(b"content", media_type="text/plain\r\nX-Injected: yes")
+    _register_artifact(resources, stored, record, b"content")
+
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+        f"/artifacts/{record.artifact_id}",
+    )
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_artifact_unavailable"
+    assert "x-injected" not in response.headers
+    assert resources.artifacts.read_calls == []
+
+
+def test_product_task_artifact_refuses_content_over_storage_ceiling() -> None:
+    service, resources, _ = make_service()
+    stored = _detail_task()
+    scope = RunScope(
+        project_id=PROJECT_ID,
+        task_id=stored.task.task_id,
+        run_id="run.product-api.prior",
+    )
+    record = ArtifactRecord(
+        artifact_id="artifact.product-api.too-large",
+        scope=scope,
+        locator=artifact_locator("c" * 64),
+        content_sha256="c" * 64,
+        byte_count=16_777_217,
+        media_type="application/octet-stream",
+        created_at=NOW,
+    )
+    reference = ArtifactReference(artifact_id=record.artifact_id, scope=scope)
+    stored = stored.model_copy(
+        update={"task": stored.task.model_copy(update={"result_artifact_refs": (reference,)})}
+    )
+    _register_artifact(resources, stored, record, None)
+
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+        f"/artifacts/{record.artifact_id}",
+    )
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_artifact_unavailable"
+    assert resources.artifacts.read_calls == []
+
+
+def test_product_task_artifact_openapi_documents_verified_download_route() -> None:
+    service, _, _ = make_service()
+    paths = make_app(service).openapi()["paths"]
+    operation = paths[
+        "/api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}"
+    ]["get"]
+
+    assert operation["summary"] == "Read a verified Product Task artifact"
+    assert {item["name"] for item in operation["parameters"]} == {
+        "project_id",
+        "task_id",
+        "artifact_id",
+    }
 
 
 def test_exact_retry_returns_same_identity_before_current_project_revision_check() -> None:

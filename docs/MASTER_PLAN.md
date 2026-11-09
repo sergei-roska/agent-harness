@@ -4491,3 +4491,36 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - See the [Product API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
   [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
   [focused Product API tests](../tests/unit/test_product_task_submission_api.py).
+
+## 248. M2-T1 verified Product Task artifact-byte API implemented (2026-11-09)
+
+- Added `GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}` to
+  the explicitly composed Product router. It validates opaque IDs and pinned resources, confirms
+  the current Project/Role binding before exact TaskStore lookup, and returns the same sanitized
+  no-store not-found response for absent, foreign and fixture Tasks.
+- It counts all Task-declared result and validation references before selection and refuses more
+  than 128. Only exact declared references qualify. Repeated identical references deduplicate;
+  multiple distinct Run scopes sharing one artifact ID produce a sanitized conflict before
+  route-level artifact-history or content lookup. An undeclared ID is not-found without those
+  route-level lookups. These guarantees begin after TaskStore returns the exact Task head; they do
+  not exclude transitive history/content validation reads inside TaskStore.
+- Bytes are read only through `read_verified_artifact`, after exact history metadata and a safe MIME
+  type are checked. The helper verifies identity, locator, byte count, the 16 MiB hard ceiling and
+  SHA-256. Missing, corrupt, mismatched, or oversize content returns sanitized 503 without bytes.
+  MIME must be a bounded ASCII type/subtype token; absent metadata defaults to
+  `application/octet-stream`. The success response sets Content-Type, Content-Length,
+  X-Content-SHA256, Cache-Control no-store, nosniff, and attachment filename headers without a
+  locator. Range headers receive the full verified content; no partial response is produced.
+- Verification: Product API and selected SQLite artifact-history/storage cases passed 53 tests.
+  Scoped Ruff check/format and mypy passed on the API and Product API test module. `git diff
+  --check`, 7-bit ASCII, and local Markdown links passed. Direct ASGI tests use in-memory Product
+  ports and do not prove SQLite-through-HTTP integration. No full repository suite or live provider
+  operation was run. Independent read-only architecture review approved the slice and re-reviewed
+  its two nonblocking test/evidence corrections with no blockers.
+- Cancellation, review persistence, resume storage/delivery, Product UI, and end-to-end SQLite
+  owner delivery remain open. The accepted STOPPED/STOPPING rule is unchanged: submissions and
+  future Task-scoped resume requests wait durably for the next START and cannot dispatch in the
+  stopping generation.
+- See the [Product API contract](M2_PRODUCT_TASK_API_PROPOSAL.md),
+  [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
+  [focused Product API tests](../tests/unit/test_product_task_submission_api.py).
