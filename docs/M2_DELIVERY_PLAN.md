@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `94c01a9`, 2026-11-09. M2 is open. This is the
+Planning baseline: `develop` at `f1d8d6c`, 2026-11-09. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -13,7 +13,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | M1 | [Accepted fixture milestone](M1_ACCEPTANCE.md) | No repeat of M1; its acceptance grants no product-provider authority |
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
-| Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222 | Ordinary startup remains fixed-fake; one private process-bound fake Task reached review and active STOP/drain passed in an installed-wheel probe outside the managed sandbox; installed recovery and end-to-end restart acceptance remain open |
+| Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222 | Ordinary startup remains fixed-fake; one private process-bound fake Task reached review, active STOP/drain passed, and one interrupted-owner recovery wrote both required `PROVEN_EMPTY` events; the full recovery matrix and end-to-end restart acceptance remain open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence |
@@ -886,9 +886,13 @@ child dispatched one test-only fake Codex Task to `WAITING_FOR_APPROVAL`; its in
 `asyncio`'s self-pipe `socket.send()` returned `PermissionError`; asyncio suppressed that error and
 the selector did not wake for the shutdown callback. The same disposable fixed-fake probe outside
 the managed sandbox resolved STOP, exited the owner with code 0, and released the lock. Task and
-quota process-use histories each have one exact `OBSERVED` event and no `PROVEN_EMPTY`. This is
-active Task STOP/drain evidence, not process-scope emptiness. Interrupted-owner recovery and full
-refusal-path coverage remain unverified. New checks cover exact pending START and fake executable
+quota process-use histories each have one exact `OBSERVED` event and no `PROVEN_EMPTY` on this clean
+STOP path. In a separate probe, terminating the owner after the fake Task reached review and then
+starting again resolved recovery, appended `PROVEN_EMPTY` for both Task and quota records, started
+generation 2, and then stopped it with exit code 0 and an available lock. The Task remained
+`WAITING_FOR_APPROVAL`. This is one recovery scenario, not the full P3 crash/refusal matrix or host
+process-containment proof. Full refusal-path coverage remains open. New checks cover exact pending
+START and fake executable
 validation before recovery, exact PID/start-time observation and signaling, cancellation-settled
 process cleanup with pipe EOF, and full profile inventory refusal on unknown entries. The wheel was
 built offline with locked Hatchling 1.27.0 from the machine cache; no dependency substitution was

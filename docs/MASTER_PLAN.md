@@ -3967,9 +3967,13 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   suppresses that error, leaving its shutdown callback queued while the selector waits. Running the
   same disposable, fixed-fake installed-wheel `-I` probe outside the managed sandbox resolved STOP,
   exited the owner with code 0, and released the lock. Both Task and quota process-use journals
-  contain one exact `OBSERVED` event; neither contains `PROVEN_EMPTY`. This establishes one active
-  Task STOP/drain path, not process-scope emptiness or interrupted-owner recovery. Full refusal
-  coverage and installed interrupted-owner recovery remain unverified. The wheel was built offline
+  contain an exact `OBSERVED` event; this clean STOP path did not write `PROVEN_EMPTY`. In a second
+  installed-wheel probe, the owner was terminated after the fake Task reached review. A subsequent
+  process-bound START resolved recovery, appended `PROVEN_EMPTY` for both Task and quota records,
+  started generation 2, and a later STOP exited with code 0 and released the lock. The Task remained
+  `WAITING_FOR_APPROVAL`. These probes establish one active Task STOP/drain and one interrupted-owner
+  recovery path. They do not establish host process containment or cover the full P3 crash/refusal
+  matrix. Full refusal coverage and independent acceptance remain open. The wheel was built offline
   with the exact locked Hatchling; no dependency substitution was made. This is partial evidence and
   closes no M2/P2/P3 acceptance criterion.
 - See the accepted [transport amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
