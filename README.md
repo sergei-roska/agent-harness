@@ -360,9 +360,10 @@ profile coordinator succeeds; the resolver revalidates the owner fence, complete
 key, and only proves a unique terminal Task intent returned by the current recovery pass. A Product
 resolver test invokes that port with a mocked scan, while a separate test checks `_scan_projects`
 routes the port into ProductRunner. Ordinary process-bound startup selection and end-to-end Codex
-Task restart remain open. The process-bound private child candidate dispatched one fixed fake Task
-to `WAITING_FOR_APPROVAL`, but active STOP committed `STOPPED` without releasing the child process lock;
-active STOP/drain and recovery acceptance remain open. See [MASTER_PLAN sections 157, 160, 161 and
+Task restart remain open. The process-bound private child candidate dispatched one fixed fake Task to
+`WAITING_FOR_APPROVAL`; an installed-wheel probe outside the managed sandbox then resolved active
+STOP, exited with code 0, and released the owner lock. Interrupted-owner recovery and full P2
+acceptance remain open. See [MASTER_PLAN sections 157, 160, 161 and
 222](docs/MASTER_PLAN.md#222-m2-p2-offline-child-composition-implementation-in-progress).
 
 The accepted [Product provider-runtime configuration design](docs/PRODUCT_PROVIDER_RUNTIME_CONFIGURATION_PROTOCOL.md)

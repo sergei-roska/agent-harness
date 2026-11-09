@@ -3962,13 +3962,16 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   settings. The fixture now maps its two supported sandbox modes into those settings and rejects
   unknown modes; nine focused composition tests pass, as do scoped Ruff, mypy, and diff checks.
   With this candidate fix installed, a fake Codex Task reached `WAITING_FOR_APPROVAL` and its
-  invocation receipt was `SUCCEEDED`. However, active STOP committed owner state `STOPPED` but
-  timed out waiting for process exit and lock release. A thread dump places the owner in
-  `asyncio.run()` default-executor shutdown; the exact blocking thread/callback is unresolved. The
-  probe provides no `PROVEN_EMPTY` evidence. Successful active-Task STOP/drain, interrupted-owner
-  recovery, and full refusal coverage remain unverified. The wheel was built offline with the exact
-  locked Hatchling; no dependency substitution was made. This is partial evidence and closes no
-  M2/P2/P3 acceptance criterion.
+  invocation receipt was `SUCCEEDED`. The first active STOP probes ran inside the managed sandbox
+  and timed out after `asyncio`'s self-pipe `socket.send()` returned `PermissionError`; asyncio
+  suppresses that error, leaving its shutdown callback queued while the selector waits. Running the
+  same disposable, fixed-fake installed-wheel `-I` probe outside the managed sandbox resolved STOP,
+  exited the owner with code 0, and released the lock. Both Task and quota process-use journals
+  contain one exact `OBSERVED` event; neither contains `PROVEN_EMPTY`. This establishes one active
+  Task STOP/drain path, not process-scope emptiness or interrupted-owner recovery. Full refusal
+  coverage and installed interrupted-owner recovery remain unverified. The wheel was built offline
+  with the exact locked Hatchling; no dependency substitution was made. This is partial evidence and
+  closes no M2/P2/P3 acceptance criterion.
 - See the accepted [transport amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment),
   [OS-port amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-os-port-completeness-amendment),
   and [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
