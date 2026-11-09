@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status (2026-11-09; planning baseline `cc83665`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices including a hard-crash check after ClaimStart, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, private P2b-2w ProductRuntime composition preparation with fresh manager-anchor pin validation, the P2b-2x private-injection child startup test path, the P2b-2y active-generation recovery-pass contract, and the P2b-2z ProductRunner proof-consumer gate. Ordinary Product startup remains `FIXED_FAKE_V1`; production parent/controller START selection, issuer and active recovery-pass integration, full P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
+Status (2026-11-09; planning baseline `cc83665`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices including a hard-crash check after ClaimStart, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, private P2b-2w ProductRuntime composition preparation with fresh manager-anchor pin validation, the P2b-2x private-injection child startup test path, the P2b-2y active-generation recovery-pass contract, the P2b-2z ProductRunner proof-consumer gate, and the offline P2 parent-to-child composition transport contract. Ordinary Product startup remains `FIXED_FAKE_V1`; production parent/controller START selection, issuer and active recovery-pass integration, full P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
 Current execution maps: [remaining M2](M2_DELIVERY_PLAN.md) and [M3-M7](POST_M2_DELIVERY_PLAN.md). These maps refine the backlog below without changing product requirements or accepting unimplemented behavior. Dated entries from section 11 onward preserve historical handoffs and evidence; their old next-step and quota status is not current operational authority.
 
@@ -3884,3 +3884,27 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   recovery, full P2/P3 acceptance, S2 live authorization, Role-specific decisions and the remaining
   M2 gates are open. No provider process, systemd action, live model turn, account action, paid
   operation or external write ran. See the [2aa delivery card](M2_DELIVERY_PLAN.md#m2-p2b-2aa-wire-active-task-recovery-to-the-private-owner-composition).
+
+## 220. M2-P2 offline child-composition transport contract accepted (2026-11-09)
+
+- Source inspection found the remaining parent/child gap: ordinary command registration and process
+  launch accept only `FIXED_FAKE_V1`; process-bound startup requires a private in-process manager
+  capture callable, while the fixed child executable has no mechanism to receive that injection.
+- The accepted P2 design already requires parent-owned durable selection, exact binding checks before
+  `CLAIM_START`, no fallback, and a private fake-only test composition. It does not define how that
+  code-owned child composition crosses the subprocess boundary.
+- Proposed an offline-only contract amendment: a private parent test composition selects and pins
+  one fixed fake fixture; a fixed test bootstrap invokes the installed startup code with its own
+  in-process fake manager-capture and fake process-use-supervisor ports. The fake supervisor owns
+  only fake AppServer launch/join/stop and fixture cleanup; it makes no host systemd claim. No
+  callable, arbitrary module path, environment selector, manager snapshot, or supervisor identity
+  is transported. The standard API, CLI, and environment remain fixed-fake. The child independently
+  verifies the exact durable selection and all resource, provider, capsule, physical-identity,
+  membership, and fake-fixture pins before claim.
+- Independent read-only review approved this bounded contract on 2026-11-09. No implementation or
+  parent/controller selection exists yet. The contract grants no live provider/systemd/model/account/
+  paid authority, does not prove process containment, and closes no M2 requirement.
+- Documentation verification: `git diff --check`, ASCII scan of added lines, and local Markdown path
+  and anchor checks passed. No application tests or provider/process actions were run.
+- See the [accepted protocol amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment)
+  and [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).

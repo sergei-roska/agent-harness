@@ -24,6 +24,12 @@ has an accepted offline active Task-boundary recovery path. Parent/controller se
 recovery, and full P2/P3 acceptance remain open. See
 [MASTER_PLAN section 214](docs/MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09).
 
+The accepted P2 selection design did not define transport for private offline composition ports
+across an installed child process. An offline test-composition amendment is independently accepted;
+implementation remains open and ordinary command service and CLI remain `FIXED_FAKE_V1`. See the
+[accepted amendment](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment)
+and [M2 delivery map](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
+
 An offline contract for active-generation Task-boundary recovery is accepted. It requires a fresh
 profile recovery-lock pass, stable journal proof, and issuer-backed one-use consumption under
 admission; the private process-bound composition implementation is accepted offline. Ordinary

@@ -86,6 +86,14 @@ See [MASTER_PLAN section 184](MASTER_PLAN.md#184-m2-p2b-2o-active-cleanup-guard-
 [section 213](MASTER_PLAN.md#213-m2-p2b-2w-private-process-bound-owner-composition-accepted-offline-2026-11-09),
 the [accepted P2b-2 mediation contract](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2b-2-owner-task-admission-mediation),
 and [MASTER_PLAN section 165](MASTER_PLAN.md#165-m2-p2b-2-owner-task-admission-mediation-contract-accepted-offline-2026-11-07).
+
+The accepted design requires parent-owned durable START selection, but did not define how the child
+obtains private fake manager-capture and process-use-supervisor injections across the subprocess
+boundary. An offline transport amendment was independently accepted on 2026-11-09 in the [provider
+process-boundary protocol](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment).
+No implementation exists yet; startup behavior is unchanged and no acceptance item is closed.
+Parent/controller implementation must follow this exact test-only boundary.
+
 Depends on: P1 accepted and the accepted [fixed-child composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-m2-p2-fixed-child-composition-and-selection-design).
 Boundary: `runtime/product_resources.py`, `product_startup.py`,
 `product_generation.py`, `product_owner_process.py`, and Codex runner/launcher/quota composition.
@@ -864,7 +872,7 @@ passed before the final test-only consolidation; the focused five-test selector 
 This is not parent/controller selection or production Codex startup. Recovery-backed typed Task
 boundary, installed-child recovery, full P2/P3 acceptance, and M2 live gates remain open. See
 [MASTER_PLAN section 214](MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09)
-and the [startup protocol note](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-private-offline-process-bound-startup-test-path).
+and the [startup protocol note](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-private-offline-process-bound-start-test-path).
 
 #### M2-P2b-2y. Accept the active-generation Task-boundary recovery-pass contract
 

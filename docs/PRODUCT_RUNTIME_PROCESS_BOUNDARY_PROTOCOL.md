@@ -85,6 +85,48 @@ This offline design is independently accepted. P2a is implemented and accepted o
 remaining P2 composition slices must preserve these selection, recovery, and live-admission
 boundaries.
 
+## Accepted offline child-composition transport amendment
+
+Status: accepted offline after independent review on 2026-11-09. This amendment resolves only the
+offline test path from the parent process controller into an installed child. It does not change
+the accepted production selection boundary above or grant live execution authority.
+
+The parent test composition is a code-owned private injection into the process controller. It
+selects `CODEX_PROCESS_BOUND_V1` only for one fixed offline fixture composition and supplies that
+composition's expected provider-runtime digest, fake AppServer content identity, and child
+bootstrap. It does not accept a user module path, serialized callable, registry name, environment
+selector, or arbitrary provider settings. Without this injection, command registration and child
+launch continue to accept only `FIXED_FAKE_V1`.
+
+The child bootstrap is fixed test code executed in a separate isolated interpreter against the
+installed Harness package. It supplies two fixed in-process test ports to child startup: fake manager
+capture and a fake process-use supervisor. The supervisor launches only the pinned fake AppServer
+and supplies its exact join, stop, observation, emptiness, and recovery behavior; it does not call
+host systemd or operate on host process scopes. No callable, module path, supervisor identity,
+manager snapshot, or composition selector is transported through child arguments or environment.
+The child still receives the exact START command and launch-binding fields needed to bind durable
+selection. Those values carry no authority by themselves: before claim, the child verifies the exact
+pending START, execution basis, resource and provider-runtime digests, retained V2 capsule, physical
+identities, complete Project/profile membership, fake AppServer identity, and fixed test bootstrap
+composition. Missing or mismatched composition evidence refuses before `CLAIM_START`; there is no
+fallback.
+
+The parent fixture and child bootstrap are restricted to disposable profiles without credentials,
+the exact fake AppServer executable pinned by content identity, fake manager observations, and the
+fixed fake process-use supervisor. They must not invoke a host systemd manager, native Codex binary,
+live provider, model, account, or paid action. The test composition cannot be activated by the normal
+command service, process controller API, CLI, or environment. The installed-child test must run with
+isolated Python mode and an empty environment, drive the actual owner startup and lifecycle code,
+and verify successful fake dispatch/STOP plus refusal before claim when any required pin or
+injection is absent or changed. This fixture does not establish host process containment; that
+evidence remains in M2-P3.
+
+Implementation may now add the narrow private parent test composition and child bootstrap seams
+described here. Ordinary START remains fixed-fake until the separate M2-S1/S2 admission decisions
+and evidence pass. This amendment closes no P2, P3, M2-01, M2-03, M2-04, M2-07, or M2-08 acceptance
+item. Independent acceptance covers only this offline contract, not its implementation or any live
+provider capability.
+
 ## Accepted M2-P2b active-generation process-use gate
 
 Status: accepted offline after independent Sol review on 2026-11-07 with no blocking findings.
