@@ -41,6 +41,21 @@ class ProductRuntimeStartupError(Exception):
     """The requested Product Runtime START cannot be safely acknowledged."""
 
 
+def _composition_basis(composition: object | None) -> str | None:
+    if composition is None:
+        return None
+    from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+    from agent_harness.runtime.product_systemd_fake_composition import (
+        ProductSystemdFakeComposition,
+    )
+
+    if type(composition) is ProductOfflineComposition:
+        return "CODEX_PROCESS_BOUND_V1"
+    if type(composition) is ProductSystemdFakeComposition:
+        return "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+    return None
+
+
 def start_product_runtime(
     state_root: Path,
     runtime_id: str,
@@ -66,14 +81,26 @@ def start_product_runtime(
         _require_launch_binding(resources, owner_lock, expected_launch_binding)
         head = resources.control.get_head()
         owner = head.owner
-        if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
+        process_bound = expected_launch_binding.execution_basis in (
+            "CODEX_PROCESS_BOUND_V1",
+            "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+        )
+        if process_bound:
             from agent_harness.runtime.product_offline_composition import (
                 ProductOfflineComposition,
             )
+            from agent_harness.runtime.product_systemd_fake_composition import (
+                ProductSystemdFakeComposition,
+            )
 
-            if type(_offline_composition) is not ProductOfflineComposition:
+            expected_composition = (
+                ProductSystemdFakeComposition
+                if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+                else ProductOfflineComposition
+            )
+            if type(_offline_composition) is not expected_composition:
                 raise ProductRuntimeStartupError(
-                    "process-bound START requires the complete private offline composition"
+                    "process-bound START requires its exact private composition"
                 )
             if process_boundary is not None:
                 raise ProductRuntimeStartupError(
@@ -87,9 +114,17 @@ def start_product_runtime(
             from agent_harness.runtime.product_offline_composition import (
                 ProductOfflineComposition,
             )
+            from agent_harness.runtime.product_systemd_fake_composition import (
+                ProductSystemdFakeComposition,
+            )
 
-            if type(_offline_composition) is not ProductOfflineComposition:
+            if type(_offline_composition) not in (
+                ProductOfflineComposition,
+                ProductSystemdFakeComposition,
+            ):
                 raise ProductRuntimeStartupError("private offline composition is invalid")
+            if _composition_basis(_offline_composition) != expected_launch_binding.execution_basis:
+                raise ProductRuntimeStartupError("private composition basis differs from START")
             try:
                 _offline_composition.validate(resources, expected_launch_binding)
             except Exception as error:
@@ -98,12 +133,23 @@ def start_product_runtime(
                 ) from error
         if (
             owner is not None
-            and owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+            and owner.execution_basis
+            in ("CODEX_PROCESS_BOUND_V1", "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1")
             and _offline_composition is None
         ):
             raise ProductRuntimeStartupError(
                 "process-bound abandoned owner requires its private offline composition"
             )
+        if (
+            owner is not None
+            and owner.execution_basis
+            in (
+                "CODEX_PROCESS_BOUND_V1",
+                "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+            )
+            and _composition_basis(_offline_composition) != owner.execution_basis
+        ):
+            raise ProductRuntimeStartupError("abandoned owner composition basis differs")
         if _offline_composition is not None:
             _validate_pending_start(
                 resources,
@@ -128,7 +174,7 @@ def start_product_runtime(
                     "abandoned Product generation remains recovery-fenced"
                 )
         _validate_pending_start(resources, runtime_id, start_command_id, expected_launch_binding)
-        if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
+        if process_bound:
             try:
                 asyncio.get_running_loop()
             except RuntimeError:
@@ -167,7 +213,7 @@ def start_product_runtime(
             capsule_digest,
             _offline_composition=_offline_composition,
         )
-        if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
+        if process_bound:
             generation = asyncio.run(
                 ProductRuntimeGeneration._prepare_process_bound_owner(
                     resources,
@@ -350,6 +396,11 @@ def _validate_owner_prerequisites(
     allow_claimed: bool = False,
     _offline_composition: Any = None,
 ) -> None:
+    if _composition_basis(_offline_composition) != expected_launch_binding.execution_basis and (
+        expected_launch_binding.execution_basis
+        in ("CODEX_PROCESS_BOUND_V1", "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1")
+    ):
+        raise ProductRuntimeStartupError("START composition differs from its persisted basis")
     _validate_pending_start(
         resources,
         owner_identity.runtime_id,
@@ -363,7 +414,10 @@ def _validate_owner_prerequisites(
     )
     resources.validate()
     resources.validate_provider_recovery_capsule(owner_identity.generation, capsule_digest)
-    if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_V1":
+    if expected_launch_binding.execution_basis in (
+        "CODEX_PROCESS_BOUND_V1",
+        "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+    ):
         if capsule_digest is None:
             raise ProductRuntimeStartupError("process-bound START requires a retained V2 capsule")
         recaptured_digest = resources.capture_provider_recovery_capsule(owner_identity.generation)

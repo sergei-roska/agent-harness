@@ -123,6 +123,31 @@ class ProductRuntimeCommandService:
             command.model_copy(update={"execution_basis": "CODEX_PROCESS_BOUND_V1"})
         )
 
+    def register_systemd_test_start(
+        self, command: RuntimeCommand, *, composition: object
+    ) -> RuntimeControlReceipt:
+        """Register the private real-systemd/fake-AppServer integration-test mode."""
+        from agent_harness.runtime.product_systemd_fake_composition import (
+            ProductSystemdFakeComposition,
+        )
+
+        if type(composition) is not ProductSystemdFakeComposition:
+            raise ProductRuntimeCommandError("systemd test composition is invalid")
+        if (
+            not isinstance(command, RuntimeCommand)
+            or command.operation != "START"
+            or command.runtime_id != self._runtime_id
+            or command.execution_basis not in (None, "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1")
+        ):
+            raise ProductRuntimeCommandError("systemd test START input is invalid")
+        try:
+            composition.validate_service(self, command)
+        except Exception as error:
+            raise ProductRuntimeCommandError("systemd test composition pins are invalid") from error
+        return self._register_validated(
+            command.model_copy(update={"execution_basis": "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"})
+        )
+
     def _register_validated(self, command: RuntimeCommand) -> RuntimeControlReceipt:
         """Persist a command whose execution basis was selected by an allowed private path."""
 

@@ -87,7 +87,11 @@ def _provider_runtime_digest_value(value: str) -> str:
 
 
 def _execution_basis_value(value: str) -> RuntimeExecutionBasis:
-    if value not in ("FIXED_FAKE_V1", "CODEX_PROCESS_BOUND_V1"):
+    if value not in (
+        "FIXED_FAKE_V1",
+        "CODEX_PROCESS_BOUND_V1",
+        "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+    ):
         raise argparse.ArgumentTypeError("execution basis is invalid")
     return value  # type: ignore[return-value]
 
@@ -121,6 +125,15 @@ def _offline_test_main(argv: Sequence[str] | None = None) -> int:
     )
 
     return _main(argv, offline_composition=ProductOfflineComposition())
+
+
+def _systemd_test_main(argv: Sequence[str] | None = None) -> int:
+    """Private child bootstrap for the real-systemd fake-AppServer test mode."""
+    from agent_harness.runtime.product_systemd_fake_composition import (
+        ProductSystemdFakeComposition,
+    )
+
+    return _main(argv, offline_composition=ProductSystemdFakeComposition())
 
 
 def _main(argv: Sequence[str] | None, *, offline_composition: object | None) -> int:
