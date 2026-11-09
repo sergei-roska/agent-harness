@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status (2026-11-09; planning baseline `cb8587c`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices including a hard-crash check after ClaimStart, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, private P2b-2w ProductRuntime composition preparation with fresh manager-anchor pin validation, the P2b-2x private-injection child startup test path, the P2b-2y active-generation recovery-pass contract, and the P2b-2z ProductRunner proof-consumer gate. Ordinary Product startup remains `FIXED_FAKE_V1`; production parent/controller START selection, issuer and active recovery-pass integration, full P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
+Status (2026-11-09; planning baseline `cc83665`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence now includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices including a hard-crash check after ClaimStart, S1a auth-file metadata preflight, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, private P2b-2w ProductRuntime composition preparation with fresh manager-anchor pin validation, the P2b-2x private-injection child startup test path, the P2b-2y active-generation recovery-pass contract, and the P2b-2z ProductRunner proof-consumer gate. Ordinary Product startup remains `FIXED_FAKE_V1`; production parent/controller START selection, issuer and active recovery-pass integration, full P3 integration, live admission, Product task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
 Current execution maps: [remaining M2](M2_DELIVERY_PLAN.md) and [M3-M7](POST_M2_DELIVERY_PLAN.md). These maps refine the backlog below without changing product requirements or accepting unimplemented behavior. Dated entries from section 11 onward preserve historical handoffs and evidence; their old next-step and quota status is not current operational authority.
 
@@ -3847,3 +3847,15 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   passed. Existing profile batch recovery keeps its default behavior. The primitive does not
   grant RUNNING-owner authority, prove child/helper joins or descriptor closure, issue a one-use
   capability, or wire ProductRuntime admission. Active-generation recovery remains fail-closed.
+
+## 218. M2-P2b-2y exact recovery session retains locks through caller decision (2026-11-09)
+
+- Added `recover_profile_process_use_session`, an async context manager that yields the exact
+  recovery result and held capsule-pinned profile lock. It retains both profile lock and caller
+  recovery fence for the entire caller decision, and releases them on normal exit, exception or
+  cancellation.
+- Kept `recover_profile_process_uses` as a compatibility wrapper that exits the session before
+  returning. Existing batch recovery behavior is preserved.
+- The focused Codex process-use recovery module passed 24 tests, including session lock retention
+  across an awaited turn and release on success, exception and cancellation. Scoped Ruff, mypy,
+  formatting and diff checks passed. No owner authority, issuer, or ProductRuntime wiring is added.

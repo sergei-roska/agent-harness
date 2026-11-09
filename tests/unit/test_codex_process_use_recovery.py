@@ -51,6 +51,7 @@ from agent_harness.providers.codex.process_use import (
 )
 from agent_harness.providers.codex.process_use_recovery import (
     ProcessUseRecoveryError,
+    recover_profile_process_use_session,
     recover_profile_process_uses,
 )
 from agent_harness.providers.codex.profile_recovery_lock import (
@@ -787,6 +788,73 @@ async def test_exact_task_recovery_releases_lock_after_consumer_failure(
         )
 
     assert journal.appended[0].event_kind == "PROVEN_EMPTY"
+    lock = acquire_profile_recovery_lock(capsule, intent.profile_id)
+    lock.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_mode", ("success", "exception", "cancellation"))
+async def test_exact_task_recovery_session_holds_lock_until_context_exit(
+    tmp_path: Path, exit_mode: str
+) -> None:
+    capsule, intent, _parent, journal = _setup(tmp_path)
+    operations: list[str] = []
+    unit_observer, subtree, inventory = _batch_observers(capsule, (intent,), operations)
+
+    async def consume(_result: Any, held_lock: Any) -> bool:
+        held_lock.revalidate()
+        return True
+
+    expected_error = (
+        RuntimeError
+        if exit_mode == "exception"
+        else asyncio.CancelledError
+        if exit_mode == "cancellation"
+        else None
+    )
+    if expected_error is None:
+        async with recover_profile_process_use_session(
+            intent.runtime_id,
+            intent.owner_generation,
+            intent.profile_id,
+            capsule,
+            journal,
+            recovery_fence=_fence(journal, operations),
+            stop_guard=_StopGuard(),
+            _manager_factory=_factory(intent, capsule, operations),
+            _unit_observer=unit_observer,
+            _subtree_observer=subtree,
+            _inventory_observer=inventory,
+            _clock=lambda: NOW + timedelta(seconds=30),
+            target_invocation_key=intent.invocation_key,
+            _locked_result_consumer=consume,
+        ) as session:
+            assert session.result.events[0].event_kind == "PROVEN_EMPTY"
+            session.profile_lock.revalidate()
+            await asyncio.sleep(0)
+    else:
+        with pytest.raises(expected_error):
+            async with recover_profile_process_use_session(
+                intent.runtime_id,
+                intent.owner_generation,
+                intent.profile_id,
+                capsule,
+                journal,
+                recovery_fence=_fence(journal, operations),
+                stop_guard=_StopGuard(),
+                _manager_factory=_factory(intent, capsule, operations),
+                _unit_observer=unit_observer,
+                _subtree_observer=subtree,
+                _inventory_observer=inventory,
+                _clock=lambda: NOW + timedelta(seconds=30),
+                target_invocation_key=intent.invocation_key,
+                _locked_result_consumer=consume,
+            ) as session:
+                session.profile_lock.revalidate()
+                if exit_mode == "cancellation":
+                    raise asyncio.CancelledError
+                raise RuntimeError("injected session user failure")
+
     lock = acquire_profile_recovery_lock(capsule, intent.profile_id)
     lock.release()
 
