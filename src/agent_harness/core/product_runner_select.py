@@ -13,7 +13,7 @@ import logging
 from collections.abc import Collection
 from datetime import datetime
 
-from agent_harness.contracts import AgentDefinition, ConfigurationSnapshot
+from agent_harness.contracts import AccountProfile, AgentDefinition, ConfigurationSnapshot
 from agent_harness.core.product_runner_types import (
     NoEligibleAgent,
     QuotaObservationFailure,
@@ -22,7 +22,7 @@ from agent_harness.core.product_runner_types import (
     Selection,
     is_eligible,
 )
-from agent_harness.state.product_catalog import ProductCatalog
+from agent_harness.state.product_catalog import CatalogProfile, ProductCatalog
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +49,17 @@ def account_key(catalog: ProductCatalog, snapshot: ConfigurationSnapshot, profil
     if pinned is not None and pinned.shared_quota_id is not None:
         return f"bucket:{pinned.shared_quota_id}"
     return f"profile:{profile_id}"
+
+
+def profile_matches_snapshot(
+    catalog: ProductCatalog, profile_id: str, pinned_profile: AccountProfile
+) -> bool:
+    """Require the full live profile definition to match the immutable Task snapshot."""
+    try:
+        record = catalog.get_profile(profile_id)
+        return type(record) is CatalogProfile and record.profile == pinned_profile
+    except Exception:
+        return False
 
 
 async def select_agent(
@@ -86,12 +97,18 @@ async def select_agent(
         if agent.profile_id in exclude_profile_ids:
             continue
         profile = pinned_profiles.get(agent.profile_id)
-        if profile is None or profile.credential_ref is not None:
+        if (
+            profile is None
+            or profile.credential_ref is not None
+            or not profile_matches_snapshot(catalog, agent.profile_id, profile)
+        ):
             continue
         key = account_key(catalog, snapshot, agent.profile_id)
         if agent.profile_id in attempted or key in seen:
             continue
         if not await agent_permits(catalog, agent, role_id, role_revision):
+            continue
+        if not profile_matches_snapshot(catalog, agent.profile_id, profile):
             continue
         # Remember known identities before observing so failures and unusable values are
         # still one observation per profile/account in this selection round.
@@ -115,6 +132,8 @@ async def select_agent(
                 reset_hints.append(reset)
             continue
         if not await agent_permits(catalog, agent, role_id, role_revision):
+            continue
+        if not profile_matches_snapshot(catalog, agent.profile_id, profile):
             continue
         return Selection(agent=agent, reading=reading)
     if observation_failed:

@@ -675,6 +675,177 @@ async def test_pinned_credential_reference_skips_quota_observation(tmp_path: Pat
     assert env.observer.calls == []
 
 
+async def test_profile_drift_from_task_snapshot_skips_quota_observation(tmp_path: Path) -> None:
+    from product_runner_support import ROLE
+
+    from agent_harness.core.product_runner_select import select_agent
+    from agent_harness.core.product_runner_types import NoEligibleAgent
+    from agent_harness.state.product_catalog import CatalogProfile
+
+    env = make_env(tmp_path, profiles=("alpha",))
+    stored = env.catalog.get_profile("profile.alpha")
+    assert stored is not None
+    env.catalog.put_profile(
+        CatalogProfile.model_validate(
+            {
+                **stored.model_dump(mode="python"),
+                "settings_revision": 2,
+                "profile": stored.profile.model_copy(
+                    update={"revision": 2, "name": "Changed profile"}
+                ),
+            }
+        ),
+        1,
+    )
+
+    result = await select_agent(
+        env.catalog, env.snapshot, env.observer, role_id=ROLE, role_revision=1
+    )
+
+    assert isinstance(result, NoEligibleAgent)
+    assert env.observer.calls == []
+
+
+async def test_profile_drift_during_restriction_check_skips_quota_observation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from product_runner_support import ROLE
+
+    import agent_harness.core.product_runner_select as selection_module
+    from agent_harness.core.product_runner_select import select_agent
+    from agent_harness.core.product_runner_types import NoEligibleAgent
+    from agent_harness.state.product_catalog import CatalogProfile
+
+    env = make_env(tmp_path, profiles=("alpha",))
+    stored = env.catalog.get_profile("profile.alpha")
+    assert stored is not None
+    changed = CatalogProfile.model_validate(
+        {
+            **stored.model_dump(mode="python"),
+            "settings_revision": stored.settings_revision + 1,
+            "profile": stored.profile.model_copy(update={"revision": stored.profile.revision + 1}),
+        }
+    )
+    original_get_profile = env.catalog.get_profile
+    drifted = False
+
+    def get_profile(profile_id: str) -> CatalogProfile | None:
+        if drifted and profile_id == "profile.alpha":
+            return changed
+        return original_get_profile(profile_id)
+
+    monkeypatch.setattr(env.catalog, "get_profile", get_profile)
+
+    async def drift_while_checking(*_args: Any, **_kwargs: Any) -> bool:
+        nonlocal drifted
+        drifted = True
+        return True
+
+    monkeypatch.setattr(selection_module, "agent_permits", drift_while_checking)
+    result = await select_agent(
+        env.catalog, env.snapshot, env.observer, role_id=ROLE, role_revision=1
+    )
+
+    assert isinstance(result, NoEligibleAgent)
+    assert env.observer.calls == []
+
+
+async def test_profile_drift_during_quota_observation_cannot_select_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from product_runner_support import ROLE
+
+    from agent_harness.core.product_runner_select import select_agent
+    from agent_harness.core.product_runner_types import NoEligibleAgent
+    from agent_harness.state.product_catalog import CatalogProfile
+
+    env = make_env(tmp_path, profiles=("alpha",))
+    stored = env.catalog.get_profile("profile.alpha")
+    assert stored is not None
+    changed = CatalogProfile.model_validate(
+        {
+            **stored.model_dump(mode="python"),
+            "settings_revision": stored.settings_revision + 1,
+            "profile": stored.profile.model_copy(update={"revision": stored.profile.revision + 1}),
+        }
+    )
+    original_get_profile = env.catalog.get_profile
+    drifted = False
+
+    def get_profile(profile_id: str) -> CatalogProfile | None:
+        if drifted and profile_id == "profile.alpha":
+            return changed
+        return original_get_profile(profile_id)
+
+    monkeypatch.setattr(env.catalog, "get_profile", get_profile)
+    observed: list[str] = []
+
+    async def mutate_during_observation(profile_id: str) -> Any:
+        nonlocal drifted
+        observed.append(profile_id)
+        drifted = True
+        return reading("AVAILABLE")
+
+    result = await select_agent(
+        env.catalog,
+        env.snapshot,
+        mutate_during_observation,
+        role_id=ROLE,
+        role_revision=1,
+    )
+
+    assert isinstance(result, NoEligibleAgent)
+    assert observed == ["profile.alpha"]
+
+
+async def test_profile_drift_during_final_restriction_check_cannot_select_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from product_runner_support import ROLE
+
+    import agent_harness.core.product_runner_select as selection_module
+    from agent_harness.core.product_runner_select import select_agent
+    from agent_harness.core.product_runner_types import NoEligibleAgent
+    from agent_harness.state.product_catalog import CatalogProfile
+
+    env = make_env(tmp_path, profiles=("alpha",))
+    stored = env.catalog.get_profile("profile.alpha")
+    assert stored is not None
+    changed = CatalogProfile.model_validate(
+        {
+            **stored.model_dump(mode="python"),
+            "settings_revision": stored.settings_revision + 1,
+            "profile": stored.profile.model_copy(update={"revision": stored.profile.revision + 1}),
+        }
+    )
+    original_get_profile = env.catalog.get_profile
+    drifted = False
+
+    def get_profile(profile_id: str) -> CatalogProfile | None:
+        if drifted and profile_id == "profile.alpha":
+            return changed
+        return original_get_profile(profile_id)
+
+    monkeypatch.setattr(env.catalog, "get_profile", get_profile)
+    restriction_checks = 0
+
+    async def drift_on_final_check(*_args: Any, **_kwargs: Any) -> bool:
+        nonlocal drifted, restriction_checks
+        restriction_checks += 1
+        if restriction_checks == 2:
+            drifted = True
+        return True
+
+    monkeypatch.setattr(selection_module, "agent_permits", drift_on_final_check)
+    result = await select_agent(
+        env.catalog, env.snapshot, env.observer, role_id=ROLE, role_revision=1
+    )
+
+    assert isinstance(result, NoEligibleAgent)
+    assert restriction_checks == 2
+    assert env.observer.calls == ["profile.alpha"]
+
+
 async def test_unknown_observation_identity_skips_catalog_known_shared_account(
     tmp_path: Path,
 ) -> None:
