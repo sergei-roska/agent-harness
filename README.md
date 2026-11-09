@@ -26,12 +26,13 @@ recovery, and full P2/P3 acceptance remain open. See
 
 The offline child-composition source path checks the exact pending START, complete exact-type
 composition and compatible private ports, and configured fake executable before abandoned recovery;
-recovery then checks the interrupted owner's retained V2
-capsule before its first recovery write. Launch, cleanup and inventory use the pinned fake ports
-with the concrete process supervisor and durable proof path. A source-external Python 3.13.12
-installed-wheel `-I` test now proves private START, empty child environment, and idle-owner STOP/drain.
-An active Task probe recorded only quota-observation `OBSERVED`; the Task remained RUNNING and STOP
-timed out. Successful Task dispatch/active-Task drain and interrupted-owner recovery remain
+recovery then checks the interrupted owner's retained V2 capsule before its first recovery write.
+Launch, cleanup and inventory use the pinned fake ports with the concrete process supervisor and
+durable proof path. A source-external Python 3.13.12 installed-wheel `-I` test proves private START,
+empty child environment, and idle-owner STOP/drain. A newer active-Task probe recorded one
+`TASK_ATTEMPT` and two `QUOTA_OBSERVATION` intents with only exact `OBSERVED` events; the Task
+remained RUNNING without a settled Attempt, and active STOP timed out. No `PROVEN_EMPTY` event was
+observed for that Task. Successful Task dispatch/drain and interrupted-owner recovery remain
 unproven. Scoped Ruff, mypy, and focused composition/startup tests pass.
 Ordinary command service and CLI remain `FIXED_FAKE_V1`. See the
 [accepted amendment](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment)

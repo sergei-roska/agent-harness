@@ -881,14 +881,17 @@ pass, as do thirteen focused startup/composition and safety tests, including ref
 when a process-bound START lacks its complete private composition. Installed-wheel `-I` child
 Task dispatch, active-Task STOP/drain, interrupted-owner recovery, and required refusal-path evidence
 remain unverified. A source-external Python 3.13.12 wheel test proves private child START, empty
-environment, and idle-owner STOP/drain. An active Task probe records a quota-observation
-`OBSERVED`, leaves the Task RUNNING, and times out during STOP. New checks cover exact pending START
-and fake executable validation before recovery,
+environment, and idle-owner STOP/drain. A newer active-Task probe inserts a valid test-only Codex
+fixture Task after READY and records one `TASK_ATTEMPT` plus two `QUOTA_OBSERVATION` intents, each
+with only an exact `OBSERVED` event. The Task remains RUNNING without a settled Attempt, no
+`PROVEN_EMPTY` event is observed for it, and active STOP times out. New checks cover exact pending
+START and fake executable validation before recovery,
 exact PID/start-time observation and signaling, cancellation-settled process cleanup with pipe EOF,
 and full profile inventory refusal on unknown entries. `uv build --offline --wheel --sdist` succeeds
 with locked Hatchling 1.27.0 from the machine cache; no dependency substitution was made. A normal
-fixed-fake controller STOP test timed out and needs investigation. This implementation is partial
-and does not close P2 or P3. See [MASTER_PLAN section 222](MASTER_PLAN.md#222-m2-p2-offline-child-composition-implementation-in-progress).
+fixed-fake controller STOP test and the newer active-Task STOP probe timed out and remain under
+investigation. This implementation is partial and does not close P2 or P3. See [MASTER_PLAN section
+222](MASTER_PLAN.md#222-m2-p2-offline-child-composition-implementation-in-progress).
 
 #### M2-P2b-2y. Accept the active-generation Task-boundary recovery-pass contract
 
