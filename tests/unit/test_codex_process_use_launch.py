@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 from collections.abc import AsyncIterator, Callable
@@ -15,7 +16,7 @@ from typing import Any, cast
 import pytest
 from test_codex_manager_context import _setup
 from test_codex_process_use import _typed_intent_v2
-from test_codex_recovery_capsule import _make_v2_capsule
+from test_codex_recovery_capsule import _make_v2_capsule, _recapture_v2
 from test_invocation_store_v4 import _v4_store
 
 import agent_harness.providers.codex.launch as launch_module
@@ -49,6 +50,10 @@ from agent_harness.providers.codex.process_use_launch import (
 from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsuleV2,
     canonical_capsule_bytes,
+)
+from agent_harness.runtime.product_offline_composition import (
+    ProductOfflineComposition,
+    prepare_fake_app_server,
 )
 from agent_harness.state.invocations import (
     ProcessUseJournalStore,
@@ -372,6 +377,64 @@ async def test_journaled_scope_retains_intent_before_spawn_and_appends_observed(
         )
         assert retained.purpose == "QUOTA_OBSERVATION"
         assert retained.quota_observation_id == "quota.observation.1"
+
+
+@pytest.mark.asyncio
+async def test_private_offline_composition_retains_intent_before_fake_spawn_and_observed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    codex_path = Path(
+        next(item for item in capsule.executables if item.name == "codex").identity.physical.path
+    )
+    replacement = tmp_path / "fixed-fake-codex"
+    prepare_fake_app_server(replacement)
+    codex_path.write_bytes(replacement.read_bytes())
+    codex_path.chmod(0o700)
+    capsule = _recapture_v2(capsule)
+    base = _typed_intent_v2(capsule)
+    journal = _sqlite_journal(tmp_path, capsule)
+    composition = ProductOfflineComposition()
+    context = new_task_launch_context(
+        capsule,
+        journal,
+        base.invocation_key,
+        "alpha",
+        offline_composition=composition,
+    )
+    scope, lock = _scope_and_lock(capsule, context)
+    profile = capsule.profiles[0]
+    fake_process = SimpleNamespace(pid=os.getpid())
+
+    async def fake_create_subprocess_exec(*_args: object, **_kwargs: object) -> Any:
+        assert journal.record is not None and not journal.record.events
+        return fake_process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    try:
+        process = await journaled_spawn_scoped(
+            scope,
+            _codex_argv(capsule),
+            {"HOME": profile.home.path, "PATH": "/usr/bin"},
+            profile.home.path,
+        )
+    finally:
+        lock.release()
+
+    assert cast(Any, process) is fake_process
+    assert journal.record is not None and journal.event is not None
+    assert journal.event.event_kind == "OBSERVED"
+    assert journal.event.sequence == 1
+    assert journal.record.events == (journal.event,)
+    retained = decode_process_use_intent_v2(
+        journal.record.intent.intent_payload, journal.record.intent, capsule
+    )
+    assert retained.purpose == "TASK_ATTEMPT"
+    assert retained.invocation_key == base.invocation_key
+    state_file = (
+        Path(profile.profile_root.path) / ".offline-process-use" / f"{retained.unit_name}.json"
+    )
+    state_file.unlink()
 
 
 @pytest.mark.asyncio

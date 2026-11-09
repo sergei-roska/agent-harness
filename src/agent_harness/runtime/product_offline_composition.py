@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import errno
 import hashlib
 import json
 import os
+import select
 import signal
 import stat
 import sys
@@ -15,7 +18,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from agent_harness.providers.codex.cgroup_v2 import (
     CgroupSubtreePopulatedNonempty,
@@ -48,6 +51,11 @@ from agent_harness.state.invocations import ProviderProcessUseIntent
 
 _MANAGER_RELATIVE = "/user.slice/user-{uid}.slice/user@{uid}.service"
 _WRAPPER_MARKER = "# agent-harness-fixed-offline-fake-v1\n"
+_ProcessStatus = Literal["LIVE", "ABSENT"]
+_LIBC = ctypes.CDLL(None, use_errno=True)
+_LIBC.syscall.restype = ctypes.c_long
+_SYS_PIDFD_SEND_SIGNAL = 424
+_SYS_PIDFD_OPEN = 434
 
 
 def prepare_fake_app_server(binary: Path) -> str:
@@ -83,10 +91,13 @@ class ProductOfflineComposition:
     _provider_runtime_digest: str | None = None
     _fake_binary_path: str | None = None
     _fake_binary_sha256: str | None = None
+    _retained_processes: dict[int, asyncio.subprocess.Process] | None = None
 
     def __post_init__(self) -> None:
         if self._launch_intents is None:
             self._launch_intents = {}
+        if self._retained_processes is None:
+            self._retained_processes = {}
 
     def retain_launch_intent(
         self,
@@ -110,6 +121,7 @@ class ProductOfflineComposition:
         expected_digest = observation.digest if binding is None else binding.provider_runtime_digest
         if settings is None or observation.digest != expected_digest:
             raise ValueError("offline provider settings do not match the launch pin")
+        self.validate_binary(settings.codex_binary)
         self._bind_pins(observation.digest, settings.codex_binary)
 
     def validate_service(self, service: Any, command: Any) -> None:
@@ -118,6 +130,7 @@ class ProductOfflineComposition:
         observation = service._provider_runtime_loader.load()
         if observation.settings is None or observation.digest is None:
             raise ValueError("offline composition requires pinned Codex settings")
+        self.validate_binary(observation.settings.codex_binary)
         self._bind_pins(observation.digest, observation.settings.codex_binary)
 
     def validate_capsule(self, capsule: RecoveryCapsuleV2) -> None:
@@ -131,6 +144,20 @@ class ProductOfflineComposition:
             raise ValueError("retained capsule fake executable path changed")
         self.validate_binary(binary)
         verify_capsule_physical_identities(capsule)
+
+    def prepare_profile_inventory(self, capsule: RecoveryCapsuleV2, profile_id: str) -> None:
+        """Create the empty fixture inventory only at the known pre-spawn launch boundary."""
+        self.validate_capsule(capsule)
+        profile_root = _profile_root(capsule, profile_id)
+        directory = profile_root / ".offline-process-use"
+        try:
+            directory.mkdir(mode=0o700)
+        except FileExistsError:
+            _validate_state_directory(directory)
+        except OSError:
+            raise RuntimeError("fake process inventory could not be initialized") from None
+        else:
+            _fsync_directory(profile_root)
 
     def _bind_pins(self, provider_digest: str, binary: Path) -> None:
         content_digest = hashlib.sha256(_wrapper_bytes()).hexdigest()
@@ -234,6 +261,19 @@ class ProductOfflineComposition:
         record = self._read_record(checked, capsule)
         now = datetime.now(UTC)
         if record is None:
+            launch = (
+                None
+                if self._launch_intents is None
+                else self._launch_intents.get(checked.launch_token)
+            )
+            if launch is None or launch != (intent, parent):
+                raise RuntimeError("fake process state is missing; unit absence is unknown")
+            directory = self._state_path(checked, capsule).parent
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if any(
+                state == "LIVE" for _row, state in self._profile_rows(capsule, checked.profile_id)
+            ):
+                raise RuntimeError("fake process state is unknown before launch")
             await anchor.revalidate()
             return UnitAbsentObservation(
                 status="ABSENT",
@@ -243,7 +283,7 @@ class ProductOfflineComposition:
             )
         pid = record["pid"]
         invocation = record["invocation_id"]
-        if _pid_is_live(pid):
+        if _process_status(pid, record["start_time_ticks"]) == "LIVE":
             await anchor.revalidate()
             return UnitPresentActiveObservation(
                 status="PRESENT_ACTIVE",
@@ -291,7 +331,9 @@ class ProductOfflineComposition:
         await anchor._stop_exact_unit(checked.unit_name)
         await anchor.revalidate()
         record = self._read_record(checked, capsule)
-        if record is not None and _pid_is_live(record["pid"]):
+        if record is None:
+            raise RuntimeError("fake process state is missing after exact-unit stop")
+        if _process_status(record["pid"], record["start_time_ticks"]) == "LIVE":
             raise RuntimeError("fake AppServer did not stop")
         return UnitStopResult(status="COMMAND_COMPLETED", unit_name=checked.unit_name)
 
@@ -304,7 +346,17 @@ class ProductOfflineComposition:
         checked = validate_process_use_intent(intent, parent, capsule)
         now = datetime.now(UTC)
         live = self._read_record(checked, capsule)
-        nonempty = live is not None and _pid_is_live(live["pid"])
+        if live is None:
+            raise RuntimeError("fake process state is unknown for retained process-use intent")
+        rows = self._profile_rows(capsule, checked.profile_id)
+        if not any(row["unit_name"] == checked.unit_name for row, _state in rows):
+            raise RuntimeError("retained process-use unit is absent from profile inventory")
+        if any(
+            state == "LIVE" and row["capsule_digest"] != capsule_sha256(capsule)
+            for row, state in rows
+        ):
+            raise RuntimeError("active fixture process belongs to another capsule")
+        nonempty = any(state == "LIVE" for _row, state in rows)
         observation = (
             CgroupSubtreePopulatedNonempty(
                 status="POPULATED_NONEMPTY",
@@ -333,20 +385,27 @@ class ProductOfflineComposition:
         checked = validate_process_use_intent(intent, parent, capsule)
         now = datetime.now(UTC)
         record = self._read_record(checked, capsule)
-        entries: tuple[CgroupV2ProfileScopeEntry, ...] = ()
-        codex_identity = None
-        if record is not None and _pid_is_live(record["pid"]):
-            codex_identity = _physical_directory(
-                capsule, f"{checked.manager_control_group_root}/codex.slice", 2
-            )
-            entries = (
-                CgroupV2ProfileScopeEntry(
-                    unit_name=checked.unit_name,
-                    identity=_physical_directory(
-                        capsule, f"{codex_identity.path}/{checked.unit_name}", 3
-                    ),
-                ),
-            )
+        if record is None:
+            raise RuntimeError("fake process state is missing from profile inventory")
+        codex_identity = _physical_directory(
+            capsule, f"{checked.manager_control_group_root}/codex.slice", 2
+        )
+        entries_list: list[CgroupV2ProfileScopeEntry] = []
+        for row, state in self._profile_rows(capsule, checked.profile_id):
+            if state == "LIVE":
+                if row["capsule_digest"] != capsule_sha256(capsule):
+                    raise RuntimeError("active fixture process belongs to another capsule")
+                entries_list.append(
+                    CgroupV2ProfileScopeEntry(
+                        unit_name=row["unit_name"],
+                        identity=_physical_directory(
+                            capsule,
+                            f"{codex_identity.path}/{row['unit_name']}",
+                            3 + _unit_inode_delta(row["unit_name"]),
+                        ),
+                    )
+                )
+        entries = tuple(sorted(entries_list, key=lambda item: item.unit_name))
         return CgroupV2ProfileScopeInventory(
             profile_id=checked.profile_id,
             entries=entries,
@@ -357,22 +416,39 @@ class ProductOfflineComposition:
             completed_at=now,
         )
 
+    def _profile_rows(
+        self, capsule: RecoveryCapsuleV2, profile_id: str
+    ) -> tuple[tuple[dict[str, Any], _ProcessStatus], ...]:
+        directory = _profile_root(capsule, profile_id) / ".offline-process-use"
+        _validate_state_directory(directory)
+        try:
+            paths = tuple(directory.iterdir())
+        except OSError:
+            raise RuntimeError("fake profile process inventory is unknown") from None
+        rows: list[tuple[dict[str, Any], _ProcessStatus]] = []
+        for path in paths:
+            if path.suffix != ".json":
+                raise RuntimeError("fake profile process inventory has an unknown entry")
+            try:
+                row = _read_state_json(path)
+                _validate_inventory_record(row, profile_id, path.stem, capsule.runtime_id)
+                state = _process_status(row["pid"], row["start_time_ticks"])
+            except (OSError, KeyError, ValueError, TypeError, RuntimeError):
+                raise RuntimeError(
+                    "fake profile process inventory is malformed or unknown"
+                ) from None
+            rows.append((row, state))
+        return tuple(rows)
+
     async def observe_profile_units(
         self, settings: Any, profile_id: str, capsule: RecoveryCapsuleV2
     ) -> tuple[str, ...]:
         del settings
-        root = _profile_root(capsule, profile_id)
-        directory = root / ".offline-process-use"
-        if not directory.exists():
-            return ()
-        units = []
-        for path in directory.glob("*.json"):
-            try:
-                row = json.loads(path.read_text(encoding="ascii"))
-                if _pid_is_live(row["pid"]):
-                    units.append(row["unit_name"])
-            except (OSError, KeyError, ValueError, TypeError):
-                raise RuntimeError("fake process inventory is malformed") from None
+        units = [
+            row["unit_name"]
+            for row, state in self._profile_rows(capsule, profile_id)
+            if state == "LIVE"
+        ]
         return tuple(sorted(units))
 
     async def spawn_fake_app_server(
@@ -402,44 +478,108 @@ class ProductOfflineComposition:
         ):
             raise ValueError("fake spawn executable differs from retained capsule")
         verify_capsule_physical_identities(context.capsule)
-        process = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=cwd,
-            env=dict(env),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
-            pass_fds=(scope.lock.fd,),
-            limit=limit,
-        )
         state_path = self._state_path(checked, context.capsule)
         state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        record = {
+        reservation = {
+            "status": "SPAWNING",
             "unit_name": checked.unit_name,
             "process_use_id": checked.process_use_id,
             "launch_token": checked.launch_token,
             "profile_id": checked.profile_id,
             "runtime_id": checked.runtime_id,
             "owner_generation": checked.owner_generation,
-            "pid": process.pid,
-            "invocation_id": hashlib.sha256(
-                f"{checked.process_use_id}:{process.pid}".encode("ascii")
-            ).hexdigest()[:32],
             "description": _description,
             "control_group": checked.expected_control_group,
             "capsule_digest": capsule_sha256(context.capsule),
         }
-        temporary = state_path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(record, sort_keys=True), encoding="ascii")
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, state_path)
-        descriptor = os.open(state_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        _write_state_record(state_path, reservation, exclusive=True)
+        spawn = asyncio.create_task(
+            asyncio.create_subprocess_exec(
+                *argv,
+                cwd=cwd,
+                env=dict(env),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+                pass_fds=(scope.lock.fd,),
+                limit=limit,
+            ),
+            name="offline-fake-app-server-spawn",
+        )
+        cancelled = False
+        while not spawn.done():
+            try:
+                await asyncio.shield(spawn)
+            except asyncio.CancelledError:
+                cancelled = True
+                current = asyncio.current_task()
+                if current is not None:
+                    current.uncancel()
         try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+            process = spawn.result()
+        except BaseException:
+            if not cancelled:
+                state_path.unlink(missing_ok=True)
+                _fsync_directory(state_path.parent)
+            raise
+        assert self._retained_processes is not None
+        self._retained_processes[process.pid] = process
+        if cancelled:
+            await self._settle_failed_spawn(process, state_path, None)
+            raise asyncio.CancelledError
+        start_time_ticks: int | None = None
+        try:
+            start_time_ticks = _process_start_time(process.pid)
+            record = {
+                "status": "RUNNING",
+                "unit_name": checked.unit_name,
+                "process_use_id": checked.process_use_id,
+                "launch_token": checked.launch_token,
+                "profile_id": checked.profile_id,
+                "runtime_id": checked.runtime_id,
+                "owner_generation": checked.owner_generation,
+                "pid": process.pid,
+                "start_time_ticks": start_time_ticks,
+                "invocation_id": hashlib.sha256(
+                    f"{checked.process_use_id}:{process.pid}".encode("ascii")
+                ).hexdigest()[:32],
+                "description": _description,
+                "control_group": checked.expected_control_group,
+                "capsule_digest": capsule_sha256(context.capsule),
+            }
+            _write_state_record(state_path, record)
+        except BaseException:
+            await self._settle_failed_spawn(process, state_path, start_time_ticks)
+            raise
+        del self._retained_processes[process.pid]
         return process
+
+    async def _settle_failed_spawn(
+        self, process: asyncio.subprocess.Process, path: Path, start_time_ticks: int | None
+    ) -> None:
+        """Retain, stop, join, and drain a child whose launch state could not be committed."""
+        if self._retained_processes is None:
+            raise RuntimeError("fake child retention state is missing")
+        cleanup = asyncio.create_task(
+            _settle_spawned_process(process, start_time_ticks),
+            name="offline-fake-app-server-failure-cleanup",
+        )
+        cancelled = False
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                cancelled = True
+                current = asyncio.current_task()
+                if current is not None:
+                    current.uncancel()
+        cleanup.result()
+        self._retained_processes.pop(process.pid, None)
+        path.unlink(missing_ok=True)
+        _fsync_directory(path.parent)
+        if cancelled:
+            raise asyncio.CancelledError
 
     def validate_process_use(
         self,
@@ -487,13 +627,28 @@ class ProductOfflineComposition:
     ) -> dict[str, Any] | None:
         path = self._state_path(intent, capsule)
         try:
-            value = json.loads(path.read_text(encoding="ascii"))
+            path.lstat()
         except FileNotFoundError:
             return None
+        except OSError:
+            raise RuntimeError("fake process state is unknown") from None
+        try:
+            value = _read_state_json(path)
         except (OSError, ValueError, TypeError):
             raise RuntimeError("fake process state is malformed") from None
+        if type(value) is not dict:
+            raise RuntimeError("fake process state differs from retained identity")
+        pid = value.get("pid")
+        start_time_ticks = value.get("start_time_ticks")
         if (
-            type(value) is not dict
+            type(pid) is not int
+            or pid <= 0
+            or type(start_time_ticks) is not int
+            or start_time_ticks <= 0
+        ):
+            raise RuntimeError("fake process identity is malformed")
+        if (
+            value.get("status") != "RUNNING"
             or value.get("unit_name") != intent.unit_name
             or value.get("process_use_id") != intent.process_use_id
             or value.get("launch_token") != intent.launch_token
@@ -502,8 +657,9 @@ class ProductOfflineComposition:
             or value.get("owner_generation") != intent.owner_generation
             or value.get("control_group") != intent.expected_control_group
             or value.get("capsule_digest") != capsule_sha256(capsule)
-            or type(value.get("pid")) is not int
             or type(value.get("invocation_id")) is not str
+            or value.get("invocation_id")
+            != hashlib.sha256(f"{intent.process_use_id}:{pid}".encode("ascii")).hexdigest()[:32]
         ):
             raise RuntimeError("fake process state differs from retained identity")
         return value
@@ -512,16 +668,18 @@ class ProductOfflineComposition:
         self, intent: CodexProcessUseIntentV2, capsule: RecoveryCapsuleV2
     ) -> None:
         record = self._read_record(intent, capsule)
-        if record is None or not _pid_is_live(record["pid"]):
+        if record is None:
+            raise RuntimeError("fake process-use state is missing and cannot prove absence")
+        state = _process_status(record["pid"], record["start_time_ticks"])
+        if state == "ABSENT":
             return
-        try:
-            os.kill(record["pid"], signal.SIGTERM)
-        except ProcessLookupError:
-            return
+        _signal_exact_process(record["pid"], record["start_time_ticks"], signal.SIGTERM)
         deadline = time.monotonic() + 2.0
-        while _pid_is_live(record["pid"]) and time.monotonic() < deadline:
+        state = _process_status(record["pid"], record["start_time_ticks"])
+        while state == "LIVE" and time.monotonic() < deadline:
             await asyncio.sleep(0.01)
-        if _pid_is_live(record["pid"]):
+            state = _process_status(record["pid"], record["start_time_ticks"])
+        if state == "LIVE":
             raise RuntimeError("fake AppServer stop did not settle")
 
 
@@ -591,14 +749,272 @@ def _physical_directory(
     )
 
 
-def _pid_is_live(pid: int) -> bool:
+def _unit_inode_delta(unit_name: str) -> int:
+    return int(hashlib.sha256(unit_name.encode("ascii")).hexdigest()[:8], 16) + 1
+
+
+def _process_status(pid: int, expected_start_time: int) -> _ProcessStatus:
+    if type(pid) is not int or pid <= 0 or type(expected_start_time) is not int:
+        raise RuntimeError("fake process PID or start identity is malformed")
+    if expected_start_time <= 0:
+        raise RuntimeError("fake process start identity is malformed")
+    pidfd = _open_pidfd(pid)
+    if pidfd is None:
+        return "ABSENT"
     try:
-        os.kill(pid, 0)
-        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
-    except (OSError, ValueError):
-        return False
-    close = stat_text.rfind(")")
-    return close >= 0 and stat_text[close + 2 : close + 3] != "Z"
+        try:
+            start_time, state = _read_proc_identity(pid)
+        except FileNotFoundError:
+            if _pidfd_exited(pidfd):
+                return "ABSENT"
+            raise RuntimeError("fake process observation is unknown") from None
+        if start_time != expected_start_time or state in ("Z", "X"):
+            return "ABSENT"
+        return "LIVE"
+    finally:
+        os.close(pidfd)
+
+
+def _open_pidfd(pid: int) -> int | None:
+    if type(pid) is not int or pid <= 0:
+        raise RuntimeError("fake process PID must be positive")
+    opener = getattr(os, "pidfd_open", None)
+    try:
+        if callable(opener):
+            return int(opener(pid, 0))
+        if not sys.platform.startswith("linux"):
+            raise RuntimeError("exact fake process observation requires Linux pidfd support")
+        result = _LIBC.syscall(_SYS_PIDFD_OPEN, pid, 0)
+        if result >= 0:
+            return int(result)
+        error_number = ctypes.get_errno()
+        if error_number == errno.ESRCH:
+            return None
+        raise OSError(error_number, os.strerror(error_number))
+    except ProcessLookupError:
+        return None
+    except OSError:
+        raise RuntimeError("fake process observation is unknown") from None
+
+
+def _read_proc_identity(pid: int) -> tuple[int, str]:
+    if type(pid) is not int or pid <= 0:
+        raise RuntimeError("fake process PID must be positive")
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise RuntimeError("fake process observation is unknown") from None
+    separator = text.rfind(")")
+    if separator < 0:
+        raise RuntimeError("fake process observation is malformed")
+    fields = text[separator + 2 :].split()
+    if len(fields) <= 19 or len(fields[0]) != 1:
+        raise RuntimeError("fake process observation is malformed")
+    try:
+        start_time = int(fields[19], 10)
+    except ValueError:
+        raise RuntimeError("fake process start identity is malformed") from None
+    if start_time <= 0:
+        raise RuntimeError("fake process start identity is malformed")
+    return start_time, fields[0]
+
+
+def _process_start_time(pid: int) -> int:
+    start_time, _state = _read_proc_identity(pid)
+    return start_time
+
+
+def _pidfd_exited(pidfd: int) -> bool:
+    poller = select.poll()
+    poller.register(pidfd, select.POLLIN | select.POLLHUP | select.POLLERR)
+    return bool(poller.poll(0))
+
+
+def _signal_exact_process(pid: int, start_time_ticks: int, requested_signal: int) -> None:
+    if (
+        type(pid) is not int
+        or pid <= 0
+        or type(start_time_ticks) is not int
+        or start_time_ticks <= 0
+    ):
+        raise RuntimeError("fake process PID or start identity is malformed")
+    pidfd = _open_pidfd(pid)
+    if pidfd is None:
+        return
+    try:
+        actual_start_time, _state = _read_proc_identity(pid)
+        if actual_start_time != start_time_ticks or _pidfd_exited(pidfd):
+            return
+        try:
+            sender = getattr(signal, "pidfd_send_signal", None)
+            if callable(sender):
+                sender(pidfd, requested_signal, None, 0)
+            elif sys.platform.startswith("linux"):
+                result = _LIBC.syscall(
+                    _SYS_PIDFD_SEND_SIGNAL, pidfd, requested_signal, ctypes.c_void_p(), 0
+                )
+                if result < 0:
+                    error_number = ctypes.get_errno()
+                    raise OSError(error_number, os.strerror(error_number))
+            else:
+                raise RuntimeError("exact fake process stop requires Linux pidfd support")
+        except ProcessLookupError:
+            return
+        except OSError:
+            raise RuntimeError("fake process stop observation is unknown") from None
+    finally:
+        os.close(pidfd)
+
+
+def _validate_inventory_record(row: Any, profile_id: str, stem: str, runtime_id: str) -> None:
+    if type(row) is not dict or row.get("status") != "RUNNING":
+        raise RuntimeError("fake process inventory row is not a complete running record")
+    for key in ("unit_name", "process_use_id", "launch_token", "runtime_id"):
+        value = row.get(key)
+        if (
+            type(value) is not str
+            or not value
+            or any(
+                char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+                for char in value
+            )
+        ):
+            raise RuntimeError("fake process inventory identity is malformed")
+    if (
+        row["unit_name"] != stem
+        or row.get("profile_id") != profile_id
+        or row.get("runtime_id") != runtime_id
+        or type(row.get("owner_generation")) is not int
+        or row["owner_generation"] <= 0
+        or type(row.get("pid")) is not int
+        or row["pid"] <= 0
+        or type(row.get("start_time_ticks")) is not int
+        or row["start_time_ticks"] <= 0
+        or type(row.get("description")) is not str
+        or type(row.get("control_group")) is not str
+        or not row["control_group"].startswith("/")
+        or type(row.get("capsule_digest")) is not str
+        or len(row["capsule_digest"]) != 64
+        or any(char not in "0123456789abcdef" for char in row["capsule_digest"])
+        or row.get("invocation_id")
+        != hashlib.sha256(
+            f"{row.get('process_use_id')}:{row.get('pid')}".encode("ascii")
+        ).hexdigest()[:32]
+    ):
+        raise RuntimeError("fake process inventory row differs from fixture identity")
+
+
+def _write_state_record(path: Path, value: dict[str, Any], *, exclusive: bool = False) -> None:
+    data = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+    if exclusive:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            descriptor = os.open(path, flags, 0o600)
+        except OSError:
+            raise RuntimeError("offline process-use reservation could not be created") from None
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+    else:
+        temporary = path.with_name(path.name + ".tmp")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        descriptor = os.open(temporary, flags, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+    _fsync_directory(path.parent)
+
+
+def _fsync_directory(directory: Path) -> None:
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+async def _settle_spawned_process(
+    process: asyncio.subprocess.Process, expected_start_time: int | None = None
+) -> None:
+    if process.pid <= 0:
+        raise RuntimeError("spawned fake AppServer has an invalid PID")
+    if process.returncode is None:
+        if expected_start_time is None:
+            try:
+                expected_start_time = _process_start_time(process.pid)
+            except (OSError, RuntimeError):
+                expected_start_time = None
+        if expected_start_time is not None:
+            _signal_exact_process(process.pid, expected_start_time, signal.SIGTERM)
+    try:
+        await asyncio.wait_for(process.wait(), timeout=2.0)
+    except TimeoutError:
+        if expected_start_time is None:
+            raise RuntimeError("failed fake AppServer identity is unknown") from None
+        _signal_exact_process(process.pid, expected_start_time, signal.SIGKILL)
+        try:
+            await asyncio.wait_for(process.wait(), timeout=2.0)
+        except TimeoutError:
+            raise RuntimeError("failed fake AppServer remains unresolved") from None
+    if process.returncode is None:
+        raise RuntimeError("fake AppServer exit was not confirmed")
+    for stream in (process.stdout, process.stderr):
+        if stream is None:
+            raise RuntimeError("failed fake AppServer lost an output pipe")
+        try:
+            await asyncio.wait_for(stream.read(), timeout=2.0)
+        except TimeoutError:
+            raise RuntimeError("fake AppServer output EOF was not confirmed") from None
 
 
 __all__ = ["ProductOfflineComposition", "prepare_fake_app_server"]
+
+
+def _validate_state_directory(directory: Path) -> None:
+    try:
+        info = directory.stat(follow_symlinks=False)
+    except OSError:
+        raise RuntimeError("fake process inventory directory is unknown") from None
+    if (
+        directory.is_symlink()
+        or not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        raise RuntimeError("fake process inventory directory identity changed")
+
+
+def _read_state_json(path: Path) -> Any:
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise RuntimeError("fake process state entry is unknown") from None
+    try:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+        ):
+            raise RuntimeError("fake process state file identity changed")
+        with os.fdopen(descriptor, "r", encoding="ascii") as stream:
+            descriptor = -1
+            return json.load(stream)
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raise RuntimeError("fake process state is malformed") from None
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)

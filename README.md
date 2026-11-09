@@ -24,11 +24,12 @@ has an accepted offline active Task-boundary recovery path. Parent/controller se
 recovery, and full P2/P3 acceptance remain open. See
 [MASTER_PLAN section 214](docs/MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09).
 
-The offline child-composition source path now validates a private composition before recovery or
-claim, keeps the concrete process supervisor and durable proof path, and binds fake launch and
-observation ports to the retained fixture identity. Scoped Ruff, mypy, and six focused composition
-and startup tests pass. Installed-wheel isolated-child dispatch, STOP/drain, failure-path coverage,
-and broader acceptance remain open because the locked build dependency is not available offline.
+The offline child-composition source path checks the exact pending START and configured fake
+executable before abandoned recovery; recovery then checks the interrupted owner's retained V2
+capsule before its first recovery write. Launch, cleanup and inventory use the pinned fake ports
+with the concrete process supervisor and durable proof path. Scoped Ruff, mypy, and focused
+composition/startup tests pass. Installed-wheel isolated-child dispatch, STOP/drain and full
+failure-path coverage remain open because the locked build dependency is not available offline.
 Ordinary command service and CLI remain `FIXED_FAKE_V1`. See the
 [accepted amendment](docs/PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment)
 and [M2 delivery map](docs/M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).

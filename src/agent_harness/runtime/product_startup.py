@@ -87,6 +87,14 @@ def start_product_runtime(
             raise ProductRuntimeStartupError(
                 "process-bound abandoned owner requires its private offline composition"
             )
+        if _offline_composition is not None:
+            _validate_pending_start(
+                resources,
+                runtime_id,
+                start_command_id,
+                expected_launch_binding,
+                allow_abandoned_owner=True,
+            )
         if owner is not None and (
             owner.state in ("STARTING", "RUNNING", "STOPPING", "RECOVERY_REQUIRED")
             or head.recovery_only
@@ -195,6 +203,7 @@ def _validate_pending_start(
     expected_launch_binding: ProductRuntimeLaunchBinding,
     *,
     allow_claimed: bool = False,
+    allow_abandoned_owner: bool = False,
 ) -> RuntimeCommand:
     if resources.manifest_observation.manifest.runtime_id != runtime_id:
         raise ProductRuntimeStartupError("manifest Runtime identity does not match")
@@ -203,7 +212,11 @@ def _validate_pending_start(
     head = resources.control.get_head()
     if head.runtime_id != runtime_id:
         raise ProductRuntimeStartupError("Runtime control journal identity does not match")
-    if head.recovery_only and not (head.owner is not None and head.owner.state == "FAILED"):
+    if (
+        head.recovery_only
+        and not allow_abandoned_owner
+        and not (head.owner is not None and head.owner.state == "FAILED")
+    ):
         raise ProductRuntimeStartupError("Runtime control journal is fenced or mismatched")
     command = resources.control.get_command(command_id)
     if (
@@ -227,7 +240,7 @@ def _validate_pending_start(
             or head.stop_command is not None
         ):
             raise ProductRuntimeStartupError("claimed START does not match its owner")
-    else:
+    elif not allow_abandoned_owner:
         if head.owner is not None and head.owner.state not in ("STOPPED", "FAILED"):
             raise ProductRuntimeStartupError("previous owner generation is not terminal")
         if head.start_command is not None or head.stop_command is not None:

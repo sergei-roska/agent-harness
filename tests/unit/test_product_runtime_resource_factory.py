@@ -1531,6 +1531,82 @@ def test_process_bound_start_composes_after_ready_and_retains_owner_lock(
         generation._owner_lock.close()
 
 
+def test_process_bound_abandoned_recovery_validates_pending_start_and_fake_binary_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, command, _digest, first_binding = _process_bound_start_inputs(
+        tmp_path, command_id="command.start.before-recovery"
+    )
+    control = SQLiteRuntimeControlStore(
+        root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH", existing_only=True
+    )
+    next_command = RuntimeCommand(
+        command_id="command.start.next-generation",
+        runtime_id=RUNTIME,
+        actor_ref="user.owner",
+        operation="START",
+        target_generation=1,
+        requested_at=datetime.now(UTC),
+        deadline=datetime.now(UTC) + timedelta(hours=1),
+        execution_basis="CODEX_PROCESS_BOUND_V1",
+    )
+    _apply_control(control, RegisterCommand(command=next_command))
+    generation = start_product_runtime(
+        root,
+        RUNTIME,
+        command.command_id,
+        expected_launch_binding=first_binding,
+        _offline_composition=ProductOfflineComposition(),
+    )
+    generation._owner_lock.close()
+    before = control.get_head()
+    recovery_calls: list[bool] = []
+
+    def unexpected_recovery(*_args: object, **_kwargs: object) -> object:
+        recovery_calls.append(True)
+        raise AssertionError("abandoned recovery began before preflight passed")
+
+    monkeypatch.setattr(
+        product_startup, "recover_abandoned_product_generation", unexpected_recovery
+    )
+    next_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding(
+        start_command_id=next_command.command_id
+    )
+    with pytest.raises(ProductRuntimeStartupError) as missing_start:
+        start_product_runtime(
+            root,
+            RUNTIME,
+            "command.start.missing",
+            expected_launch_binding=next_binding,
+            _offline_composition=ProductOfflineComposition(),
+        )
+    assert "START command is not pending" in str(missing_start.value.__cause__)
+    assert control.get_head() == before
+    assert recovery_calls == []
+
+    executable = tmp_path / "offline-fake-codex"
+    original = executable.read_bytes()
+    executable.write_bytes(original + b"changed\n")
+    try:
+        with pytest.raises(ProductRuntimeStartupError) as changed_binary:
+            start_product_runtime(
+                root,
+                RUNTIME,
+                next_command.command_id,
+                expected_launch_binding=next_binding,
+                _offline_composition=ProductOfflineComposition(),
+            )
+        assert control.get_head() == before
+        assert recovery_calls == []
+        pending = control.get_command(next_command.command_id)
+        assert pending is not None and pending.outcome == "PENDING"
+        cause = changed_binary.value.__cause__
+        assert isinstance(cause, ProductRuntimeStartupError)
+        assert "composition pins" in str(cause)
+    finally:
+        executable.write_bytes(original)
+
+
 def test_process_bound_start_without_private_manager_injection_refuses_before_claim(
     tmp_path: Path,
 ) -> None:

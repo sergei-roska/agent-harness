@@ -273,6 +273,7 @@ async def journaled_spawn_scoped(
         if type(offline_composition) is not ProductOfflineComposition:
             raise LaunchBoundaryUnavailableError("offline process-use composition is invalid")
         offline_composition.validate_process_use(scope, argv, env, cwd)
+        offline_composition.prepare_profile_inventory(capsule, scope.lock.profile_id)
         _manager_capture = offline_composition.capture_manager
 
         async def unit_inventory(settings: Any, profile_id: str) -> tuple[str, ...]:

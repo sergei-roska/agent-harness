@@ -3949,9 +3949,12 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Ordinary command registration, normal controller construction, CLI, and environment remain
   fixed-fake. The private controller path pins the code-owned child bootstrap module in argv and
   passes no composition identity or authority through the environment.
-- Checks completed: scoped Ruff and mypy pass; six focused process-bound START and composition tests
-  pass; `git diff --check` passes. No live provider, host systemd, model, account, paid, or external
-  action was run.
+- Checks completed: scoped Ruff and mypy pass; thirteen focused process-bound START, composition,
+  process identity, cleanup, and inventory tests pass; `git diff --check` passes. The tests verify
+  pending START and executable checks before recovery, positive PID/start-time binding, cleanup
+  through cancellation with both output pipes reaching EOF, and rejection of malformed profile
+  inventory, plus the fixed offline launch's intent-before-spawn and exact `OBSERVED` readback. No
+  live provider, host systemd, model, account, paid, or external action was run.
 - Installed-wheel isolated child dispatch, STOP/drain, interrupted recovery, and full specified
   refusal coverage remain unverified. `uv build --wheel` cannot resolve the pinned Hatchling build
   dependency without network access; the available cached Hatchling version is not the locked

@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+from test_codex_process_use import _parent_v2, _typed_intent_v2
+from test_codex_recovery_capsule import _make_v2_capsule
+
+from agent_harness.providers.codex.process_use import (
+    expected_unit_description,
+    new_process_use_unit_identity,
+)
+from agent_harness.providers.codex.recovery_capsule import capsule_sha256
+from agent_harness.runtime import product_offline_composition as offline
+from agent_harness.runtime.product_offline_composition import prepare_fake_app_server
+
+
+def test_exact_process_observation_rejects_invalid_pid_and_unknown_proc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[int] = []
+
+    def unexpected_open(_pid: int) -> int:
+        opened.append(_pid)
+        raise AssertionError("invalid pid reached pidfd open")
+
+    monkeypatch.setattr(offline, "_open_pidfd", unexpected_open)
+    for pid in (0, -1):
+        with pytest.raises(RuntimeError, match="PID"):
+            offline._process_status(pid, 1)
+        with pytest.raises(RuntimeError, match="PID"):
+            offline._signal_exact_process(pid, 1, 15)
+    assert opened == []
+
+    monkeypatch.undo()
+    pid = os.getpid()
+    start_time = offline._process_start_time(pid)
+    assert offline._process_status(pid, start_time) == "LIVE"
+    assert offline._process_status(pid, start_time + 1) == "ABSENT"
+
+    def unknown(_pid: int) -> tuple[int, str]:
+        raise RuntimeError("ambiguous proc read")
+
+    monkeypatch.setattr(offline, "_read_proc_identity", unknown)
+    with pytest.raises(RuntimeError, match="ambiguous proc read"):
+        offline._process_status(pid, start_time)
+
+
+def test_inventory_rejects_malformed_or_unknown_fixture_rows() -> None:
+    row: dict[str, object] = {
+        "status": "RUNNING",
+        "unit_name": "unit.fixture",
+        "process_use_id": "process.fixture",
+        "launch_token": "launch.fixture",
+        "profile_id": "profile.fixture",
+        "runtime_id": "runtime.fixture",
+        "owner_generation": 1,
+        "pid": 0,
+        "start_time_ticks": 1,
+        "invocation_id": hashlib.sha256(b"process.fixture:0").hexdigest()[:32],
+        "description": "fixture",
+        "control_group": "/fixture/unit",
+        "capsule_digest": "a" * 64,
+    }
+    with pytest.raises(RuntimeError, match="fixture identity"):
+        offline._validate_inventory_record(
+            row, "profile.fixture", "unit.fixture", "runtime.fixture"
+        )
+    row["pid"] = 1
+    row["status"] = "SPAWNING"
+    with pytest.raises(RuntimeError, match="complete running record"):
+        offline._validate_inventory_record(
+            row, "profile.fixture", "unit.fixture", "runtime.fixture"
+        )
+
+
+def test_profile_inventory_accounts_for_every_live_fixture_unit(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    start_time = offline._process_start_time(os.getpid())
+    directory = Path(capsule.profiles[0].lock.path).parent / ".offline-process-use"
+    directory.mkdir(mode=0o700)
+    rows: list[dict[str, object]] = []
+    for process_use_id, launch_token, unit_name in (
+        (intent.process_use_id, intent.launch_token, intent.unit_name),
+        (
+            "process-use.extra",
+            "launch.extra",
+            new_process_use_unit_identity(intent.profile_id).unit_name,
+        ),
+    ):
+        row: dict[str, object] = {
+            "status": "RUNNING",
+            "unit_name": unit_name,
+            "process_use_id": process_use_id,
+            "launch_token": launch_token,
+            "profile_id": intent.profile_id,
+            "runtime_id": intent.runtime_id,
+            "owner_generation": intent.owner_generation,
+            "pid": os.getpid(),
+            "start_time_ticks": start_time,
+            "invocation_id": hashlib.sha256(
+                f"{process_use_id}:{os.getpid()}".encode("ascii")
+            ).hexdigest()[:32],
+            "description": expected_unit_description(
+                process_use_id, launch_token, capsule_sha256(capsule)
+            ),
+            "control_group": intent.expected_control_group,
+            "capsule_digest": capsule_sha256(capsule),
+        }
+        rows.append(row)
+        path = directory / f"{unit_name}.json"
+        path.write_text(json.dumps(row), encoding="ascii")
+        path.chmod(0o600)
+
+    composition = offline.ProductOfflineComposition()
+    inventory = composition.observe_profile_inventory(intent, parent, capsule)
+    assert {entry.unit_name for entry in inventory.entries} == {row["unit_name"] for row in rows}
+
+    malformed = directory / "unknown.json"
+    malformed.write_text("{}", encoding="ascii")
+    malformed.chmod(0o600)
+    with pytest.raises(RuntimeError, match="malformed or unknown"):
+        composition._profile_rows(capsule, intent.profile_id)
+
+
+@pytest.mark.asyncio
+async def test_failed_state_persistence_cleanup_survives_cancellation_and_drains_pipes(
+    tmp_path: Path,
+) -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-I",
+        "-c",
+        "import time; time.sleep(30)",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    start_time = offline._process_start_time(process.pid)
+    composition = offline.ProductOfflineComposition()
+    assert composition._retained_processes is not None
+    composition._retained_processes[process.pid] = process
+    state_path = tmp_path / "offline-process-use" / "fixture-unit.json"
+    state_path.parent.mkdir()
+    state_path.write_text("{}", encoding="ascii")
+
+    cleanup = asyncio.create_task(composition._settle_failed_spawn(process, state_path, start_time))
+    await asyncio.sleep(0)
+    cleanup.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cleanup
+
+    assert process.returncode is not None
+    assert process.stdout is not None and process.stdout.at_eof()
+    assert process.stderr is not None and process.stderr.at_eof()
+    assert composition._retained_processes == {}
+    assert not state_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_spawn_state_write_failure_retains_stops_and_joins_the_created_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = tmp_path / "fake-app-server"
+    prepare_fake_app_server(executable)
+    profile_root = tmp_path / "profile"
+    profile_root.mkdir()
+    capsule = SimpleNamespace(
+        profiles=(
+            SimpleNamespace(
+                profile_id="profile.fixture",
+                lock=SimpleNamespace(path=str(profile_root / "profile.lock")),
+            ),
+        ),
+        runtime_id="runtime.fixture",
+        candidate_generation=1,
+        executables=(
+            SimpleNamespace(
+                name="codex",
+                identity=SimpleNamespace(physical=SimpleNamespace(path=str(executable))),
+            ),
+        ),
+    )
+    intent = SimpleNamespace(
+        launch_token="launch.fixture",
+        unit_name="unit.fixture",
+        process_use_id="process.fixture",
+        profile_id="profile.fixture",
+        runtime_id="runtime.fixture",
+        owner_generation=1,
+        expected_control_group="/fixture/unit",
+    )
+    context = SimpleNamespace(
+        identity=SimpleNamespace(launch_token="launch.fixture"), capsule=capsule
+    )
+    scope = SimpleNamespace(process_use_context=context, lock=SimpleNamespace(fd=0))
+    composition = offline.ProductOfflineComposition()
+    launch_intents = cast(Any, composition)._launch_intents
+    assert launch_intents is not None
+    launch_intents["launch.fixture"] = (intent, object())
+    monkeypatch.setattr(offline, "validate_process_use_intent", lambda *_args: intent)
+    monkeypatch.setattr(offline, "verify_capsule_physical_identities", lambda *_args: None)
+    monkeypatch.setattr(offline, "capsule_sha256", lambda _capsule: "a" * 64)
+
+    real_create_subprocess_exec = asyncio.create_subprocess_exec
+
+    async def create_live_fixture_process(
+        *_args: object, **kwargs: Any
+    ) -> asyncio.subprocess.Process:
+        return await real_create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-c",
+            "import time; time.sleep(30)",
+            **kwargs,
+        )
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_live_fixture_process)
+    real_write_state = offline._write_state_record
+    writes: list[bool] = []
+
+    def fail_running_state(path: Path, row: dict[str, Any], *, exclusive: bool = False) -> None:
+        writes.append(exclusive)
+        if not exclusive:
+            raise OSError("injected state persistence failure")
+        real_write_state(path, row, exclusive=exclusive)
+
+    monkeypatch.setattr(offline, "_write_state_record", fail_running_state)
+    real_settle = offline._settle_spawned_process
+    settled: list[asyncio.subprocess.Process] = []
+
+    async def observe_settlement(
+        process: asyncio.subprocess.Process, start_time_ticks: int | None = None
+    ) -> None:
+        await real_settle(process, start_time_ticks)
+        settled.append(process)
+
+    monkeypatch.setattr(offline, "_settle_spawned_process", observe_settlement)
+    descriptor = os.open(os.devnull, os.O_RDONLY)
+    scope.lock.fd = descriptor
+    try:
+        with pytest.raises(OSError, match="injected state persistence failure"):
+            await composition.spawn_fake_app_server(
+                cast(Any, scope),
+                (str(executable), "app-server"),
+                {"HOME": str(profile_root)},
+                str(profile_root),
+                "fixture",
+                4096,
+            )
+    finally:
+        os.close(descriptor)
+
+    assert writes == [True, False]
+    assert len(settled) == 1
+    process = settled[0]
+    assert process.returncode is not None
+    assert process.stdout is not None and process.stdout.at_eof()
+    assert process.stderr is not None and process.stderr.at_eof()
+    assert composition._retained_processes == {}
+    assert not (profile_root / ".offline-process-use" / "unit.fixture.json").exists()
