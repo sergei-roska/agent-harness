@@ -3912,3 +3912,30 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   and anchor checks passed. No application tests or provider/process actions were run.
 - See the [accepted protocol amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-transport-amendment)
   and [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).
+
+## 221. M2-P2 offline child-composition OS-port completeness amendment accepted (2026-11-09)
+
+- Implementation inspection found that the accepted child-composition transport contract did not
+  enumerate every host-facing operation. The current generation supervisor injection covers launch,
+  while active cleanup still calls systemd-backed manager-anchor, exact-unit stop/observation, and
+  cgroup inventory/emptiness code. Abandoned-recovery observation ports exist but are not propagated
+  through startup, which attempts abandoned recovery before validating the injected composition.
+- The accepted amendment requires one complete code-owned fixed composition to be validated before
+  any abandoned recovery or `CLAIM_START`. It binds fake manager capture/anchor, exact-unit
+  stop/observation, subtree and inventory observation, and fake AppServer spawn to the exact same
+  fixture identity. Missing, changed, or unsupported ports refuse with no production fallback.
+- The concrete `ProcessScopeSupervisor`, its exact owner/launch checks, joined-session receipt and
+  one-use release-ticket semantics must remain. Only its spawn is injected. Fixed composition-bound
+  adapters preserve manager/unit identity checks; recovery may inject observations but retains the
+  real `PROVEN_EMPTY` append and readback routine. The fixture cannot fabricate terminal proof.
+- Installed-child evidence must include successful fake dispatch and STOP/drain, interrupted-owner
+  recovery, and fail-closed cases for missing ports, changed pins/manager/unit, nonempty subtree,
+  failed stop, failed proof readback, and any attempted host-systemd call. P3 host containment remains
+  separate.
+- Independent read-only review approved this bounded amendment. It also requires retaining the real
+  fake process through join/output settlement/cleanup, preserving journaled intent and OBSERVED
+  readback, using the interrupted owner's capsule during recovery, and keeping UNKNOWN/malformed
+  observations and cleanup cancellation unresolved. No implementation, tests, processes, or provider
+  actions were run for this contract change. It closes no M2 criterion.
+- See the accepted [protocol amendment](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-child-composition-os-port-completeness-amendment)
+  and [M2-P2 delivery card](M2_DELIVERY_PLAN.md#m2-p2-compose-one-pinned-provider-boundary-through-the-fixed-child).

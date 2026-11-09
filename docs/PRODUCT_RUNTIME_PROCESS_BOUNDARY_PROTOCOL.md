@@ -133,6 +133,49 @@ and evidence pass. This amendment closes no P2, P3, M2-01, M2-03, M2-04, M2-07, 
 item. Independent acceptance covers only this offline contract, not its implementation or any live
 provider capability.
 
+## Accepted offline child-composition OS-port completeness amendment
+
+Status: accepted offline after independent review on 2026-11-09. This amendment completes the
+required isolation boundary for the offline child composition above. It does not select process-bound
+START in ordinary startup or grant host process, systemd, provider, model, account, or paid authority.
+
+The fixed composition is one private code-owned value, validated as complete before startup performs
+abandoned-generation recovery or attempts `CLAIM_START`. It binds the exact fake manager capture and
+manager-anchor acquisition, exact-unit observation and stop, cgroup subtree and profile-inventory
+observation, and fake AppServer spawn operations to the same pinned fixture identity. Every
+host-facing process operation on this path must use these composition-bound ports. A missing port,
+changed identity, or unsupported adapter refuses before recovery or claim; no host default or
+production fallback may be reached.
+
+The implementation preserves the concrete `ProcessScopeSupervisor`, its owner-task and exact-launch
+checks, joined-session receipt, one-use release-ticket logic, and real cleanup/proof append and
+readback. The offline composition may inject only its fixed fake spawn operation into the supervisor;
+the supervisor retains the actual fake process and its streams through join, output settlement, STOP,
+and cleanup. Spawn injection does not bypass journaled intent or exact `OBSERVED` readback.
+Manager-anchor, unit-stop, unit-observation, subtree and inventory ports use fixed composition-bound
+adapters with exact identity validation. They must not accept arbitrary manager objects or bypass
+binding and revalidation checks. Recovery may inject observations but must retain the production
+recovery routine that appends and reads back `PROVEN_EMPTY`; the fixture cannot fabricate terminal
+proof.
+
+Before any abandoned-process recovery or claim, the child validates the fixed composition together
+with the exact pending START and launch binding, provider-runtime and resource digests, retained V2
+capsule, physical identities, complete membership, and fake executable content identity. Recovery
+must use the interrupted owner's retained capsule and pins; a candidate generation's capsule cannot
+stand in for them. The installed-child fixture must establish successful fake dispatch and STOP/drain, plus refusal without
+any host process operation when a required port is missing or a pin changes. It must also cover
+changed manager/unit identity, a nonempty subtree, failed stop, failed durable proof readback, and
+recovery from an interrupted owner. UNKNOWN or malformed manager, unit, and inventory observations
+must remain unresolved, and cancellation during cleanup must retain ownership until cleanup settles.
+Host systemd access in this fixture must fail the check if reached. These checks establish offline
+composition behavior only; M2-P3 host containment and live
+systemd acceptance remain separate gates.
+
+The accepted transport amendment above is narrowed by this port-completeness requirement: its phrase
+"fake process-use supervisor" does not authorize replacing the concrete supervisor or omitting any
+host-facing port used by launch, active cleanup, or abandoned recovery. Ordinary startup remains
+`FIXED_FAKE_V1`. This amendment closes no P2, P3, or M2 exit criterion.
+
 ## Accepted M2-P2b active-generation process-use gate
 
 Status: accepted offline after independent Sol review on 2026-11-07 with no blocking findings.

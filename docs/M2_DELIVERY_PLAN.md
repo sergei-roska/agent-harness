@@ -874,6 +874,17 @@ boundary, installed-child recovery, full P2/P3 acceptance, and M2 live gates rem
 [MASTER_PLAN section 214](MASTER_PLAN.md#214-m2-p2b-2x-private-offline-process-bound-child-startup-accepted-2026-11-09)
 and the [startup protocol note](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-private-offline-process-bound-start-test-path).
 
+Implementation follow-up: source inspection found that the existing `_supervisor_factory` covers
+launch only. Active cleanup still performs manager-anchor validation, exact-unit stop/observation,
+and cgroup emptiness checks through host-facing code; abandoned recovery has observation ports that
+are not propagated through startup. The child also begins abandoned recovery before validating the
+offline injection. Do not implement the installed-child composition by substituting a generic
+supervisor or by wiring launch alone. The accepted private composition contract amendment covers all
+process-bound operations before recovery or ClaimStart, keeps the concrete supervisor and durable
+recovery proof writer, and requires fixed identity-checked fake adapters for every host-facing
+operation. This is an implementation blocker, not accepted implementation evidence. See [MASTER_PLAN
+section 221](MASTER_PLAN.md#221-m2-p2-offline-child-composition-os-port-completeness-amendment-accepted-2026-11-09).
+
 #### M2-P2b-2y. Accept the active-generation Task-boundary recovery-pass contract
 
 Status: contract amendment independently accepted offline on 2026-11-09; no implementation is
