@@ -99,6 +99,7 @@ from agent_harness.core.product_runner_types import (
     NoEligibleAgent,
     ProcessBoundary,
     ProcessBoundaryContext,
+    ProcessBoundaryProofConsumerV2,
     ProcessBoundaryProofV2,
     ProcessBoundaryRequest,
     ProcessBoundaryV2,
@@ -250,6 +251,7 @@ class ProductRunner:
         process_boundary: ProcessBoundary | None = None,
         process_boundary_v2: ProcessBoundaryV2 | None = None,
         process_boundary_context: ProcessBoundaryContext | None = None,
+        process_boundary_proof_consumer_v2: ProcessBoundaryProofConsumerV2 | None = None,
         automatic_fixed_fake_boundary: bool = False,
         dispatch_handoff: DispatchHandoffPort | None = None,
         dispatch_generation: str | None = None,
@@ -270,6 +272,8 @@ class ProductRunner:
             raise RunnerRefused(
                 "process_boundary_v2 and process_boundary_context must be configured together"
             )
+        if process_boundary_proof_consumer_v2 is not None and process_boundary_v2 is None:
+            raise RunnerRefused("typed proof consumption requires a typed process boundary")
         self._project_id = project_id
         self._role_id = role_id
         self._config = configuration_store
@@ -287,6 +291,7 @@ class ProductRunner:
         self._boundary = process_boundary
         self._boundary_v2 = process_boundary_v2
         self._boundary_context = process_boundary_context
+        self._boundary_proof_consumer_v2 = process_boundary_proof_consumer_v2
         self._automatic_fixed_fake_boundary = automatic_fixed_fake_boundary
         if (dispatch_handoff is None) != (dispatch_generation is None):
             raise RunnerRefused(
@@ -301,6 +306,10 @@ class ProductRunner:
                 raise RunnerRefused("process-use generation must be non-empty")
             if process_use_gate.generation != process_use_generation:
                 raise RunnerRefused("process-use generation does not match its gate")
+        if process_boundary_proof_consumer_v2 is not None and (
+            process_use_gate is None or process_use_generation is None
+        ):
+            raise RunnerRefused("typed proof consumption requires a generation process-use lease")
         self._dispatch_handoff = dispatch_handoff
         self._dispatch_generation = dispatch_generation
         self._process_use_gate = process_use_gate
@@ -533,6 +542,8 @@ class ProductRunner:
         lease: _ProcessUseLease | None,
     ) -> ProductProjection:
         """Reconcile while the exact Task lock and optional generation lease remain held."""
+        if self._boundary_proof_consumer_v2 is not None and lease is None:
+            raise RunnerBlocked("typed proof consumption requires an admitted generation lease")
         typed_proof: ProcessBoundaryProofV2 | None = None
         if self._boundary_v2 is not None:
             head = await self._head(key)
@@ -569,6 +580,8 @@ class ProductRunner:
                 raise RunnerBlocked(
                     "generation process-use admission closed before proof consumption"
                 ) from error
+        if self._boundary_proof_consumer_v2 is not None:
+            raise RunnerBlocked("typed proof consumption requires an admitted generation lease")
         return await self._reconcile_attempt_proven_locked(
             key,
             attempt_id,
@@ -1747,6 +1760,15 @@ class ProductRunner:
                     ),
                     process_boundary="UNPROVEN",
                 )
+        if self._boundary_proof_consumer_v2 is not None:
+            return _Next(
+                outcome=RunnerOutcome(
+                    status="RECOVERING",
+                    task_state=task_state or head.task.state,
+                    detail="typed process boundary proof has no admitted generation lease",
+                ),
+                process_boundary="UNPROVEN",
+            )
         return await self._recover_attempt_after_admission(
             key, head, scope, attempt_id, invocation, task_state, typed_proof
         )
@@ -1787,6 +1809,16 @@ class ProductRunner:
                         status="RECOVERING",
                         task_state=task_state or head.task.state,
                         detail="the Attempt process boundary proof no longer matches current facts",
+                    ),
+                    process_boundary="UNPROVEN",
+                )
+            assert typed_proof is not None
+            if not await self._consume_boundary_proof_v2(boundary_request, typed_proof):
+                return _Next(
+                    outcome=RunnerOutcome(
+                        status="RECOVERING",
+                        task_state=task_state or head.task.state,
+                        detail="the Attempt process boundary issuer refused proof consumption",
                     ),
                     process_boundary="UNPROVEN",
                 )
@@ -1917,6 +1949,23 @@ class ProductRunner:
             return None
         return proof if self._valid_process_boundary_proof_v2(proof, typed_request) else None
 
+    async def _consume_boundary_proof_v2(
+        self,
+        request: ProcessBoundaryRequest,
+        proof: ProcessBoundaryProofV2,
+    ) -> bool:
+        consumer = self._boundary_proof_consumer_v2
+        if consumer is None:
+            return True
+        try:
+            consumed = await consumer(request, proof)
+        except Exception as error:
+            logger.warning(
+                "typed process boundary proof consumption failed (%s)", type(error).__name__
+            )
+            return False
+        return consumed is True
+
     def _process_boundary_request_v2(
         self,
         scope: RunScope,
@@ -1986,7 +2035,8 @@ class ProductRunner:
             self._require_journal_rows(stored.bundle, attempt_id, invocation.plan, entries)
         except (RunnerBlocked, RunnerConflict, RunnerRefused):
             return False
-        return True
+        assert request is not None
+        return await self._consume_boundary_proof_v2(request, proof)
 
     async def _live_entries(
         self, scope: RunScope, attempt_id: str, invocation: ProviderInvocationRecord

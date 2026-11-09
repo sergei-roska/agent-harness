@@ -27,6 +27,11 @@ An offline contract for active-generation Task-boundary recovery is accepted. It
 profile recovery-lock pass, stable journal proof, and issuer-backed one-use consumption under
 admission; the implementation remains fail-closed. See [MASTER_PLAN section 215](docs/MASTER_PLAN.md#215-m2-p2b-2y-active-generation-task-boundary-recovery-pass-contract-accepted-offline-2026-11-09).
 
+M2-P2b-2z adds an optional typed proof-consumer port to ProductRunner. When configured, automatic
+recovery and explicit Attempt reconciliation call it under generation admission before
+proof-dependent Task writes. The current ProductRuntime generation does not configure an issuer or
+consumer, so its Task boundary remains fail-closed. See [MASTER_PLAN section 216](docs/MASTER_PLAN.md#216-m2-p2b-2z-productrunner-proof-consumer-gate-implemented-offline-2026-11-09).
+
 An M2 UI extension proposal is available at
 [docs/ui-review/m2-proposal/README.md](docs/ui-review/m2-proposal/README.md) for user review. It
 remains a static fixture; the account, Task, and Runtime screens are not product controls.

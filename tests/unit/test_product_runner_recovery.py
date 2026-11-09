@@ -654,6 +654,237 @@ async def test_typed_recovery_uses_generation_lease_admission(
     assert gate._admission_lease is None
 
 
+@pytest.mark.asyncio
+async def test_typed_proof_consumer_runs_under_admission_before_recovery_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+
+    env = make_env(tmp_path)
+    await killed_attempt(env)
+    gate = ProductProcessUseGate("generation.test")
+    context = ProcessBoundaryContext("runtime.test", 1, "c" * 64)
+    events: list[str] = []
+    requests: list[Any] = []
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        assert gate._active_lease is not None
+        assert gate._admission_lease is None
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "c" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    async def consume(request: Any, proof: ProcessBoundaryProofV2) -> bool:
+        assert gate._active_lease is not None
+        assert gate._admission_lease is gate._active_lease
+        assert gate._admission_task is asyncio.current_task()
+        assert proof.request == request
+        requests.append(request)
+        events.append("consume")
+        return True
+
+    runner = env.new_runner(
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=context,
+        process_boundary_proof_consumer_v2=consume,
+        process_use_gate=gate,
+        process_use_generation="generation.test",
+    )
+    original_write_bundle = runner._write_bundle
+
+    async def write_bundle(*args: Any, **kwargs: Any) -> Any:
+        events.append("write")
+        return await original_write_bundle(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "_write_bundle", write_bundle)
+    recovered = await runner.recover(env.key())
+
+    assert recovered.status == "READY"
+    assert len(requests) == 1
+    assert requests[0].invocation_key == invocation_of(env, "attempt.1.1").key
+    assert events[0] == "consume"
+    assert "write" in events[1:]
+    assert gate._active_lease is None
+    assert gate._admission_lease is None
+
+
+async def test_typed_proof_consumer_requires_typed_boundary_and_generation_gate(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+
+    env = make_env(tmp_path)
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "a" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    async def consume(_request: Any, _proof: ProcessBoundaryProofV2) -> bool:
+        return True
+
+    with pytest.raises(RunnerRefused, match="requires a typed process boundary"):
+        env.new_runner(process_boundary_proof_consumer_v2=consume)
+
+    with pytest.raises(RunnerRefused, match="requires a generation process-use lease"):
+        env.new_runner(
+            process_boundary_v2=typed_boundary,
+            process_boundary_context=ProcessBoundaryContext("runtime.test", 1, "a" * 64),
+            process_boundary_proof_consumer_v2=consume,
+        )
+
+    env.new_runner(
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=ProcessBoundaryContext("runtime.test", 1, "a" * 64),
+        process_boundary_proof_consumer_v2=consume,
+        process_use_gate=ProductProcessUseGate("generation.test"),
+        process_use_generation="generation.test",
+    )
+
+
+@pytest.mark.asyncio
+async def test_typed_proof_consumer_refusal_leaves_recovery_unchanged(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+
+    env = make_env(tmp_path)
+    await killed_attempt(env)
+    gate = ProductProcessUseGate("generation.test")
+    context = ProcessBoundaryContext("runtime.test", 1, "d" * 64)
+    before = (run_revision(env), env.head().storage_revision)
+    consume_calls: list[Any] = []
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "d" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    async def refuse(request: Any, proof: ProcessBoundaryProofV2) -> bool:
+        assert gate._admission_lease is gate._active_lease
+        consume_calls.append((request, proof))
+        return False
+
+    runner = env.new_runner(
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=context,
+        process_boundary_proof_consumer_v2=refuse,
+        process_use_gate=gate,
+        process_use_generation="generation.test",
+    )
+    recovered = await runner.recover(env.key())
+
+    assert recovered.status == "RECOVERING"
+    assert len(consume_calls) == 1
+    assert (run_revision(env), env.head().storage_revision) == before
+    assert env.bundle().attempts[0].reconciliation is None
+    assert gate._active_lease is None
+    assert gate._admission_lease is None
+
+
+@pytest.mark.asyncio
+async def test_stop_admission_closure_prevents_typed_proof_consumption(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+
+    env = make_env(tmp_path)
+    await killed_attempt(env)
+    gate = ProductProcessUseGate("generation.test")
+    context = ProcessBoundaryContext("runtime.test", 1, "e" * 64)
+    before = (run_revision(env), env.head().storage_revision)
+    consume_calls: list[Any] = []
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        await gate.close_admission("generation.test")
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "e" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    async def consume(request: Any, proof: ProcessBoundaryProofV2) -> bool:
+        consume_calls.append((request, proof))
+        return True
+
+    runner = env.new_runner(
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=context,
+        process_boundary_proof_consumer_v2=consume,
+        process_use_gate=gate,
+        process_use_generation="generation.test",
+    )
+    recovered = await runner.recover(env.key())
+
+    assert recovered.status == "RECOVERING"
+    assert consume_calls == []
+    assert (run_revision(env), env.head().storage_revision) == before
+    assert env.bundle().attempts[0].reconciliation is None
+    assert gate._active_lease is None
+    assert gate._admission_lease is None
+
+
+@pytest.mark.asyncio
+async def test_explicit_reconcile_consumes_typed_proof_under_admission(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+
+    env = make_env(tmp_path)
+    await killed_attempt(env)
+    gate = ProductProcessUseGate("generation.test")
+    context = ProcessBoundaryContext("runtime.test", 1, "b" * 64)
+    consumed: list[tuple[Any, Any]] = []
+
+    async def typed_boundary(request: Any) -> ProcessBoundaryProofV2:
+        assert gate._admission_lease is None
+        return ProcessBoundaryProofV2(
+            request=request,
+            process_use_id="codex.process-use.p" + "b" * 32,
+            unit_name="agent-harness-profile-alpha-attempt.scope",
+            empty=True,
+        )
+
+    async def consume(request: Any, proof: ProcessBoundaryProofV2) -> bool:
+        assert gate._active_lease is not None
+        assert gate._admission_lease is gate._active_lease
+        assert gate._admission_task is asyncio.current_task()
+        consumed.append((request, proof))
+        return True
+
+    runner = env.new_runner(
+        process_boundary_v2=typed_boundary,
+        process_boundary_context=context,
+        process_boundary_proof_consumer_v2=consume,
+        process_use_gate=gate,
+        process_use_generation="generation.test",
+    )
+    projection = await runner.reconcile_attempt(
+        env.key(),
+        "attempt.1.1",
+        actor_kind="USER",
+        actor_id="user.owner",
+        reason="checked",
+    )
+
+    assert projection.status == "RECONCILED"
+    assert len(consumed) == 1
+    assert consumed[0][0].invocation_key == invocation_of(env, "attempt.1.1").key
+    assert consumed[0][1].request == consumed[0][0]
+    assert gate._active_lease is None
+    assert gate._admission_lease is None
+
+
 async def test_due_quota_recovery_passes_lease_through_typed_proof_consumption(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

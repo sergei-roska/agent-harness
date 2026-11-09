@@ -1430,3 +1430,16 @@ current-generation boundary.
 Independent contract review accepted this protocol amendment on 2026-11-09. It changes no runtime
 behavior or startup selector; the current-generation Task boundary remains fail-closed until an
 implementation passes the listed failure-path review.
+
+## Accepted implementation: ProductRunner proof-consumer gate
+
+`ProductRunner` may be configured with a typed proof-consumer port only alongside a typed boundary
+and the generation process-use gate. In automatic Attempt recovery and explicit reconciliation, the
+consumer runs under generation admission after fresh Task/Attempt/invocation checks and before
+proof-dependent Task writes. A false or raised result refuses the write. If STOP closes admission
+before consumption, the consumer is not called and the Attempt remains unresolved.
+
+This is only the under-admission consumer port. It does not implement the opaque issuer/capability,
+active-generation profile recovery-lock pass, fresh `PROVEN_EMPTY` evidence, or any
+ProductRuntimeGeneration wiring. Independent review accepted the isolated slice on 2026-11-09; see
+[MASTER_PLAN section 216](MASTER_PLAN.md#216-m2-p2b-2z-productrunner-proof-consumer-gate-implemented-offline-2026-11-09).
