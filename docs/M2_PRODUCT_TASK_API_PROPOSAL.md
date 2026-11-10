@@ -92,9 +92,10 @@ The implemented protected `GET /projects` returns only the unique bound Product 
 and current revisions, sorted by ID, with resource validation before and after the reads. Missing or
 inconsistent bound configuration fails closed with a sanitized 503. Each Project is read separately;
 the result is not an atomic cross-Project snapshot. It does not create resources or grant submission
-or dispatch authority. A read-only Product UI now uses this route with the existing Task list and
-detail routes; it does not submit, review, cancel, resume, start Runtime or verify artifact bytes.
-See [MASTER_PLAN section 280](MASTER_PLAN.md#280-m2-product-task-read-only-ui-2026-11-11) and
+or dispatch authority. The Product UI now uses this route with Task list, detail and queue-only
+submission. It does not review, cancel, resume, start Runtime or verify artifact bytes. See
+[MASTER_PLAN section 281](MASTER_PLAN.md#281-m2-product-task-submission-ui-2026-11-11),
+[section 280](MASTER_PLAN.md#280-m2-product-task-read-only-ui-2026-11-11) and
 [section 279](MASTER_PLAN.md#279-m2-t1-product-project-discovery-api-2026-11-10).
 
 | Method and path | Purpose |
