@@ -67,11 +67,16 @@ SNAPSHOT_ID = "snapshot.product-api"
 NOW = datetime(2026, 11, 9, 12, tzinfo=UTC)
 
 
-def project(revision: int = 1) -> ProjectDefinition:
+def project(
+    revision: int = 1,
+    *,
+    project_id: str = PROJECT_ID,
+    name: str = "Product API project",
+) -> ProjectDefinition:
     return ProjectDefinition(
-        project_id=PROJECT_ID,
+        project_id=project_id,
         config_revision=revision,
-        name="Product API project",
+        name=name,
         workspace_ref=PRODUCT_WORKSPACE_REF,
         project_type="software",
         enabled_role_ids=(ROLE_ID,),
@@ -118,14 +123,26 @@ class FakeConfiguration:
         self.selected_snapshot = selected_snapshot
         self.project_reads: list[tuple[str, int]] = []
         self.snapshot_reads: list[tuple[str, str]] = []
+        self.additional_projects: dict[str, ProjectDefinition] = {}
+        self.revision_overrides: dict[tuple[str, int], ProjectDefinition | None] = {}
+        self.error: Exception | None = None
 
     def get_latest_project(self, project_id: str) -> ProjectDefinition | None:
-        return self.latest_project if project_id == PROJECT_ID else None
+        if self.error is not None:
+            raise self.error
+        if project_id == self.latest_project.project_id:
+            return self.latest_project
+        return self.additional_projects.get(project_id)
 
     def get_project_revision(self, project_id: str, revision: int) -> ProjectDefinition | None:
         self.project_reads.append((project_id, revision))
-        if project_id == PROJECT_ID and revision == self.latest_project.config_revision:
-            return self.latest_project
+        if self.error is not None:
+            raise self.error
+        if (project_id, revision) in self.revision_overrides:
+            return self.revision_overrides[(project_id, revision)]
+        selected = self.get_latest_project(project_id)
+        if selected is not None and revision == selected.config_revision:
+            return selected
         return None
 
     def get_snapshot(self, project_id: str, snapshot_id: str) -> ConfigurationSnapshot | None:
@@ -376,13 +393,17 @@ class FakeResources:
         self.execution = FakeExecution()
         self.artifacts = FakeArtifactContentStore()
         self.review_runner = FakeReviewRunner(self)
-        self.bindings = (
+        self.bindings: tuple[FakeBinding, ...] = (
             FakeBinding(project_id=PROJECT_ID, role_id=ROLE_ID, runner=self.review_runner),
         )
         self.validate_calls = 0
+        self.validate_errors: dict[int, Exception] = {}
 
     def validate(self) -> None:
         self.validate_calls += 1
+        error = self.validate_errors.get(self.validate_calls)
+        if error is not None:
+            raise error
 
 
 class FakeTaskResumes:
@@ -511,6 +532,7 @@ def request(
     path: str,
     body: dict[str, Any] | None = None,
     extra_headers: dict[bytes, bytes] | None = None,
+    host: str | None = None,
 ) -> LocalResponse:
     request_path, _, query = path.partition("?")
     raw_body = b"" if body is None else json.dumps(body).encode("utf-8")
@@ -529,7 +551,7 @@ def request(
         "query_string": query.encode("ascii"),
         "root_path": "",
         "headers": [
-            (b"host", f"127.0.0.1:{PORT}".encode("ascii")),
+            (b"host", (host or f"127.0.0.1:{PORT}").encode("ascii")),
             (b"content-type", b"application/json"),
             (b"x-agent-harness", b"1"),
         ]
@@ -639,6 +661,131 @@ def test_product_submit_persists_queue_receipt_without_synthesizing_task_state()
     assert resources.submissions.register_calls == 1
     assert resources.validate_calls == 1
     assert selector.calls == [(PROJECT_ID, 1)]
+
+
+def test_product_project_list_returns_only_bound_identity_metadata() -> None:
+    service, resources, _ = make_service()
+    response = request(make_app(service), "GET", "/api/v1/product/projects")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "projects": [
+            {
+                "project_id": PROJECT_ID,
+                "name": "Product API project",
+                "config_revision": 1,
+            }
+        ]
+    }
+    assert resources.validate_calls == 2
+    assert resources.configuration.project_reads == [(PROJECT_ID, 1)]
+    assert resources.configuration.snapshot_reads == []
+    assert resources.submissions.register_calls == 0
+    assert resources.tasks.calls == []
+    assert resources.execution.run_calls == []
+
+
+def test_product_project_list_is_sorted_and_reads_multiple_bound_projects() -> None:
+    service, resources, _ = make_service()
+    second_id = "project.product-api.second"
+    second = project(project_id=second_id, name="Second project")
+    resources.configuration.additional_projects[second_id] = second
+    resources.bindings = (
+        FakeBinding(project_id=second_id, role_id=ROLE_ID),
+        FakeBinding(project_id=PROJECT_ID, role_id=ROLE_ID),
+    )
+
+    response = request(make_app(service), "GET", "/api/v1/product/projects")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "projects": [
+            {"project_id": PROJECT_ID, "name": "Product API project", "config_revision": 1},
+            {"project_id": second_id, "name": "Second project", "config_revision": 1},
+        ]
+    }
+    assert resources.configuration.project_reads == [(second_id, 1), (PROJECT_ID, 1)]
+    assert resources.configuration.snapshot_reads == []
+
+
+def test_product_project_list_requires_unique_bindings_and_enabled_role() -> None:
+    service, resources, _ = make_service()
+    resources.bindings = (
+        FakeBinding(project_id=PROJECT_ID, role_id=ROLE_ID),
+        FakeBinding(project_id=PROJECT_ID, role_id=ROLE_ID),
+    )
+    response = request(make_app(service), "GET", "/api/v1/product/projects")
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "product_projects_unavailable"
+
+    service, resources, _ = make_service()
+    resources.bindings = (FakeBinding(project_id=PROJECT_ID, role_id="role.unbound"),)
+    response = request(make_app(service), "GET", "/api/v1/product/projects")
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "product_projects_unavailable"
+
+
+def test_product_project_list_fails_closed_for_missing_or_mismatched_configuration() -> None:
+    service, resources, _ = make_service()
+    resources.bindings = (FakeBinding(project_id="project.missing", role_id=ROLE_ID),)
+    response = request(make_app(service), "GET", "/api/v1/product/projects")
+    assert response.status_code == 503
+
+    service, resources, _ = make_service()
+    resources.configuration.revision_overrides[(PROJECT_ID, 1)] = project(
+        name="Mismatched revision"
+    )
+    response = request(make_app(service), "GET", "/api/v1/product/projects")
+    assert response.status_code == 503
+    assert "Mismatched revision" not in response.content.decode("utf-8")
+
+
+@pytest.mark.parametrize("failed_validation_call", [1, 2])
+def test_product_project_list_fails_closed_on_resource_validation_error(
+    failed_validation_call: int,
+) -> None:
+    service, resources, _ = make_service()
+    resources.validate_errors[failed_validation_call] = RuntimeError(
+        "/private/state/product.sqlite"
+    )
+
+    response = request(make_app(service), "GET", "/api/v1/product/projects")
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "error": {
+            "code": "product_projects_unavailable",
+            "message": "the Product Projects are unavailable",
+        }
+    }
+    assert "/private/state/product.sqlite" not in response.content.decode("utf-8")
+
+
+def test_product_project_list_fails_closed_on_configuration_error() -> None:
+    service, resources, _ = make_service()
+    resources.configuration.error = RuntimeError("private configuration detail")
+
+    response = request(make_app(service), "GET", "/api/v1/product/projects")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "product_projects_unavailable"
+    assert "private configuration detail" not in response.content.decode("utf-8")
+
+
+def test_product_project_list_requires_product_composition_and_loopback_host() -> None:
+    unconfigured = create_app(None, port=PORT)
+    response = request(unconfigured, "GET", "/api/v1/product/projects")
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    service, _, _ = make_service()
+    response = request(
+        make_app(service), "GET", "/api/v1/product/projects", host="example.invalid:8766"
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "forbidden_host"
 
 
 def _stored_task(
