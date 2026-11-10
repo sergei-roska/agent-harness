@@ -16,6 +16,8 @@ defines retained selection evidence, but its storage migration and provider enfo
 An independently reviewed standalone model now validates that evidence without changing existing
 Attempt or Run records. Context validation and persistence are still open. See [MASTER_PLAN section
 274](docs/MASTER_PLAN.md#274-m2-r1-standalone-attempt-account-binding-model-2026-11-10).
+The [ExecutionStore v2 migration direction](docs/M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) is
+independently reviewed; its maintenance fence, durable baseline and migration are not implemented.
 
 An installed-wheel fake-owner regression also verifies that two configured Codex profile IDs
 with the same account hash do not count as separate quota buckets. After the first quota failure,

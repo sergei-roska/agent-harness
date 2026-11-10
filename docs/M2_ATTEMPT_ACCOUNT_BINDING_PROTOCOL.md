@@ -193,9 +193,11 @@ Proposed storage rule: bump the SQLite ExecutionStore format from version 1 to v
 first binding-bearing receipts. Keep the SQL table layout unchanged unless a reviewed migration
 requires a schema change. New code may decode v1 rows as unbound legacy Attempts, but must not
 authorize automatic cross-Profile switching from them. Old binaries must reject version 2 through
-the existing unsupported-format check. Product Runtime's fixed resource manifest imports the
-ExecutionStore format version, so the resource basis/digest also changes. Existing-only startup
-must not initialize, repair, or silently migrate a v1 database.
+the existing unsupported-format check. Product Runtime code checks the ExecutionStore format
+version during resource preflight; the current manifest and fixed-resource digest pin filesystem
+identities, not the store version. They may remain unchanged across an in-place version upgrade.
+The upgrade must independently fence incompatible executables. Existing-only startup must not
+initialize, repair, or silently migrate a v1 database.
 
 No ExecutionStore v1-to-v2 migration is implemented today. Before enabling format 2, a separate
 reviewed offline migration must require a clean owner stop; verify exact application ID, format ID,

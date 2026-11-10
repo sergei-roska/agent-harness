@@ -1446,6 +1446,8 @@ the [Attempt account-binding design](M2_ATTEMPT_ACCOUNT_BINDING_PROTOCOL.md) als
 review. Storage migration, provider enforcement and implementation remain open.
 The pure standalone account-binding model is independently reviewed; it is not wired to selection,
 history or provider dispatch. See [MASTER_PLAN section 274](MASTER_PLAN.md#274-m2-r1-standalone-attempt-account-binding-model-2026-11-10).
+The [ExecutionStore v2 migration direction](M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) is reviewed,
+but its maintenance fence, baseline and implementation remain open.
 
 An installed-wheel fake-owner regression verifies that two configured profile IDs with the same
 account hash do not create a second dispatch after the first profile reports quota exhaustion.
