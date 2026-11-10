@@ -181,9 +181,11 @@ exposes these routes only in an explicit Product mode configured with an existin
 Runtime ID and exact Project-revision snapshot bindings. Startup refuses missing resources and
 invocation-store migration; it does not start Runtime. The default launcher and fixture mode do not
 compose Product resources. Product UI review actions are not implemented. The review route and
-server-owned actor mapping are implemented offline. Resume and cancellation
-requests remain queue-only until owner-loop delivery is integrated; the isolated ProductRunner
-resume delivery and claim-reconciliation facades are not called by Runtime today.
+server-owned actor mapping are implemented offline. The Runtime owner now delivers queued resume
+requests through the recovery-first ProductRunner facade. It alternates submission/resume queue
+priority, rotates Project order, reconciles an abandoned ADMITTED claim alone, and permits a later
+delivery only after exact NO_DISPATCH evidence. Cancellation requests remain queue-only; the owner
+does not deliver cancellation or project its outcome.
 The accepted [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines
 its boundary.
 Submission, resume, and cancellation stores require explicit provisioning; Runtime open never
@@ -192,8 +194,8 @@ store is provisioned. An abandoned or recovery-fenced v3 owner must be recovered
 implementation while its original nine stores remain intact; the v4 digest intentionally refuses
 old abandoned-owner recovery. A v2 owner must first complete the earlier v2-to-v3 resume-store
 transition with its original eight stores. A v1 owner must first complete the earlier v1-to-v2
-submission-store transition. Cancellation owner handling, Runtime owner-loop integration, and
-end-to-end Task delivery remain open. The review POST is implemented offline; Product UI actions
+submission-store transition. Resume owner-loop delivery is implemented offline; cancellation owner
+handling and complete end-to-end Task delivery remain open. The review POST is implemented offline; Product UI actions
 remain open. The standalone cancellation intent store is
 separate from fixture storage and does not claim cancellation completion. The pure resume request envelope,
 standalone SQLite resume store, v3 fixed-resource
@@ -672,7 +674,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Product Runtime owner protocol](docs/PRODUCT_RUNTIME_OWNER_PROTOCOL.md) | Accepted offline owner design; child START and fake-only scheduler/STOP drain are implemented; existing process-bound owners use typed Task/Attempt recovery binding, while fixed-child launch wiring and restart acceptance remain open |
 | [Product Runtime control protocol](docs/PRODUCT_RUNTIME_CONTROL_PROTOCOL.md) | Accepted immutable PRODUCT_DISPATCH mode; command registration, fake-only child START/READY, STOP/ConfirmStop coordination, fixed-resource digest, execution-basis and optional capsule-digest history are implemented |
 | [Product Runtime resource and binding protocol](docs/PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md) | Accepted fake-only manifest/resource boundary and generation-persisted digest; Task workspace identity, recovery scan and typed Task/Attempt binding for existing process-bound owners are implemented, while fixed-child launch wiring and restart acceptance remain open |
-| [Product Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) | Standalone SQLite request/claim store and v3 fixed-resource binding independently accepted offline; queue-only Task resume route and isolated ProductRunner delivery/reconciliation facades implemented; Runtime owner delivery remains open |
+| [Product Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) | Standalone SQLite request/claim store, v3 fixed-resource binding, queue-only route, recovery-first ProductRunner delivery and owner-loop integration accepted offline; P3 host acceptance and live Codex use remain open |
 | [Task closure evidence](docs/TASK_CLOSURE.md) | Post-Run terminal Task states bound to an exact terminal Run revision, the retained receipt and a decoded verified report; journal-side validation on every read |
 | [Task closure coordinator](docs/TASK_CLOSURE_COORDINATOR.md) | Fixture-gated derivation of closure evidence, report selection and recomputation, idempotent terminal Task write |
 | [Fixture Task graph](docs/FIXTURE_TASK_RUNNER.md) | Re-entrant LangGraph task graph over the accepted steps, runner lock, read-only preflight and whole-path crash matrix; fixture only |

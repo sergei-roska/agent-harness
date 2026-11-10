@@ -18,6 +18,11 @@ from agent_harness.runtime.product_submission_reconciliation import (
     ProductSubmissionReconciliationOutcome,
     ProductSubmissionRunnerPort,
 )
+from agent_harness.runtime.product_task_resume_reconciliation import (
+    ProductTaskResumeDeliveryOutcome,
+    ProductTaskResumeReconciler,
+    ProductTaskResumeRunnerPort,
+)
 from agent_harness.state.runtime_control import (
     ConfirmStop,
     RuntimeControlCommandCursor,
@@ -81,6 +86,9 @@ class ProductRuntimeOwnerLoop:
         )
         self._submission_reconcilers = self._make_submission_reconcilers()
         self._next_submission_project = 0
+        self._resume_reconcilers = self._make_resume_reconcilers()
+        self._next_resume_project = 0
+        self._prefer_resume_queue = False
         self._pending_tasks: set[asyncio.Task[Any]] = set()
 
     def _make_submission_reconcilers(self) -> tuple[ProductSubmissionReconciler, ...]:
@@ -112,27 +120,94 @@ class ProductRuntimeOwnerLoop:
             raise ProductRuntimeOwnerLoopError("submission reconciliation Projects are missing")
         return tuple(reconcilers)
 
+    def _make_resume_reconcilers(self) -> tuple[ProductTaskResumeReconciler, ...]:
+        resources = self._generation.resources
+        runtime_id = self._generation.owner_identity.runtime_id
+        owner_generation = self._generation.owner_identity.generation
+        reconcilers: list[ProductTaskResumeReconciler] = []
+        for binding in self._generation.bindings:
+            try:
+                reconcilers.append(
+                    ProductTaskResumeReconciler(
+                        project_id=binding.project_id,
+                        resume_store=resources.task_resumes,
+                        runner=cast(ProductTaskResumeRunnerPort, binding.runner),
+                        runtime_id=runtime_id,
+                        owner_generation=owner_generation,
+                    )
+                )
+            except Exception as error:
+                raise ProductRuntimeOwnerLoopError(
+                    "Task resume reconciliation binding is invalid"
+                ) from error
+        if not reconcilers:
+            raise ProductRuntimeOwnerLoopError("Task resume reconciliation Projects are missing")
+        return tuple(reconcilers)
+
     async def _run_owner_turn(
         self,
-    ) -> ProductSchedulerTurn | ProductSubmissionReconciliationOutcome:
-        """Check every Project queue fairly before allowing one scheduler discovery/visit."""
+    ) -> (
+        ProductSchedulerTurn
+        | ProductSubmissionReconciliationOutcome
+        | ProductTaskResumeDeliveryOutcome
+    ):
+        """Check durable request queues fairly before one scheduler discovery/visit."""
         if not await self._generation._generation_is_active(self._generation.generation):
             return ProductSchedulerTurn(status="FENCED")
+        queue_order = (
+            ("resume", "submission")
+            if self._prefer_resume_queue
+            else (
+                "submission",
+                "resume",
+            )
+        )
+        self._prefer_resume_queue = not self._prefer_resume_queue
+        for queue_kind in queue_order:
+            if queue_kind == "submission":
+                submission_outcome = await self._reconcile_submission_queue()
+                if submission_outcome is not None:
+                    return submission_outcome
+            else:
+                resume_outcome = await self._reconcile_resume_queue()
+                if resume_outcome is not None:
+                    return resume_outcome
+        return await self._scheduler.run_one(
+            datetime.now(UTC), cancellation=self._generation.cancellation
+        )
+
+    async def _reconcile_submission_queue(
+        self,
+    ) -> ProductSubmissionReconciliationOutcome | ProductSchedulerTurn | None:
         count = len(self._submission_reconcilers)
         start = self._next_submission_project
         self._next_submission_project = (start + 1) % count
         for offset in range(count):
-            reconciler = self._submission_reconcilers[(start + offset) % count]
-            outcome = await reconciler.reconcile_one()
+            outcome = await self._submission_reconcilers[(start + offset) % count].reconcile_one()
             if outcome.status == "RECONCILED":
                 return outcome
             if outcome.status == "DEFERRED":
                 return ProductSchedulerTurn(status="FENCED")
             if outcome.status != "IDLE":
                 raise ProductRuntimeOwnerLoopError("submission reconciliation outcome is invalid")
-        return await self._scheduler.run_one(
-            datetime.now(UTC), cancellation=self._generation.cancellation
-        )
+        return None
+
+    async def _reconcile_resume_queue(
+        self,
+    ) -> ProductTaskResumeDeliveryOutcome | ProductSchedulerTurn | None:
+        count = len(self._resume_reconcilers)
+        start = self._next_resume_project
+        self._next_resume_project = (start + 1) % count
+        for offset in range(count):
+            outcome = await self._resume_reconcilers[(start + offset) % count].deliver_one()
+            if outcome.status == "IDLE":
+                continue
+            if outcome.status == "DEFERRED":
+                return ProductSchedulerTurn(status="FENCED")
+            if outcome.status in {"DELIVERED", "RECOVERY_PARKED", "RECONCILED"}:
+                return outcome
+            raise ProductRuntimeOwnerLoopError("Task resume reconciliation outcome is invalid")
+        return None
 
     async def run_until_stopped(self) -> ProductRuntimeOwnerResult:
         """Run at most one scheduler visit at a time until STOP or uncertainty."""

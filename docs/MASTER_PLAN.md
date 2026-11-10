@@ -4836,6 +4836,33 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - This implements only the offline review route and its ProductRunner result-identity binding. It
   does not implement Product UI actions, activate a Role, add owner dispatch, or enable a live
   provider. Cancellation delivery, P3/R1/T1 end-to-end acceptance and M2 exit remain open.
+
+## 262. M2-T1 resume request owner-loop delivery integrated offline (2026-11-10)
+
+The Product Runtime owner now checks durable resume requests alongside submissions before scheduler
+discovery. Queue priority alternates per owner turn and each queue rotates its starting Project, so
+continuous submission traffic cannot permanently starve resume requests. The owner processes at
+most one retained request per turn; an idle queue permits checking the other queue and then one
+scheduler visit. Queue uncertainty or closed admission fences the turn.
+
+The new resume reconciler reads only one bounded oldest queued request. It validates Project scope
+and the retained claim projection, then calls the existing recovery-first ProductRunner facade. A
+prior-generation `ADMITTED` claim receives recovery-only reconciliation in its own owner turn. A
+later owner turn may create a new claim only after the exact prior claim is durably `NO_DISPATCH`.
+Ambiguous or inconsistent claim facts fail closed. Task locking, workspace validation, abandoned
+Task recovery, process-use lease retention, and admission-bound claim writes remain owned by the
+ProductRunner facade.
+
+Two direct reconciler cases passed, covering a fresh queued delivery and `ADMITTED` recovery followed
+by delivery on a later owner turn. Two owner-loop tests passed, covering submission/resume priority
+alternation, queue checks before scheduler discovery, and existing Project rotation. Scoped Ruff,
+format, and mypy checks passed. The wider combined owner/recovery test command did not return a
+reliable result and was stopped; it is not acceptance evidence. No independent implementation
+review or installed-wheel owner delivery test has run. This offline integration does not close P3
+host recovery, R1 profile switching, cancellation delivery, live Codex use, or full T1 acceptance.
+See the [resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md#owner-delivery), the
+[M2 delivery plan](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and the
+[README status](../README.md).
 - See the [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), the [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path),
   and the focused [API tests](../tests/unit/test_product_task_submission_api.py) and
   [ProductRunner tests](../tests/unit/test_product_runner.py).

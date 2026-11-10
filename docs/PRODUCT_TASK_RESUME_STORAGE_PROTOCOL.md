@@ -213,7 +213,16 @@ cover direct SQLite-through-HTTP persistence and replay, exact Task scoping, fix
 refusal, strict body schema, sanitized store failures, and absence of Run reads or submission writes.
 These tests do not verify owner-supplied Task/provider evidence or dispatch.
 
-Full implementation still requires focused pure-contract, SQLite and owner-loop suites. Cover exact retry,
+Offline owner-loop delivery was integrated on 2026-11-10. Each owner turn checks the submission and
+resume queues in alternating priority order before scheduler discovery, rotates Project start
+positions, and reconciles at most one request. An `ADMITTED` claim is recovery-reconciled alone;
+the next owner turn may deliver only after the retained claim is `NO_DISPATCH`. The owner treats
+queue uncertainty or process-use closure as a fenced turn, so no scheduler visit follows it. This
+integration uses the existing runner Task lock, workspace validation, recovery, process-use lease,
+and admission sections. It does not close P3 host recovery acceptance or establish live Codex use.
+See [MASTER_PLAN section 262](MASTER_PLAN.md#262-m2-t1-resume-request-owner-loop-delivery-integrated-offline-2026-11-10).
+
+Full implementation acceptance still requires the existing focused pure-contract, SQLite and owner-loop suites. Cover exact retry,
 stable request identity, Task and Project scoping, bounded pagination, retention, malformed schema
 and digests, store busy/unavailable behavior, every crash boundary above, START/STOPPING races,
 queue-before-scheduler ordering, admission closure, same-Task scheduler/review serialization,

@@ -5435,6 +5435,67 @@ async def test_owner_turn_reconciles_one_project_before_scheduler_and_rotates_fa
 
 
 @pytest.mark.asyncio
+async def test_owner_turn_alternates_submission_and_resume_queues_before_scheduler(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, _, _, generation = running_generation
+    events: list[str] = []
+
+    class RecordingScheduler:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def run_one(self, *_args: object, **_kwargs: object) -> object:
+            events.append("scheduler")
+            return type("Turn", (), {"status": "IDLE"})()
+
+    class SubmissionQueue:
+        async def reconcile_one(self) -> object:
+            events.append("submission")
+            return type("Outcome", (), {"status": "RECONCILED"})()
+
+    class ResumeQueue:
+        async def deliver_one(self) -> object:
+            events.append("resume")
+            return type("Outcome", (), {"status": "DELIVERED"})()
+
+    monkeypatch.setattr(product_owner, "ProductRuntimeScheduler", RecordingScheduler)
+    owner = product_owner.ProductRuntimeOwnerLoop(generation)
+    owner._submission_reconcilers = (SubmissionQueue(),)  # type: ignore[assignment]
+    owner._resume_reconcilers = (ResumeQueue(),)  # type: ignore[assignment]
+
+    first = await owner._run_owner_turn()
+    second = await owner._run_owner_turn()
+
+    assert first.status == "RECONCILED"
+    assert second.status == "DELIVERED"
+    assert events == ["submission", "resume"]
+
+    class IdleSubmissionQueue:
+        async def reconcile_one(self) -> object:
+            events.append("submission.idle")
+            return type("Outcome", (), {"status": "IDLE"})()
+
+    class IdleResumeQueue:
+        async def deliver_one(self) -> object:
+            events.append("resume.idle")
+            return type("Outcome", (), {"status": "IDLE"})()
+
+    owner._submission_reconcilers = (IdleSubmissionQueue(),)  # type: ignore[assignment]
+    owner._resume_reconcilers = (IdleResumeQueue(),)  # type: ignore[assignment]
+    await owner._run_owner_turn()
+
+    assert events[-3:] == ["submission.idle", "resume.idle", "scheduler"]
+
+
+@pytest.mark.asyncio
 async def test_owner_turn_fences_before_queue_read_when_manifest_is_invalidated(
     running_generation: tuple[
         Path,
