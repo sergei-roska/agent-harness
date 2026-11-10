@@ -5153,3 +5153,20 @@ This is a design direction only. The maintenance authority, cross-process writer
 durable baseline, migration, v2 storage, legacy Run reconciliation and provider enforcement remain
 unimplemented and separately gated. No migration, provider, account, credential, model or paid
 operation was run. M2-R1 and M2 remain open.
+
+## 276. M2 ExecutionStore post-lock format check (2026-11-10)
+
+Source commit: `394efda`.
+
+The v1 SQLiteExecutionStore writer now rechecks application ID, user version and exact format
+metadata after `BEGIN IMMEDIATE` and before yielding the write connection. An incompatible change
+between connection preflight and lock acquisition refuses and rolls back before receipt or head
+writes. A foreign application/version is refused before querying its metadata schema. This does not
+change the v1 format or implement migration.
+
+The 24 focused store tests passed, including deterministic two-connection races for version,
+metadata-only, and foreign-schema changes. Scoped Ruff lint/format, focused mypy and diff checks
+passed. Independent review approved the change and reran the store tests and scoped lint/format.
+The maintenance fence, old-binary deployment controls, durable migration baseline and v2 migration
+remain open. No live provider, account, credential, model, or paid action was used. See the
+[migration direction](M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md).
