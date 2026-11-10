@@ -1,7 +1,9 @@
 # M2 UI proposal
 
-Status: static design proposal prepared for M2-U1 review on 2026-11-09. It is not accepted product
-UI, a Control Plane implementation, or evidence that any account, Task, or Runtime operation works.
+Status: the user accepted this static M2-U1 design on 2026-11-10, including its page grouping,
+overview, account and Task states, separate Runtime controls, and disabled credit control. It is
+not a Control Plane implementation or evidence that any account, Task, or Runtime operation works.
+Implementation and its accessibility, responsive, and end-to-end checks remain open.
 
 ## Preview
 
@@ -20,13 +22,12 @@ operations are disabled.
 - Light/dark themes use the accepted M1 semantic colors and soft raised/inset surfaces. The narrow
   layout keeps page navigation reachable.
 
-## Decisions for review
+## Accepted review scope
 
-- Confirm the page grouping and navigation for the M2 first-release scope.
-- Confirm whether the overview should lead with Tasks or Runtime state.
-- Confirm the account profile state and unavailable-action explanations.
-- Confirm whether the Task detail's approval-wait and recovery presentation is clear.
-- Confirm the disabled credit control and separate Runtime controls.
+- Page grouping and navigation for the M2 first-release scope.
+- Overview emphasis and account profile state and unavailable-action explanations.
+- Task detail approval-wait and recovery presentation.
+- Disabled credit control and separate Runtime controls.
 
 This artifact is fixture design data only. It makes no provider call, account change, Task write,
 Runtime command, or network request.

@@ -5016,3 +5016,11 @@ wall-clock reset timing, failed/stale observations, crash/restart, profile revoc
 change, duplicate/no-eligible buckets, P3 containment or emptiness, the full R1 matrix, or M2
 acceptance. See the [M2-R1 delivery card](M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch)
 and [README status](../README.md).
+
+## 268. M2-U1 static design accepted by the user (2026-11-10)
+
+The user accepted the static M2 UI proposal, including page grouping and navigation, overview,
+account and Task states, the separate Runtime controls, and the disabled credit control. See the
+[accepted design](ui-review/m2-proposal/README.md). This decision accepts the visual proposal; it
+is not evidence of working product controls or of completed accessibility, responsive, or integrated
+workflow checks. M2-U2 and M2-U3, their dependencies, and M2 acceptance remain open.

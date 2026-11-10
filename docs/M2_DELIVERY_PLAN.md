@@ -1631,7 +1631,7 @@ result. Use fake Role fixtures for workflow tests; verify real behavior through 
 
 ### M2-U1. Review the Product/account UI extension
 
-Status: static M2 proposal is prepared at [docs/ui-review/m2-proposal/README.md](ui-review/m2-proposal/README.md) and awaits user review. It uses fixture states and disabled controls; no product UI behavior is claimed.
+Status: the user accepted the static M2 proposal at [docs/ui-review/m2-proposal/README.md](ui-review/m2-proposal/README.md) on 2026-11-10. It uses fixture states and disabled controls; no product UI behavior is claimed. Accessibility, responsive, and integrated workflow verification remain open for implementation.
 Depends on: existing M1 tokens/navigation; T1 API and account operation contracts must be agreed
 before their controls are implemented. May proceed in parallel with non-overlapping runtime work.
 Boundary: representative light/dark screens extending the accepted UI, not a replacement theme.
