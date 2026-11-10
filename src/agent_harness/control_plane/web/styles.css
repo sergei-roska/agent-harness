@@ -535,6 +535,9 @@ button:disabled {
 .command-control { display: grid; gap: 5px; }
 .config-form,
 .task-form { min-width: 0; }
+.product-submit-form { display: grid; gap: 12px; min-width: 0; }
+.product-submit-form .field { margin-top: 4px; }
+.product-submit-form .field textarea { min-height: 104px; }
 .config-form .field textarea { min-height: 112px; }
 .preview-pane { min-width: 0; }
 .preview-pane .field textarea { min-height: 90px; }
