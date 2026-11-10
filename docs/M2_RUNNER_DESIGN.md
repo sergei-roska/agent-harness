@@ -105,8 +105,9 @@ applies these rules in single CAS bundle writes:
   FAILED report -> FAILED. The transition table is not changed.
 - The USER_REVIEW report pins the actor, decision time, the result artifact sha256 and the head
   commit id it approves; a later commit on the branch invalidates a pending review.
-- Whether the user's review stays mandatory after M2-09 adds the Reviewer/Tester Step is the user's
-  decision (open).
+- User decision 2026-11-09, recorded in the accepted Reviewer/Tester v1 definition: the user's
+  review remains mandatory after M2-09. A Reviewer/Tester verdict is internal only and cannot
+  replace the USER_REVIEW plan, Task review fact, or closure decision.
 - The evaluation contract gets an additive product variant (evaluator kind `USER_REVIEW`, later
   `REVIEWER_ROLE`), omitted-when-default serialization and a pinned digest test; the fixture
   evaluator and its plan are unchanged. A product closure coordinator applies these rules; the

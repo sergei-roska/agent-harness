@@ -1565,6 +1565,10 @@ Accept: definition review and mechanical permission tests; no Role evaluation/ca
 
 ### M2-W2. Implement the bounded Developer -> Reviewer/Tester workflow
 
+Status: the [workflow proposal](M2_REVIEWER_WORKFLOW_PROPOSAL.md) passed independent review on
+2026-11-10 and awaits two user decisions. It proposes three completed Reviewer/Tester rounds, at
+most two Developer rework returns, and a user-review boundary after exhaustion. No workflow
+implementation or Role activation is claimed.
 Depends on: accepted W1 definition and role enforcement, R1 and T1; live operation also needs S2
 and each Role's separate activation. Boundary: proposed product LangGraph workflow, Task/Run
 projection and checkpoint reconciliation; existing single-Step runner remains a reusable component.

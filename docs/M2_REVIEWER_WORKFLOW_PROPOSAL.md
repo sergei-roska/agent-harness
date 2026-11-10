@@ -1,0 +1,193 @@
+# M2 Developer to Reviewer/Tester workflow proposal
+
+Status: independently reviewed on 2026-11-10; pending user decisions. This document proposes the
+M2-W2 workflow contract. It does not implement or activate either Role, authorize a Task, or establish
+live-provider eligibility.
+
+The proposal builds on the individually approved [Reviewer/Tester v1](roles/reviewer-tester.md),
+the [M2 runner design](M2_RUNNER_DESIGN.md), the [PRODUCT closure rules](PRODUCT_CLOSURE.md), the
+[offline graph bridge](OFFLINE_RUN_GRAPH.md), and the [M2 delivery plan](M2_DELIVERY_PLAN.md).
+
+## Purpose and boundary
+
+The workflow sequences one Product Task through its pinned Developer and Reviewer/Tester Roles.
+The Reviewer/Tester checks one immutable Developer result against the Task's written acceptance
+criteria and retained verification evidence. An actionable REJECT returns its findings to the
+Developer for bounded rework. The user's existing review decision remains the only acceptance
+that can complete the Task.
+
+This proposal covers role ordering, review-round limits, durable verdict evidence, checkpoint
+reconciliation, and stop conditions. It does not register or activate a Role, add a catalog entry,
+create a calibration Task, authorize live provider use, add UI, or change the fixture Task path.
+W2 implementation remains subject to its P3, R1, T1 and per-Role activation dependencies.
+
+## Binding behavior
+
+- Use only the Role and Agent revisions in the Task's exact configuration snapshot. Recheck current
+  authorization and restrictions before each Attempt. A pinned snapshot cannot preserve revoked
+  permission.
+- Run the Reviewer/Tester against a read-only snapshot of the exact Developer result commit. The
+  accepted Role has no shell or check runner by default, no write access, no network, and no external
+  action tools. Do not grant more capability through the workflow.
+- Give the Reviewer/Tester only the accepted scoped inputs: Task and criteria, pinned Project
+  instructions, Developer report, changed-file diff, verification evidence, and earlier findings for
+  this Task. Do not include secrets, unrelated Projects, ambient configuration, or unscoped files.
+- The Reviewer/Tester cannot edit the workspace or Task, change the result, select another Role, or
+  close the Task. Findings return to the Developer as workflow input.
+- A Reviewer/Tester APPROVE is an internal verdict. It does not create a TaskReviewDecision,
+  USER_REVIEW report, Task closure evidence, or user acceptance. The user still reviews the exact
+  latest result and records the existing APPROVED or REJECTED decision.
+- Use the existing Task states. Keep the Task RUNNING while the internal role sequence is active.
+  The current single-Step runner publishes a Developer result and enters WAITING_FOR_APPROVAL; W2
+  must add a graph-facing role-boundary outcome that defers this final transition until the internal
+  sequence ends. Do not reopen the user review wait to dispatch the Reviewer/Tester.
+- Enter WAITING_FOR_APPROVAL only after an internal APPROVE, an exhausted review limit, an unchanged
+  Developer result after REJECT, or a semantic report-validation failure from a settled successful
+  Reviewer Step. At that boundary every Attempt must be terminal and the last Step must be COMPLETED,
+  as required by PRODUCT closure. A failed or cancelled Step follows the existing runner outcome;
+  it does not enter user review. An ambiguous or contradictory Task, Run, invocation, artifact or
+  checkpoint fact remains RECOVERING and cannot enter user review.
+- The generic Task transition table permits WAITING_FOR_APPROVAL to RUNNING, but that transition is
+  not dispatch authority. The Product runner and owner must refuse any dispatch from that state until
+  the exact TaskReviewDecision is durably stored and existing review recovery rules are satisfied.
+- Existing Task attempt, turn, authorization, quota, cancellation, recovery and process-use limits
+  remain authoritative. The workflow does not enlarge them or retry an ambiguous provider effect.
+
+## Proposed review-round policy
+
+A completed review round is one validated, durably retained Reviewer/Tester verdict against one
+specific Developer result. An Attempt that is waiting, failed before producing a report, cancelled,
+or unresolved does not count as a completed round. It remains subject to existing Attempt retry,
+quota and recovery rules.
+
+| Decision point | Proposed default | Meaning |
+| --- | --- | --- |
+| Maximum completed review rounds | 3 per Task | The initial review plus at most two Developer rework returns. |
+| APPROVE | Stop automated role work and enter WAITING_FOR_APPROVAL | The user reviews the exact result. |
+| REJECT with rounds remaining | Return actionable findings to the Developer | Require a new result commit and result digest before another review round. |
+| REJECT on round 3 | Stop automated role work and enter WAITING_FOR_APPROVAL | Retain the rejected result and findings for the user's decision; do not dispatch another Developer Attempt. |
+| REJECT with no changed result | Stop automated role work and enter WAITING_FOR_APPROVAL | Do not spend another Reviewer turn on the same commit and result bytes. |
+| Malformed or semantically mismatched report from a settled successful Reviewer Step | Retain a diagnostic validation artifact and enter WAITING_FOR_APPROVAL only when all Attempts are terminal and the last Step is COMPLETED | The exact Developer result remains available for direct user review; record that no valid Reviewer/Tester verdict exists. Never treat malformed output as APPROVE or REJECT. |
+| Failed or cancelled Reviewer Step | Follow the existing runner outcome | Do not count a review round or move the Task to user review unless a later terminal state has a COMPLETED last Step. |
+| Contradictory durable Task, Run, invocation, artifact or checkpoint facts | Keep the Task RECOVERING | Reconcile exact evidence before user review or any new dispatch. |
+| Ambiguous Reviewer Attempt | Keep the Task RECOVERING | Require normal exact process/effect reconciliation before any continuation. |
+
+The existing per-Task model-turn cap still applies to both Roles. A limit reached under the existing
+runner policy retains its existing terminal behavior; the three-round proposal is not an extra turn
+budget.
+
+## Durable facts and ordering
+
+TaskStore and the exact Run execution history remain authoritative for business state. The provider
+invocation journal remains authoritative for provider dispatch and responses. Artifact metadata and
+verified bytes remain authoritative for report identity and content. LangGraph checkpoints are a
+projection of these stores and cannot authorize a transition, count a verdict, or trigger a dispatch
+by themselves.
+
+The workflow uses typed, canonical artifacts declared in Task validation references and exact Run
+history:
+
+1. A successful Developer Step checkpoints the workspace and publishes its Product change report.
+   The report pins the branch, base commit, result head commit, diff summary and final message.
+2. Before creating a Reviewer/Tester Step, publish a canonical review-request artifact. It binds the
+   Project, Task, Run, Task input digest, review round, exact Developer result reference and digest,
+   result head commit, Reviewer/Tester Role and Agent revisions, and workflow version. Retain it as a
+   Task validation artifact and in the Run's artifact history.
+3. Use a new cross-Role handoff writer for both Developer-to-Reviewer and Reviewer-to-Developer
+   transitions. It requires the current Task to be RUNNING, the source to be the last COMPLETED Step,
+   every source Attempt to be terminal, and the exact target Agent to resolve from the pinned
+   snapshot. A Developer-to-Reviewer handoff requires the matching review request artifact. After
+   a prior REJECT, it also requires a new Developer result commit and digest that differ from the
+   rejected result. A Reviewer-to-Developer handoff requires a valid REJECT report against the current Developer
+   result and remaining rounds; the new result does not exist until that rework Step runs. Do not use
+   the existing same-Role quota SWITCH operation for either transition.
+4. Before the Run write, durably retain the canonical handoff artifact as a Task validation
+   reference. Then append the matching handoff ArtifactRecord and exactly one PENDING target Step in
+   a single compare-and-swap Run-bundle write. Use a stable handoff identity and target Step ID. A
+   retry with the same identity reads back and compares the exact source Step, target Agent, artifact
+   digest, decision and round; an exact committed replay returns that Step, while any conflict blocks
+   progress. Task, artifact and Run writes remain separate and require explicit crash reconciliation.
+5. Create the Reviewer/Tester Attempt from the Task's pinned snapshot. The request artifact and exact
+   read-only result snapshot are the inputs. Dispatch remains behind the existing owner, Task lock,
+   process-use, authorization and invocation-journal gates.
+6. After a settled successful Reviewer Attempt, validate that its canonical report binds the same
+   Task, Run, round, Role revision, request artifact, result reference, result digest and head commit.
+   The report carries exactly one APPROVE or REJECT verdict, criterion-linked findings, reviewed
+   checks, criterion-to-evidence mapping, and limits. Persist its bytes and metadata, declare it in
+   the Task validation references and Run history, and only then advance the graph checkpoint. A
+   malformed or semantically mismatched response is retained as a diagnostic, not a verdict; it may
+   enter user review only if the Reviewer Step is COMPLETED and all Attempts are terminal. Durable
+   identity contradictions remain RECOVERING.
+7. Give each request, handoff and report a deterministic identity. Request identity binds Task, Run,
+   round and Developer result; handoff identity binds the source Step, target Role/Agent, disposition
+   and round; report identity binds the Reviewer Step/Attempt. A retry must reopen and compare the
+   exact prior bytes and metadata; changed bytes under the same identity are a conflict. Report
+   publication and Task/Run writes are separate operations and must be reconciled, never assumed
+   atomic.
+8. Derive the current round, target result and next node from the Task journal, Run bundle, pinned
+   snapshot, invocation records and exact request, handoff, report or diagnostic artifacts.
+   Checkpoint data is accepted only after those facts agree. A missing or inconsistent artifact,
+   Attempt, Role binding, result commit or checkpoint claim blocks dispatch and requires recovery.
+
+The Reviewer/Tester report uses a distinct REVIEWER_ROLE report kind. It is not the existing
+USER_REVIEW report or the Task's immutable user review fact. The latest Developer change report
+remains the object of user review and Task closure.
+
+## Recovery and failure rules
+
+- A crash before the review request artifact is committed leaves no Reviewer/Tester authority. The
+  graph can rebuild from the retained Developer result and finish the same idempotent request write.
+- A crash after the request artifact but before Reviewer dispatch reuses that exact request and
+  registers or dispatches only under a fresh valid owner admission and normal invocation rules.
+- A dispatched Reviewer Attempt without a settled receipt remains unresolved. Recovery may prove
+  an exact no-dispatch result or settle the retained response; it must never infer that a missing
+  response means no effect or issue a second turn.
+- A settled report committed before checkpoint is read back and validated, then the graph advances
+  without another Reviewer Attempt. A graph checkpoint ahead of durable Task, Run or artifact facts
+  is rejected and rebuilt only from exact authoritative facts.
+- A REJECT report and its handoff artifact are durable before the Developer rework Step is
+  appended. If the Developer does not produce a different result commit and digest, stop the
+  automatic loop as described in the round table.
+- A cross-Role Step write that committed but lost its acknowledgement is found by its stable
+  handoff identity and exact Step ID. Re-entry does not append a duplicate Step. A missing source
+  Step, wrong target Agent, changed report, extra Step or ambiguous Run head blocks the workflow.
+- A semantic report-validation error from a successful, settled Reviewer Step can be presented for
+  user review only after a diagnostic artifact is retained and PRODUCT closure preconditions hold.
+  A failed/cancelled Step or conflicting durable identity does not use this path.
+- Cancellation, STOP, revocation, stale Role or profile configuration, quota wait and recovery
+  follow their existing gates. An already admitted operation drains before STOP is confirmed. A
+  stopping generation cannot dispatch another review or Developer Attempt.
+
+## Proposed acceptance evidence
+
+Before implementation, independently review this protocol and obtain the user's decision on the
+round count and exhaustion policy. Implementation acceptance should use fake Role/provider fixtures
+and cover:
+
+- the fixed Developer then Reviewer/Tester order and exact Task/Role/revision/input binding;
+- immutable read-only review context and mechanical refusal of write, shell and network tools;
+- durable request and report identities, report parsing, criterion mapping, exact result digest and
+  commit binding, replay and conflicting-byte refusal;
+- each crash point around review request, Reviewer Attempt dispatch/response, report publication,
+  Task/Run reference writes, graph checkpoint and Developer handoff;
+- round counts, two rework returns, the third REJECT, unchanged-result refusal, malformed reports,
+  closure preconditions for the user-review boundary, and user review remaining mandatory after
+  internal APPROVE or REJECT;
+- cross-Role handoff preconditions and single-CAS target Step creation, exact replay after a lost
+  acknowledgement, conflicting handoff refusal, and preservation of the existing same-Role quota
+  SWITCH semantics;
+- cancellation, STOP drain, quota, revocation, restart, unresolved process evidence and no duplicate
+  dispatch or unbounded loop.
+
+No evaluation or calibration Tasks are part of acceptance. A real Reviewer/Tester Task is possible
+only after the separate Role activation, live admission and user Task authorizations.
+
+## Decisions requested
+
+1. Approve a maximum of three completed Reviewer/Tester rounds per Task: one initial review and at
+   most two Developer rework returns.
+2. Approve returning the latest result to WAITING_FOR_APPROVAL after a third REJECT or an unchanged
+   result, with the user making the final decision and no additional automatic provider call.
+
+The mandatory user review, read-only Reviewer/Tester snapshot and Role permission boundaries are
+already part of the individually approved v1 definition and are recorded here as binding inputs.
