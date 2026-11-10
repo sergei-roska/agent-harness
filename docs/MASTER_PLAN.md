@@ -5201,3 +5201,20 @@ No maintenance authority, cross-process gate, deployment fence, authenticated ba
 containment proof or migration was implemented or exercised. The current local shared-user setup
 cannot be assumed to satisfy the required boundary. M2-R1, live admission and M2 remain open. No
 provider, account, credential, model or paid action was used.
+
+## 279. M2-T1 Product Project discovery API (2026-11-10)
+
+Source commit: `e326df7`.
+
+The protected `GET /api/v1/product/projects` route lists only the unique bound Product Project IDs,
+names and current configuration revisions, sorted by ID. It checks each bound Role is enabled,
+validates the exact stored revision and revalidates Product resources after reading. Missing,
+inconsistent or unreadable configuration fails closed with a sanitized no-store 503. Project reads
+are separate and do not claim an atomic cross-Project snapshot. The route neither creates resources
+nor starts Runtime or grants submission or dispatch authority. An unconfigured Product service
+retains its existing 503 response.
+
+The 69 focused API tests passed; scoped Ruff lint/format, mypy and diff checks passed. Independent
+review approved the change and reran the focused API tests and scoped lint/format. Product UI and
+full T1/M2 acceptance remain open. No provider, account, credential, model or paid action was used.
+See the [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md).

@@ -4,6 +4,10 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
+The protected `GET /api/v1/product/projects` route now lists only the existing Product Runtime's
+bound Project IDs, names and current revisions. It does not provision resources or start Runtime;
+the Product UI remains unimplemented. See [MASTER_PLAN section 279](docs/MASTER_PLAN.md#279-m2-t1-product-project-discovery-api-2026-11-10).
+
 An offline owner probe exposed an unresolved M2-R1 safety gap: after a verified quota failure, an
 error observing another candidate can leave the Task RUNNING without an observation-retry delay.
 A later owner visit loses the in-memory exclusion of the failed profile and may plan another
