@@ -5046,3 +5046,27 @@ claim that the startup deadline is always sufficient. No live provider, credenti
 turn, or paid action was used. This covers one offline recovery case only; P3 OS containment, the
 remaining R1 failure matrix, live admission, and M2 acceptance remain open. See the
 [M2-R1 delivery card](M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch).
+
+## 270. M2-R1 shared account quota refusal tested offline (2026-11-10)
+
+Source commit: `8622f80`.
+
+The installed-wheel fake-owner profile-switch regression now covers both distinct account hashes
+and two configured profile IDs with the same account hash. In the shared-account case, the first
+fake Codex turn returns `VERIFIED_QUOTA` after a workspace checkpoint. The owner records
+`WAITING_FOR_QUOTA` and a future wait check with one failed Attempt and invocation; the Step stays
+open, and there is no secondary Step, invocation, or result. STOP succeeds and releases the owner
+lock. The distinct-account case still switches and reaches user review. The Task snapshot contains
+only the two Codex Agents; the current Project retains its required offline fixture Agent.
+
+The source-external Python 3.13.12 installed-wheel run passed both cases: `2 passed, 26 deselected`.
+Scoped Ruff lint/format, `py_compile`, and `git diff --check` passed. Independent review approved the
+final test and its bounded identical START observation, which verifies the original child remains
+live and no retry spawns another child. The fixture reports available quota on later observations,
+so this case does not establish later due-wait behavior. Earlier failed probes exposed a test
+configuration issue: including the unrelated fake Agent in the Task snapshot produced an unresolved
+quota observation; omitting it from the current Project prevented offline owner startup. Both were
+corrected in the fixture setup. No live provider, credentials, account, model turn, or paid action
+was used. Observed-only account identity, P3 process containment, the remaining R1 failure matrix,
+live admission, and M2 acceptance remain open. See the
+[M2-R1 delivery card](M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch).

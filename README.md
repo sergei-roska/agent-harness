@@ -4,6 +4,11 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
+An installed-wheel fake-owner regression also verifies that two configured Codex profile IDs
+with the same account hash do not count as separate quota buckets. After the first quota failure,
+the Task waits with one Attempt; the distinct-account switch still succeeds. This is offline
+evidence only. See [MASTER_PLAN section 270](docs/MASTER_PLAN.md#270-m2-r1-shared-account-quota-refusal-tested-offline-2026-11-10).
+
 An installed-wheel offline regression now covers owner death while a Product Task waits for quota.
 The next owner preserves the waiting Task and dispatches only after a fresh available observation;
 the original same-generation path also passes. This fake-provider evidence does not establish live
