@@ -5095,3 +5095,17 @@ specified behavior. This issue remains open; R1 and M2 cannot be accepted on the
 No live provider, credentials, account, model turn, or paid action was used. See the
 [existing quota-wait protocol](QUOTA_WAIT_RECONCILIATION_PROTOCOL.md) and
 [M2-R1 delivery card](M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch).
+
+## 272. M2-R1 RUNNING observation retry protocol direction reviewed (2026-11-10)
+
+The [proposed protocol](M2_RUNNING_QUOTA_OBSERVATION_PROTOCOL.md) describes durable per-Run
+observation rounds, recovery-first inclusive owner discovery, account identity binding through the
+provider launch boundary, and distinct automatic and explicit quota-wait resume contexts. It keeps
+unknown observations separate from confirmed exhaustion and specifies crash and lost-acknowledgment
+checks. Independent review approved the bounded direction after resolving issues in Run marker
+bootstrap, open-Attempt discovery, child identity checks, and existing quota-wait semantics.
+
+This is design evidence only. Exact AccountBinding and ExecutionStore compatibility contracts,
+provider identity enforcement, implementation and the fake-owner failure matrix remain open. The
+current adapter does not provide the proposed account binding, and the current RUNNING retry gap
+remains unfixed. No provider, account, credential, model or paid action was used.
