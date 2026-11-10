@@ -219,7 +219,11 @@ positions, and reconciles at most one request. An `ADMITTED` claim is recovery-r
 the next owner turn may deliver only after the retained claim is `NO_DISPATCH`. The owner treats
 queue uncertainty or process-use closure as a fenced turn, so no scheduler visit follows it. This
 integration uses the existing runner Task lock, workspace validation, recovery, process-use lease,
-and admission sections. It does not close P3 host recovery acceptance or establish live Codex use.
+and admission sections. A source-external installed-wheel fake Codex owner regression passed with a
+queued resume request present before START. It verified exact `ADMITTED`/`DELIVERED` claim history,
+the resulting `WAITING_FOR_APPROVAL` Task state, STOP/drain, and recovery of a later interrupted
+generation. The test ran outside the managed sandbox with `UV_OFFLINE=1` and the local fake AppServer.
+It does not close P3 host recovery acceptance or establish live Codex use.
 See [MASTER_PLAN section 262](MASTER_PLAN.md#262-m2-t1-resume-request-owner-loop-delivery-integrated-offline-2026-11-10).
 
 Full implementation acceptance still requires the existing focused pure-contract, SQLite and owner-loop suites. Cover exact retry,

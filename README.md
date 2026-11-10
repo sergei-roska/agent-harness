@@ -185,7 +185,11 @@ server-owned actor mapping are implemented offline. The Runtime owner now delive
 requests through the recovery-first ProductRunner facade. It alternates submission/resume queue
 priority, rotates Project order, reconciles an abandoned ADMITTED claim alone, and permits a later
 delivery only after exact NO_DISPATCH evidence. Cancellation requests remain queue-only; the owner
-does not deliver cancellation or project its outcome.
+does not deliver cancellation or project its outcome. A source-external installed-wheel fake Codex
+owner regression also verified queued resume delivery with ADMITTED/DELIVERED claim history,
+WAITING_FOR_APPROVAL, STOP/drain, and later interrupted-owner recovery. This is offline evidence;
+P3 host recovery, R1 profile switching, cancellation delivery, live Codex use, and full T1 acceptance
+remain open.
 The accepted [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines
 its boundary.
 Submission, resume, and cancellation stores require explicit provisioning; Runtime open never
