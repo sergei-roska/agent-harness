@@ -5170,3 +5170,20 @@ passed. Independent review approved the change and reran the store tests and sco
 The maintenance fence, old-binary deployment controls, durable migration baseline and v2 migration
 remain open. No live provider, account, credential, model, or paid action was used. See the
 [migration direction](M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md).
+
+## 277. M2-R1 Attempt account-binding context validation (2026-11-10)
+
+Source commit: `a27c826`.
+
+A pure validator now compares the standalone account binding with the exact Run scope, Attempt,
+Step, Agent, Profile and immutable snapshot, including the existing snapshot digest and pinned
+shared-quota claim. It returns no execution permission and does not inspect live Catalog state or
+provider identity. Malformed constructed models receive a generic error without serializer
+warnings exposing account data. The existing snapshot hash implementation moved to a contracts
+helper; the prior `state.product_catalog.snapshot_sha256` import and hash bytes remain compatible.
+No Attempt or ExecutionStore format was changed.
+
+The 88 focused binding, snapshot and Catalog tests passed. Scoped Ruff lint/format, mypy and diff
+checks passed; independent review approved the implementation after a warning-leak regression was
+fixed. Selection capture, durable binding, migration, provider-boundary checks, retry scheduling
+and M2 acceptance remain open. No live provider, account, credential, model or paid action was used.

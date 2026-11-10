@@ -1446,6 +1446,8 @@ the [Attempt account-binding design](M2_ATTEMPT_ACCOUNT_BINDING_PROTOCOL.md) als
 review. Storage migration, provider enforcement and implementation remain open.
 The pure standalone account-binding model is independently reviewed; it is not wired to selection,
 history or provider dispatch. See [MASTER_PLAN section 274](MASTER_PLAN.md#274-m2-r1-standalone-attempt-account-binding-model-2026-11-10).
+The model now has a separately reviewed pure validator for exact Run, Attempt and snapshot context;
+capture and persistence remain open. See [MASTER_PLAN section 277](MASTER_PLAN.md#277-m2-r1-attempt-account-binding-context-validation-2026-11-10).
 The [ExecutionStore v2 migration direction](M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) is reviewed,
 but its maintenance fence, baseline and implementation remain open.
 The existing ExecutionStore v1 writer now rechecks format identity and metadata after acquiring its

@@ -13,9 +13,9 @@ An independently reviewed [protocol direction](docs/M2_RUNNING_QUOTA_OBSERVATION
 describes the intended durable retry and identity boundary; detailed contracts and implementation
 remain open. A reviewed [Attempt account-binding design](docs/M2_ATTEMPT_ACCOUNT_BINDING_PROTOCOL.md)
 defines retained selection evidence, but its storage migration and provider enforcement are not implemented.
-An independently reviewed standalone model now validates that evidence without changing existing
-Attempt or Run records. Context validation and persistence are still open. See [MASTER_PLAN section
-274](docs/MASTER_PLAN.md#274-m2-r1-standalone-attempt-account-binding-model-2026-11-10).
+An independently reviewed standalone model validates that evidence and its exact Attempt, Run and
+snapshot context without changing existing records. Capture and persistence are still open. See
+[MASTER_PLAN section 277](docs/MASTER_PLAN.md#277-m2-r1-attempt-account-binding-context-validation-2026-11-10).
 The [ExecutionStore v2 migration direction](docs/M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) is
 independently reviewed; its maintenance fence, durable baseline and migration are not implemented.
 ExecutionStore v1 writes now recheck format identity and metadata after taking the SQLite write

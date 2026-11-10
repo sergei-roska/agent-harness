@@ -2,9 +2,10 @@
 
 Status: independently reviewed design prerequisite for M2-R1, 2026-11-10. This contract is not
 implemented end to end. A separately reviewed standalone model validates the structural evidence
-but is not attached to Attempts or storage. It does not prove live provider identity, authorize a
+and its exact Attempt, Run and snapshot context, but is not attached to Attempts or storage. It does not prove live provider identity, authorize a
 model turn, or establish live-provider safety. Storage migration and launch enforcement remain
 separate gates. See [MASTER_PLAN section 274](MASTER_PLAN.md#274-m2-r1-standalone-attempt-account-binding-model-2026-11-10).
+Context validation is recorded in [section 277](MASTER_PLAN.md#277-m2-r1-attempt-account-binding-context-validation-2026-11-10).
 
 ## Current code facts
 
