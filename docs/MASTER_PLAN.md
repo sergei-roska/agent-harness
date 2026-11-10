@@ -5139,3 +5139,17 @@ Independent review approved the pure model and reran the focused tests and scope
 This does not implement ExecutionStore migration, account capture, provider-boundary identity
 checks, RUNNING retry scheduling, or M2-R1 acceptance. No live provider, account, credential,
 model or paid action was used. See the [binding design](M2_ATTEMPT_ACCOUNT_BINDING_PROTOCOL.md).
+
+## 275. M2 ExecutionStore v2 migration direction reviewed (2026-11-10)
+
+The [ExecutionStore migration direction](M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) passed
+independent review after adding durable maintenance fencing, validation under the write transaction,
+a persistent authenticated baseline and deployment ordering. It proposes preserving v1 request
+and receipt bytes and changing only SQLite version markers. The current fixed-resource digest pins
+resource identities, not the ExecutionStore schema version; resource preflight checks that version
+separately. The earlier binding design's contrary digest claim is corrected.
+
+This is a design direction only. The maintenance authority, cross-process writer/deployment fence,
+durable baseline, migration, v2 storage, legacy Run reconciliation and provider enforcement remain
+unimplemented and separately gated. No migration, provider, account, credential, model or paid
+operation was run. M2-R1 and M2 remain open.
