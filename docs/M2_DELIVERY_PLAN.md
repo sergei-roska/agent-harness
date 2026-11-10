@@ -1436,6 +1436,10 @@ review decides eligibility. This card alone does not activate Developer or autho
 
 ### M2-R1. Integrate automatic continuation, wait and profile switch
 
+An installed-wheel fake-owner test now also covers owner death during `WAITING_FOR_QUOTA`, recovery
+to the next generation, and a fresh available observation before the one successful dispatch. The
+same-generation case remains covered. See [MASTER_PLAN section 269](MASTER_PLAN.md#269-m2-r1-quota-wait-owner-recovery-tested-offline-2026-11-10). This does not close R1, P3, or live admission.
+
 Depends on: P3; offline fake-server work can precede S2. Boundary: ProductRunner selection/waits,
 owner scheduler/generation and their existing tests.
 Result: one normal owner-driven path resumes after a safe checkpoint, visits due quota waits,

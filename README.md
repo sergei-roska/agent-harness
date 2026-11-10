@@ -4,6 +4,11 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
+An installed-wheel offline regression now covers owner death while a Product Task waits for quota.
+The next owner preserves the waiting Task and dispatches only after a fresh available observation;
+the original same-generation path also passes. This fake-provider evidence does not establish live
+Codex behavior or OS process containment. See [MASTER_PLAN section 269](docs/MASTER_PLAN.md#269-m2-r1-quota-wait-owner-recovery-tested-offline-2026-11-10).
+
 For the remaining delivery sequence, start with the [M2 execution map](docs/M2_DELIVERY_PLAN.md)
 and the [M3-M7 execution map](docs/POST_M2_DELIVERY_PLAN.md). They identify dependencies, implementation
 boundaries, failure evidence and user decisions. They are planning documents; product support and
