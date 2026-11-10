@@ -75,16 +75,16 @@ def test_ui_exposes_product_mode_without_falling_back_to_fixture_data() -> None:
             "function renderProductTasks()"
         )
     ]
-    assert "Task requests can be queued." in overview
+    assert "Task and cancellation requests can be queued." in overview
     assert "Current Task records are read-only" in overview
-    assert "resume, cancel and review actions are unavailable" in overview
+    assert "cancellation requests can be queued" in overview
+    assert "resume and review actions are unavailable" in overview
     assert "Task actions, Runtime controls" not in overview
-    assert (
-        script.count(
-            "setNotice('Connected. Task requests can be queued; other actions are unavailable.'"
-        )
-        == 2
+    product_notice = (
+        "setNotice('Connected. Task and cancellation requests can be queued; "
+        "Runtime, provider, resume and review actions are unavailable.'"
     )
+    assert script.count(product_notice) == 2
 
 
 def test_product_task_reads_are_project_scoped_bounded_and_stale_guarded() -> None:
@@ -117,7 +117,7 @@ def test_product_detail_renders_task_and_run_facts_without_claiming_artifact_ver
     assert "detail.current_run" in detail
     assert "detail.artifacts" in detail
     assert "Artifact entries are metadata only; file bytes are not verified here." in detail
-    assert "Read-only: Task, Runtime and provider actions are unavailable." in detail
+    assert "Task state is read-only. A cancellation request records intent only" in detail
     assert "innerHTML" not in detail
     assert (
         "decodeURIComponent" in script
@@ -145,7 +145,10 @@ def test_product_detail_leads_with_goal_and_criteria_before_secondary_ids() -> N
         "SHA-256 metadata",
     ):
         assert implementation_label not in detail
-    assert "Connected. Task requests can be queued; other actions are unavailable." in script
+    assert (
+        "Connected. Task and cancellation requests can be queued; "
+        "Runtime, provider, resume and review actions are unavailable." in script
+    )
 
 
 def test_product_task_page_replaces_content_on_initial_load_and_repeat_refresh() -> None:
@@ -712,8 +715,199 @@ def test_product_connection_notice_names_available_and_unavailable_actions() -> 
     with TestClient(app) as client:
         script = client.get("/ui/app.js").text
 
-    assert "Connected. Task requests can be queued; other actions are unavailable." in script
     assert (
-        "Project details and current Tasks are read-only. Task requests can be queued; "
-        "Runtime and provider actions are unavailable." in script
+        "Connected. Task and cancellation requests can be queued; "
+        "Runtime, provider, resume and review actions are unavailable." in script
     )
+    assert (
+        "Project details and current Tasks are read-only. Task and cancellation "
+        "requests can be queued; Runtime, provider, resume and review actions are unavailable."
+        in script
+    )
+    assert (
+        "Task states and Run details are read-only. Cancellation intent can be queued from Task "
+        "details" in script
+    )
+
+
+def test_product_cancellation_requires_matched_known_nonterminal_task_detail() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    panel = script[
+        script.index("function renderProductCancellationPanel(detail)") : script.index(
+            "function validateProductProjects(projects)"
+        )
+    ]
+    request = script[
+        script.index("async function requestProductCancellation(detail)") : script.index(
+            "async function retryProductCancellation()"
+        )
+    ]
+    detail_read = script[
+        script.index("async function loadProductTaskDetail()") : script.index(
+            "function renderOverview()"
+        )
+    ]
+    assert "const detail = productDetailMatchesSelection() ? state.productDetail : null;" in script
+    assert "if (!detail) return null;" in panel
+    assert "['COMPLETED', 'FAILED', 'CANCELLED'].includes(task.state)" in panel
+    assert "state.productDetailInFlight" in panel
+    assert "!productDetailMatchesSelection()" in panel
+    assert "RECOVERING'].includes(detail.task.state)" in request
+    assert "This Task is already in a terminal state" in panel
+    assert "result.task.state)" in detail_read
+    assert "state.productCancellationError" in panel
+    assert "role: 'alert'" in panel
+
+
+def test_product_cancellation_retry_remains_available_when_detail_read_fails() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    detail_renderer = script[
+        script.index("function renderProductTaskDetailBody(target)") : script.index(
+            "function renderProductCancellationPanel(detail)"
+        )
+    ]
+    panel = script[
+        script.index("function renderProductCancellationPanel(detail)") : script.index(
+            "function validateProductProjects(projects)"
+        )
+    ]
+    pending = panel[
+        panel.index("if (record && record.status === 'PENDING')") : panel.index(
+            "if (record && record.status === 'CONFIRMED')"
+        )
+    ]
+    assert detail_renderer.index("renderProductCancellationPanel(detail)") < detail_renderer.index(
+        "if (!detail) {"
+    )
+    assert detail_renderer.index(
+        "if (cancellationPanel) target.append(cancellationPanel);"
+    ) < detail_renderer.index("Task details unavailable")
+    assert "if (!detail) return null;" not in pending
+    assert "Retry exact request" in pending
+    assert "Refresh Task details" in pending
+    assert panel.index("if (!detail) return null;") < panel.index("Request cancellation")
+
+
+def test_product_cancellation_saves_exact_request_before_post_and_retries_it() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    request = script[
+        script.index("async function requestProductCancellation(detail)") : script.index(
+            "async function retryProductCancellation()"
+        )
+    ]
+    send = script[
+        script.index("async function sendProductCancellationRecord(record)") : script.index(
+            "function discardPendingProductCancellation()"
+        )
+    ]
+    save = script[
+        script.index("function saveProductCancellationRecord(record)") : script.index(
+            "function clearProductCancellationRecord()"
+        )
+    ]
+    assert "harness-ui-product-cancellation-v1" in script
+    assert "window.confirm(" not in request
+    assert "createProductRequestId()" in request
+    assert request.index("saveProductCancellationRecord(record)") < request.index(
+        "sendProductCancellationRecord(state.productCancellationRecord)"
+    )
+    assert "The request was not sent." in request
+    assert "'/tasks/' + encodeURIComponent(record.task_id) + '/cancel'" in send
+    assert "rawBody: record.body_json" in send
+    assert save.index("validateStoredProductCancellation(record)") < save.index(
+        "sessionStorage.setItem(productCancellationStorageKey"
+    )
+    assert "sessionStorage.getItem(productCancellationStorageKey) !== serialized" in save
+
+
+def test_product_cancellation_receipt_is_scoped_request_intent_not_task_outcome() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    validator = script[
+        script.index("function validateProductCancellationReceipt(") : script.index(
+            "function validateStoredProductCancellation(value)"
+        )
+    ]
+    panel = script[
+        script.index("function renderProductCancellationPanel(detail)") : script.index(
+            "function validateProductProjects(projects)"
+        )
+    ]
+    send = script[
+        script.index("async function sendProductCancellationRecord(record)") : script.index(
+            "function discardPendingProductCancellation()"
+        )
+    ]
+    assert "receipt.project_id !== record.project_id" in validator
+    assert "receipt.task_id !== record.task_id" in validator
+    assert "receipt.client_request_id !== record.client_request_id" in validator
+    assert "receipt.sequence < 1" in validator
+    assert "receipt.request_status !== 'REQUESTED'" in validator
+    assert "does not confirm that the Task was canceled" in panel
+    assert "request remains queued until a later START" in panel
+    assert "Task state below comes from the current detail read." in panel
+    assert "Refresh Task details" in panel
+    assert "A cancellation receipt arrived, but tab storage could not confirm it." in send
+    assert "The exact request and ID remain available here" in send
+
+
+def test_product_cancellation_hides_unrelated_task_and_preserves_fixture_route() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    panel = script[
+        script.index("function renderProductCancellationPanel(detail)") : script.index(
+            "function validateProductProjects(projects)"
+        )
+    ]
+    hidden = panel[
+        panel.index("if (record && !productCancellationMatchesSelection(record))") : panel.index(
+            "if (record && record.status === 'PENDING')"
+        )
+    ]
+    send = script[
+        script.index("async function sendProductCancellationRecord(record)") : script.index(
+            "function discardPendingProductCancellation()"
+        )
+    ]
+    fixture_cancel = script[
+        script.index("async function cancelTask(project, submissionId)") : script.index(
+            "async function loadProjects(showErrors)"
+        )
+    ]
+    assert "Its details are hidden here." in hidden
+    assert "text: record.task_id" not in hidden
+    assert "record.client_request_id" not in hidden
+    assert "Return to original Task" in hidden
+    assert "Details are hidden because the current view changed." in send
+    assert "'/tasks/' + encodeURIComponent(record.task_id) + '/cancel'" not in fixture_cancel
+    assert "'/projects/' + encodeURIComponent(project.project_id)" in fixture_cancel
+
+
+def test_product_cancellation_unknown_outcome_keeps_exact_retry_and_warned_discard() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    send = script[
+        script.index("async function sendProductCancellationRecord(record)") : script.index(
+            "function discardPendingProductCancellation()"
+        )
+    ]
+    discard = script[
+        script.index("function discardPendingProductCancellation()") : script.index(
+            "function discardInvalidProductCancellation()"
+        )
+    ]
+    assert "The outcome may be unknown." in send
+    assert "The exact request and ID remain saved for retry." in send
+    assert "Retry sends the exact saved request and ID." in script
+    assert "window.confirm(" in discard
+    assert "does not withdraw the original request" in discard
+    assert "state.productCancellationInFlight = true;" in send
