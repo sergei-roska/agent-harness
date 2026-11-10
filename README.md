@@ -13,6 +13,9 @@ An independently reviewed [protocol direction](docs/M2_RUNNING_QUOTA_OBSERVATION
 describes the intended durable retry and identity boundary; detailed contracts and implementation
 remain open. A reviewed [Attempt account-binding design](docs/M2_ATTEMPT_ACCOUNT_BINDING_PROTOCOL.md)
 defines retained selection evidence, but its storage migration and provider enforcement are not implemented.
+An independently reviewed standalone model now validates that evidence without changing existing
+Attempt or Run records. Context validation and persistence are still open. See [MASTER_PLAN section
+274](docs/MASTER_PLAN.md#274-m2-r1-standalone-attempt-account-binding-model-2026-11-10).
 
 An installed-wheel fake-owner regression also verifies that two configured Codex profile IDs
 with the same account hash do not count as separate quota buckets. After the first quota failure,

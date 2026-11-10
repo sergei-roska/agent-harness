@@ -5122,3 +5122,20 @@ identity. Child-side current-account enforcement is also a separate unsupported 
 This is a design prerequisite only. No AccountBinding field, migration, provider enforcement,
 RUNNING retry fix, or live provider support is implemented by this document. No provider, account,
 credential, model or paid action was used. M2-R1 and M2 remain open.
+
+## 274. M2-R1 standalone Attempt account-binding model (2026-11-10)
+
+Source commit: `e87722e`.
+
+The standalone `AttemptAccountBinding` model validates the reviewed evidence shape, bucket and
+identity-status consistency, allowed quota provenance, digest syntax, timestamps and immutability.
+It uses the existing RunScope and suppresses account hashes from its representation. The model is
+not exported from the package root or attached to `AttemptRecord`, selection, storage, or dispatch.
+Checking equality with the enclosing Attempt, snapshot and Run is a later integration requirement.
+Existing Attempt serialization is unchanged.
+
+The 22 focused tests passed; scoped Ruff lint/format, focused mypy, ASCII and diff checks passed.
+Independent review approved the pure model and reran the focused tests and scoped lint/format.
+This does not implement ExecutionStore migration, account capture, provider-boundary identity
+checks, RUNNING retry scheduling, or M2-R1 acceptance. No live provider, account, credential,
+model or paid action was used. See the [binding design](M2_ATTEMPT_ACCOUNT_BINDING_PROTOCOL.md).
