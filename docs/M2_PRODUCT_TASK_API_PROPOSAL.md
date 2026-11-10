@@ -3,7 +3,9 @@
 Status: T1 API behavior contract accepted after independent read-only review and user approval on
 2026-11-09. The user approved durable queueing until the next START for submissions received while
 Runtime is STOPPED or STOPPING and for Task-scoped resume requests received while Runtime is STOPPED
-or STOPPING. Neither request type may dispatch in the stopping generation. The standalone SQLite
+or STOPPING. On 2026-11-10, the user selected active Task interruption and visit drain for
+cancellation, with requests received during STOPPED or STOPPING retained until the next START.
+Neither submission nor resume may dispatch in the stopping generation. The standalone SQLite
 Product submission queue and one-record owner reconciler are implemented and independently accepted
 offline; the existing-only queue is pinned as a fixed Product Runtime resource, and tracked owner-loop
 submission delivery is implemented offline. The protected submission POST, bounded Task list GET,
@@ -182,16 +184,19 @@ list; the accepted POST receipt remains its durable delivery observation until t
 
 The implemented HTTP response acknowledges a durable cancellation request, not cancellation
 completion. It keeps request identity/status separate from Task status and does not state a Task
-outcome. This slice does not define when a Runtime owner observes or delivers the request. The API
-does not signal a provider, delete a workspace, clear an invocation, fabricate a terminal Task
-state, or authorize replay of an unknown effect.
+outcome. The user selected prompt interruption and drain of an active Task visit. Requests received
+while Runtime is STOPPED or STOPPING remain queued for the next START. The owner signals scheduler
+and resume visits, drains them, and projects a Task outcome only from retained journals. The API does
+not signal a provider, delete a workspace, clear an invocation, fabricate a terminal Task state, or
+authorize replay of an unknown effect.
 
 The standalone Product cancellation request identity and record format are implemented as a
 separate existing-only SQLite store, included in the v4 fixed-resource digest, and exposed through
-the queue-only Product route described above. Owner polling/notification and outcome reporting
-remain implementation work. Cancellation delivery timing remains unspecified by this slice.
-The accepted Task-scoped request identity, replay behavior and separation from Task outcome must be
-preserved. Fixture cancellation storage is not implicitly Product-compatible. See the
+the queue-only Product route described above. Owner polling, active visit interruption and drain,
+short-admission writes, journal-derived outcome projection, coordinated Project sweeps and resume
+claim settlement are independently accepted offline. The accepted Task-scoped request identity,
+replay behavior and separation from Task outcome must be preserved. Fixture cancellation storage is
+not implicitly Product-compatible. See the
 [Product cancellation storage protocol](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md).
 
 ## Review and result
@@ -232,7 +237,7 @@ the accepted Task, Run, artifact, owner and loopback API contracts.
 | Project revision and snapshot | Require the caller's expected Project revision. The server selects and pins the accepted snapshot for that exact revision. A stale revision conflicts; never silently choose the newest snapshot. | `ProductRunner.submit` requires a pinned snapshot, and accepted configuration revisions are immutable. |
 | Durable submission delivery | Persist an immutable Product submission request and stable Task identity before acknowledging acceptance. The Product owner later reconciles that request into the Task and initial Run through an idempotent path. Keep the request delivery state separate from Task state until the Task journal exists. | User-approved retention until the next START for submissions received while Runtime is STOPPED or STOPPING. HTTP must not call `ProductRunner.run` or `recover`; fixture storage cannot be reused as Product authority. |
 | Status projection | Once a Task record exists, report its exact TaskStore state. Before then, report a separate delivery state such as `QUEUED_FOR_START` and no synthesized Task state. Keep owner/process observations, freshness and read errors separate. | The current `TaskState` already represents Product lifecycle states. A final provider message or unread journal is not Task closure. |
-| Cancellation | Use a stable cancellation request ID scoped to the Task. Exact retry returns the original request; changed content conflicts. Keep request status separate from Task state, and let the owner record any execution outcome. | Cancellation is an intent, not proof of a stopped provider or terminal Task. Standalone storage, v4 resource binding, and queue-only API receipt are implemented; delivery and outcome projection remain open. |
+| Cancellation | Use a stable cancellation request ID scoped to the Task. Exact retry returns the original request; changed content conflicts. Keep request status separate from Task state, and let the owner record any execution outcome. | The user selected active Task interruption and drain; requests received during STOPPED or STOPPING wait until the next START. Cancellation is an intent, not proof of a stopped provider or terminal Task. Standalone storage, v4 resource binding, queue-only API receipt, and offline owner delivery/outcome projection are implemented and independently accepted. |
 | Review identity and replay | Derive the actor from the Harness-owned `operator.local` identity, never the request body. Bind the first decision to the exact artifact ID, digest and workspace head. Exact replay after commit resumes fixed-point closure; a changed decision or artifact conflicts. | The offline route passes the expected artifact ID and digest into `ProductRunner.record_review`, which checks them under the Task lock. The stored review pins the head commit from the verified change report. The route returns only after Task, Run and closure evidence verify. The single trusted loopback operator boundary adds no multi-user authentication or ACLs. |
 | Result bytes | Return only Task-declared, digest-verified bytes with media type, content length and SHA-256 metadata. Apply the artifact store's 16 MiB hard ceiling and do not produce range responses. | The route uses the shared byte-verification function, validates media types before header construction, and never exposes its storage path. A missing media type defaults to `application/octet-stream`. |
 | Project authorization | Preserve the current trusted local loopback model and HTTP write guards. Scope every route by Project and return the same not-found result for foreign Task identifiers. Do not accept caller-selected Role, profile, model or workspace values. | Approved scope is one trusted local operator. It adds no multi-user authentication or per-Project ACLs. |

@@ -21,6 +21,10 @@ _PROJECT_ID = TypeAdapter(OpaqueId)
 _MAX_PROJECTS = 16
 _MAX_PAGE_SIZE = 128
 OwnerStateGate = Callable[[], bool | Awaitable[bool]]
+TaskVisit = Callable[[asyncio.Event | None], Awaitable[RunnerOutcome | None]]
+OwnerTaskVisit = Callable[
+    [TaskKey, TaskVisit, asyncio.Event | None], Awaitable[RunnerOutcome | None]
+]
 
 
 class ProductSchedulerError(Exception):
@@ -178,6 +182,7 @@ class ProductRuntimeScheduler:
         now: datetime,
         *,
         cancellation: asyncio.Event | None = None,
+        owner_task_visit: OwnerTaskVisit | None = None,
     ) -> ProductSchedulerTurn:
         """Run one fair discovery turn and, when safe, one Task visit.
 
@@ -267,11 +272,18 @@ class ProductRuntimeScheduler:
                     recovery=recovery,
                 )
 
-            outcome: RunnerOutcome | None
-            if lane == "RUNNABLE":
-                outcome = await binding.runner.run(key, cancellation=cancellation)
-            else:
-                outcome = await binding.runner.visit_due_quota_wait(key, cancellation=cancellation)
+            async def visit(cancellation_event: asyncio.Event | None) -> RunnerOutcome | None:
+                if lane == "RUNNABLE":
+                    return await binding.runner.run(key, cancellation=cancellation_event)
+                return await binding.runner.visit_due_quota_wait(
+                    key, cancellation=cancellation_event
+                )
+
+            outcome = (
+                await visit(cancellation)
+                if owner_task_visit is None
+                else await owner_task_visit(key, visit, cancellation)
+            )
             return ProductSchedulerTurn(
                 status="VISITED",
                 project_id=binding.project_id,

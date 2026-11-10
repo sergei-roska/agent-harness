@@ -147,10 +147,11 @@ resources open the queue at the fixed
 `product-submissions.sqlite` path, and the parent/child fixed-resource digest pins it. The separate
 `product-task-resumes.sqlite` store is pinned by digest v3. Product cancellation intent storage is
 also included as the tenth explicitly provisioned fixed resource under digest v4. Its queue-only
-API route is implemented offline; cancellation owner handling, Product UI review actions and
-end-to-end API delivery remain open. See the
+API route and offline owner delivery are implemented. The owner drains scheduler and resume visits,
+projects cancellation from retained journals, and defers requests across STOP. Product UI review
+actions and full end-to-end API acceptance remain open. See the
 [Product cancellation storage protocol](docs/PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md) and
-[MASTER_PLAN section 261](docs/MASTER_PLAN.md#261-m2-t1-exact-result-product-task-review-post-implemented-offline-2026-11-10).
+[MASTER_PLAN section 264](docs/MASTER_PLAN.md#264-m2-t1-product-task-cancellation-owner-delivery-implemented-offline-2026-11-10).
 Seven protected Product Task routes are implemented in
 [control_plane/product_api.py](src/agent_harness/control_plane/product_api.py):
 `POST /api/v1/product/projects/{project_id}/tasks` and
@@ -187,12 +188,14 @@ compose Product resources. Product UI review actions are not implemented. The re
 server-owned actor mapping are implemented offline. The Runtime owner now delivers queued resume
 requests through the recovery-first ProductRunner facade. It alternates submission/resume queue
 priority, rotates Project order, reconciles an abandoned ADMITTED claim alone, and permits a later
-delivery only after exact NO_DISPATCH evidence. Cancellation requests remain queue-only; the owner
-does not deliver cancellation or project its outcome. A source-external installed-wheel fake Codex
-owner regression also verified queued resume delivery with ADMITTED/DELIVERED claim history,
+delivery only after exact NO_DISPATCH evidence. The cancel POST only queues intent. The owner
+signals matching scheduler and resume visits, drains them, then applies cancellation from retained
+journals. It settles interrupted resume claims only from terminal closure and Attempt evidence.
+Requests accepted during STOPPED or STOPPING wait for the next START. A source-external installed-
+wheel fake Codex owner regression also verified queued resume delivery with ADMITTED/DELIVERED claim history,
 WAITING_FOR_APPROVAL, STOP/drain, and later interrupted-owner recovery. This is offline evidence;
-P3 host recovery, R1 profile switching, cancellation delivery, live Codex use, and full T1 acceptance
-remain open.
+P3 host recovery, R1 profile switching, Product UI review actions, live Codex use, and full T1
+acceptance remain open.
 The accepted [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines
 its boundary.
 Submission, resume, and cancellation stores require explicit provisioning; Runtime open never
@@ -201,8 +204,8 @@ store is provisioned. An abandoned or recovery-fenced v3 owner must be recovered
 implementation while its original nine stores remain intact; the v4 digest intentionally refuses
 old abandoned-owner recovery. A v2 owner must first complete the earlier v2-to-v3 resume-store
 transition with its original eight stores. A v1 owner must first complete the earlier v1-to-v2
-submission-store transition. Resume owner-loop delivery is implemented offline; cancellation owner
-handling and complete end-to-end Task delivery remain open. The review POST is implemented offline; Product UI actions
+submission-store transition. Resume and cancellation owner-loop delivery are implemented offline;
+complete end-to-end Task delivery remains open. The review POST is implemented offline; Product UI actions
 remain open. The standalone cancellation intent store is
 separate from fixture storage and does not claim cancellation completion. The pure resume request envelope,
 standalone SQLite resume store, v3 fixed-resource

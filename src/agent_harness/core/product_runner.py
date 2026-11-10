@@ -73,6 +73,7 @@ from agent_harness.core.product_projection import (
 from agent_harness.core.product_runner_bundle import (
     initial_bundle,
     with_attempt,
+    with_cancelled_final_step,
     with_live_actions,
     with_retired_empty_step,
     with_step,
@@ -153,6 +154,7 @@ from agent_harness.state import (
     ConfigurationStore,
     ExecutionStore,
     ExecutionStoreConflict,
+    ProductTaskCancellationStore,
     ProductTaskResumeAttemptBaseline,
     ProductTaskResumeBaseline,
     ProductTaskResumeClaim,
@@ -163,6 +165,7 @@ from agent_harness.state import (
     SQLiteProviderInvocationStore,
     StorageError,
     StoredExecutionBundle,
+    StoredProductTaskCancellation,
     StoredProductTaskResumeRequest,
     StoredTaskRecord,
     TaskKey,
@@ -259,6 +262,19 @@ class ProductTaskResumeDeliveryResult:
         | None
     ) = None
     claim: ProductTaskResumeClaim | None = None
+
+
+@dataclass(frozen=True)
+class ProductTaskCancellationResult:
+    """Journal-derived result of applying one retained cancellation intent."""
+
+    status: Literal["DEFERRED", "RECOVERY_PARKED", "UNCHANGED", "CLOSED"]
+    task_state: TaskState
+    detail: str = ""
+
+
+class _CancellationAdmissionClosed(Exception):
+    """The generation stopped admitting a bounded cancellation write."""
 
 
 @dataclass(frozen=True)
@@ -420,6 +436,7 @@ class ProductRunner:
             state_root / "runner-quota-observation-retries",
             existing_only=existing_only_directories,
         )
+        self._cancellation_parked: dict[tuple[str, str], str] = {}
 
     # ---- public API ---------------------------------------------------------------------
 
@@ -514,6 +531,408 @@ class ProductRunner:
                 lambda: self._closed_runner_outcome(key),
             )
 
+    async def cancel_task(
+        self,
+        request: StoredProductTaskCancellation,
+        key: TaskKey,
+        cancellation_store: ProductTaskCancellationStore,
+        *,
+        owner_generation: int,
+    ) -> ProductTaskCancellationResult:
+        """Apply one retained cancellation intent under the active owner Task lock and lease."""
+        if type(request) is not StoredProductTaskCancellation or type(key) is not TaskKey:
+            raise RunnerRefused("cancellation requires an exact stored request and TaskKey")
+        key = self._validated_key(key)
+        body = request.request
+        if (
+            key.project_id != self._project_id
+            or body.project_id != key.project_id
+            or body.task_id != key.task_id
+            or request.receipt.project_id != key.project_id
+            or request.receipt.task_id != key.task_id
+            or request.receipt.request_status != "REQUESTED"
+        ):
+            raise RunnerRefused("cancellation request is outside this Product Task scope")
+        if cancellation_store is None or not callable(
+            getattr(cancellation_store, "get_by_identity", None)
+        ):
+            raise RunnerRefused("cancellation requires an existing request store")
+        generation = self._process_use_generation
+        if (
+            self._process_use_gate is None
+            or generation is None
+            or type(owner_generation) is not int
+            or owner_generation < 1
+            or generation != str(owner_generation)
+        ):
+            return ProductTaskCancellationResult(
+                status="DEFERRED",
+                task_state=(await self._head(key)).task.state,
+                detail="active owner process-use admission is unavailable",
+            )
+
+        parked_key = (key.project_id, key.task_id)
+        with self._lock(key) as task_lock:
+
+            async def apply(lease: _ProcessUseLease | None) -> ProductTaskCancellationResult:
+                if lease is None:
+                    return ProductTaskCancellationResult(
+                        status="DEFERRED",
+                        task_state=(await self._head(key)).task.state,
+                        detail="generation process-use admission is closed",
+                    )
+                if lease.generation != generation:
+                    raise RunnerRefused("cancellation lease belongs to another generation")
+                task_lock.revalidate(key)
+                retained = await self._call(
+                    cancellation_store.get_by_identity,
+                    body.project_id,
+                    body.task_id,
+                    body.client_request_id,
+                )
+                if retained != request:
+                    raise RunnerConflict("the exact retained cancellation request is unavailable")
+                head = await self._head(key)
+                if head.task.runner_kind != "PRODUCT":
+                    raise RunnerRefused("only PRODUCT Tasks accept cancellation delivery")
+                if head.task.state in _TERMINAL:
+                    self._cancellation_parked.pop(parked_key, None)
+                    return ProductTaskCancellationResult(
+                        status="UNCHANGED", task_state=head.task.state
+                    )
+                try:
+                    return await self._cancel_task_locked(
+                        key,
+                        head,
+                        lease,
+                        generation,
+                        parked_key,
+                        body.client_request_id,
+                    )
+                except _CancellationAdmissionClosed:
+                    latest = await self._head(key)
+                    return ProductTaskCancellationResult(
+                        status="DEFERRED",
+                        task_state=latest.task.state,
+                        detail="generation process-use admission closed during cancellation",
+                    )
+
+            async def closed() -> ProductTaskCancellationResult:
+                head = await self._head(key)
+                return ProductTaskCancellationResult(
+                    status="DEFERRED",
+                    task_state=head.task.state,
+                    detail="generation process-use admission is closed",
+                )
+
+            return await self._with_process_use(key, task_lock, apply, closed)
+
+    async def _cancel_task_locked(
+        self,
+        key: TaskKey,
+        head: StoredTaskRecord,
+        lease: _ProcessUseLease,
+        generation: str,
+        parked_key: tuple[str, str],
+        request_id: str,
+    ) -> ProductTaskCancellationResult:
+        if head.task.state == "PENDING" and head.current_run is None:
+            return await self._cancel_unstarted_task(
+                key, head, lease, generation, parked_key, request_id
+            )
+        if head.current_run is None:
+            raise RunnerConflict("a started Product Task has no selected Run")
+
+        if head.review is not None:
+            result = await self._finish_review(key, admission=(lease, generation))
+            self._cancellation_parked.pop(parked_key, None)
+            return ProductTaskCancellationResult(
+                status="CLOSED",
+                task_state=result.task_state,
+                detail="retained review decision completed before cancellation",
+            )
+
+        basis = await self._product_cancellation_basis(key)
+        previous_basis = self._cancellation_parked.get(parked_key)
+        if previous_basis is not None and previous_basis == basis:
+            return ProductTaskCancellationResult(
+                status="UNCHANGED",
+                task_state=head.task.state,
+                detail="cancellation recovery facts have not changed",
+            )
+        self._cancellation_parked.pop(parked_key, None)
+
+        settled = await self._settle_cancellation_attempts(key, head.current_run, lease, generation)
+        if not settled:
+            latest = await self._head(key)
+            if latest.task.state != "RECOVERING":
+                latest = await self._admitted(
+                    lease,
+                    generation,
+                    lambda: self._set_task_state(
+                        latest,
+                        "RECOVERING",
+                        "Cancellation is parked until its Attempt outcome is known.",
+                    ),
+                )
+            self._cancellation_parked[parked_key] = await self._product_cancellation_basis(key)
+            return ProductTaskCancellationResult(
+                status="RECOVERY_PARKED",
+                task_state=latest.task.state,
+                detail="an Attempt or process outcome remains unresolved",
+            )
+
+        head = await self._head(key)
+        if head.task.state in _TERMINAL:
+            return ProductTaskCancellationResult(status="UNCHANGED", task_state=head.task.state)
+        if head.review is not None:
+            result = await self._finish_review(key, admission=(lease, generation))
+            self._cancellation_parked.pop(parked_key, None)
+            return ProductTaskCancellationResult(
+                status="CLOSED",
+                task_state=result.task_state,
+                detail="retained review decision completed before cancellation",
+            )
+
+        if head.task.state in {
+            "PENDING",
+            "WAITING_FOR_QUOTA",
+            "WAITING_FOR_APPROVAL",
+            "RECOVERING",
+        }:
+            head = await self._admitted(
+                lease,
+                generation,
+                lambda: self._set_task_state(
+                    head, "RUNNING", "Applying a retained Task cancellation."
+                ),
+            )
+        scope = head.current_run
+        if scope is None:
+            raise RunnerConflict("a non-PENDING Product Task has no selected Run")
+        stored = await self._bundle(scope)
+        if stored.bundle.run.state in _TERMINAL:
+            if stored.bundle.run.state == "COMPLETED" and head.review is None:
+                raise RunnerConflict("a COMPLETED Run has no retained review decision")
+            result = await self._admitted(lease, generation, lambda: self._close(key, head))
+            self._cancellation_parked.pop(parked_key, None)
+            return ProductTaskCancellationResult(status="CLOSED", task_state=result.task_state)
+
+        bundle = stored.bundle
+        if any(item.outcome not in _KNOWN_OUTCOMES for item in bundle.attempts):
+            latest = await self._head(key)
+            self._cancellation_parked[parked_key] = await self._product_cancellation_basis(key)
+            return ProductTaskCancellationResult(
+                status="RECOVERY_PARKED",
+                task_state=latest.task.state,
+                detail="an Attempt remains unresolved after recovery",
+            )
+        if bundle.steps:
+            final_step = bundle.steps[-1]
+            if final_step.state != "CANCELLED":
+                final_attempts = attempts_of(bundle, final_step.step_id)
+                if final_step.state in {"PENDING", "RUNNING"} and final_attempts:
+                    await self._admitted(
+                        lease,
+                        generation,
+                        lambda: self._project(
+                            scope,
+                            final_attempts[-1].attempt_id,
+                            StepDecision(kind="CANCEL"),
+                        ),
+                    )
+                else:
+                    target = with_cancelled_final_step(
+                        bundle, step_id=final_step.step_id, now=self._now()
+                    )
+                    await self._admitted(
+                        lease,
+                        generation,
+                        lambda: self._write_bundle(scope, stored.storage_revision, target),
+                    )
+
+        current = await self._bundle(scope)
+        if any(step.state not in _TERMINAL for step in current.bundle.steps):
+            raise RunnerConflict("cancellation left a nonterminal Step")
+        if any(attempt.outcome not in _KNOWN_OUTCOMES for attempt in current.bundle.attempts):
+            latest = await self._head(key)
+            self._cancellation_parked[parked_key] = await self._product_cancellation_basis(key)
+            return ProductTaskCancellationResult(
+                status="RECOVERY_PARKED",
+                task_state=latest.task.state,
+                detail="cancellation facts contain an unresolved Attempt",
+            )
+        await self._admitted(
+            lease,
+            generation,
+            lambda: self._call(
+                end_product_run,
+                scope,
+                RunDecision(state="CANCELLED", decided_at=self._now()),
+                execution_store=self._execution,
+                task_store=self._tasks,
+            ),
+        )
+        result = await self._admitted(lease, generation, lambda: self._close_latest(key))
+        self._cancellation_parked.pop(parked_key, None)
+        return ProductTaskCancellationResult(status="CLOSED", task_state=result.task_state)
+
+    async def _settle_cancellation_attempts(
+        self,
+        key: TaskKey,
+        scope: RunScope,
+        lease: _ProcessUseLease,
+        generation: str,
+    ) -> bool:
+        """Settle only provably undispatched or receipt-complete Attempts before cancellation."""
+        stored = await self._bundle(scope)
+        for attempt in stored.bundle.attempts:
+            if attempt.outcome in _KNOWN_OUTCOMES:
+                continue
+            if attempt.outcome == "UNKNOWN":
+                return False
+            invocation = await self._invocation(scope, attempt.attempt_id)
+            if invocation is None or invocation.phase == "PLANNED":
+                head = await self._head(key)
+                step = await self._retire_undispatched(
+                    key,
+                    head,
+                    stored.bundle,
+                    attempt,
+                    invocation,
+                    lease,
+                    admission=(lease, generation),
+                )
+                if step.outcome is not None and step.outcome.status == "RECOVERING":
+                    return False
+                stored = await self._bundle(scope)
+                continue
+            if invocation.receipt is None or not receipt_is_settled(invocation):
+                return False
+            await self._sync_live_actions(
+                scope,
+                attempt.attempt_id,
+                invocation,
+                admission=(lease, generation),
+            )
+            await self._admitted(
+                lease,
+                generation,
+                lambda: self._project(scope, attempt.attempt_id, StepDecision(kind="CANCEL")),
+            )
+            stored = await self._bundle(scope)
+        return all(item.outcome in _KNOWN_OUTCOMES for item in stored.bundle.attempts)
+
+    async def _cancel_unstarted_task(
+        self,
+        key: TaskKey,
+        head: StoredTaskRecord,
+        lease: _ProcessUseLease,
+        generation: str,
+        parked_key: tuple[str, str],
+        request_id: str,
+    ) -> ProductTaskCancellationResult:
+        stamp = max(self._now(), head.task.updated_at)
+        data = head.task.model_dump(mode="python")
+        data.update(state="CANCELLED", updated_at=stamp, finished_at=stamp)
+        task = TaskRecord.model_validate(data)
+        request = TaskWriteRequest(
+            write_id=self._digest_id(
+                "tc",
+                {
+                    "key": key.model_dump(mode="json"),
+                    "request_id": request_id,
+                    "expected_revision": head.storage_revision,
+                },
+            ),
+            task=task,
+            current_run=None,
+            evaluation_plan_sha256=head.evaluation_plan_sha256,
+            reason="Product Task cancelled before Run creation.",
+            expected_revision=head.storage_revision,
+            review=head.review,
+        )
+        stored = await self._admitted(lease, generation, lambda: self._write_task(request))
+        self._cancellation_parked.pop(parked_key, None)
+        return ProductTaskCancellationResult(status="CLOSED", task_state=stored.task.state)
+
+    async def _product_cancellation_basis(self, key: TaskKey) -> str:
+        head = await self._head(key)
+        payload: dict[str, Any] = {
+            "task_revision": head.storage_revision,
+            "task": head.task.model_dump(mode="json", warnings=False),
+            "review": None if head.review is None else head.review.model_dump(mode="json"),
+        }
+        if head.current_run is None:
+            payload.update(run_scope=None, run_revision=None, attempts=[])
+        else:
+            stored = await self._bundle(head.current_run)
+            bundle = stored.bundle
+            attempts: list[dict[str, Any]] = []
+            for attempt in bundle.attempts:
+                invocation = await self._invocation(bundle.run.scope, attempt.attempt_id)
+                live_entries = (
+                    ()
+                    if invocation is None
+                    else await self._live_entries(bundle.run.scope, attempt.attempt_id, invocation)
+                )
+                proof: dict[str, Any] | None = None
+                if attempt.outcome not in _KNOWN_OUTCOMES:
+                    if self._boundary_v2 is not None:
+                        observed_v2 = await self._prove_boundary_v2(
+                            bundle.run.scope, attempt, invocation
+                        )
+                        if observed_v2 is not None:
+                            proof = {
+                                "empty": observed_v2.empty,
+                                "process_use_id": observed_v2.process_use_id,
+                                "unit_name": observed_v2.unit_name,
+                                "detail": observed_v2.detail,
+                            }
+                    elif self._boundary is not None:
+                        observed_legacy = await self._prove_boundary(attempt.profile_id)
+                        if observed_legacy is not None:
+                            proof = {
+                                "empty": observed_legacy.empty,
+                                "detail": observed_legacy.detail,
+                            }
+                attempts.append(
+                    {
+                        "attempt": attempt.model_dump(mode="json", warnings=False),
+                        "invocation": (
+                            None
+                            if invocation is None
+                            else invocation.model_dump(mode="json", warnings=False)
+                        ),
+                        "live_actions": [
+                            item.model_dump(mode="json", warnings=False) for item in live_entries
+                        ],
+                        "process_boundary": proof,
+                    }
+                )
+            payload.update(
+                run_scope=head.current_run.model_dump(mode="json", warnings=False),
+                run_revision=stored.storage_revision,
+                bundle=bundle.model_dump(mode="json", warnings=False),
+                attempts=attempts,
+            )
+        encoded = json.dumps(
+            payload, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":")
+        )
+        return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+    async def _admitted(
+        self,
+        lease: _ProcessUseLease,
+        generation: str,
+        operation: Callable[[], Awaitable[T]],
+    ) -> T:
+        try:
+            async with lease.admission(generation):
+                return await self._run_deferred_cancellation_phase(operation())
+        except ProductProcessUseGateError as error:
+            raise _CancellationAdmissionClosed from error
+
     async def recover(self, key: TaskKey) -> RecoveryOutcome:
         """Resolve only existing interrupted facts and never start another Attempt.
 
@@ -544,6 +963,7 @@ class ProductRunner:
         *,
         runtime_id: str,
         owner_generation: int,
+        cancellation: asyncio.Event | None = None,
     ) -> ProductTaskResumeDeliveryResult:
         """Recover then deliver one new queued resume under one Task lock and lease.
 
@@ -661,7 +1081,7 @@ class ProductRunner:
                         status="DEFERRED", reason="PROCESS_USE_CLOSED"
                     )
 
-                outcome = await self._run_locked(key, None, lease)
+                outcome = await self._run_locked(key, cancellation, lease)
                 if outcome.status in {"RECOVERING", "DISPATCH_FENCED"}:
                     return ProductTaskResumeDeliveryResult(
                         status="DEFERRED",
@@ -725,6 +1145,7 @@ class ProductRunner:
         *,
         runtime_id: str,
         owner_generation: int,
+        _allow_current_terminal_claim: bool = False,
     ) -> ProductTaskResumeReconciliationResult:
         """Reconcile one exact earlier-generation ADMITTED claim without forward work."""
         if type(request) is not StoredProductTaskResumeRequest or type(key) is not TaskKey:
@@ -736,6 +1157,7 @@ class ProductRunner:
             or not runtime_id
             or type(owner_generation) is not int
             or owner_generation < 1
+            or type(_allow_current_terminal_claim) is not bool
         ):
             raise RunnerRefused("resume reconciliation owner identity is invalid")
         key = self._validated_key(key)
@@ -768,10 +1190,6 @@ class ProductRunner:
                     )
                 task_lock.revalidate(key)
                 retained = self._require_resume_receipt_identity(resume_store, request)
-                if retained is None:
-                    return ProductTaskResumeReconciliationResult(
-                        status="DEFERRED", reason="REQUEST_NOT_QUEUED"
-                    )
                 claim = self._latest_resume_claim(resume_store, retained)
                 if claim is None:
                     return ProductTaskResumeReconciliationResult(
@@ -796,15 +1214,22 @@ class ProductRunner:
                     return ProductTaskResumeReconciliationResult(
                         status="DEFERRED", reason="REQUEST_NOT_QUEUED"
                     )
+                current_terminal_claim = (
+                    _allow_current_terminal_claim and claim.generation == owner_generation
+                )
                 if (
                     claim.runtime_id != runtime_id
-                    or claim.generation >= owner_generation
+                    or (claim.generation >= owner_generation and not current_terminal_claim)
                     or claim.project_id != key.project_id
                     or claim.task_id != key.task_id
                     or claim.client_request_id != body.client_request_id
                     or claim.events[-1].event_kind != "ADMITTED"
                     or claim.events[-1].claim_id != claim.claim_id
                 ):
+                    return ProductTaskResumeReconciliationResult(
+                        status="DEFERRED", reason="CLAIM_NOT_ABANDONED", claim=claim
+                    )
+                if current_terminal_claim and not await self._has_terminal_task_closure(key):
                     return ProductTaskResumeReconciliationResult(
                         status="DEFERRED", reason="CLAIM_NOT_ABANDONED", claim=claim
                     )
@@ -880,6 +1305,37 @@ class ProductRunner:
                                 },
                             )
 
+                if current_terminal_claim and evidence.event_kind == "NO_DISPATCH":
+                    head = await self._head(key)
+                    current = await self._resume_baseline(key)
+                    if not await self._has_terminal_task_closure(key):
+                        return ProductTaskResumeReconciliationResult(
+                            status="DEFERRED", reason="CLAIM_NOT_ABANDONED", claim=claim
+                        )
+                    evidence = _ResumeClaimEvidence(
+                        event_kind="DELIVERED",
+                        outcome="NO_OP",
+                        payload={
+                            "kind": "TASK_TERMINAL_BEFORE_RESUME_DISPATCH",
+                            "task_revision": current.task_revision,
+                            "task_state": head.task.state,
+                            "closure": (
+                                None
+                                if head.closure is None
+                                else head.closure.model_dump(mode="json", warnings=False)
+                            ),
+                            "run_scope": (
+                                None
+                                if current.run_scope is None
+                                else current.run_scope.model_dump(mode="json", warnings=False)
+                            ),
+                            "run_revision": current.run_revision,
+                            "pre_cancellation_evidence": evidence.payload,
+                        },
+                        task_revision=current.task_revision,
+                        run_scope=current.run_scope,
+                        run_revision=current.run_revision,
+                    )
                 if evidence.event_kind == "NO_DISPATCH" and evidence.run_scope is None:
                     evidence = _ResumeClaimEvidence(
                         event_kind="UNRESOLVED",
@@ -939,11 +1395,42 @@ class ProductRunner:
 
             return await self._with_process_use(key, task_lock, visit, closed)
 
+    async def complete_drained_resume_claim(
+        self,
+        request: StoredProductTaskResumeRequest,
+        key: TaskKey,
+        resume_store: ProductTaskResumeStore,
+        *,
+        runtime_id: str,
+        owner_generation: int,
+    ) -> ProductTaskResumeReconciliationResult:
+        """Settle a drained same-generation resume claim only after exact terminal closure."""
+        return await self.reconcile_resume_claim(
+            request,
+            key,
+            resume_store,
+            runtime_id=runtime_id,
+            owner_generation=owner_generation,
+            _allow_current_terminal_claim=True,
+        )
+
+    async def _has_terminal_task_closure(self, key: TaskKey) -> bool:
+        head = await self._head(key)
+        if head.task.state not in _TERMINAL or head.closure is None or head.current_run is None:
+            return False
+        stored = await self._bundle(head.current_run)
+        return (
+            head.closure.run_state == stored.bundle.run.state
+            and head.closure.run_storage_revision == stored.storage_revision
+            and stored.bundle.run.state in _TERMINAL
+            and stored.bundle.run.finished_at is not None
+        )
+
     def _require_resume_receipt_identity(
         self,
         store: ProductTaskResumeStore,
         request: StoredProductTaskResumeRequest,
-    ) -> StoredProductTaskResumeRequest | None:
+    ) -> StoredProductTaskResumeRequest:
         body = request.request
         current = store.get_by_identity(body.project_id, body.task_id, body.client_request_id)
         if current is None or current.request != body:
@@ -959,8 +1446,6 @@ class ProductRunner:
             or retained.recorded_at != observed.recorded_at
         ):
             raise RunnerConflict("stored resume receipt identity changed")
-        if current.receipt.delivery_state != "QUEUED":
-            return None
         return current
 
     async def _classify_resume_claim(
@@ -2604,8 +3089,16 @@ class ProductRunner:
         scope: RunScope,
         attempt_id: str,
         process_use_lease: _ProcessUseLease | None = None,
+        *,
+        admission: tuple[_ProcessUseLease, str] | None = None,
     ) -> _Next:
         """After a retained receipt: live Actions into the Run, workspace checkpoint, projection."""
+
+        async def admitted(operation: Callable[[], Awaitable[T]]) -> T:
+            if admission is None:
+                return await operation()
+            return await self._admitted(admission[0], admission[1], operation)
+
         invocation = await self._invocation(scope, attempt_id)
         if invocation is None or invocation.receipt is None:
             raise RunnerConflict("the Attempt has no retained receipt to finish")
@@ -2613,14 +3106,14 @@ class ProductRunner:
             return await self._recover_attempt(
                 key, head, scope, attempt_id, invocation, head.task.state, process_use_lease
             )
-        await self._sync_live_actions(scope, attempt_id, invocation)
+        await self._sync_live_actions(scope, attempt_id, invocation, admission=admission)
         await self._checkpoint(key.task_id, f"Checkpoint after {attempt_id}")
         result = invocation.receipt.response.exchange.result
         assert result is not None
         if result.outcome == "FAILED":
-            await self._project(scope, attempt_id, StepDecision(kind="CONTINUE"))
+            await admitted(lambda: self._project(scope, attempt_id, StepDecision(kind="CONTINUE")))
             return _Next(fresh_failure=attempt_id)
-        await self._project(scope, attempt_id, StepDecision(kind="END"))
+        await admitted(lambda: self._project(scope, attempt_id, StepDecision(kind="END")))
         return _Next()
 
     async def _resolve_inflight(
@@ -2662,6 +3155,8 @@ class ProductRunner:
         attempt: AttemptRecord,
         invocation: ProviderInvocationRecord | None,
         process_use_lease: _ProcessUseLease | None = None,
+        *,
+        admission: tuple[_ProcessUseLease, str] | None = None,
     ) -> _Next:
         """Retire an Attempt that provably never ran as a runner-recorded "not started" result.
 
@@ -2676,6 +3171,12 @@ class ProductRunner:
         without a receipt; that window is not distinguishable from a real dispatch and takes the
         UNKNOWN path (fail closed), never a retry.
         """
+
+        async def admitted(operation: Callable[[], Awaitable[T]]) -> T:
+            if admission is None:
+                return await operation()
+            return await self._admitted(admission[0], admission[1], operation)
+
         scope = bundle.run.scope
         step_ordinal = next(
             i for i, s in enumerate(bundle.steps, 1) if s.step_id == attempt.step_id
@@ -2700,21 +3201,30 @@ class ProductRunner:
             )
             plan = ProviderInvocationPlan(request=request, live_actions="PROVIDER_REQUESTED")
             self._require_journal_rows(bundle, attempt.attempt_id, plan, ())
-            invocation = await self._call(self._invocations.register_invocation, plan)
+            invocation = await admitted(
+                lambda: self._call(self._invocations.register_invocation, plan)
+            )
         entries = await self._live_entries(scope, attempt.attempt_id, invocation)
         if entries:
             raise RunnerConflict("an undispatched invocation holds journal rows")
         self._require_journal_rows(bundle, attempt.attempt_id, invocation.plan, entries)
-        await self._call(self._invocations.mark_dispatched, invocation.plan.key)
+        await admitted(lambda: self._call(self._invocations.mark_dispatched, invocation.plan.key))
         response = not_started_response(
             invocation.plan.request,
             now=max(self._now(), attempt.created_at),
             contained=True,
             code="NEVER_DISPATCHED",
         )
-        await self._call(self._invocations.record_response, invocation.plan.key, response)
+        await admitted(
+            lambda: self._call(self._invocations.record_response, invocation.plan.key, response)
+        )
         finished = await self._finish_attempt(
-            key, head, scope, attempt.attempt_id, process_use_lease
+            key,
+            head,
+            scope,
+            attempt.attempt_id,
+            process_use_lease,
+            admission=admission,
         )
         # Retiring an undispatched Attempt says nothing about the profile: no fresh exclusion.
         return _Next(outcome=finished.outcome)
@@ -3077,7 +3587,12 @@ class ProductRunner:
             )
 
     async def _sync_live_actions(
-        self, scope: RunScope, attempt_id: str, invocation: ProviderInvocationRecord
+        self,
+        scope: RunScope,
+        attempt_id: str,
+        invocation: ProviderInvocationRecord,
+        *,
+        admission: tuple[_ProcessUseLease, str] | None = None,
     ) -> None:
         """Copy journaled live intents missing from the Run (the journal wins).
 
@@ -3101,7 +3616,14 @@ class ProductRunner:
         stored = await self._bundle(scope)
         target = with_live_actions(stored.bundle, attempt_id, intents)
         if target != stored.bundle:
-            await self._write_bundle(scope, stored.storage_revision, target)
+            if admission is None:
+                await self._write_bundle(scope, stored.storage_revision, target)
+            else:
+                await self._admitted(
+                    admission[0],
+                    admission[1],
+                    lambda: self._write_bundle(scope, stored.storage_revision, target),
+                )
 
     async def _continuation(
         self,
@@ -3188,8 +3710,19 @@ class ProductRunner:
             )
         return RunnerOutcome(status="WAITING_FOR_APPROVAL", task_state="WAITING_FOR_APPROVAL")
 
-    async def _finish_review(self, key: TaskKey) -> RunnerOutcome:
+    async def _finish_review(
+        self,
+        key: TaskKey,
+        *,
+        admission: tuple[_ProcessUseLease, str] | None = None,
+    ) -> RunnerOutcome:
         """From a stored decision: back to RUNNING, report, Run end, closure. Never dispatches."""
+
+        async def admitted(operation: Callable[[], Awaitable[T]]) -> T:
+            if admission is None:
+                return await operation()
+            return await self._admitted(admission[0], admission[1], operation)
+
         head = await self._head(key)
         review = head.review
         if review is None or head.current_run is None:
@@ -3198,7 +3731,9 @@ class ProductRunner:
         if head.task.state in _TERMINAL:
             return RunnerOutcome(status="CLOSED", task_state=head.task.state)
         if head.task.state in {"WAITING_FOR_APPROVAL", "WAITING_FOR_QUOTA"}:
-            await self._set_task_state(head, "RUNNING", "Review decision stored; closing.")
+            await admitted(
+                lambda: self._set_task_state(head, "RUNNING", "Review decision stored; closing.")
+            )
             head = await self._head(key)
         declared = {item.artifact_id for item in head.task.validation_artifact_refs}
         if _REVIEW_ARTIFACT_ID not in declared:
@@ -3216,33 +3751,38 @@ class ProductRunner:
                 result_artifact_sha256=review.result_artifact_sha256,
                 head_commit_id=review.head_commit_id,
             )
-            await self._call(
-                functools.partial(
-                    publish_review_report,
-                    report,
-                    artifact_id=_REVIEW_ARTIFACT_ID,
-                    created_at=self._stored_created_at(
-                        (await self._bundle(scope)).bundle, _REVIEW_ARTIFACT_ID
+            review_bundle = (await self._bundle(scope)).bundle
+            created_at = self._stored_created_at(review_bundle, _REVIEW_ARTIFACT_ID) or max(
+                self._now(), review.decided_at
+            )
+            await admitted(
+                lambda: self._call(
+                    functools.partial(
+                        publish_review_report,
+                        report,
+                        artifact_id=_REVIEW_ARTIFACT_ID,
+                        created_at=created_at,
+                        task_key=key,
+                        task_store=self._tasks,
+                        execution_store=self._execution,
+                        content_store=self._content,
+                        invocation_history=self._invocations,
+                        clock=self._clock,
                     )
-                    or max(self._now(), review.decided_at),
-                    task_key=key,
-                    task_store=self._tasks,
-                    execution_store=self._execution,
-                    content_store=self._content,
-                    invocation_history=self._invocations,
-                    clock=self._clock,
                 )
             )
-        await self._call(
-            functools.partial(
-                end_product_run,
-                scope,
-                RunDecision(state="COMPLETED", decided_at=self._now()),
-                execution_store=self._execution,
-                task_store=self._tasks,
+        await admitted(
+            lambda: self._call(
+                functools.partial(
+                    end_product_run,
+                    scope,
+                    RunDecision(state="COMPLETED", decided_at=self._now()),
+                    execution_store=self._execution,
+                    task_store=self._tasks,
+                )
             )
         )
-        return await self._close(key, await self._head(key))
+        return await admitted(lambda: self._close_latest(key))
 
     # ---- ending ------------------------------------------------------------------------
 
@@ -3289,6 +3829,10 @@ class ProductRunner:
             )
         )
         return RunnerOutcome(status="CLOSED", task_state=closure.task_state, closure=closure)
+
+    async def _close_latest(self, key: TaskKey) -> RunnerOutcome:
+        """Re-read the current Task head and close it while caller holds required admission."""
+        return await self._close(key, await self._head(key))
 
     # ---- store helpers ------------------------------------------------------------------
 

@@ -75,6 +75,20 @@ class ProductTaskCancellationPageCursor(ContractModel):
         return self
 
 
+class ProductTaskCancellationProjectPageCursor(ContractModel):
+    """Opaque Project cursor over global acceptance order and a pinned high-water mark."""
+
+    project_id: OpaqueId
+    after_sequence: _Watermark
+    through_sequence: _Watermark
+
+    @model_validator(mode="after")
+    def validate_range(self) -> ProductTaskCancellationProjectPageCursor:
+        if self.after_sequence > self.through_sequence:
+            raise ValueError("Product Task cancellation Project cursor range is invalid")
+        return self
+
+
 class ProductTaskCancellationPage(ContractModel):
     """One bounded, ordered page of immutable Task-scoped cancellation intents."""
 
@@ -108,6 +122,42 @@ class ProductTaskCancellationPage(ContractModel):
         return self
 
 
+class ProductTaskCancellationProjectPage(ContractModel):
+    """One bounded Project-filtered page over the global cancellation sequence."""
+
+    project_id: OpaqueId
+    requests: tuple[StoredProductTaskCancellation, ...] = Field(max_length=64)
+    after_sequence: _Watermark
+    scanned_through_sequence: _Watermark
+    through_sequence: _Watermark
+    next_cursor: ProductTaskCancellationProjectPageCursor | None = None
+
+    @model_validator(mode="after")
+    def validate_page(self) -> ProductTaskCancellationProjectPage:
+        sequences = tuple(item.receipt.sequence for item in self.requests)
+        if sequences != tuple(sorted(set(sequences))):
+            raise ValueError("Product Task cancellation Project page must be strictly ordered")
+        if not self.after_sequence <= self.scanned_through_sequence <= self.through_sequence:
+            raise ValueError("Product Task cancellation Project page watermark is invalid")
+        if any(
+            item.request.project_id != self.project_id
+            or not self.after_sequence < item.receipt.sequence <= self.scanned_through_sequence
+            for item in self.requests
+        ):
+            raise ValueError("Product Task cancellation Project page has mismatched scope or range")
+        if self.next_cursor is None:
+            if self.scanned_through_sequence != self.through_sequence:
+                raise ValueError("a completed Product Task cancellation scan must reach high-water")
+        elif (
+            self.next_cursor.project_id != self.project_id
+            or self.next_cursor.through_sequence != self.through_sequence
+            or self.next_cursor.after_sequence != self.scanned_through_sequence
+            or self.next_cursor.after_sequence >= self.through_sequence
+        ):
+            raise ValueError("Product Task cancellation Project cursor does not match its page")
+        return self
+
+
 class ProductTaskCancellationStore(Protocol):
     """Existing-only Product cancellation intent storage; it grants no dispatch authority."""
 
@@ -126,12 +176,22 @@ class ProductTaskCancellationStore(Protocol):
         cursor: ProductTaskCancellationPageCursor | None = None,
     ) -> ProductTaskCancellationPage: ...
 
+    def list_for_project(
+        self,
+        project_id: str,
+        *,
+        limit: int = 64,
+        cursor: ProductTaskCancellationProjectPageCursor | None = None,
+    ) -> ProductTaskCancellationProjectPage: ...
+
 
 __all__ = [
     "ProductTaskCancellationConflict",
     "ProductTaskCancellationInvalidInput",
     "ProductTaskCancellationPage",
     "ProductTaskCancellationPageCursor",
+    "ProductTaskCancellationProjectPage",
+    "ProductTaskCancellationProjectPageCursor",
     "ProductTaskCancellationReceipt",
     "ProductTaskCancellationRequestState",
     "ProductTaskCancellationStore",

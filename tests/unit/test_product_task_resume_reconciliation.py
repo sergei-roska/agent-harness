@@ -92,6 +92,18 @@ class _Runner:
         )
         return ProductTaskResumeReconciliationResult(status="NO_DISPATCH", claim=claim)
 
+    async def complete_drained_resume_claim(
+        self,
+        _request: StoredProductTaskResumeRequest,
+        _key: TaskKey,
+        _resume_store: ProductTaskResumeStore,
+        *,
+        runtime_id: str,
+        owner_generation: int,
+    ) -> ProductTaskResumeReconciliationResult:
+        assert runtime_id == "runtime.one" and owner_generation >= 1
+        raise AssertionError("the passive resume reconciler must not complete active claims")
+
 
 def _request(store: SQLiteProductTaskResumeStore) -> StoredProductTaskResumeRequest:
     request = ProductTaskResumeRequest(

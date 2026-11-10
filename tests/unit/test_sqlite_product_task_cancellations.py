@@ -8,10 +8,12 @@ from pathlib import Path
 
 import pytest
 
+import agent_harness.state.sqlite_product_task_cancellations as cancellation_storage
 from agent_harness.contracts import ProductTaskCancellationRequest
 from agent_harness.state import (
     ProductTaskCancellationInvalidInput,
     ProductTaskCancellationPageCursor,
+    ProductTaskCancellationProjectPageCursor,
     SQLiteProductTaskCancellationStore,
     StorageCorruptionError,
     StorageUnavailable,
@@ -102,6 +104,75 @@ def test_task_page_is_bounded_ordered_and_pinned_to_its_high_water_mark(
     assert second.next_cursor is None
 
 
+def test_project_page_filters_global_order_and_pins_its_high_water_mark(
+    tmp_path: Path,
+) -> None:
+    store = store_at(tmp_path / "cancellations.sqlite")
+    store.register(request_json(project_id="project.other", client_request_id="other.1"))
+    store.register(request_json(client_request_id="cancel.1"))
+    store.register(request_json(client_request_id="cancel.2"))
+
+    first = store.list_for_project(PROJECT, limit=1)
+    assert tuple(item.receipt.sequence for item in first.requests) == (2,)
+    assert first.next_cursor is not None
+    assert first.next_cursor.after_sequence == 2
+    assert first.next_cursor.through_sequence == 3
+
+    store.register(request_json(client_request_id="cancel.later"))
+    second = store.list_for_project(PROJECT, limit=1, cursor=first.next_cursor)
+    assert tuple(item.receipt.sequence for item in second.requests) == (3,)
+    assert second.through_sequence == 3
+    assert second.next_cursor is None
+
+
+def test_project_scan_can_return_an_empty_page_with_a_bounded_next_cursor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = store_at(tmp_path / "cancellations.sqlite")
+    store.register(request_json(project_id="project.other", client_request_id="other.1"))
+    store.register(request_json(project_id="project.other", client_request_id="other.2"))
+    store.register(request_json(client_request_id="cancel.target"))
+    monkeypatch.setattr(cancellation_storage, "_MAX_PROJECT_SCAN_ROWS", 2)
+
+    first = store.list_for_project(PROJECT)
+    assert first.requests == ()
+    assert first.next_cursor is not None
+    assert first.next_cursor.after_sequence == 2
+
+    second = store.list_for_project(PROJECT, cursor=first.next_cursor)
+    assert tuple(item.receipt.sequence for item in second.requests) == (3,)
+    assert second.next_cursor is None
+
+
+def test_project_scan_validates_foreign_project_rows_before_filtering(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "cancellations.sqlite"
+    store = store_at(path)
+    store.register(request_json(project_id="project.other", client_request_id="other.1"))
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("DROP TRIGGER requests_no_update")
+        connection.execute(
+            "UPDATE requests SET request_json=? WHERE sequence=1",
+            (
+                request_json(project_id="project.other", client_request_id="tampered").decode(
+                    "ascii"
+                ),
+            ),
+        )
+        connection.execute(
+            "CREATE TRIGGER requests_no_update BEFORE UPDATE ON requests "
+            "BEGIN SELECT RAISE(ABORT, 'Product Task cancellation intent is immutable'); END"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(StorageCorruptionError):
+        store.list_for_project(PROJECT)
+
+
 def test_pages_reject_a_cursor_from_another_task(tmp_path: Path) -> None:
     store = store_at(tmp_path / "cancellations.sqlite")
     store.register(request_json())
@@ -114,6 +185,17 @@ def test_pages_reject_a_cursor_from_another_task(tmp_path: Path) -> None:
 
     with pytest.raises(ProductTaskCancellationInvalidInput):
         store.list_for_task(PROJECT, "task.other", cursor=cursor)
+
+
+def test_project_page_rejects_a_cursor_from_another_project(tmp_path: Path) -> None:
+    store = store_at(tmp_path / "cancellations.sqlite")
+    store.register(request_json())
+    cursor = ProductTaskCancellationProjectPageCursor(
+        project_id="project.other", after_sequence=0, through_sequence=1
+    )
+
+    with pytest.raises(ProductTaskCancellationInvalidInput):
+        store.list_for_project(PROJECT, cursor=cursor)
 
 
 @pytest.mark.parametrize(

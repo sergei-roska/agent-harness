@@ -251,6 +251,43 @@ def with_retired_empty_step(
     return _validated(data)
 
 
+def with_cancelled_final_step(
+    bundle: ExecutionBundle,
+    *,
+    step_id: str,
+    now: datetime,
+) -> ExecutionBundle:
+    """Record Task cancellation on the final Step without changing Attempt facts."""
+    if bundle.task.runner_kind != "PRODUCT":
+        raise RunnerConflict("only a PRODUCT Run can be cancelled")
+    step = bundle.steps[-1] if bundle.steps else None
+    if step is None or step.step_id != step_id:
+        raise RunnerConflict("only the final Step of a Run can be cancelled")
+    if bundle.run.state in {"COMPLETED", "FAILED", "CANCELLED"}:
+        raise RunnerConflict("a terminal Run cannot be rewritten for cancellation")
+    attempts = tuple(item for item in bundle.attempts if item.step_id == step_id)
+    if any(item.outcome not in {"SUCCEEDED", "FAILED", "CANCELLED"} for item in attempts):
+        raise RunnerConflict("a Step with an unresolved Attempt cannot be cancelled")
+    if step.state == "CANCELLED":
+        return bundle
+    stamp = max(
+        now,
+        bundle.task.updated_at,
+        bundle.run.updated_at,
+        step.updated_at,
+        *(item.updated_at for item in attempts),
+    )
+    data = _dump(bundle)
+    for item in data["steps"]:
+        if item["step_id"] == step_id:
+            item["state"] = "CANCELLED"
+            item["end_reason"] = None
+            item["finished_at"] = stamp
+            item["updated_at"] = stamp
+    _restamp(data, stamp)
+    return _validated(data)
+
+
 def write_request(
     scope: RunScope, expected_revision: int | None, target: ExecutionBundle
 ) -> ExecutionWriteRequest:

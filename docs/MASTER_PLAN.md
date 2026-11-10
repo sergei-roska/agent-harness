@@ -4900,3 +4900,35 @@ It does not establish the post-repair installed-wheel host run, P3 host recovery
 cancellation delivery, Product UI review actions, or full T1/M2 acceptance. See the
 [resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), [M2 delivery plan](M2_DELIVERY_PLAN.md),
 and [README status](../README.md).
+
+## 264. M2-T1 Product Task cancellation owner delivery implemented offline (2026-11-10)
+
+The active Product Runtime owner now scans retained Project cancellation requests in bounded,
+coordinated sweeps and performs at most one cancellation mutation per owner turn. It monitors exact
+scheduler and resume Task visits, signals cancellation separately from Runtime STOP, and waits for
+visit cleanup before applying the retained request under the Task lock and process-use lease. STOP
+closes short write admission; requests seen during STOPPED or STOPPING remain for the next START.
+
+ProductRunner derives terminal Task outcomes from Task, Run, Attempt, invocation, action, review,
+and closure journals. It retires only pre-invocation Attempts with proven NOT_STARTED evidence,
+preserves settled Attempts, synchronizes retained action rows before projection, and parks unknown
+effects without claiming cancellation. A stored review decision keeps precedence. If cancellation
+interrupts a resume visit, the same-generation claim is completed only after terminal closure is
+verified; exact already-completed claims are observed idempotently. Multi-Project sweep completion
+is coordinated so one finished cursor cannot cause perpetual `SCANNING` or starve scheduler turns.
+
+Independent review approved the implementation after reproducing and closing terminal-request
+starvation, active resume cancellation, late claim completion, cancellation admission races, action
+journal projection, retained review recovery, and STOP write cuts. The cancellation storage,
+delivery, and resume reconciler suites passed 34 focused tests. Scoped Ruff lint and format, mypy
+for the ten changed Python/test files, and `git diff --check` passed. The full repository suite and
+source-external installed-wheel owner regression were not run. Tests used disposable SQLite state
+and a scripted local provider; no live provider, model turn, account operation, or paid action ran.
+
+This closes the offline cancellation owner delivery and journal-derived outcome slice only. The
+queue-only cancellation HTTP route still records intent; the owner later delivers it. Product UI
+review actions, complete end-to-end API acceptance, P3 host recovery, live Codex use, provider
+containment, and full T1/M2 acceptance remain open. See the
+[cancellation protocol](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md),
+[M2 delivery plan](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
+[README status](../README.md).

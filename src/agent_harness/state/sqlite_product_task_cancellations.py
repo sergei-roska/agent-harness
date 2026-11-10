@@ -26,6 +26,8 @@ from agent_harness.state.product_task_cancellations import (
     ProductTaskCancellationInvalidInput,
     ProductTaskCancellationPage,
     ProductTaskCancellationPageCursor,
+    ProductTaskCancellationProjectPage,
+    ProductTaskCancellationProjectPageCursor,
     ProductTaskCancellationReceipt,
     ProductTaskCancellationStoreFull,
     StoredProductTaskCancellation,
@@ -35,6 +37,7 @@ _FORMAT_ID = "agent-harness-product-task-cancellations"
 _APPLICATION_ID = 1_096_111_187
 _FORMAT_VERSION = 1
 _MAX_PAGE_SIZE = 64
+_MAX_PROJECT_SCAN_ROWS = 256
 _MAX_SIGNED_64 = 2**63 - 1
 _MAX_ID_BYTES = 64
 _MAX_TIMESTAMP_BYTES = 64
@@ -331,6 +334,78 @@ class SQLiteProductTaskCancellationStore:
                 project_id=project,
                 task_id=task,
                 requests=records,
+                through_sequence=through,
+                next_cursor=next_cursor,
+            )
+
+    def list_for_project(
+        self,
+        project_id: str,
+        *,
+        limit: int = 64,
+        cursor: ProductTaskCancellationProjectPageCursor | None = None,
+    ) -> ProductTaskCancellationProjectPage:
+        project = self._validate_id(project_id, "project_id")
+        if type(limit) is not int or not 1 <= limit <= _MAX_PAGE_SIZE:
+            raise ProductTaskCancellationInvalidInput("limit must be an integer from 1 through 64")
+        normalized_cursor: ProductTaskCancellationProjectPageCursor | None = None
+        if cursor is not None:
+            if not isinstance(cursor, ProductTaskCancellationProjectPageCursor):
+                raise ProductTaskCancellationInvalidInput("cursor is invalid")
+            try:
+                normalized_cursor = ProductTaskCancellationProjectPageCursor.model_validate_json(
+                    _canonical(cursor)
+                )
+            except (ValidationError, TypeError, ValueError) as error:
+                raise ProductTaskCancellationInvalidInput("cursor is invalid") from error
+            if normalized_cursor.project_id != project:
+                raise ProductTaskCancellationInvalidInput(
+                    "cursor Project does not match the request"
+                )
+        with self._transaction() as connection:
+            head, _ = self._head(connection)
+            through = head if normalized_cursor is None else normalized_cursor.through_sequence
+            after = 0 if normalized_cursor is None else normalized_cursor.after_sequence
+            if through > head:
+                raise ProductTaskCancellationInvalidInput("cursor watermark is ahead of the store")
+            rows = connection.execute(
+                "SELECT sequence FROM requests WHERE sequence>? AND sequence<=? "
+                "ORDER BY sequence LIMIT ?",
+                (after, through, _MAX_PROJECT_SCAN_ROWS),
+            ).fetchall()
+            records: list[StoredProductTaskCancellation] = []
+            scanned = after
+            for row in rows:
+                sequence = self._db_int(row[0])
+                record = self._load_row(connection, sequence)
+                scanned = sequence
+                if record.request.project_id == project:
+                    records.append(record)
+                    if len(records) == limit:
+                        break
+            has_more = (
+                connection.execute(
+                    "SELECT 1 FROM requests WHERE sequence>? AND sequence<=? LIMIT 1",
+                    (scanned, through),
+                ).fetchone()
+                is not None
+            )
+            if not has_more:
+                scanned = through
+            next_cursor = (
+                ProductTaskCancellationProjectPageCursor(
+                    project_id=project,
+                    after_sequence=scanned,
+                    through_sequence=through,
+                )
+                if has_more
+                else None
+            )
+            return ProductTaskCancellationProjectPage(
+                project_id=project,
+                requests=tuple(records),
+                after_sequence=after,
+                scanned_through_sequence=scanned,
                 through_sequence=through,
                 next_cursor=next_cursor,
             )

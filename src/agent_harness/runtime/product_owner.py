@@ -6,22 +6,35 @@ import asyncio
 import math
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
 from agent_harness.runtime.local import read_current_process_identity
 from agent_harness.runtime.product_generation import ProductRuntimeGeneration
-from agent_harness.runtime.product_scheduler import ProductRuntimeScheduler, ProductSchedulerTurn
+from agent_harness.runtime.product_scheduler import (
+    ProductRuntimeScheduler,
+    ProductSchedulerTurn,
+)
 from agent_harness.runtime.product_submission_reconciliation import (
     ProductSubmissionReconciler,
     ProductSubmissionReconciliationOutcome,
     ProductSubmissionRunnerPort,
 )
+from agent_harness.runtime.product_task_cancellation_reconciliation import (
+    ProductTaskCancellationDeliveryOutcome,
+    ProductTaskCancellationReconciler,
+    ProductTaskCancellationRunnerPort,
+)
 from agent_harness.runtime.product_task_resume_reconciliation import (
     ProductTaskResumeDeliveryOutcome,
     ProductTaskResumeReconciler,
     ProductTaskResumeRunnerPort,
+)
+from agent_harness.state.product_task_cancellations import (
+    ProductTaskCancellationPage,
+    StoredProductTaskCancellation,
 )
 from agent_harness.state.runtime_control import (
     ConfirmStop,
@@ -29,6 +42,7 @@ from agent_harness.state.runtime_control import (
     RuntimeControlStoreConflict,
     RuntimeControlWriteRequest,
 )
+from agent_harness.state.tasks import TaskKey
 
 _COMMAND_PAGE_SIZE = 64
 _MAX_PAGES_PER_POLL = 4
@@ -88,6 +102,9 @@ class ProductRuntimeOwnerLoop:
         self._next_submission_project = 0
         self._resume_reconcilers = self._make_resume_reconcilers()
         self._next_resume_project = 0
+        self._cancellation_reconcilers = self._make_cancellation_reconcilers()
+        self._next_cancellation_project = 0
+        self._cancellation_sweep_complete: set[int] = set()
         self._prefer_resume_queue = False
         self._pending_tasks: set[asyncio.Task[Any]] = set()
 
@@ -131,7 +148,12 @@ class ProductRuntimeOwnerLoop:
                     ProductTaskResumeReconciler(
                         project_id=binding.project_id,
                         resume_store=resources.task_resumes,
-                        runner=cast(ProductTaskResumeRunnerPort, binding.runner),
+                        runner=cast(
+                            ProductTaskResumeRunnerPort,
+                            _MonitoredProductTaskResumeRunner(
+                                self, cast(ProductTaskResumeRunnerPort, binding.runner)
+                            ),
+                        ),
                         runtime_id=runtime_id,
                         owner_generation=owner_generation,
                     )
@@ -144,16 +166,44 @@ class ProductRuntimeOwnerLoop:
             raise ProductRuntimeOwnerLoopError("Task resume reconciliation Projects are missing")
         return tuple(reconcilers)
 
+    def _make_cancellation_reconcilers(self) -> tuple[ProductTaskCancellationReconciler, ...]:
+        resources = self._generation.resources
+        owner_generation = self._generation.owner_identity.generation
+        reconcilers: list[ProductTaskCancellationReconciler] = []
+        for binding in self._generation.bindings:
+            try:
+                reconcilers.append(
+                    ProductTaskCancellationReconciler(
+                        project_id=binding.project_id,
+                        cancellation_store=resources.task_cancellations,
+                        runner=cast(ProductTaskCancellationRunnerPort, binding.runner),
+                        owner_generation=owner_generation,
+                    )
+                )
+            except Exception as error:
+                raise ProductRuntimeOwnerLoopError(
+                    "Task cancellation reconciliation binding is invalid"
+                ) from error
+        if not reconcilers:
+            raise ProductRuntimeOwnerLoopError(
+                "Task cancellation reconciliation Projects are missing"
+            )
+        return tuple(reconcilers)
+
     async def _run_owner_turn(
         self,
     ) -> (
         ProductSchedulerTurn
         | ProductSubmissionReconciliationOutcome
         | ProductTaskResumeDeliveryOutcome
+        | ProductTaskCancellationDeliveryOutcome
     ):
         """Check durable request queues fairly before one scheduler discovery/visit."""
         if not await self._generation._generation_is_active(self._generation.generation):
             return ProductSchedulerTurn(status="FENCED")
+        cancellation_outcome = await self._reconcile_cancellation_queue()
+        if cancellation_outcome is not None:
+            return cancellation_outcome
         queue_order = (
             ("resume", "submission")
             if self._prefer_resume_queue
@@ -173,8 +223,145 @@ class ProductRuntimeOwnerLoop:
                 if resume_outcome is not None:
                     return resume_outcome
         return await self._scheduler.run_one(
-            datetime.now(UTC), cancellation=self._generation.cancellation
+            datetime.now(UTC),
+            cancellation=self._generation.cancellation,
+            owner_task_visit=self._run_task_visit_with_cancellation,
         )
+
+    async def _reconcile_cancellation_queue(
+        self,
+    ) -> ProductTaskCancellationDeliveryOutcome | ProductSchedulerTurn | None:
+        count = len(self._cancellation_reconcilers)
+        start = self._next_cancellation_project
+        self._next_cancellation_project = (start + 1) % count
+        scanning = False
+        for offset in range(count):
+            index = (start + offset) % count
+            if index in self._cancellation_sweep_complete:
+                continue
+            outcome = await self._cancellation_reconcilers[index].reconcile_one()
+            if outcome.status == "IDLE":
+                self._cancellation_sweep_complete.add(index)
+                continue
+            if outcome.status == "SCANNING":
+                scanning = True
+                continue
+            if outcome.status == "DEFERRED":
+                return ProductSchedulerTurn(status="FENCED")
+            if outcome.status in {"CLOSED", "RECOVERY_PARKED"}:
+                return outcome
+            raise ProductRuntimeOwnerLoopError("Task cancellation outcome is invalid")
+        if len(self._cancellation_sweep_complete) == count:
+            self._cancellation_sweep_complete.clear()
+            return None
+        if scanning or self._cancellation_sweep_complete:
+            return ProductTaskCancellationDeliveryOutcome(status="SCANNING")
+        return None
+
+    async def _run_task_visit_with_cancellation[T](
+        self,
+        key: TaskKey,
+        visit: Callable[[asyncio.Event | None], Awaitable[T]],
+        stop_event: asyncio.Event | None,
+        *,
+        after_task_cancellation: Callable[[], Awaitable[T | None]] | None = None,
+    ) -> T:
+        """Monitor one exact active Task and drain it before applying its retained intent."""
+        generation = self._generation
+        cancellation_store = generation.resources.task_cancellations
+        runner = cast(ProductTaskCancellationRunnerPort, self._runner_for(key.project_id))
+        task_cancel_event = asyncio.Event()
+        combined_event = asyncio.Event()
+        if stop_event is not None and stop_event.is_set():
+            combined_event.set()
+            return await visit(combined_event)
+
+        async def monitor() -> StoredProductTaskCancellation | None:
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    combined_event.set()
+                    return None
+                page = cancellation_store.list_for_task(key.project_id, key.task_id, limit=64)
+                if (
+                    type(page) is not ProductTaskCancellationPage
+                    or page.project_id != key.project_id
+                    or page.task_id != key.task_id
+                ):
+                    raise ProductRuntimeOwnerLoopError("active Task cancellation page is invalid")
+                if page.requests:
+                    task_cancel_event.set()
+                    combined_event.set()
+                    return page.requests[0]
+                await asyncio.sleep(0.1)
+
+        async def run_visit() -> T:
+            return await visit(combined_event)
+
+        visit_task: asyncio.Task[T] = asyncio.create_task(run_visit())
+        monitor_task: asyncio.Task[StoredProductTaskCancellation | None] = asyncio.create_task(
+            monitor()
+        )
+        done, _pending = await asyncio.wait(
+            {visit_task, monitor_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if monitor_task in done:
+            try:
+                request = monitor_task.result()
+            except Exception as error:
+                combined_event.set()
+                try:
+                    await visit_task
+                except Exception:
+                    pass
+                raise ProductRuntimeOwnerLoopError(
+                    "active Task cancellation monitor failed"
+                ) from error
+            if request is None:
+                combined_event.set()
+                return await visit_task
+            if not task_cancel_event.is_set():
+                raise ProductRuntimeOwnerLoopError(
+                    "active Task cancellation cause was not retained"
+                )
+            outcome = await visit_task
+            if stop_event is not None and stop_event.is_set():
+                return outcome
+            result = await runner.cancel_task(
+                request,
+                key,
+                cancellation_store,
+                owner_generation=generation.owner_identity.generation,
+            )
+            if result.status not in {"DEFERRED", "UNCHANGED", "CLOSED", "RECOVERY_PARKED"}:
+                raise ProductRuntimeOwnerLoopError(
+                    "ProductRunner returned an invalid cancellation result"
+                )
+            if (
+                after_task_cancellation is not None
+                and result.status in {"CLOSED", "UNCHANGED"}
+                and result.task_state in {"COMPLETED", "FAILED", "CANCELLED"}
+            ):
+                settled = await after_task_cancellation()
+                if settled is not None:
+                    return settled
+            return outcome
+
+        try:
+            return visit_task.result()
+        finally:
+            monitor_task.cancel()
+            try:
+                await monitor_task
+            except asyncio.CancelledError:
+                pass
+
+    def _runner_for(self, project_id: str) -> object:
+        binding = next(
+            (item for item in self._generation.bindings if item.project_id == project_id), None
+        )
+        if binding is None:
+            raise ProductRuntimeOwnerLoopError("active Task Project binding is missing")
+        return binding.runner
 
     async def _reconcile_submission_queue(
         self,
@@ -333,6 +520,7 @@ class ProductRuntimeOwnerLoop:
                 "SCANNING",
                 "DELIVERED",
                 "RECOVERY_PARKED",
+                "CLOSED",
                 "STOPPED",
                 "FENCED",
             ):
@@ -451,6 +639,110 @@ class ProductRuntimeOwnerLoop:
         while self._pending_tasks:
             await asyncio.gather(*tuple(self._pending_tasks), return_exceptions=True)
         return ProductRuntimeOwnerResult(status="UNKNOWN", reason=reason)
+
+
+class _MonitoredProductTaskResumeRunner:
+    """Route forward resume visits through the owner active-Task cancellation monitor."""
+
+    def __init__(
+        self,
+        owner: ProductRuntimeOwnerLoop,
+        runner: ProductTaskResumeRunnerPort,
+    ) -> None:
+        self._owner = owner
+        self._runner = runner
+
+    @property
+    def project_id(self) -> str:
+        return self._runner.project_id
+
+    async def deliver_resume_request(
+        self,
+        request: Any,
+        key: TaskKey,
+        resume_store: Any,
+        *,
+        runtime_id: str,
+        owner_generation: int,
+        cancellation: asyncio.Event | None = None,
+    ) -> Any:
+        async def visit(task_cancellation: asyncio.Event | None) -> Any:
+            return await self._runner.deliver_resume_request(
+                request,
+                key,
+                resume_store,
+                runtime_id=runtime_id,
+                owner_generation=owner_generation,
+                cancellation=task_cancellation,
+            )
+
+        async def complete_drained_claim() -> Any:
+            from agent_harness.core.product_runner import ProductTaskResumeDeliveryResult
+
+            result = await self._runner.complete_drained_resume_claim(
+                request,
+                key,
+                resume_store,
+                runtime_id=runtime_id,
+                owner_generation=owner_generation,
+            )
+            if result.status == "DELIVERED":
+                return ProductTaskResumeDeliveryResult(status="DELIVERED", claim=result.claim)
+            if result.status == "UNRESOLVED":
+                return ProductTaskResumeDeliveryResult(status="RECOVERY_PARKED", claim=result.claim)
+            if result.status == "DEFERRED":
+                if result.reason == "PROCESS_USE_CLOSED":
+                    return ProductTaskResumeDeliveryResult(
+                        status="DEFERRED", reason="PROCESS_USE_CLOSED"
+                    )
+                raise ProductRuntimeOwnerLoopError(
+                    "drained resume claim could not be finalized from the terminal Task"
+                )
+            raise ProductRuntimeOwnerLoopError(
+                "drained resume claim reconciliation returned an invalid status"
+            )
+
+        stop_event = cancellation or self._owner._generation.cancellation
+        return await self._owner._run_task_visit_with_cancellation(
+            key,
+            visit,
+            stop_event,
+            after_task_cancellation=complete_drained_claim,
+        )
+
+    async def reconcile_resume_claim(
+        self,
+        request: Any,
+        key: TaskKey,
+        resume_store: Any,
+        *,
+        runtime_id: str,
+        owner_generation: int,
+    ) -> Any:
+        return await self._runner.reconcile_resume_claim(
+            request,
+            key,
+            resume_store,
+            runtime_id=runtime_id,
+            owner_generation=owner_generation,
+        )
+
+    async def complete_drained_resume_claim(
+        self,
+        request: Any,
+        key: TaskKey,
+        resume_store: Any,
+        *,
+        runtime_id: str,
+        owner_generation: int,
+    ) -> Any:
+        return await self._runner.complete_drained_resume_claim(
+            request,
+            key,
+            resume_store,
+            runtime_id=runtime_id,
+            owner_generation=owner_generation,
+        )
 
 
 __all__ = [

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -39,9 +40,20 @@ class ProductTaskResumeRunnerPort(Protocol):
         *,
         runtime_id: str,
         owner_generation: int,
+        cancellation: asyncio.Event | None = None,
     ) -> ProductTaskResumeDeliveryResult: ...
 
     async def reconcile_resume_claim(
+        self,
+        request: StoredProductTaskResumeRequest,
+        key: TaskKey,
+        resume_store: ProductTaskResumeStore,
+        *,
+        runtime_id: str,
+        owner_generation: int,
+    ) -> ProductTaskResumeReconciliationResult: ...
+
+    async def complete_drained_resume_claim(
         self,
         request: StoredProductTaskResumeRequest,
         key: TaskKey,
