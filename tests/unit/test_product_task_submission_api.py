@@ -247,6 +247,8 @@ class FakeReviewRunner:
     def __init__(self, resources: Any) -> None:
         self.resources = resources
         self.calls: list[tuple[Any, str, str, str, str]] = []
+        self.error: Exception | None = None
+        self.closure_revision_delta = 0
 
     async def record_review(
         self,
@@ -266,6 +268,8 @@ class FakeReviewRunner:
                 expected_result_artifact_sha256,
             )
         )
+        if self.error is not None:
+            raise self.error
         stored = self.resources.tasks.records[(key.project_id, key.task_id)]
         if stored.review is not None:
             if (
@@ -344,7 +348,9 @@ class FakeReviewRunner:
             task=task,
             current_run=stored.current_run,
             closure=TaskClosureEvidence(
-                run_storage_revision=run_bundle.storage_revision + 1,
+                run_storage_revision=(
+                    run_bundle.storage_revision + 1 + self.closure_revision_delta
+                ),
                 run_state="COMPLETED",
                 product=ProductClosureEvidence(attempts=()),
             ),
@@ -984,6 +990,34 @@ def test_product_task_review_route_has_strict_body_and_documents_request() -> No
     request_schema = operation["requestBody"]["content"]["application/json"]["schema"]
     assert request_schema["$ref"] == "#/components/schemas/ProductTaskReviewBody"
     assert "ProductTaskReviewBody" in product_api.__all__
+
+
+def test_product_task_review_route_maps_a_busy_runner_to_retryable_conflict() -> None:
+    from agent_harness.core.product_runner_types import RunnerBusy
+
+    service, resources, _ = make_service()
+    task = _reviewable_task(resources, "task.product-api.review-busy")
+    resources.review_runner.error = RunnerBusy("private lock detail")
+
+    response = review(make_app(service), task.task.task_id)
+
+    assert response.status_code == 409
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "review_busy"
+    assert "private lock detail" not in response.content.decode()
+
+
+def test_product_task_review_route_refuses_mismatched_closure_evidence() -> None:
+    service, resources, _ = make_service()
+    task = _reviewable_task(resources, "task.product-api.review-bad-closure")
+    resources.review_runner.closure_revision_delta = 1
+
+    response = review(make_app(service), task.task.task_id)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_review_unavailable"
+    assert "run_storage_revision" not in response.content.decode()
 
 
 def test_product_task_cancel_route_has_strict_body_and_sanitized_store_failure() -> None:

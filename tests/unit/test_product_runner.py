@@ -1331,6 +1331,53 @@ async def test_a_stored_review_never_dispatches_and_run_finishes_the_closure(
     assert len(env.factory_queue) == 1
 
 
+async def test_exact_review_replay_finishes_after_the_workspace_head_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_harness.core import product_runner
+
+    env = make_env(tmp_path)
+    await to_review(env)
+    result_reference = env.head().task.result_artifact_refs[-1]
+    result_record = env.execution_store.get_artifact(result_reference)
+    assert result_record is not None
+
+    def lost_acknowledgement(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("review response was lost after its Task write")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(product_runner, "publish_review_report", lost_acknowledgement)
+        with pytest.raises(OSError):
+            await env.runner.record_review(
+                env.key(),
+                decision="APPROVED",
+                actor_id="user.owner",
+                expected_result_artifact_id=result_reference.artifact_id,
+                expected_result_artifact_sha256=result_record.content_sha256,
+            )
+
+    stored_review = env.head().review
+    assert stored_review is not None and env.head().task.state == "RUNNING"
+    workspace = env.workspaces.resolve("task-workspace:task.one")
+    (workspace / "later.txt").write_text("later change\n")
+    env.workspaces.checkpoint("task.one", "A workspace commit after the review decision")
+
+    def refuse_head_read(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("exact review replay must not reread the workspace head")
+
+    monkeypatch.setattr(env.workspaces, "inspect", refuse_head_read)
+    outcome = await env.runner.record_review(
+        env.key(),
+        decision="APPROVED",
+        actor_id="user.owner",
+        expected_result_artifact_id=result_reference.artifact_id,
+        expected_result_artifact_sha256=result_record.content_sha256,
+    )
+
+    assert outcome.status == "CLOSED" and outcome.task_state == "COMPLETED"
+    assert env.head().review == stored_review
+
+
 async def test_a_failed_checkpoint_blocks_and_a_repeat_finishes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
