@@ -96,7 +96,13 @@ the result is not an atomic cross-Project snapshot. It does not create resources
 or dispatch authority. The Product UI now uses this route with Task list, detail and queue-only
 submission, cancellation and resume requests. Cancellation and resume receipts report request
 handling, not Task outcome. The UI links eligible artifact metadata to the server-verified download;
-metadata alone does not verify bytes. The UI does not review or start Runtime. See
+metadata alone does not verify bytes. Task detail exposes `review_target` for the unambiguous last
+result of the exact current Run while an unreviewed Task waits for approval; otherwise it is null.
+The field contains Run ID, artifact ID, digest, size and media type from declared metadata. It is
+not proof of content, current workspace HEAD, continued eligibility or review authorization. The
+POST revalidates under the Task lock, and exact retry of a stored decision remains available even
+when the field is null. The UI does not review or start Runtime. See
+[MASTER_PLAN section 285](MASTER_PLAN.md#285-m2-product-review-target-metadata-2026-11-11),
 [MASTER_PLAN section 284](MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11),
 [MASTER_PLAN section 283](MASTER_PLAN.md#283-m2-product-task-resume-ui-2026-11-11),
 [MASTER_PLAN section 282](MASTER_PLAN.md#282-m2-product-task-cancellation-ui-2026-11-11),
