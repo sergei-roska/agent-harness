@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Annotated, Literal
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, ValidationError, model_validator
 
 from agent_harness.contracts.common import (
     AwareUtcTimestamp,
@@ -17,8 +17,9 @@ from agent_harness.contracts.common import (
     OpaqueId,
     PositiveRevision,
 )
-from agent_harness.contracts.execution import RunScope
+from agent_harness.contracts.execution import ExecutionBundle, RunScope
 from agent_harness.contracts.providers import ProviderObservationEvidence
+from agent_harness.contracts.snapshot_digest import snapshot_sha256
 
 Sha256Hex = Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
 
@@ -134,4 +135,72 @@ class AttemptAccountBinding(ContractModel):
         return (self.catalog_bucket_kind, self.profile_id)
 
 
-__all__ = ["AttemptAccountBinding"]
+_CONTEXT_MISMATCH = "Attempt account binding does not match the supplied execution bundle"
+
+
+def validate_attempt_account_binding(
+    binding: AttemptAccountBinding,
+    bundle: ExecutionBundle,
+) -> None:
+    """Validate retained selector evidence against one exact immutable Run bundle.
+
+    This contextual check grants no dispatch permission and makes no claim about current Catalog
+    settings or the account used by a provider process.
+    """
+    if not isinstance(binding, AttemptAccountBinding) or not isinstance(bundle, ExecutionBundle):
+        raise ValueError(_CONTEXT_MISMATCH)
+    try:
+        valid_binding = AttemptAccountBinding.model_validate(
+            binding.model_dump(mode="python", warnings=False)
+        )
+        valid_bundle = ExecutionBundle.model_validate(
+            bundle.model_dump(mode="python", warnings=False)
+        )
+    except (ValidationError, ValueError, TypeError, AttributeError):
+        raise ValueError(_CONTEXT_MISMATCH) from None
+
+    scope = valid_bundle.run.scope
+    attempt = _unique_match(valid_bundle.attempts, valid_binding.attempt_id, "attempt_id")
+    step = _unique_match(valid_bundle.steps, valid_binding.step_id, "step_id")
+    agent = _unique_match(valid_bundle.snapshot.agents, valid_binding.agent_id, "agent_id")
+    profile = _unique_match(valid_bundle.snapshot.profiles, valid_binding.profile_id, "profile_id")
+
+    if (
+        valid_binding.scope != scope
+        or valid_binding.scope != attempt.scope
+        or valid_binding.snapshot_id != valid_bundle.snapshot.snapshot_id
+        or valid_binding.snapshot_id != valid_bundle.task.snapshot_id
+        or valid_binding.snapshot_id != valid_bundle.run.snapshot_id
+        or valid_binding.snapshot_sha256 != snapshot_sha256(valid_bundle.snapshot)
+        or valid_binding.step_id != attempt.step_id
+        or valid_binding.step_id != step.step_id
+        or valid_binding.agent_id != attempt.agent_id
+        or valid_binding.agent_id != step.agent_id
+        or valid_binding.agent_id != agent.agent_id
+        or valid_binding.provider_id != attempt.provider_id
+        or valid_binding.provider_id != agent.provider_id
+        or valid_binding.profile_id != attempt.profile_id
+        or valid_binding.profile_id != agent.profile_id
+        or valid_binding.profile_id != profile.profile_id
+        or valid_binding.profile_revision != profile.revision
+    ):
+        raise ValueError(_CONTEXT_MISMATCH)
+
+    if valid_binding.catalog_bucket_kind == "SNAPSHOT_SHARED_QUOTA_ID":
+        if valid_binding.shared_quota_id != profile.shared_quota_id:
+            raise ValueError(_CONTEXT_MISMATCH)
+    elif (
+        valid_binding.catalog_bucket_kind == "PROFILE_ID_FALLBACK"
+        and profile.shared_quota_id is not None
+    ):
+        raise ValueError(_CONTEXT_MISMATCH)
+
+
+def _unique_match[RecordT](records: tuple[RecordT, ...], identifier: str, field: str) -> RecordT:
+    matches = tuple(record for record in records if getattr(record, field, None) == identifier)
+    if len(matches) != 1:
+        raise ValueError(_CONTEXT_MISMATCH)
+    return matches[0]
+
+
+__all__ = ["AttemptAccountBinding", "validate_attempt_account_binding"]

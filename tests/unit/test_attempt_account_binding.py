@@ -1,12 +1,32 @@
+import warnings
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
 
 import agent_harness.contracts.attempt_account_binding as binding_module
-from agent_harness.contracts.attempt_account_binding import AttemptAccountBinding
-from agent_harness.contracts.execution import AttemptRecord, RunScope
+from agent_harness.contracts.attempt_account_binding import (
+    AttemptAccountBinding,
+    validate_attempt_account_binding,
+)
+from agent_harness.contracts.configuration import (
+    AccountProfile,
+    AgentDefinition,
+    ConfigurationSnapshot,
+    GlobalInstructionBundle,
+    ProjectDefinition,
+    RoleDefinition,
+)
+from agent_harness.contracts.execution import (
+    AttemptRecord,
+    ExecutionBundle,
+    RunRecord,
+    RunScope,
+    StepRecord,
+    TaskRecord,
+)
 from agent_harness.contracts.providers import ProviderObservationEvidence
+from agent_harness.contracts.snapshot_digest import snapshot_sha256
 
 NOW = datetime(2026, 11, 10, 12, tzinfo=UTC)
 HASH_A = "a" * 64
@@ -51,6 +71,106 @@ def make_binding(**changes: object) -> AttemptAccountBinding:
     }
     values.update(changes)
     return AttemptAccountBinding.model_validate(values)
+
+
+def execution_bundle(*, shared_quota_id: str | None = "quota.shared") -> ExecutionBundle:
+    scope = RunScope(project_id="project.alpha", task_id="task.alpha", run_id="run.1")
+    role = RoleDefinition(role_id="role.alpha", revision=1, name="Test Role")
+    profile = AccountProfile(
+        profile_id="profile.alpha",
+        revision=2,
+        name="Test Profile",
+        provider_id="provider.codex",
+        shared_quota_id=shared_quota_id,
+    )
+    agent = AgentDefinition(
+        agent_id="agent.alpha",
+        revision=1,
+        name="Test Agent",
+        role_id=role.role_id,
+        role_revision=role.revision,
+        provider_id=profile.provider_id,
+        profile_id=profile.profile_id,
+    )
+    snapshot = ConfigurationSnapshot(
+        snapshot_id="snapshot.1",
+        created_at=NOW,
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.test", revision=1, text="Test only."
+        ),
+        project=ProjectDefinition(
+            project_id=scope.project_id,
+            config_revision=1,
+            name="Test Project",
+            workspace_ref="workspace:test",
+            project_type="test",
+            enabled_role_ids=(role.role_id,),
+            enabled_agent_ids=(agent.agent_id,),
+        ),
+        roles=(role,),
+        agents=(agent,),
+        profiles=(profile,),
+    )
+    task = TaskRecord(
+        task_id=scope.task_id,
+        project_id=scope.project_id,
+        snapshot_id=snapshot.snapshot_id,
+        goal="Test binding context.",
+        state="RUNNING",
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    run = RunRecord(
+        scope=scope,
+        snapshot_id=snapshot.snapshot_id,
+        state="RUNNING",
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    step = StepRecord(
+        step_id="step.1",
+        scope=scope,
+        description="Test step",
+        agent_id=agent.agent_id,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    attempt = AttemptRecord(
+        attempt_id="attempt.1",
+        scope=scope,
+        step_id=step.step_id,
+        agent_id=agent.agent_id,
+        provider_id=agent.provider_id,
+        profile_id=agent.profile_id,
+        attempt_number=1,
+        outcome="PENDING",
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    return ExecutionBundle(
+        snapshot=snapshot,
+        task=task,
+        run=run,
+        steps=(step,),
+        attempts=(attempt,),
+    )
+
+
+def binding_for(bundle: ExecutionBundle, **changes: object) -> AttemptAccountBinding:
+    attempt = bundle.attempts[0]
+    values: dict[str, object] = {
+        "scope": bundle.run.scope,
+        "snapshot_id": bundle.snapshot.snapshot_id,
+        "snapshot_sha256": snapshot_sha256(bundle.snapshot),
+        "step_id": attempt.step_id,
+        "attempt_id": attempt.attempt_id,
+        "agent_id": attempt.agent_id,
+        "provider_id": attempt.provider_id,
+        "profile_id": attempt.profile_id,
+        "profile_revision": bundle.snapshot.profiles[0].revision,
+    }
+    values.update(changes)
+    return make_binding(**values)
 
 
 @pytest.mark.parametrize(
@@ -102,6 +222,140 @@ def test_supported_bucket_shapes_and_canonical_identity(
 
     assert binding.canonical_catalog_bucket == expected_bucket
     assert binding.identity_status == expected_status
+
+
+def test_context_validator_accepts_exact_bundle_and_pinned_shared_quota_claim() -> None:
+    bundle = execution_bundle()
+    binding = binding_for(bundle)
+    binding_before = binding.model_dump(mode="python")
+    bundle_before = bundle.model_dump(mode="python")
+
+    validate_attempt_account_binding(binding, bundle)
+    assert binding.model_dump(mode="python") == binding_before
+    assert bundle.model_dump(mode="python") == bundle_before
+
+    shared_binding = binding_for(
+        bundle,
+        catalog_account_id_sha256=None,
+        catalog_bucket_kind="SNAPSHOT_SHARED_QUOTA_ID",
+        shared_quota_id="quota.shared",
+        observed_account_id_sha256=HASH_B,
+        identity_status="OBSERVED_ONLY",
+    )
+    validate_attempt_account_binding(shared_binding, bundle)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        ({"scope": {"project_id": "project.other", "task_id": "task.alpha", "run_id": "run.1"}}),
+        ({"scope": {"project_id": "project.alpha", "task_id": "task.other", "run_id": "run.1"}}),
+        (
+            {
+                "scope": {
+                    "project_id": "project.alpha",
+                    "task_id": "task.alpha",
+                    "run_id": "run.other",
+                }
+            }
+        ),
+        ({"step_id": "step.other"}),
+        ({"attempt_id": "attempt.other"}),
+        ({"agent_id": "agent.other"}),
+        ({"provider_id": "provider.other"}),
+        ({"profile_id": "profile.other"}),
+        ({"snapshot_id": "snapshot.other"}),
+        ({"snapshot_sha256": HASH_B}),
+        ({"profile_revision": 3}),
+    ],
+)
+def test_context_validator_rejects_bundle_lineage_mismatches(changes: dict[str, object]) -> None:
+    bundle = execution_bundle()
+    binding = binding_for(bundle, **changes)
+
+    with pytest.raises(
+        ValueError,
+        match="^Attempt account binding does not match the supplied execution bundle$",
+    ) as error:
+        validate_attempt_account_binding(binding, bundle)
+
+    assert HASH_A not in str(error.value)
+    assert HASH_B not in str(error.value)
+
+
+def test_context_validator_checks_shared_quota_claim_against_pinned_profile() -> None:
+    bundle = execution_bundle()
+    binding = binding_for(
+        bundle,
+        catalog_account_id_sha256=None,
+        catalog_bucket_kind="SNAPSHOT_SHARED_QUOTA_ID",
+        shared_quota_id="quota.other",
+        observed_account_id_sha256=HASH_B,
+        identity_status="OBSERVED_ONLY",
+    )
+
+    with pytest.raises(ValueError, match="supplied execution bundle"):
+        validate_attempt_account_binding(binding, bundle)
+
+    fallback_binding = binding_for(
+        bundle,
+        catalog_account_id_sha256=None,
+        catalog_bucket_kind="PROFILE_ID_FALLBACK",
+        shared_quota_id=None,
+        observed_account_id_sha256=None,
+        identity_status="UNAVAILABLE",
+        observation_evidence=None,
+        bound_at=NOW,
+    )
+    with pytest.raises(ValueError, match="supplied execution bundle"):
+        validate_attempt_account_binding(fallback_binding, bundle)
+
+
+def test_context_validator_revalidates_constructed_models_and_missing_attempt() -> None:
+    bundle = execution_bundle()
+    binding = binding_for(bundle)
+    unvalidated_data = binding.__dict__.copy()
+    unvalidated_data["profile_revision"] = True
+    unvalidated_binding = AttemptAccountBinding.model_construct(**unvalidated_data)
+    with pytest.raises(ValueError, match="supplied execution bundle"):
+        validate_attempt_account_binding(unvalidated_binding, bundle)
+
+    no_attempt_data = bundle.__dict__.copy()
+    no_attempt_data["attempts"] = ()
+    no_attempt_bundle = ExecutionBundle.model_construct(**no_attempt_data)
+    with pytest.raises(ValueError, match="supplied execution bundle"):
+        validate_attempt_account_binding(binding, no_attempt_bundle)
+
+
+def test_context_validator_suppresses_warnings_for_constructed_untrusted_models() -> None:
+    bundle = execution_bundle()
+    binding = binding_for(bundle)
+    sentinel = "private-account-hash"
+
+    unvalidated_binding_data = binding.model_dump(mode="python")
+    unvalidated_binding_data["catalog_account_id_sha256"] = [sentinel]
+    unvalidated_binding = AttemptAccountBinding.model_construct(**unvalidated_binding_data)
+
+    unvalidated_bundle_data = bundle.__dict__.copy()
+    unvalidated_bundle_data["attempts"] = ({"attempt_id": sentinel},)
+    unvalidated_bundle = ExecutionBundle.model_construct(**unvalidated_bundle_data)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(
+            ValueError,
+            match="^Attempt account binding does not match the supplied execution bundle$",
+        ) as binding_error:
+            validate_attempt_account_binding(unvalidated_binding, bundle)
+        with pytest.raises(
+            ValueError,
+            match="^Attempt account binding does not match the supplied execution bundle$",
+        ) as bundle_error:
+            validate_attempt_account_binding(binding, unvalidated_bundle)
+
+    assert not caught
+    assert sentinel not in str(binding_error.value)
+    assert sentinel not in str(bundle_error.value)
 
 
 def test_fixture_evidence_is_explicitly_test_only_and_round_trips() -> None:

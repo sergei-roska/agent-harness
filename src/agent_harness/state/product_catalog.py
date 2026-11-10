@@ -10,7 +10,6 @@ carries them.
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -22,7 +21,6 @@ from pydantic import Field, StringConstraints, model_validator
 from agent_harness.contracts import (
     AccountProfile,
     AgentDefinition,
-    ConfigurationSnapshot,
     RoleDefinition,
 )
 from agent_harness.contracts.common import (
@@ -34,6 +32,7 @@ from agent_harness.contracts.common import (
     PositiveRevision,
     require_unique,
 )
+from agent_harness.contracts.snapshot_digest import snapshot_sha256
 from agent_harness.core.workspaces import ProjectRepositorySettings, WorkspaceInvalidInput
 from agent_harness.state.interfaces import SaveResult, StorageError
 
@@ -265,11 +264,6 @@ class SnapshotProvenance(ContractModel):
         return any(role.status == "TEST_ONLY" for role in self.roles) or any(
             agent.status == "TEST_ONLY" for agent in self.agents
         )
-
-
-def snapshot_sha256(snapshot: ConfigurationSnapshot) -> str:
-    """Digest binding a provenance record to the exact snapshot content."""
-    return hashlib.sha256(snapshot.model_dump_json().encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
