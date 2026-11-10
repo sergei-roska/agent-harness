@@ -4903,6 +4903,8 @@ and [README status](../README.md).
 
 ## 264. M2-T1 Product Task cancellation owner delivery implemented offline (2026-11-10)
 
+- Source commit: 271ea72.
+
 The active Product Runtime owner now scans retained Project cancellation requests in bounded,
 coordinated sweeps and performs at most one cancellation mutation per owner turn. It monitors exact
 scheduler and resume Task visits, signals cancellation separately from Runtime STOP, and waits for
