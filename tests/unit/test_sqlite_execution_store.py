@@ -1,10 +1,12 @@
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from typing import Literal
 
 import pytest
@@ -37,6 +39,7 @@ from agent_harness.state import (
     StorageCorruptionError,
     StorageUnavailable,
     StoredExecutionBundle,
+    UnsupportedStorageFormat,
 )
 
 NOW = datetime(2026, 11, 1, 10, tzinfo=UTC)
@@ -459,6 +462,62 @@ def test_busy_database_reports_bounded_unavailable(tmp_path: Path) -> None:
     finally:
         lock.rollback()
         lock.close()
+
+
+@pytest.mark.parametrize("drift", ["version", "metadata_only", "replacement"])
+def test_write_revalidates_format_after_acquiring_transaction_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    drift: Literal["version", "metadata_only", "replacement"],
+) -> None:
+    config, store = stores(tmp_path)
+    snap = snapshot("project.test")
+    save_snapshot(config, snap)
+
+    original_connection = store._connection
+    preflight_complete = Event()
+    resume_writer = Event()
+
+    @contextmanager
+    def paused_connection(*, validate: bool = True) -> Iterator[sqlite3.Connection]:
+        with original_connection(validate=validate) as connection:
+            if validate:
+                preflight_complete.set()
+                assert resume_writer.wait(timeout=5)
+            yield connection
+
+    monkeypatch.setattr(store, "_connection", paused_connection)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending_write = pool.submit(store.write_run_bundle, request(bundle(snap)))
+        assert preflight_complete.wait(timeout=5)
+        try:
+            with sqlite3.connect(tmp_path / "execution.sqlite", isolation_level=None) as migration:
+                migration.execute("BEGIN IMMEDIATE")
+                if drift == "replacement":
+                    migration.execute("DROP TABLE run_heads")
+                    migration.execute("DROP TABLE write_receipts")
+                    migration.execute("DROP TABLE metadata")
+                    migration.execute("CREATE TABLE unrelated(value TEXT)")
+                    migration.execute("PRAGMA application_id=123")
+                else:
+                    migration.execute("UPDATE metadata SET value='2' WHERE key='format_version'")
+                if drift == "version":
+                    migration.execute("PRAGMA user_version=2")
+                migration.commit()
+        finally:
+            resume_writer.set()
+
+        with pytest.raises(UnsupportedStorageFormat):
+            pending_write.result(timeout=5)
+
+    with sqlite3.connect(tmp_path / "execution.sqlite") as connection:
+        if drift == "replacement":
+            assert connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall() == [("unrelated",)]
+        else:
+            assert connection.execute("SELECT COUNT(*) FROM write_receipts").fetchone()[0] == 0
+            assert connection.execute("SELECT COUNT(*) FROM run_heads").fetchone()[0] == 0
 
 
 def test_independent_writers_race_one_expected_head(tmp_path: Path) -> None:
