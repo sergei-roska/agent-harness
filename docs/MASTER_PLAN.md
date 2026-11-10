@@ -4963,6 +4963,8 @@ and [README status](../README.md).
 
 ## 266. M2-R1 installed-wheel fake-owner quota profile switch offline (2026-11-10)
 
+- Source commit: `f048efc`.
+
 A source-external installed-wheel test uses the private `ProductOfflineComposition` and an exact
 fake AppServer wrapper mode. The first fixed profile reports `usageLimitExceeded` after writing a
 checkpoint in the Task workspace. The same owner continues from that checkpoint with a second
@@ -4986,6 +4988,8 @@ See the [M2-R1 delivery card](M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-cont
 and [README status](../README.md).
 
 ## 267. M2-R1 due quota wait rechecked by installed fake owner offline (2026-11-10)
+
+- Source commit: `04ece2b`.
 
 A source-external installed-wheel test runs the fixed Product owner composition with a test-only
 Codex AppServer wrapper. The selected Codex profile initially reports `rate_limit_reached`; the
