@@ -1536,8 +1536,10 @@ section 267](MASTER_PLAN.md#267-m2-r1-due-quota-wait-rechecked-by-installed-fake
 
 The protected Product API now provides bounded read-only Project discovery for the Product UI,
 limited to bound Project ID, name and current revision. The read-only Product UI displays bound
-Projects, paged Tasks and exact Task details; it does not provide Task actions or Runtime controls.
-See [MASTER_PLAN section 280](MASTER_PLAN.md#280-m2-product-task-read-only-ui-2026-11-11) and
+Projects, paged Tasks and exact Task details, and can queue a Product Task request. Resume,
+cancellation, review and Runtime controls remain unavailable in the Product UI. See
+[MASTER_PLAN section 281](MASTER_PLAN.md#281-m2-product-task-submission-ui-2026-11-11),
+[section 280](MASTER_PLAN.md#280-m2-product-task-read-only-ui-2026-11-11) and
 [MASTER_PLAN section 279](MASTER_PLAN.md#279-m2-t1-product-project-discovery-api-2026-11-10).
 
 Status: the Product Task API behavior contract is independently reviewed and user-approved on

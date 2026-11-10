@@ -5239,3 +5239,25 @@ loading and error, light/dark themes and a 390-pixel viewport without horizontal
 browser mocks do not establish backend or installed-owner behavior. Product workflow/UI acceptance,
 P3, R1, live admission and M2 remain open. No live provider, account, credential, model or paid
 action was used.
+
+## 281. M2 Product Task submission UI (2026-11-11)
+
+Source commit: `ff9e6aa`.
+
+The Product Task view can queue a request with the selected Project revision, goal, acceptance
+criteria and optional constraints. The UI stores the exact request and a securely generated client
+request ID in tab session storage before POST, verifies storage readback, and retries the same bytes
+and ID after an uncertain outcome or reload. If tab storage or secure ID generation is unavailable,
+new submission is refused. An explicit local discard warns that the original request may still be
+queued and a new request may duplicate it. A validated receipt reports queue delivery, not Task
+execution. Requests without a Task record remain absent from the current Task list. A saved request
+for another Project does not expose its goal or Task reference in the current Project view.
+
+The 38 focused shell tests passed; JavaScript syntax, scoped Ruff/format and diff checks passed.
+Independent review approved the change after fixing validation-before-storage and contextual notice
+issues. Headless browser checks with a disposable mock verified response loss, exact retry across
+reload, Project isolation, pre-send storage failure, post-receipt storage failure, write headers,
+light/dark themes and a narrow viewport. Browser mocks do not establish backend or owner behavior.
+Resume, cancellation, review and Runtime controls are still absent from the Product UI. P3, R1,
+live admission and M2 acceptance remain open. No live provider, account, credential, model or paid
+action was used.
