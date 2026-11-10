@@ -5109,3 +5109,16 @@ This is design evidence only. Exact AccountBinding and ExecutionStore compatibil
 provider identity enforcement, implementation and the fake-owner failure matrix remain open. The
 current adapter does not provide the proposed account binding, and the current RUNNING retry gap
 remains unfixed. No provider, account, credential, model or paid action was used.
+
+## 273. M2-R1 Attempt account-binding design reviewed (2026-11-10)
+
+The [Attempt account-binding design](M2_ATTEMPT_ACCOUNT_BINDING_PROTOCOL.md) passed independent
+review. It specifies immutable, Attempt-scoped selector evidence, explicit Catalog and observed
+identity handling, exact initial Run CAS/readback, refusal on mismatch, and a bounded quota-evidence
+allowlist. The proposed storage change requires a separately reviewed clean-stop ExecutionStore v2
+migration and fixed-resource upgrade; it does not rewrite historical receipts or infer old account
+identity. Child-side current-account enforcement is also a separate unsupported gate.
+
+This is a design prerequisite only. No AccountBinding field, migration, provider enforcement,
+RUNNING retry fix, or live provider support is implemented by this document. No provider, account,
+credential, model or paid action was used. M2-R1 and M2 remain open.
