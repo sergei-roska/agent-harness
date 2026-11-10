@@ -1538,7 +1538,9 @@ The protected Product API now provides bounded read-only Project discovery for t
 limited to bound Project ID, name and current revision. The read-only Product UI displays bound
 Projects, paged Tasks and exact Task details, and can queue Product Task, cancellation and resume
 requests. Eligible artifact metadata links to the server-verified attachment download. Review and
-Runtime controls remain unavailable in the Product UI. See
+Runtime controls remain unavailable in the Product UI. Task detail exposes a metadata-only review
+candidate when eligible; POST still revalidates. See
+[MASTER_PLAN section 285](MASTER_PLAN.md#285-m2-product-review-target-metadata-2026-11-11),
 [MASTER_PLAN section 284](MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11),
 [MASTER_PLAN section 283](MASTER_PLAN.md#283-m2-product-task-resume-ui-2026-11-11),
 [MASTER_PLAN section 282](MASTER_PLAN.md#282-m2-product-task-cancellation-ui-2026-11-11),

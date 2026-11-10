@@ -12,6 +12,8 @@ otherwise attempts Product discovery. The Product view can queue Task, cancellat
 requests. Receipts describe request handling, not Task outcomes. Artifact metadata can link to a
 server-verified download; metadata alone does not verify bytes. Runtime and review actions are not
 exposed. See [MASTER_PLAN section 284](docs/MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11).
+Task detail also exposes a metadata-only review candidate when the selected result is unambiguous;
+the server rechecks any review decision. See [MASTER_PLAN section 285](docs/MASTER_PLAN.md#285-m2-product-review-target-metadata-2026-11-11).
 
 An offline owner probe exposed an unresolved M2-R1 safety gap: after a verified quota failure, an
 error observing another candidate can leave the Task RUNNING without an observation-retry delay.

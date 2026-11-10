@@ -5322,3 +5322,22 @@ ambiguous-ID refusal and a dark 390-pixel viewport without horizontal overflow. 
 not prove backend byte verification; the separate API tests exercise that server boundary. Product
 review and Runtime controls, P3, R1, live admission and M2 acceptance remain open. No live provider,
 account, credential, model or paid action was used.
+
+## 285. M2 Product review target metadata (2026-11-11)
+
+Source commit: `dd46a80`.
+
+Product Task detail now exposes `review_target` as metadata for the last declared result selected
+by the existing first-review path. It is present only while an unreviewed Task waits for approval,
+its result belongs to the exact current Run, and its ID is unambiguous across declared Runs. Its
+Run, artifact ID, SHA-256, size and media type come from the exact validated artifact record. A
+missing or inconsistent declared history retains the existing fail-closed response. Other states,
+a retained decision and ambiguous or foreign-Run targets yield null.
+
+This is a read snapshot, not byte verification, current workspace-head evidence or authorization.
+The review POST still checks the selected result and live head under the Task lock. Exact replay of
+a retained decision remains available when the target is null. No UI review action or report viewer
+is added. The 78 focused API tests passed, including selection, ambiguous and retained cases, stale
+target refusal and exact replay. Independent review reran the tests and approved. Scoped Ruff/format,
+mypy and diff checks passed. M2, complete T1, P3, R1 and live admission remain open. No live provider,
+account, credential, model or paid action was used.
