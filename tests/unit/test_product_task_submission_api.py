@@ -6,6 +6,7 @@ import json
 from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
@@ -49,7 +50,14 @@ from agent_harness.state.sqlite_product_task_cancellations import (
     SQLiteProductTaskCancellationStore,
 )
 from agent_harness.state.sqlite_product_task_resumes import SQLiteProductTaskResumeStore
-from agent_harness.state.tasks import StoredTaskRecord, TaskPage, TaskPageCursor
+from agent_harness.state.tasks import (
+    ProductClosureEvidence,
+    StoredTaskRecord,
+    TaskClosureEvidence,
+    TaskPage,
+    TaskPageCursor,
+    TaskReviewDecision,
+)
 
 PORT = 8766
 PROJECT_ID = "project.product-api"
@@ -235,6 +243,120 @@ class FakeTasks:
         return self.pages[key]
 
 
+class FakeReviewRunner:
+    def __init__(self, resources: Any) -> None:
+        self.resources = resources
+        self.calls: list[tuple[Any, str, str, str, str]] = []
+
+    async def record_review(
+        self,
+        key: Any,
+        *,
+        decision: Literal["APPROVED", "REJECTED"],
+        actor_id: str,
+        expected_result_artifact_id: str,
+        expected_result_artifact_sha256: str,
+    ) -> Any:
+        self.calls.append(
+            (
+                key,
+                decision,
+                actor_id,
+                expected_result_artifact_id,
+                expected_result_artifact_sha256,
+            )
+        )
+        stored = self.resources.tasks.records[(key.project_id, key.task_id)]
+        if stored.review is not None:
+            if (
+                stored.review.decision != decision
+                or stored.review.result_artifact.artifact_id != expected_result_artifact_id
+                or stored.review.result_artifact_sha256 != expected_result_artifact_sha256
+            ):
+                from agent_harness.core.product_runner_types import RunnerConflict
+
+                raise RunnerConflict("the exact review request changed")
+            return SimpleNamespace(status="CLOSED", task_state=stored.task.state)
+
+        if stored.task.state != "WAITING_FOR_APPROVAL" or not stored.task.result_artifact_refs:
+            from agent_harness.core.product_runner_types import RunnerRefused
+
+            raise RunnerRefused("Task is not reviewable")
+        result_reference = stored.task.result_artifact_refs[-1]
+        run_bundle = self.resources.execution.get_run_bundle(stored.current_run)
+        result_record = next(
+            item
+            for item in run_bundle.bundle.artifacts
+            if item.artifact_id == result_reference.artifact_id
+            and item.scope == result_reference.scope
+        )
+        if (
+            result_reference.artifact_id != expected_result_artifact_id
+            or result_record.content_sha256 != expected_result_artifact_sha256
+        ):
+            from agent_harness.core.product_runner_types import RunnerConflict
+
+            raise RunnerConflict("the result changed")
+
+        review = TaskReviewDecision(
+            decision=decision,
+            actor_id=actor_id,
+            decided_at=NOW,
+            result_artifact=result_reference,
+            result_artifact_sha256=result_record.content_sha256,
+            head_commit_id="a" * 40,
+        )
+        final_state: Literal["COMPLETED", "FAILED"] = (
+            "COMPLETED" if decision == "APPROVED" else "FAILED"
+        )
+        report_record = ArtifactRecord(
+            artifact_id="artifact.review",
+            scope=stored.current_run,
+            locator="content:review-report",
+            content_sha256="c" * 64,
+            byte_count=1,
+            media_type="application/json",
+            created_at=NOW,
+        )
+        report_reference = ArtifactReference(
+            artifact_id=report_record.artifact_id,
+            scope=report_record.scope,
+        )
+        task = stored.task.model_copy(
+            update={
+                "state": final_state,
+                "updated_at": NOW,
+                "finished_at": NOW,
+                "validation_artifact_refs": (report_reference,),
+            }
+        )
+        updated_bundle = run_bundle.bundle.model_copy(
+            update={
+                "task": task,
+                "run": run_bundle.bundle.run.model_copy(
+                    update={"state": "COMPLETED", "updated_at": NOW, "finished_at": NOW}
+                ),
+                "artifacts": (*run_bundle.bundle.artifacts, report_record),
+            }
+        )
+        self.resources.tasks.records[(key.project_id, key.task_id)] = StoredTaskRecord(
+            storage_revision=stored.storage_revision + 1,
+            task=task,
+            current_run=stored.current_run,
+            closure=TaskClosureEvidence(
+                run_storage_revision=run_bundle.storage_revision + 1,
+                run_state="COMPLETED",
+                product=ProductClosureEvidence(attempts=()),
+            ),
+            review=review,
+        )
+        self.resources.execution.runs[stored.current_run] = StoredExecutionBundle(
+            storage_revision=run_bundle.storage_revision + 1,
+            bundle=updated_bundle,
+        )
+        return SimpleNamespace(status="CLOSED", task_state=final_state)
+
+
 class FakeResources:
     def __init__(
         self, selected_project: ProjectDefinition, selected_snapshot: ConfigurationSnapshot
@@ -247,7 +369,10 @@ class FakeResources:
         self.tasks = FakeTasks()
         self.execution = FakeExecution()
         self.artifacts = FakeArtifactContentStore()
-        self.bindings = (FakeBinding(project_id=PROJECT_ID, role_id=ROLE_ID),)
+        self.review_runner = FakeReviewRunner(self)
+        self.bindings = (
+            FakeBinding(project_id=PROJECT_ID, role_id=ROLE_ID, runner=self.review_runner),
+        )
         self.validate_calls = 0
 
     def validate(self) -> None:
@@ -282,6 +407,7 @@ class FakeTaskCancellations:
 class FakeBinding:
     project_id: str
     role_id: str
+    runner: Any = None
 
 
 class FakeExecution:
@@ -461,6 +587,30 @@ def cancel(
     )
 
 
+def review(
+    app: FastAPI,
+    task_id: str,
+    decision: Literal["APPROVED", "REJECTED"] = "APPROVED",
+    *,
+    result_artifact_id: str = "artifact.result",
+    result_artifact_sha256: str = "b" * 64,
+    extra: dict[str, Any] | None = None,
+) -> LocalResponse:
+    body: dict[str, Any] = {
+        "decision": decision,
+        "result_artifact_id": result_artifact_id,
+        "result_artifact_sha256": result_artifact_sha256,
+    }
+    if extra is not None:
+        body.update(extra)
+    return request(
+        app,
+        "POST",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{task_id}/review",
+        body,
+    )
+
+
 @pytest.fixture(autouse=True)
 def use_direct_async_service_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
     async def invoke_directly(function: Any, *args: Any, **kwargs: Any) -> Any:
@@ -517,6 +667,51 @@ def _stored_task(
         task=task,
         current_run=current_run,
     )
+
+
+def _reviewable_task(resources: FakeResources, task_id: str) -> StoredTaskRecord:
+    scope = RunScope(project_id=PROJECT_ID, task_id=task_id, run_id=f"run.{task_id}")
+    result_reference = ArtifactReference(artifact_id="artifact.result", scope=scope)
+    task = TaskRecord(
+        project_id=PROJECT_ID,
+        task_id=task_id,
+        snapshot_id=SNAPSHOT_ID,
+        goal="Review the exact published result.",
+        acceptance_criteria=("The result digest matches the user's review.",),
+        state="WAITING_FOR_APPROVAL",
+        created_at=NOW,
+        updated_at=NOW,
+        result_artifact_refs=(result_reference,),
+        runner_kind="PRODUCT",
+    )
+    result_record = ArtifactRecord(
+        artifact_id=result_reference.artifact_id,
+        scope=scope,
+        locator="content:result",
+        content_sha256="b" * 64,
+        byte_count=5,
+        media_type="application/json",
+        created_at=NOW,
+    )
+    run = RunRecord(
+        scope=scope,
+        snapshot_id=SNAPSHOT_ID,
+        state="RUNNING",
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    resources.execution.runs[scope] = StoredExecutionBundle(
+        storage_revision=7,
+        bundle=ExecutionBundle(
+            snapshot=snapshot(),
+            task=task,
+            run=run,
+            artifacts=(result_record,),
+        ),
+    )
+    stored = StoredTaskRecord(storage_revision=4, task=task, current_run=scope)
+    resources.tasks.records[(PROJECT_ID, task_id)] = stored
+    return stored
 
 
 def test_product_task_resume_route_records_sqlite_receipt_and_exact_retry(
@@ -706,6 +901,89 @@ def test_product_task_cancel_route_refuses_missing_and_fixture_tasks(tmp_path: A
     assert missing.json() == foreign_kind.json()
     assert missing.json() == foreign_project.json()
     assert store.list_for_task(PROJECT_ID, fixture.task.task_id).requests == ()
+
+
+def test_product_task_review_route_returns_verified_receipt_and_replays_exact_decision() -> None:
+    service, resources, _ = make_service()
+    task = _reviewable_task(resources, "task.product-api.review")
+    app = make_app(service)
+
+    first = review(app, task.task.task_id)
+    retry = review(app, task.task.task_id)
+
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "no-store"
+    assert first.json() == retry.json()
+    assert task.current_run is not None
+    assert first.json()["review"] == {
+        "project_id": PROJECT_ID,
+        "task_id": task.task.task_id,
+        "decision": "APPROVED",
+        "task_state": "COMPLETED",
+        "task_revision": 5,
+        "run_id": task.current_run.run_id,
+        "result_artifact_id": "artifact.result",
+        "result_artifact_sha256": "b" * 64,
+        "head_commit_id": "a" * 40,
+        "actor_id": "operator.local",
+        "decided_at": NOW.isoformat().replace("+00:00", "Z"),
+    }
+    assert len(resources.review_runner.calls) == 2
+    assert all(call[2] == "operator.local" for call in resources.review_runner.calls)
+    assert resources.tasks.records[(PROJECT_ID, task.task.task_id)].review is not None
+
+
+def test_product_task_review_route_conflicts_on_changed_result_and_rejects_foreign_tasks() -> None:
+    service, resources, _ = make_service()
+    task = _reviewable_task(resources, "task.product-api.review-conflict")
+    fixture = _stored_task(
+        "task.fixture.review", NOW, runner_kind="FIXTURE", current_run_id="run.fixture.review"
+    )
+    resources.tasks.records[(PROJECT_ID, fixture.task.task_id)] = fixture
+    app = make_app(service)
+
+    accepted = review(app, task.task.task_id)
+    changed_result = review(app, task.task.task_id, result_artifact_sha256="c" * 64)
+    changed_decision = review(app, task.task.task_id, decision="REJECTED")
+    foreign_kind = review(app, fixture.task.task_id)
+    missing = review(app, "task.product-api.missing")
+
+    assert accepted.status_code == 200
+    assert changed_result.status_code == 409
+    assert changed_result.json()["error"]["code"] == "review_conflict"
+    assert changed_decision.status_code == 409
+    assert changed_decision.json()["error"]["code"] == "review_conflict"
+    assert foreign_kind.status_code == 404
+    assert missing.status_code == 404
+    assert len(resources.review_runner.calls) == 3
+
+
+def test_product_task_review_route_returns_failure_after_user_rejection() -> None:
+    service, resources, _ = make_service()
+    task = _reviewable_task(resources, "task.product-api.review-rejected")
+
+    response = review(make_app(service), task.task.task_id, decision="REJECTED")
+
+    assert response.status_code == 200
+    assert response.json()["review"]["decision"] == "REJECTED"
+    assert response.json()["review"]["task_state"] == "FAILED"
+    assert resources.tasks.records[(PROJECT_ID, task.task.task_id)].task.state == "FAILED"
+
+
+def test_product_task_review_route_has_strict_body_and_documents_request() -> None:
+    service, resources, _ = make_service()
+    task = _reviewable_task(resources, "task.product-api.review-strict")
+    app = make_app(service)
+    response = review(app, task.task.task_id, extra={"actor_id": "operator.attacker"})
+
+    assert response.status_code == 422
+    assert not resources.review_runner.calls
+    operation = app.openapi()["paths"][
+        "/api/v1/product/projects/{project_id}/tasks/{task_id}/review"
+    ]["post"]
+    request_schema = operation["requestBody"]["content"]["application/json"]["schema"]
+    assert request_schema["$ref"] == "#/components/schemas/ProductTaskReviewBody"
+    assert "ProductTaskReviewBody" in product_api.__all__
 
 
 def test_product_task_cancel_route_has_strict_body_and_sanitized_store_failure() -> None:

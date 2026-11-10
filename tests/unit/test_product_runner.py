@@ -63,6 +63,59 @@ async def test_happy_path_approve_completes_the_task(tmp_path: Path) -> None:
     assert repeat.status == "CLOSED"
 
 
+async def test_review_binds_initial_decision_and_replay_to_exact_result_identity(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    await to_review(env)
+    result_reference = env.head().task.result_artifact_refs[-1]
+    result_record = env.execution_store.get_artifact(result_reference)
+    assert result_record is not None
+
+    with pytest.raises(RunnerConflict):
+        await env.runner.record_review(
+            env.key(),
+            decision="APPROVED",
+            actor_id="user.owner",
+            expected_result_artifact_id="artifact.changed",
+            expected_result_artifact_sha256=result_record.content_sha256,
+        )
+    with pytest.raises(RunnerConflict):
+        await env.runner.record_review(
+            env.key(),
+            decision="APPROVED",
+            actor_id="user.owner",
+            expected_result_artifact_id=result_reference.artifact_id,
+            expected_result_artifact_sha256="0" * 64,
+        )
+    assert env.head().task.state == "WAITING_FOR_APPROVAL"
+    assert env.head().review is None
+
+    closed = await env.runner.record_review(
+        env.key(),
+        decision="APPROVED",
+        actor_id="user.owner",
+        expected_result_artifact_id=result_reference.artifact_id,
+        expected_result_artifact_sha256=result_record.content_sha256,
+    )
+    replay = await env.runner.record_review(
+        env.key(),
+        decision="APPROVED",
+        actor_id="user.owner",
+        expected_result_artifact_id=result_reference.artifact_id,
+        expected_result_artifact_sha256=result_record.content_sha256,
+    )
+    assert closed.status == replay.status == "CLOSED"
+    with pytest.raises(RunnerConflict):
+        await env.runner.record_review(
+            env.key(),
+            decision="APPROVED",
+            actor_id="user.owner",
+            expected_result_artifact_id=result_reference.artifact_id,
+            expected_result_artifact_sha256="1" * 64,
+        )
+
+
 async def test_reject_fails_the_task_with_a_failed_report(tmp_path: Path) -> None:
     env = make_env(tmp_path)
     await to_review(env)

@@ -29,15 +29,28 @@ from agent_harness.contracts.common import (
     PositiveRevision,
 )
 from agent_harness.contracts.configuration import ConfigurationSnapshot, ProjectDefinition
-from agent_harness.contracts.execution import ArtifactRecord, ArtifactReference, RunScope
+from agent_harness.contracts.execution import (
+    ArtifactRecord,
+    ArtifactReference,
+    GitCommitId,
+    RunScope,
+    Sha256Digest,
+)
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
 from agent_harness.contracts.product_task_cancellation import ProductTaskCancellationRequest
 from agent_harness.contracts.product_task_resume import ProductTaskResumeRequest
+from agent_harness.core.product_runner_types import (
+    RunnerBlocked,
+    RunnerBusy,
+    RunnerConflict,
+    RunnerRefused,
+)
 from agent_harness.core.product_snapshot import (
     PRODUCT_WORKSPACE_REF,
     ProductSnapshotError,
     require_product_snapshot,
 )
+from agent_harness.core.task_closure import TaskClosureConflict, TaskClosureIneligible
 from agent_harness.state.artifacts import ArtifactContentStore, read_verified_artifact
 from agent_harness.state.execution import StoredExecutionBundle
 from agent_harness.state.interfaces import StorageError
@@ -66,6 +79,7 @@ from agent_harness.state.tasks import (
     TaskKey,
     TaskPage,
     TaskPageCursor,
+    TaskReviewDecision,
     immutable_task_inputs,
 )
 
@@ -79,6 +93,7 @@ _MIME_TYPE = re.compile(r"^[A-Za-z0-9!#$%&'+.^_`|~-]{1,64}/[A-Za-z0-9!#$%&'+.^_`
 _MAX_TASK_PAGE_SIZE = 128
 _MAX_TASK_ARTIFACTS = 128
 _DEFAULT_TASK_PAGE_SIZE = 50
+_LOCAL_OPERATOR_ID = "operator.local"
 
 
 class ProductTaskApiError(Exception):
@@ -141,12 +156,27 @@ class PinnedProductTaskSnapshotSelector:
         return self._by_revision.get((project_id, project_revision))
 
 
+class _ProductTaskReviewRunner(Protocol):
+    async def record_review(
+        self,
+        key: TaskKey,
+        *,
+        decision: Literal["APPROVED", "REJECTED"],
+        actor_id: str,
+        expected_result_artifact_id: str,
+        expected_result_artifact_sha256: str,
+    ) -> Any: ...
+
+
 class _ProductTaskProjectBinding(Protocol):
     @property
     def project_id(self) -> str: ...
 
     @property
     def role_id(self) -> str: ...
+
+    @property
+    def runner(self) -> Any: ...
 
 
 class _ProductTaskConfiguration(Protocol):
@@ -308,6 +338,40 @@ class ProductTaskCancellationResponseBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     cancellation: ProductTaskCancellationReceiptBody
+
+
+class ProductTaskReviewBody(BaseModel):
+    """The local operator decision bound to the exact result shown for review."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["APPROVED", "REJECTED"]
+    result_artifact_id: OpaqueId
+    result_artifact_sha256: Sha256Digest
+
+
+class ProductTaskReviewReceiptBody(BaseModel):
+    """Verified durable user-review decision and Task closure receipt."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: OpaqueId
+    task_id: OpaqueId
+    decision: Literal["APPROVED", "REJECTED"]
+    task_state: Literal["COMPLETED", "FAILED"]
+    task_revision: PositiveRevision
+    run_id: OpaqueId
+    result_artifact_id: OpaqueId
+    result_artifact_sha256: Sha256Digest
+    head_commit_id: GitCommitId
+    actor_id: OpaqueId
+    decided_at: AwareUtcTimestamp
+
+
+class ProductTaskReviewResponseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    review: ProductTaskReviewReceiptBody
 
 
 class ProductTaskSubmissionService:
@@ -776,6 +840,162 @@ class ProductTaskSubmissionService:
         except Exception as error:
             raise _cancellation_unavailable() from error
 
+    async def review_task(
+        self, project_id: str, task_id: str, body: ProductTaskReviewBody
+    ) -> ProductTaskReviewResponseBody:
+        """Record the local user's exact-result decision and verify durable closure."""
+        try:
+            valid_project_id = _ID.validate_python(project_id, strict=True)
+            valid_task_id = _ID.validate_python(task_id, strict=True)
+        except (ValidationError, TypeError, ValueError) as error:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Product Task review request is invalid"
+            ) from error
+
+        try:
+            await run_in_threadpool(self._resources.validate)
+            project = await run_in_threadpool(
+                self._resources.configuration.get_latest_project, valid_project_id
+            )
+            binding = next(
+                (item for item in self._resources.bindings if item.project_id == valid_project_id),
+                None,
+            )
+        except Exception as error:
+            raise _review_unavailable() from error
+        if (
+            project is None
+            or project.project_id != valid_project_id
+            or binding is None
+            or binding.role_id not in project.enabled_role_ids
+        ):
+            raise ProductTaskApiError(404, "not_found", "the Product Task was not found")
+
+        key = TaskKey(project_id=valid_project_id, task_id=valid_task_id)
+        try:
+            stored = await run_in_threadpool(self._resources.tasks.get_task, key)
+            if (
+                stored is None
+                or stored.task.project_id != valid_project_id
+                or stored.task.task_id != valid_task_id
+                or stored.task.runner_kind != "PRODUCT"
+            ):
+                raise ProductTaskApiError(404, "not_found", "the Product Task was not found")
+            if stored.storage_revision <= 0:
+                raise ValueError("TaskStore returned an invalid journal revision")
+            runner = cast(_ProductTaskReviewRunner, binding.runner)
+            if not callable(getattr(runner, "record_review", None)):
+                raise ValueError("Product binding has no review runner")
+        except ProductTaskApiError:
+            raise
+        except Exception as error:
+            raise _review_unavailable() from error
+
+        try:
+            outcome = await runner.record_review(
+                key,
+                decision=body.decision,
+                actor_id=_LOCAL_OPERATOR_ID,
+                expected_result_artifact_id=body.result_artifact_id,
+                expected_result_artifact_sha256=body.result_artifact_sha256,
+            )
+        except RunnerBusy as error:
+            raise ProductTaskApiError(
+                409, "review_busy", "the Product Task is busy; retry the review request"
+            ) from error
+        except (RunnerBlocked, RunnerConflict, RunnerRefused, TaskClosureConflict) as error:
+            raise ProductTaskApiError(
+                409,
+                "review_conflict",
+                "the Product Task or reviewed result changed; reload the current result",
+            ) from error
+        except TaskClosureIneligible as error:
+            raise ProductTaskApiError(
+                409,
+                "review_conflict",
+                "the Product Task is not eligible for this review decision",
+            ) from error
+        except Exception as error:
+            raise _review_unavailable() from error
+
+        try:
+            closed = await run_in_threadpool(self._resources.tasks.get_task, key)
+            if (
+                not isinstance(closed, StoredTaskRecord)
+                or closed.task.project_id != valid_project_id
+                or closed.task.task_id != valid_task_id
+                or closed.task.runner_kind != "PRODUCT"
+                or closed.storage_revision <= 0
+                or closed.current_run is None
+                or closed.closure is None
+                or closed.closure.run_state != "COMPLETED"
+                or outcome.status != "CLOSED"
+                or outcome.task_state != closed.task.state
+                or closed.task.state not in {"COMPLETED", "FAILED"}
+                or closed.task.finished_at is None
+                or closed.review is None
+            ):
+                raise ValueError("ProductRunner did not return a verified closed Task")
+            review: TaskReviewDecision = closed.review
+            result_references = closed.task.result_artifact_refs
+            if (
+                review.decision != body.decision
+                or review.actor_id != _LOCAL_OPERATOR_ID
+                or review.result_artifact.artifact_id != body.result_artifact_id
+                or review.result_artifact_sha256 != body.result_artifact_sha256
+                or not result_references
+                or review.result_artifact != result_references[-1]
+                or review.result_artifact.scope != closed.current_run
+            ):
+                raise ValueError("stored review does not match the exact accepted request")
+            bundle = await run_in_threadpool(
+                self._resources.execution.get_run_bundle, closed.current_run
+            )
+            if (
+                not isinstance(bundle, StoredExecutionBundle)
+                or bundle.scope != closed.current_run
+                or bundle.bundle.run.scope != closed.current_run
+                or bundle.bundle.run.state != "COMPLETED"
+                or bundle.storage_revision != closed.closure.run_storage_revision
+                or bundle.bundle.task.runner_kind != "PRODUCT"
+                or bundle.bundle.task.snapshot_id != closed.task.snapshot_id
+                or immutable_task_inputs(bundle.bundle.task) != immutable_task_inputs(closed.task)
+            ):
+                raise ValueError("closed Run history is missing or mismatched")
+            result_record = next(
+                (
+                    item
+                    for item in bundle.bundle.artifacts
+                    if item.artifact_id == review.result_artifact.artifact_id
+                    and item.scope == review.result_artifact.scope
+                ),
+                None,
+            )
+            if (
+                result_record is None
+                or result_record.content_sha256 != review.result_artifact_sha256
+            ):
+                raise ValueError("closed Run does not contain the exact reviewed result")
+            return ProductTaskReviewResponseBody(
+                review=ProductTaskReviewReceiptBody(
+                    project_id=valid_project_id,
+                    task_id=valid_task_id,
+                    decision=review.decision,
+                    task_state=cast(Literal["COMPLETED", "FAILED"], closed.task.state),
+                    task_revision=closed.storage_revision,
+                    run_id=closed.current_run.run_id,
+                    result_artifact_id=review.result_artifact.artifact_id,
+                    result_artifact_sha256=review.result_artifact_sha256,
+                    head_commit_id=review.head_commit_id,
+                    actor_id=review.actor_id,
+                    decided_at=review.decided_at,
+                )
+            )
+        except ProductTaskApiError:
+            raise
+        except Exception as error:
+            raise _review_unavailable() from error
+
     def get_artifact(
         self, project_id: str, task_id: str, artifact_id: str
     ) -> tuple[bytes, ArtifactRecord, str]:
@@ -965,6 +1185,14 @@ def _cancellation_unavailable() -> ProductTaskApiError:
         503,
         "product_cancellation_unavailable",
         "the Product Task cancellation request could not be recorded",
+    )
+
+
+def _review_unavailable() -> ProductTaskApiError:
+    return ProductTaskApiError(
+        503,
+        "product_review_unavailable",
+        "the Product Task review could not be verified",
     )
 
 
@@ -1202,6 +1430,27 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
         )
 
     @router.post(
+        "/projects/{project_id}/tasks/{task_id}/review",
+        response_model=ProductTaskReviewResponseBody,
+        summary="Record the local user's Product Task review",
+        description=(
+            "Records one decision against the exact result artifact ID and digest supplied by the "
+            "operator. The server supplies the local operator identity and returns only after the "
+            "Task journal, Run and closure evidence verify. This route never dispatches."
+        ),
+    )
+    async def review_product_task(
+        request: Request,
+        response: Response,
+        project_id: str,
+        task_id: str,
+        body: ProductTaskReviewBody,
+    ) -> ProductTaskReviewResponseBody:
+        receipt = await _service(request).review_task(project_id, task_id, body)
+        response.headers["Cache-Control"] = "no-store"
+        return receipt
+
+    @router.post(
         "/projects/{project_id}/tasks/{task_id}/resume",
         status_code=202,
         response_model=ProductTaskResumeResponseBody,
@@ -1282,6 +1531,9 @@ __all__ = [
     "ProductTaskCancellationBody",
     "ProductTaskCancellationReceiptBody",
     "ProductTaskCancellationResponseBody",
+    "ProductTaskReviewBody",
+    "ProductTaskReviewReceiptBody",
+    "ProductTaskReviewResponseBody",
     "ProductTaskResumeBody",
     "ProductTaskResumeReceiptBody",
     "ProductTaskResumeResponseBody",

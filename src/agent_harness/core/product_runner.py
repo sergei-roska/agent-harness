@@ -1448,6 +1448,8 @@ class ProductRunner:
         *,
         decision: Literal["APPROVED", "REJECTED"],
         actor_id: str,
+        expected_result_artifact_id: str | None = None,
+        expected_result_artifact_sha256: str | None = None,
     ) -> RunnerOutcome:
         """Store the user's review, publish its report, end the Run and close the Task.
 
@@ -1456,9 +1458,25 @@ class ProductRunner:
         """
         with self._lock(key):
             head = await self._head(key)
+            has_expected_artifact = expected_result_artifact_id is not None
+            has_expected_digest = expected_result_artifact_sha256 is not None
+            if has_expected_artifact != has_expected_digest:
+                raise RunnerRefused("the expected review result is incomplete")
             if head.review is None:
                 if head.task.state != "WAITING_FOR_APPROVAL" or not head.task.result_artifact_refs:
                     raise RunnerRefused("the Task is not waiting for a review decision")
+                result_artifact = head.task.result_artifact_refs[-1]
+                if has_expected_artifact:
+                    if result_artifact.artifact_id != expected_result_artifact_id:
+                        raise RunnerConflict("the reviewed result changed")
+                    result_record = await self._call(self._execution.get_artifact, result_artifact)
+                    if (
+                        not isinstance(result_record, ArtifactRecord)
+                        or result_record.artifact_id != result_artifact.artifact_id
+                        or result_record.scope != result_artifact.scope
+                        or result_record.content_sha256 != expected_result_artifact_sha256
+                    ):
+                        raise RunnerConflict("the reviewed result digest changed")
                 inspection = await self._call(self._workspaces.inspect, key.task_id)
                 await self._call(
                     functools.partial(
@@ -1467,15 +1485,21 @@ class ProductRunner:
                         decision=decision,
                         actor_id=actor_id,
                         decided_at=self._now(),
-                        result_artifact=head.task.result_artifact_refs[-1],
+                        result_artifact=result_artifact,
                         current_head_commit_id=inspection.head_commit,
                         task_store=self._tasks,
                         execution_store=self._execution,
                         content_store=self._content,
                     )
                 )
-            elif head.review.decision != decision:
-                raise RunnerRefused("a different review decision is already stored")
+            else:
+                if head.review.decision != decision:
+                    raise RunnerRefused("a different review decision is already stored")
+                if has_expected_artifact and (
+                    head.review.result_artifact.artifact_id != expected_result_artifact_id
+                    or head.review.result_artifact_sha256 != expected_result_artifact_sha256
+                ):
+                    raise RunnerConflict("a different review result is already stored")
             return await self._finish_review(key)
 
     async def reconcile_attempt(
