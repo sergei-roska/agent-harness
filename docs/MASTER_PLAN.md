@@ -5303,3 +5303,22 @@ verified lost-response exact retry across reload while detail returned 503, and 
 viewport had no horizontal overflow. The mock does not establish backend or installed-owner
 behavior. Product review and Runtime controls, P3, R1, live admission and M2 acceptance remain open.
 No live provider, account, credential, model or paid action was used.
+
+## 284. M2 Product artifact download UI (2026-11-11)
+
+Source commit: `2fd68f3`.
+
+Product Task details now show artifact IDs and recorded SHA-256 values and offer an exact-scoped
+attachment link for eligible metadata. The existing server endpoint checks recorded history, size
+and digest before returning bytes; metadata alone is not byte verification. Invalid metadata, files
+over the 16 MiB endpoint limit, and an artifact ID declared across Runs do not receive an active
+download link. Downloads open separately from the Task view. This generic attachment interface does
+not select a review target, present the result report, or authorize a review decision.
+
+The 52 focused UI tests and 22 artifact API tests passed; JavaScript syntax, scoped Ruff/format and
+diff checks passed. Independent review approved and exercised valid, ambiguous and malformed
+metadata. A headless browser with disposable mock responses verified exact-scoped GET navigation,
+ambiguous-ID refusal and a dark 390-pixel viewport without horizontal overflow. Browser mocks do
+not prove backend byte verification; the separate API tests exercise that server boundary. Product
+review and Runtime controls, P3, R1, live admission and M2 acceptance remain open. No live provider,
+account, credential, model or paid action was used.
