@@ -4937,6 +4937,8 @@ containment, and full T1/M2 acceptance remain open. See the
 
 ## 265. M2-T1 active owner cancellation interrupts installed fake Codex turn offline (2026-11-10)
 
+- Source commit: 3ab3f38.
+
 The user selected active Task interruption and visit drain. Requests received while the Runtime is
 STOPPED or STOPPING remain retained until the next START. A source-external installed-wheel
 regression uses the private `ProductOfflineComposition` with an exact test-only fake AppServer
