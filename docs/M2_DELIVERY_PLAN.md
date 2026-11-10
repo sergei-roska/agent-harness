@@ -1536,8 +1536,9 @@ section 267](MASTER_PLAN.md#267-m2-r1-due-quota-wait-rechecked-by-installed-fake
 
 The protected Product API now provides bounded read-only Project discovery for the Product UI,
 limited to bound Project ID, name and current revision. The read-only Product UI displays bound
-Projects, paged Tasks and exact Task details, and can queue Product Task and cancellation requests.
-Resume, review and Runtime controls remain unavailable in the Product UI. See
+Projects, paged Tasks and exact Task details, and can queue Product Task, cancellation and resume
+requests. Review and Runtime controls remain unavailable in the Product UI. See
+[MASTER_PLAN section 283](MASTER_PLAN.md#283-m2-product-task-resume-ui-2026-11-11),
 [MASTER_PLAN section 282](MASTER_PLAN.md#282-m2-product-task-cancellation-ui-2026-11-11),
 [section 281](MASTER_PLAN.md#281-m2-product-task-submission-ui-2026-11-11),
 [section 280](MASTER_PLAN.md#280-m2-product-task-read-only-ui-2026-11-11) and
@@ -1604,8 +1605,9 @@ separate Task-resume storage and crash-delivery protocol is independently review
 binding includes explicitly provisioned `product-task-resumes.sqlite`; Runtime open never creates
 it. The queue-only resume POST records a Task-scoped request and returns a durable receipt, but does
 not deliver it. Cancellation storage is independently accepted; its queue-only POST returns a
-durable `REQUESTED` receipt without delivery or outcome projection. Resume and cancellation stores
-require explicit provisioning. Digest v4 includes the tenth store, `product-task-cancellations.sqlite`.
+durable `REQUESTED` receipt without route-level delivery or outcome projection. The owner delivers
+these requests offline as described above. Resume and cancellation stores require explicit
+provisioning. Digest v4 includes the tenth store, `product-task-cancellations.sqlite`.
 A cleanly STOPPED v3 owner may start with the v4 resource set after cancellation-store provisioning.
 An abandoned or recovery-fenced v3 owner must be recovered with the original nine-store v3
 implementation before provisioning the tenth store. A v2 owner must first complete the earlier
@@ -1668,7 +1670,11 @@ result. Use fake Role fixtures for workflow tests; verify real behavior through 
 
 ### M2-U1. Review the Product/account UI extension
 
-Status: the user accepted the static M2 proposal at [docs/ui-review/m2-proposal/README.md](ui-review/m2-proposal/README.md) on 2026-11-10. It uses fixture states and disabled controls; no product UI behavior is claimed. Accessibility, responsive, and integrated workflow verification remain open for implementation.
+Status: the user accepted the static M2 proposal at
+[docs/ui-review/m2-proposal/README.md](ui-review/m2-proposal/README.md) on 2026-11-10. The proposal
+uses fixture states and disabled controls. Product Task read, submission, cancellation and resume UI
+slices are implemented separately; full accessibility, responsive and integrated workflow acceptance
+remain open.
 Depends on: existing M1 tokens/navigation; T1 API and account operation contracts must be agreed
 before their controls are implemented. May proceed in parallel with non-overlapping runtime work.
 Boundary: representative light/dark screens extending the accepted UI, not a replacement theme.

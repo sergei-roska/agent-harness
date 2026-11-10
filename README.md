@@ -8,10 +8,9 @@ The protected `GET /api/v1/product/projects` route now lists only the existing P
 bound Project IDs, names and current revisions. It does not provision resources or start Runtime;
 the UI can now read Product Projects, paged Tasks and exact Task details. Use `/ui/?mode=product`
 to select Product explicitly; without that parameter the shell uses a configured fixture first and
-otherwise attempts Product discovery. The Product view can queue a Task request and read Tasks;
-it can also record a cancellation request for a current Task. It does not start Runtime, verify
-artifact bytes, or expose resume or review. A cancellation receipt records intent, not a canceled
-Task state. See [MASTER_PLAN section 282](docs/MASTER_PLAN.md#282-m2-product-task-cancellation-ui-2026-11-11).
+otherwise attempts Product discovery. The Product view can queue Task, cancellation and resume
+requests. Receipts describe request handling, not Task outcomes. It does not start Runtime, verify artifact bytes, or expose review actions. See
+[MASTER_PLAN section 283](docs/MASTER_PLAN.md#283-m2-product-task-resume-ui-2026-11-11).
 
 An offline owner probe exposed an unresolved M2-R1 safety gap: after a verified quota failure, an
 error observing another candidate can leave the Task RUNNING without an observation-retry delay.

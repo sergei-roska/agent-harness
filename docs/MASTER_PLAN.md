@@ -5281,3 +5281,25 @@ receipt, retry while detail returns 503, and dark narrow-layout behavior. Those 
 backend cancellation, process termination or installed-owner behavior. Product resume, review and
 Runtime controls, P3, R1, live admission and M2 acceptance remain open. No live provider, account,
 credential, model or paid action was used.
+
+## 283. M2 Product Task resume UI (2026-11-11)
+
+Source commit: `fabb244`.
+
+Product Task details can queue a resume request for an eligible Task with a fresh matching detail.
+The UI saves and verifies an independent tab-scoped request identity before POST and retries the
+exact path and body after a lost response or reload, including when detail reads fail. QUEUED can
+be checked by exact replay; UNRESOLVED prevents blind retry or a new request. DELIVERED describes
+request delivery, not a Task outcome. A validated receipt remains authoritative in memory if its
+storage update fails; after reload the previous saved identity can be replayed. Other Task and
+Project contexts do not reveal the saved request details. A pending local discard warns that the
+original request may still be retained. Requests received while Runtime is stopped or stopping wait
+until the next START.
+
+The 50 focused shell tests passed; JavaScript syntax, scoped Ruff/format and diff checks passed.
+Independent review approved the change and exercised pending and queued transitions to delivered
+and unresolved receipts with failed storage writes. A headless browser with a disposable mock
+verified lost-response exact retry across reload while detail returned 503, and a dark 390-pixel
+viewport had no horizontal overflow. The mock does not establish backend or installed-owner
+behavior. Product review and Runtime controls, P3, R1, live admission and M2 acceptance remain open.
+No live provider, account, credential, model or paid action was used.
