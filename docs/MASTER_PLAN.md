@@ -4777,3 +4777,22 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   action was used.
 - See [P3 acceptance criteria](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain) and
   [focused recovery test](../tests/unit/test_codex_process_use_recovery.py).
+
+## 259. M2-W2 Developer to Reviewer/Tester workflow proposal reviewed (2026-11-10)
+
+- Source commit: 138e8b5.
+- Drafted a bounded W2 workflow contract for the individually approved Reviewer/Tester v1. It
+  keeps the user's final review mandatory, proposes at most three completed role verdicts (one
+  initial review and two Developer rework returns), and returns the latest result to
+  WAITING_FOR_APPROVAL after exhaustion or no changed result. The proposal defines canonical
+  request, handoff and report artifacts, an additive cross-Role Step writer with one Run-bundle CAS,
+  idempotent replay, exact checkpoint reconciliation, and failure distinctions that preserve
+  PRODUCT closure preconditions.
+- Independent contract review: APPROVE after two focused revisions. Documentation checks passed:
+  7-bit ASCII, local Markdown links, trailing whitespace, and staged diff checks. This was a
+  documentation-only slice; no application tests were run.
+- The round cap and post-REJECT exhaustion behavior remain user decisions. The proposal implements
+  nothing and does not register or activate a Role, create a calibration Task, authorize a provider,
+  model turn, account action or paid use. P3, R1, T1, per-Role activation, W2 implementation and M2
+  acceptance remain open.
+- See the [W2 workflow proposal](M2_REVIEWER_WORKFLOW_PROPOSAL.md), the [M2 delivery plan](M2_DELIVERY_PLAN.md), and [accepted Reviewer/Tester v1](roles/reviewer-tester.md).
