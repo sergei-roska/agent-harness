@@ -1441,6 +1441,8 @@ existing WAITING_FOR_QUOTA retry schedule. A later owner visit can lose the tran
 the profile whose Attempt just returned verified quota exhaustion and plan another Attempt. The
 replacement durable scheduling and failover contract, implementation, and recovery evidence must
 be reviewed before R1 acceptance. See [MASTER_PLAN section 271](MASTER_PLAN.md#271-m2-r1-running-observation-retry-gap-2026-11-10).
+The bounded [protocol direction](M2_RUNNING_QUOTA_OBSERVATION_PROTOCOL.md) passed independent review;
+account-binding, storage compatibility and provider enforcement contracts and implementation remain open.
 
 An installed-wheel fake-owner regression verifies that two configured profile IDs with the same
 account hash do not create a second dispatch after the first profile reports quota exhaustion.
