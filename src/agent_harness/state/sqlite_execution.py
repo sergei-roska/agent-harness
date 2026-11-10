@@ -419,12 +419,23 @@ class SQLiteExecutionStore(ExecutionStore, ExecutionRunHistory):
         with self._connection() as connection:
             try:
                 connection.execute("BEGIN IMMEDIATE")
+                self._validate_write_format(connection)
                 yield connection
                 connection.commit()
             except Exception:
                 if connection.in_transaction:
                     connection.rollback()
                 raise
+
+    @staticmethod
+    def _validate_write_format(connection: sqlite3.Connection) -> None:
+        app_id = connection.execute("PRAGMA application_id").fetchone()[0]
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if app_id != _APPLICATION_ID or version != _FORMAT_VERSION:
+            raise UnsupportedStorageFormat("database format identity or version changed")
+        metadata = dict(connection.execute("SELECT key,value FROM metadata").fetchall())
+        if metadata != {"format_id": _FORMAT_ID, "format_version": str(_FORMAT_VERSION)}:
+            raise UnsupportedStorageFormat("database format identity or version changed")
 
     @staticmethod
     def _raise_database_error(error: sqlite3.OperationalError) -> None:
