@@ -1565,17 +1565,17 @@ Accept: definition review and mechanical permission tests; no Role evaluation/ca
 
 ### M2-W2. Implement the bounded Developer -> Reviewer/Tester workflow
 
-Status: the [workflow proposal](M2_REVIEWER_WORKFLOW_PROPOSAL.md) passed independent review on
-2026-11-10 and awaits two user decisions. It proposes three completed Reviewer/Tester rounds, at
-most two Developer rework returns, and a user-review boundary after exhaustion. No workflow
-implementation or Role activation is claimed. See [MASTER_PLAN section 259](MASTER_PLAN.md#259-m2-w2-developer-to-reviewertester-workflow-proposal-reviewed-2026-11-10).
+Status: the [workflow contract](M2_REVIEWER_WORKFLOW_PROPOSAL.md) passed independent review and
+was user-approved on 2026-11-10. It sets three completed Reviewer/Tester rounds, at most two
+Developer rework returns, and a user-review boundary after exhaustion. No workflow implementation
+or Role activation is claimed. See [MASTER_PLAN section 260](MASTER_PLAN.md#260-m2-w2-bounded-reviewer-workflow-contract-approved-offline-2026-11-10).
 Depends on: accepted W1 definition and role enforcement, R1 and T1; live operation also needs S2
 and each Role's separate activation. Boundary: proposed product LangGraph workflow, Task/Run
 projection and checkpoint reconciliation; existing single-Step runner remains a reusable component.
 Result: an independent check produces a durable verdict; REJECT findings return to Developer for
-bounded rounds. Define journal/checkpoint ordering, round limit and final acceptance ownership in
-an independently reviewed contract before implementation. A reviewer verdict does not silently
-replace the existing stored user-review completion requirement.
+bounded rounds. The accepted [workflow contract](M2_REVIEWER_WORKFLOW_PROPOSAL.md) defines
+journal/checkpoint ordering, round limits and final acceptance ownership. A Reviewer/Tester verdict
+does not replace the existing stored user-review completion requirement.
 Accept: crashes around verdict/handoff/checkpoint, exhausted rounds, repeated verdicts, cancellation,
 revocation and restart cause no duplicate side effects or unbounded loop. Reviewer cannot edit the
 result. Use fake Role fixtures for workflow tests; verify real behavior through authorized use.

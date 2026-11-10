@@ -4791,8 +4791,23 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - Independent contract review: APPROVE after two focused revisions. Documentation checks passed:
   7-bit ASCII, local Markdown links, trailing whitespace, and staged diff checks. This was a
   documentation-only slice; no application tests were run.
-- The round cap and post-REJECT exhaustion behavior remain user decisions. The proposal implements
-  nothing and does not register or activate a Role, create a calibration Task, authorize a provider,
-  model turn, account action or paid use. P3, R1, T1, per-Role activation, W2 implementation and M2
-  acceptance remain open.
+- At this proposal checkpoint, the round cap and post-REJECT exhaustion behavior were pending
+  user decisions; the user approved them later on 2026-11-10, as recorded in section 260. The proposal
+  implements nothing and does not register or activate a Role, create a calibration Task, authorize a
+  provider, model turn, account action or paid use. P3, R1, T1, per-Role activation, W2 implementation
+  and M2 acceptance remain open.
 - See the [W2 workflow proposal](M2_REVIEWER_WORKFLOW_PROPOSAL.md), the [M2 delivery plan](M2_DELIVERY_PLAN.md), and [accepted Reviewer/Tester v1](roles/reviewer-tester.md).
+
+## 260. M2-W2 bounded Reviewer/Tester workflow contract approved offline (2026-11-10)
+
+- Proposal source commit: 138e8b5.
+- The independently reviewed [W2 workflow contract](M2_REVIEWER_WORKFLOW_PROPOSAL.md) was approved
+  by the user. The maximum is three completed Reviewer/Tester verdicts per Task: one initial round
+  and at most two Developer rework returns. After the third REJECT or an unchanged result, automatic
+  calls stop and the latest result returns to WAITING_FOR_APPROVAL for the user's decision.
+- The user's own review remains mandatory after any internal verdict. Reviewer/Tester v1 remains a
+  passive source with no catalog entry, activation, permissions or Task workflow.
+- This is an accepted contract only. P3, R1, T1, separate Role activation, W2 implementation and M2
+  acceptance remain open. No provider, model turn, account operation or paid action was authorized.
+- See the [W2 workflow contract](M2_REVIEWER_WORKFLOW_PROPOSAL.md), the [M2 delivery plan](M2_DELIVERY_PLAN.md),
+  and [accepted Reviewer/Tester v1](roles/reviewer-tester.md).

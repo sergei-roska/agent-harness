@@ -1,7 +1,7 @@
 # M2 Developer to Reviewer/Tester workflow proposal
 
-Status: independently reviewed on 2026-11-10; pending user decisions. This document proposes the
-M2-W2 workflow contract. It does not implement or activate either Role, authorize a Task, or establish
+Status: independently reviewed and user-approved on 2026-11-10. This document defines the M2-W2
+workflow contract; implementation remains pending its dependencies. It does not implement or activate either Role, authorize a Task, or establish
 live-provider eligibility.
 
 The proposal builds on the individually approved [Reviewer/Tester v1](roles/reviewer-tester.md),
@@ -160,9 +160,8 @@ remains the object of user review and Task closure.
 
 ## Proposed acceptance evidence
 
-Before implementation, independently review this protocol and obtain the user's decision on the
-round count and exhaustion policy. Implementation acceptance should use fake Role/provider fixtures
-and cover:
+The protocol was independently reviewed and the user approved its round count and exhaustion
+policy on 2026-11-10. Implementation acceptance should use fake Role/provider fixtures and cover:
 
 - the fixed Developer then Reviewer/Tester order and exact Task/Role/revision/input binding;
 - immutable read-only review context and mechanical refusal of write, shell and network tools;
@@ -182,12 +181,14 @@ and cover:
 No evaluation or calibration Tasks are part of acceptance. A real Reviewer/Tester Task is possible
 only after the separate Role activation, live admission and user Task authorizations.
 
-## Decisions requested
+## Accepted user decisions
 
-1. Approve a maximum of three completed Reviewer/Tester rounds per Task: one initial review and at
-   most two Developer rework returns.
-2. Approve returning the latest result to WAITING_FOR_APPROVAL after a third REJECT or an unchanged
-   result, with the user making the final decision and no additional automatic provider call.
+Approved on 2026-11-10:
+
+1. A maximum of three completed Reviewer/Tester rounds per Task: one initial review and at most two
+   Developer rework returns.
+2. After a third REJECT or an unchanged result, stop automatic calls and return the latest result to
+   WAITING_FOR_APPROVAL for the user's decision. Do not make another automatic provider call.
 
 The mandatory user review, read-only Reviewer/Tester snapshot and Role permission boundaries are
 already part of the individually approved v1 definition and are recorded here as binding inputs.
