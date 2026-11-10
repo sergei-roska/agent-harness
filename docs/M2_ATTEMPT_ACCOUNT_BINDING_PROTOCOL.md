@@ -1,9 +1,10 @@
 # M2-R1 Attempt account binding protocol
 
 Status: independently reviewed design prerequisite for M2-R1, 2026-11-10. This contract is not
-implemented. It records selector evidence; it does not prove live provider identity, authorize a
+implemented end to end. A separately reviewed standalone model validates the structural evidence
+but is not attached to Attempts or storage. It does not prove live provider identity, authorize a
 model turn, or establish live-provider safety. Storage migration and launch enforcement remain
-separate gates.
+separate gates. See [MASTER_PLAN section 274](MASTER_PLAN.md#274-m2-r1-standalone-attempt-account-binding-model-2026-11-10).
 
 ## Current code facts
 

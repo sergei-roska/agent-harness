@@ -1444,6 +1444,8 @@ be reviewed before R1 acceptance. See [MASTER_PLAN section 271](MASTER_PLAN.md#2
 The bounded [protocol direction](M2_RUNNING_QUOTA_OBSERVATION_PROTOCOL.md) passed independent review;
 the [Attempt account-binding design](M2_ATTEMPT_ACCOUNT_BINDING_PROTOCOL.md) also passed independent
 review. Storage migration, provider enforcement and implementation remain open.
+The pure standalone account-binding model is independently reviewed; it is not wired to selection,
+history or provider dispatch. See [MASTER_PLAN section 274](MASTER_PLAN.md#274-m2-r1-standalone-attempt-account-binding-model-2026-11-10).
 
 An installed-wheel fake-owner regression verifies that two configured profile IDs with the same
 account hash do not create a second dispatch after the first profile reports quota exhaustion.
