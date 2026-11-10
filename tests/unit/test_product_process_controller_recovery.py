@@ -1233,8 +1233,9 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
                 candidate.process.wait(timeout=10)
 
 
+@pytest.mark.parametrize("restart_after_wait", (False, True))
 def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_dispatch(
-    tmp_path: Path,
+    tmp_path: Path, restart_after_wait: bool
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1368,6 +1369,39 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
         wait = waits.get(project_id, task_key.task_id)
         assert wait is not None and wait.next_check_at > datetime.now(UTC)
         profile_home = profiles_root / "profile.codex" / "codex"
+        observed = profile_home / ".agent-harness-offline-quota-observed"
+        stop_generation = 1
+        if restart_after_wait:
+            first_process = controller._candidates[-1].process
+            assert first_process.poll() is None
+            first_process.terminate()
+            assert first_process.wait(timeout=10) is not None
+            first_head = resources.control.get_head()
+            assert first_head.owner is not None
+            assert first_head.owner.identity.generation == 1
+            assert first_head.owner.state == "RUNNING"
+            assert controller.inspect().lock_status == "AVAILABLE"
+
+            recovered = controller.start(
+                _runtime_command("command.installed-quota-wait.recover", "START", 1)
+            )
+            assert recovered.wait_status == "RESOLVED"
+            assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
+            recovered_owner = recovered.inspection.head.owner
+            assert recovered_owner is not None
+            assert recovered_owner.identity.generation == 2
+            assert recovered_owner.state == "RUNNING"
+            still_waiting = resources.tasks.get_task(task_key)
+            assert still_waiting is not None and still_waiting.task.state == "WAITING_FOR_QUOTA"
+            still_wait = waits.get(project_id, task_key.task_id)
+            assert still_wait is not None and still_wait.next_check_at > datetime.now(UTC)
+            still_wait_bundle = resources.execution.get_run_bundle(scope)
+            assert still_wait_bundle is not None
+            assert still_wait_bundle.bundle.steps == () and still_wait_bundle.bundle.attempts == ()
+            assert resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1") is None
+            stop_generation = 2
+            assert not observed.exists()
+
         release = profile_home / ".agent-harness-offline-quota-released"
         descriptor = os.open(
             release,
@@ -1419,14 +1453,15 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
         assert resources.invocations.get_provider_session_ref(scope, "attempt.1.1") == (
             "thr-profile.codex"
         )
-        observed = profile_home / ".agent-harness-offline-quota-observed"
         assert observed.read_bytes() == b"available\n"
         workspace = resources.workspace_managers[0].resolve(workspace_ref(task_key.task_id))
         assert (workspace / "result.txt").read_text(encoding="ascii") == (
             "completed after quota wait\n"
         )
 
-        stopped = controller.stop(_runtime_command("command.installed-quota-wait.stop", "STOP", 1))
+        stopped = controller.stop(
+            _runtime_command("command.installed-quota-wait.stop", "STOP", stop_generation)
+        )
         assert stopped.wait_status == "RESOLVED"
         assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
         assert stopped.child_exit_code == 0
