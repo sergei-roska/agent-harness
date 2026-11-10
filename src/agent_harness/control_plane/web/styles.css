@@ -608,6 +608,11 @@ button:disabled {
 .task-row button { justify-self: start; }
 .empty-copy { color: var(--muted); font-size: 12px; }
 .detail-grid { grid-template-columns: repeat(2,minmax(0,1fr)); margin-bottom: 18px; }
+.product-detail-primary { align-items: start; }
+.product-detail-copy { display: grid; gap: 10px; }
+.product-detail-copy p { color: var(--ink); overflow-wrap: anywhere; white-space: pre-wrap; }
+.product-detail-copy .product-goal { font-size: 16px; font-weight: 620; line-height: 1.65; }
+.product-detail-copy h3 { margin: 8px 0 0; font-size: 13px; }
 .detail-status-block { display: grid; gap: 10px; }
 .detail-status .help { max-width: 560px; }
 .result-text {
