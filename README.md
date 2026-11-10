@@ -4,6 +4,12 @@ A provider-neutral system for running engineering tasks across independently con
 
 ## Current status
 
+An offline owner probe exposed an unresolved M2-R1 safety gap: after a verified quota failure, an
+error observing another candidate can leave the Task RUNNING without an observation-retry delay.
+A later owner visit loses the in-memory exclusion of the failed profile and may plan another
+Attempt after a fresh availability reading. This path is not accepted for live use. See
+[MASTER_PLAN section 271](docs/MASTER_PLAN.md#271-m2-r1-running-observation-retry-gap-2026-11-10).
+
 An installed-wheel fake-owner regression also verifies that two configured Codex profile IDs
 with the same account hash do not count as separate quota buckets. After the first quota failure,
 the Task waits with one Attempt; the distinct-account switch still succeeds. This is offline

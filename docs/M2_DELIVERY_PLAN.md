@@ -1436,6 +1436,12 @@ review decides eligibility. This card alone does not activate Developer or autho
 
 ### M2-R1. Integrate automatic continuation, wait and profile switch
 
+Open safety gap: a failed quota observation while the Task is RUNNING is not covered by the
+existing WAITING_FOR_QUOTA retry schedule. A later owner visit can lose the transient exclusion of
+the profile whose Attempt just returned verified quota exhaustion and plan another Attempt. The
+replacement durable scheduling and failover contract, implementation, and recovery evidence must
+be reviewed before R1 acceptance. See [MASTER_PLAN section 271](MASTER_PLAN.md#271-m2-r1-running-observation-retry-gap-2026-11-10).
+
 An installed-wheel fake-owner regression verifies that two configured profile IDs with the same
 account hash do not create a second dispatch after the first profile reports quota exhaustion.
 It retains the distinct-account switch case. See [MASTER_PLAN section 270](MASTER_PLAN.md#270-m2-r1-shared-account-quota-refusal-tested-offline-2026-11-10).

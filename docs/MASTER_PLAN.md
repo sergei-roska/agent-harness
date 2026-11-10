@@ -5070,3 +5070,28 @@ corrected in the fixture setup. No live provider, credentials, account, model tu
 was used. Observed-only account identity, P3 process containment, the remaining R1 failure matrix,
 live admission, and M2 acceptance remain open. See the
 [M2-R1 delivery card](M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch).
+
+## 271. M2-R1 RUNNING observation retry gap (2026-11-10)
+
+An offline fake-owner probe using the earlier shared-account test setup included an additional fake
+Agent in the Task snapshot. After the primary Codex Attempt returned `VERIFIED_QUOTA`, the runner
+excluded that profile and its shared account in the same visit. Observation of the extra candidate
+failed, yielding `OBSERVATION_FAILED` with the Task still RUNNING. A later owner visit planned a
+second Attempt on the original profile after the fake quota observer returned AVAILABLE. The
+captured second Attempt was PENDING without an invocation; the probe does not establish that a
+second provider turn occurred. Diagnostic tracing in a disposable installed-wheel copy confirmed
+the first visit had `fresh=True`, excluded the original profile, and returned observation failure;
+the next visit had `fresh=False` and selected the original profile. The extra fake Agent was removed
+from the accepted shared-account test because it does not belong in that Task snapshot; this does
+not resolve the separate scheduler risk.
+
+The existing observation-retry contract and implementation cover Tasks already in
+`WAITING_FOR_QUOTA`, not RUNNING Tasks. The owner scheduler can rediscover RUNNING Tasks, while
+`fresh_failure` is held only for one runner call. A replacement protocol must distinguish unknown
+observation from confirmed exhaustion, bound automatic retries across restart, and reconcile the
+exact failed Attempt, account identity, live restrictions, cancellation, and separate durable writes
+before granting another dispatch. Explicit resume and missing or malformed retry evidence also need
+specified behavior. This issue remains open; R1 and M2 cannot be accepted on the existing evidence.
+No live provider, credentials, account, model turn, or paid action was used. See the
+[existing quota-wait protocol](QUOTA_WAIT_RECONCILIATION_PROTOCOL.md) and
+[M2-R1 delivery card](M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch).
