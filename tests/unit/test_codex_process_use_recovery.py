@@ -79,6 +79,7 @@ class _Journal:
         self.fence_held = False
         self.appended: list[ProviderProcessUseEventInput] = []
         self.fail_append_at: int | None = None
+        self.lose_append_ack_at: int | None = None
         self.page_calls = 0
 
     def add_record(self, record: ProviderProcessUseRecord) -> None:
@@ -116,6 +117,8 @@ class _Journal:
         if self.record.intent.process_use_id == event.process_use_id:
             self.record = updated
         self.appended.append(event)
+        if self.lose_append_ack_at == len(self.appended) - 1:
+            raise OSError("injected lost append acknowledgement")
         return stored
 
     def get_process_use(self, process_use_id: str) -> ProviderProcessUseRecord | None:
@@ -1460,3 +1463,71 @@ async def test_partial_append_retry_skips_proven_record_and_rechecks_it(
     assert len(journal.records[first.process_use_id].events) == 1
     assert len(journal.records[second.process_use_id].events) == 1
     assert any(operation.startswith(f"unit-{terminal_id}-") for operation in retry_operations)
+
+
+@pytest.mark.asyncio
+async def test_committed_proven_empty_append_with_lost_ack_retries_without_duplicate(
+    tmp_path: Path,
+) -> None:
+    capsule, first, _parent, journal = _setup(tmp_path)
+    second = _add_use(capsule, journal)
+    intents = (first, second)
+    journal.lose_append_ack_at = 0
+
+    def run_once(terminal_ids: frozenset[str], operations: list[str]) -> Any:
+        unit_observer, subtree, inventory = _batch_observers(
+            capsule, intents, operations, terminal_ids=terminal_ids
+        )
+        return recover_profile_process_uses(
+            first.runtime_id,
+            first.owner_generation,
+            first.profile_id,
+            capsule,
+            journal,
+            recovery_fence=_fence(journal, operations),
+            stop_guard=_StopGuard(),
+            _manager_factory=_factory(first, capsule, operations),
+            _unit_observer=unit_observer,
+            _subtree_observer=subtree,
+            _inventory_observer=inventory,
+            _clock=lambda: NOW + timedelta(seconds=60),
+        )
+
+    first_operations: list[str] = []
+    with pytest.raises(OSError, match="injected lost append acknowledgement"):
+        await run_once(frozenset(), first_operations)
+
+    terminal_ids = {
+        process_use_id
+        for process_use_id, record in journal.records.items()
+        if any(event.event_kind == "PROVEN_EMPTY" for event in record.events)
+    }
+    assert len(terminal_ids) == 1
+    terminal_id = next(iter(terminal_ids))
+    assert len(journal.records[terminal_id].events) == 1
+    assert journal.records[terminal_id].events[0].event_kind == "PROVEN_EMPTY"
+    assert [event.process_use_id for event in journal.appended] == [terminal_id]
+
+    journal.lose_append_ack_at = None
+    retry_operations: list[str] = []
+    retry = await run_once(frozenset({terminal_id}), retry_operations)
+
+    assert retry.already_proven_empty_ids == (terminal_id,)
+    assert len(retry.events) == 1
+    assert {event.process_use_id for event in retry.events} == {
+        first.process_use_id,
+        second.process_use_id,
+    } - {terminal_id}
+    assert f"unit-{terminal_id}-1" in retry_operations
+    assert f"unit-{terminal_id}-2" in retry_operations
+
+    for intent in intents:
+        history = journal.records[intent.process_use_id].events
+        assert sum(event.event_kind == "PROVEN_EMPTY" for event in history) == 1
+        assert (
+            sum(
+                event.event_kind == "PROVEN_EMPTY" and event.process_use_id == intent.process_use_id
+                for event in journal.appended
+            )
+            == 1
+        )
