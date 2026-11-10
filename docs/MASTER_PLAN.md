@@ -4759,3 +4759,21 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   [Product Runtime resource protocol](PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md),
   [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), and
   [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
+
+## 258. M2-P3 lost-acknowledgement proof append retry tested offline (2026-11-10)
+
+- Source commit: 47104ba.
+- Extended only the process-use recovery test journal fake with a commit-then-raise
+  acknowledgement-loss fault and added a retry regression. The journal retains the exact
+  `PROVEN_EMPTY` event before raising. Recovery re-entry uses fresh observation callbacks,
+  rechecks the already-proven process use, proves the remaining use, and leaves exactly one proof
+  for each process-use ID in both durable histories and append inputs.
+- Verification: the focused regression passed 1 test; the full
+  `tests/unit/test_codex_process_use_recovery.py` module passed 25 tests. Scoped Ruff lint and
+  format checks and `git diff --check` passed.
+- This is offline recovery-helper coverage in one test process with a fake journal. It does not
+  establish installed-owner process restart after lost acknowledgement, systemd or owner/Task STOP
+  behavior, process containment, or full P3 acceptance. No provider, model turn, account or paid
+  action was used.
+- See [P3 acceptance criteria](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain) and
+  [focused recovery test](../tests/unit/test_codex_process_use_recovery.py).

@@ -1270,11 +1270,17 @@ before-intent same-command retry in P3k are
 partial evidence; they do not satisfy the cancellation or process-containment requirements below.
 Accept crash points before intent commit; after intent and before spawn across the supported launch
 path (P3j and P3k are fixed-fake partial evidence); after scope creation before acknowledgement; after
-observation; at turn-start; during exact stop; during proof append; during Task-page scan; and
-before/after fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation drain and restart
-after a partial proof. Unknown units remain untouched; unknown effects park the Task; globally
-uncertain process evidence blocks the generation. Check exact durable facts, not just exit codes.
-Unsupported host facilities produce UNVERIFIED, not a containment claim.
+observation; at turn-start; during exact stop; during proof append, including a durable append whose
+acknowledgement is lost; during Task-page scan; and before/after fresh ClaimStart. Cover delayed
+inherited locks, STOP/cancellation drain and restart after a partial proof. Unknown units remain
+untouched; unknown effects park the Task; globally uncertain process evidence blocks the generation.
+Check exact durable facts, not just exit codes. Unsupported host facilities produce UNVERIFIED, not
+a containment claim.
+
+The host-independent recovery-helper suite now also covers a durable `PROVEN_EMPTY` append whose
+acknowledgement is lost, followed by recovery re-entry with fresh observations and no duplicate
+proof. This is partial helper evidence; it does not establish installed-owner process restart after
+that failure or full P3 acceptance. See [MASTER_PLAN section 258](MASTER_PLAN.md#258-m2-p3-lost-acknowledgement-proof-append-retry-tested-offline-2026-11-10).
 
 Partial current-host scope evidence: all 11 `requires_user_manager` tests in
 `tests/unit/test_codex_scope_launch.py` passed across three explicit locked-uv runs using the fake
