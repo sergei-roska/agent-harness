@@ -1448,6 +1448,9 @@ The pure standalone account-binding model is independently reviewed; it is not w
 history or provider dispatch. See [MASTER_PLAN section 274](MASTER_PLAN.md#274-m2-r1-standalone-attempt-account-binding-model-2026-11-10).
 The [ExecutionStore v2 migration direction](M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) is reviewed,
 but its maintenance fence, baseline and implementation remain open.
+The existing ExecutionStore v1 writer now rechecks format identity and metadata after acquiring its
+write transaction; this bounded race fix does not implement migration or global maintenance. See
+[MASTER_PLAN section 276](MASTER_PLAN.md#276-m2-executionstore-post-lock-format-check-2026-11-10).
 
 An installed-wheel fake-owner regression verifies that two configured profile IDs with the same
 account hash do not create a second dispatch after the first profile reports quota exhaustion.

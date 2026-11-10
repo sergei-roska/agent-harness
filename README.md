@@ -18,6 +18,9 @@ Attempt or Run records. Context validation and persistence are still open. See [
 274](docs/MASTER_PLAN.md#274-m2-r1-standalone-attempt-account-binding-model-2026-11-10).
 The [ExecutionStore v2 migration direction](docs/M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) is
 independently reviewed; its maintenance fence, durable baseline and migration are not implemented.
+ExecutionStore v1 writes now recheck format identity and metadata after taking the SQLite write
+lock, preventing a checked writer from writing after an intervening format change. See
+[MASTER_PLAN section 276](docs/MASTER_PLAN.md#276-m2-executionstore-post-lock-format-check-2026-11-10).
 
 An installed-wheel fake-owner regression also verifies that two configured Codex profile IDs
 with the same account hash do not count as separate quota buckets. After the first quota failure,
