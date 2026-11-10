@@ -1023,8 +1023,9 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
                 candidate.process.wait(timeout=10)
 
 
+@pytest.mark.parametrize("shared_account", (False, True))
 def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_checkpoint(
-    tmp_path: Path,
+    tmp_path: Path, shared_account: bool
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1072,7 +1073,11 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
     primary_account = "offline-profile.codex"
     secondary_account = "offline-profile.codex.secondary"
     primary_hash = hashlib.sha256(primary_account.encode("ascii")).hexdigest()
-    secondary_hash = hashlib.sha256(secondary_account.encode("ascii")).hexdigest()
+    secondary_hash = (
+        primary_hash
+        if shared_account
+        else hashlib.sha256(secondary_account.encode("ascii")).hexdigest()
+    )
     catalog = SQLiteProductCatalog(root / "product-catalog.sqlite")
     primary = catalog.get_profile("profile.codex")
     assert primary is not None
@@ -1103,6 +1108,14 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
         ),
         expected_settings_revision=None,
     )
+    primary_record = catalog.get_profile("profile.codex")
+    secondary_record = catalog.get_profile(secondary_profile_id)
+    assert primary_record is not None and secondary_record is not None
+    assert primary_record.account_id_sha256 == primary_hash
+    assert secondary_record.account_id_sha256 == secondary_hash
+    assert (
+        primary_record.account_id_sha256 == secondary_record.account_id_sha256
+    ) is shared_account
     secondary_agent_id = "agent.codex.secondary"
     catalog.put_agent(
         CatalogAgent(
@@ -1130,7 +1143,7 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
         resources.catalog,
         resources.configuration,
         project_id=project_id,
-        agent_ids=("agent.codex", secondary_agent_id, "agent.fake"),
+        agent_ids=("agent.codex", secondary_agent_id),
         global_instructions=GlobalInstructionBundle(
             bundle_id="global.installed-profile-switch",
             revision=1,
@@ -1138,6 +1151,21 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
         ),
         snapshot_id=snapshot_id,
         created_at=datetime.now(UTC),
+    )
+    project = resources.configuration.get_latest_project(project_id)
+    assert project is not None
+    resources.configuration.save_project_revision(
+        project.model_copy(
+            update={
+                "config_revision": project.config_revision + 1,
+                "enabled_agent_ids": (
+                    "agent.fake",
+                    "agent.codex",
+                    secondary_agent_id,
+                ),
+            }
+        ),
+        project.config_revision,
     )
     from agent_harness.core.product_runner import ProductRunner
 
@@ -1159,65 +1187,172 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
         _offline_composition=ProductOfflineComposition(),
     )
     try:
-        started = controller.start(
-            _runtime_command("command.installed-profile-switch.start", "START", 0)
+        start_command = _runtime_command(
+            "command.installed-profile-switch.start", "START", 0, seconds=60
         )
+        started = controller.start(start_command)
+        if started.wait_status == "TIMED_OUT":
+            expected_registered_command = start_command.model_copy(
+                update={"execution_basis": "CODEX_PROCESS_BOUND_V1"}
+            )
+            pending = resources.control.get_command(start_command.command_id)
+            assert pending is not None and pending.outcome in ("PENDING", "SUCCEEDED")
+            assert pending.command == expected_registered_command
+            inspection = controller.inspect(start_command.command_id)
+            assert inspection.status == "KNOWN"
+            assert inspection.command is not None
+            assert inspection.command.command == expected_registered_command
+            assert inspection.command.outcome in ("PENDING", "SUCCEEDED")
+            assert inspection.head is not None
+            if inspection.head.owner is not None:
+                assert inspection.head.owner.state in ("STARTING", "RUNNING")
+                assert inspection.head.start_command is not None
+                assert inspection.head.start_command.command == expected_registered_command
+            candidates = [
+                candidate
+                for candidate in controller._candidates
+                if candidate.command_id == start_command.command_id
+            ]
+            assert len(candidates) == 1
+            initial_candidate = candidates[0].process
+            assert initial_candidate.poll() is None
+
+            start_deadline = time.monotonic() + 45
+            while started.wait_status == "TIMED_OUT" and time.monotonic() < start_deadline:
+                assert any(
+                    candidate.command_id == start_command.command_id
+                    and candidate.process is initial_candidate
+                    for candidate in controller._candidates
+                )
+                started = controller.start(start_command)
+                assert not started.spawned_candidate
+                assert any(
+                    candidate.command_id == start_command.command_id
+                    and candidate.process is initial_candidate
+                    for candidate in controller._candidates
+                )
+                assert initial_candidate.poll() is None
+                if started.wait_status == "TIMED_OUT":
+                    pending = resources.control.get_command(start_command.command_id)
+                    assert pending is not None
+                    assert pending.command == expected_registered_command
+                    inspection = controller.inspect(start_command.command_id)
+                    assert inspection.status == "KNOWN"
+                    assert inspection.command is not None
+                    assert inspection.command.command == expected_registered_command
+                    assert inspection.command.outcome in ("PENDING", "SUCCEEDED")
+                    assert inspection.head is not None
+                    if inspection.head.owner is not None:
+                        assert inspection.head.owner.state in ("STARTING", "RUNNING")
+                        assert inspection.head.start_command is not None
+                        assert inspection.head.start_command.command == expected_registered_command
+            assert started.wait_status != "TIMED_OUT", (
+                "the identical START command did not resolve before its bounded retry deadline"
+            )
         assert started.wait_status == "RESOLVED"
         assert started.command is not None and started.command.outcome == "SUCCEEDED"
+        command_page = resources.control.list_commands(limit=64)
+        assert command_page.next_cursor is None
+        assert {item.record.command.command_id for item in command_page.records} == {
+            start_command.command_id
+        }
+        candidates = [
+            candidate
+            for candidate in controller._candidates
+            if candidate.command_id == start_command.command_id
+        ]
+        assert len(candidates) == 1
 
         deadline = time.monotonic() + 30
         stored = None
-        while time.monotonic() < deadline:
-            stored = resources.tasks.get_task(task_key)
-            if stored is not None and stored.task.state in (
+        terminal_states = (
+            (
+                "WAITING_FOR_QUOTA",
                 "WAITING_FOR_APPROVAL",
                 "COMPLETED",
                 "FAILED",
                 "CANCELLED",
-            ):
+            )
+            if shared_account
+            else ("WAITING_FOR_APPROVAL", "COMPLETED", "FAILED", "CANCELLED")
+        )
+        while time.monotonic() < deadline:
+            stored = resources.tasks.get_task(task_key)
+            if stored is not None and stored.task.state in terminal_states:
                 break
             time.sleep(0.05)
         else:
             pytest.fail("the installed owner did not finish the fake profile-switch Task")
 
-        assert stored is not None and stored.task.state == "WAITING_FOR_APPROVAL"
+        assert stored is not None
+        assert stored.task.state == (
+            "WAITING_FOR_QUOTA" if shared_account else "WAITING_FOR_APPROVAL"
+        )
         from agent_harness.contracts import RunScope
 
         scope = RunScope(project_id=project_id, task_id=task_key.task_id, run_id="run.1")
         run_record = resources.execution.get_run_bundle(scope)
         assert run_record is not None
         bundle = run_record.bundle
-        assert [(step.agent_id, step.state, step.end_reason) for step in bundle.steps] == [
-            ("agent.codex", "FAILED", "QUOTA"),
-            (secondary_agent_id, "COMPLETED", None),
-        ]
+        assert [(step.agent_id, step.state, step.end_reason) for step in bundle.steps] == (
+            [("agent.codex", "RUNNING", None)]
+            if shared_account
+            else [
+                ("agent.codex", "FAILED", "QUOTA"),
+                (secondary_agent_id, "COMPLETED", None),
+            ]
+        )
         assert [
             (attempt.agent_id, attempt.profile_id, attempt.outcome) for attempt in bundle.attempts
-        ] == [
-            ("agent.codex", "profile.codex", "FAILED"),
-            (secondary_agent_id, secondary_profile_id, "SUCCEEDED"),
-        ]
+        ] == (
+            [("agent.codex", "profile.codex", "FAILED")]
+            if shared_account
+            else [
+                ("agent.codex", "profile.codex", "FAILED"),
+                (secondary_agent_id, secondary_profile_id, "SUCCEEDED"),
+            ]
+        )
         first = resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1")
-        second = resources.invocations.get_invocation_for_attempt(scope, "attempt.2.1")
-        assert first is not None and second is not None
+        assert first is not None
         assert first.plan.request.profile_id == "profile.codex"
-        assert second.plan.request.profile_id == secondary_profile_id
+        if shared_account:
+            assert first.phase == "RECEIVED"
+            assert first.receipt is not None
+            result = first.receipt.response.exchange.result
+            assert result is not None and result.outcome == "FAILED"
+            assert result.error is not None and result.error.kind == "VERIFIED_QUOTA"
+        second = resources.invocations.get_invocation_for_attempt(scope, "attempt.2.1")
+        assert (second is None) is shared_account
+        if not shared_account:
+            assert second is not None
+            assert second.plan.request.profile_id == secondary_profile_id
         assert resources.invocations.get_provider_session_ref(scope, "attempt.1.1") == (
             "thr-profile.codex"
         )
-        assert resources.invocations.get_provider_session_ref(scope, "attempt.2.1") == (
-            f"thr-{secondary_profile_id}"
-        )
-        assert "Diff against the base:" in second.plan.request.instructions
-        assert "+checkpoint before quota switch" in second.plan.request.instructions
-        assert "Created a safe checkpoint before quota." in second.plan.request.instructions
         workspace = resources.workspace_managers[0].resolve(workspace_ref(task_key.task_id))
         assert (workspace / "checkpoint.txt").read_text(encoding="ascii") == (
             "checkpoint before quota switch\n"
         )
-        assert (workspace / "result.txt").read_text(encoding="ascii") == (
-            "completed after profile switch\n"
-        )
+        if shared_account:
+            assert not (workspace / "result.txt").exists()
+            from agent_harness.core.product_runner_waits import QuotaWaitRegistry
+
+            wait = QuotaWaitRegistry(resources.paths.runner_quota_waits).get(
+                project_id, task_key.task_id
+            )
+            assert wait is not None
+            assert wait.next_check_at > datetime.now(UTC)
+        else:
+            assert second is not None
+            assert resources.invocations.get_provider_session_ref(scope, "attempt.2.1") == (
+                f"thr-{secondary_profile_id}"
+            )
+            assert "Diff against the base:" in second.plan.request.instructions
+            assert "+checkpoint before quota switch" in second.plan.request.instructions
+            assert "Created a safe checkpoint before quota." in second.plan.request.instructions
+            assert (workspace / "result.txt").read_text(encoding="ascii") == (
+                "completed after profile switch\n"
+            )
 
         stopped = controller.stop(
             _runtime_command("command.installed-profile-switch.stop", "STOP", 1)
