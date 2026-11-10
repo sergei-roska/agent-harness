@@ -692,6 +692,8 @@ class ProductTaskSubmissionService:
                 *(("VALIDATION", reference) for reference in stored.task.validation_artifact_refs),
             )
             artifacts: list[dict[str, Any]] = []
+            artifact_records: dict[tuple[str, str, str, str], ArtifactRecord] = {}
+            artifact_runs: dict[str, set[str]] = {}
             for category, reference in references:
                 if (
                     reference.scope.project_id != valid_project_id
@@ -706,6 +708,43 @@ class ProductTaskSubmissionService:
                 ):
                     raise ValueError("declared artifact history is missing or mismatched")
                 artifacts.append(_artifact_summary(artifact, category))
+                artifact_key = (
+                    reference.artifact_id,
+                    reference.scope.project_id,
+                    reference.scope.task_id,
+                    reference.scope.run_id,
+                )
+                artifact_records[artifact_key] = artifact
+                artifact_runs.setdefault(reference.artifact_id, set()).add(reference.scope.run_id)
+
+            review_target: dict[str, Any] | None = None
+            result_references = stored.task.result_artifact_refs
+            if (
+                stored.task.state == "WAITING_FOR_APPROVAL"
+                and stored.review is None
+                and stored.current_run is not None
+                and result_references
+            ):
+                candidate = result_references[-1]
+                candidate_key = (
+                    candidate.artifact_id,
+                    candidate.scope.project_id,
+                    candidate.scope.task_id,
+                    candidate.scope.run_id,
+                )
+                candidate_record = artifact_records.get(candidate_key)
+                if (
+                    candidate.scope == stored.current_run
+                    and artifact_runs.get(candidate.artifact_id) == {stored.current_run.run_id}
+                    and candidate_record is not None
+                ):
+                    review_target = {
+                        "run_id": candidate.scope.run_id,
+                        "artifact_id": candidate_record.artifact_id,
+                        "sha256": candidate_record.content_sha256,
+                        "byte_count": candidate_record.byte_count,
+                        "media_type": candidate_record.media_type,
+                    }
 
             task = stored.task
             return {
@@ -726,6 +765,7 @@ class ProductTaskSubmissionService:
                 },
                 "current_run": current_run,
                 "artifacts": artifacts,
+                "review_target": review_target,
                 "evidence": {
                     "task_journal_revision": stored.storage_revision,
                     "current_run_storage_revision": run_storage_revision,
