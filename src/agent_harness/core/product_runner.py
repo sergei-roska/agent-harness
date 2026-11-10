@@ -547,8 +547,8 @@ class ProductRunner:
     ) -> ProductTaskResumeDeliveryResult:
         """Recover then deliver one new queued resume under one Task lock and lease.
 
-        Retained claims are deliberately deferred until prior-claim crash reconciliation exists.
-        This facade is not wired into the Runtime owner loop.
+        The owner reconciler handles a retained prior claim on an earlier turn and invokes this
+        method only after durable `NO_DISPATCH` evidence permits forward delivery.
         """
         if type(request) is not StoredProductTaskResumeRequest or type(key) is not TaskKey:
             raise RunnerRefused("resume delivery requires exact stored request and TaskKey values")
