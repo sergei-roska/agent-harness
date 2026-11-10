@@ -115,9 +115,10 @@ retains the recovery lock through admission-bound consumption. Ordinary startup 
 section 216](docs/MASTER_PLAN.md#216-m2-p2b-2z-productrunner-proof-consumer-gate-implemented-offline-2026-11-09)
 and [section 219](docs/MASTER_PLAN.md#219-m2-p2b-active-task-boundary-recovery-wired-offline-2026-11-09).
 
-An M2 UI extension proposal is available at
-[docs/ui-review/m2-proposal/README.md](docs/ui-review/m2-proposal/README.md) for user review. It
-remains a static fixture; the account, Task, and Runtime screens are not product controls.
+The user accepted the static M2 UI design at
+[docs/ui-review/m2-proposal/README.md](docs/ui-review/m2-proposal/README.md) on 2026-11-10. It
+remains a fixture; the account, Task, and Runtime screens are not product controls. Implementation
+and accessibility, responsive, and end-to-end verification remain open.
 The Product Task API behavior contract is independently reviewed and user-approved in
 [docs/M2_PRODUCT_TASK_API_PROPOSAL.md](docs/M2_PRODUCT_TASK_API_PROPOSAL.md). Submissions received
 while Runtime is STOPPED or STOPPING and Task-scoped resume requests received while Runtime is
