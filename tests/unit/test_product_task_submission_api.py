@@ -25,6 +25,7 @@ from agent_harness.contracts import (
     RunRecord,
     RunScope,
     TaskRecord,
+    TaskState,
 )
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
 from agent_harness.contracts.product_task_resume import ProductTaskResumeRequest
@@ -339,6 +340,14 @@ class FakeReviewRunner:
             media_type="application/json",
             created_at=NOW,
         )
+        self.resources.execution.artifacts[
+            (
+                report_record.scope.project_id,
+                report_record.scope.task_id,
+                report_record.scope.run_id,
+                report_record.artifact_id,
+            )
+        ] = report_record
         report_reference = ArtifactReference(
             artifact_id=report_record.artifact_id,
             scope=report_record.scope,
@@ -1443,10 +1452,15 @@ def _detail_task(
 
 
 def _detail_run(
-    stored: StoredTaskRecord, artifact: ArtifactRecord | None = None
+    stored: StoredTaskRecord,
+    artifact: ArtifactRecord | None = None,
+    *,
+    artifacts: tuple[ArtifactRecord, ...] | None = None,
 ) -> StoredExecutionBundle:
     assert stored.current_run is not None
-    artifacts = () if artifact is None else (artifact,)
+    bundle_artifacts = (
+        artifacts if artifacts is not None else (() if artifact is None else (artifact,))
+    )
     return StoredExecutionBundle(
         storage_revision=7,
         bundle=ExecutionBundle(
@@ -1459,9 +1473,77 @@ def _detail_run(
                 created_at=NOW,
                 updated_at=NOW,
             ),
-            artifacts=artifacts,
+            artifacts=bundle_artifacts,
         ),
     )
+
+
+def _detail_artifact(
+    stored: StoredTaskRecord,
+    artifact_id: str,
+    *,
+    run_id: str | None = None,
+    digest: str = "b" * 64,
+    byte_count: int = 17,
+    media_type: str | None = "text/plain",
+) -> ArtifactRecord:
+    scope = RunScope(
+        project_id=PROJECT_ID,
+        task_id=stored.task.task_id,
+        run_id=run_id
+        or (stored.current_run.run_id if stored.current_run else "run.product-api.prior"),
+    )
+    return ArtifactRecord(
+        artifact_id=artifact_id,
+        scope=scope,
+        locator=artifact_locator(digest),
+        content_sha256=digest,
+        byte_count=byte_count,
+        media_type=media_type,
+        created_at=NOW,
+    )
+
+
+def _review_target_case(
+    resources: FakeResources,
+    task_id: str,
+    *,
+    result_references: tuple[ArtifactReference, ...],
+    artifact_records: tuple[ArtifactRecord, ...],
+    validation_references: tuple[ArtifactReference, ...] = (),
+    task_state: TaskState = "WAITING_FOR_APPROVAL",
+    with_run: bool = True,
+    review: TaskReviewDecision | None = None,
+) -> StoredTaskRecord:
+    stored = _detail_task(task_id=task_id, with_run=with_run)
+    task = stored.task.model_copy(
+        update={
+            "state": task_state,
+            "result_artifact_refs": result_references,
+            "validation_artifact_refs": validation_references,
+        }
+    )
+    stored = stored.model_copy(update={"task": task, "review": review})
+    resources.tasks.records[(PROJECT_ID, task_id)] = stored
+    if stored.current_run is not None:
+        current_run_artifacts = {
+            artifact.artifact_id: artifact
+            for artifact in artifact_records
+            if artifact.scope == stored.current_run
+        }
+        resources.execution.runs[stored.current_run] = _detail_run(
+            stored, artifacts=tuple(current_run_artifacts.values())
+        )
+    for artifact in artifact_records:
+        resources.execution.artifacts[
+            (
+                artifact.scope.project_id,
+                artifact.scope.task_id,
+                artifact.scope.run_id,
+                artifact.artifact_id,
+            )
+        ] = artifact
+    return stored
 
 
 def test_product_task_detail_returns_exact_task_run_and_declared_artifact_metadata() -> None:
@@ -1539,6 +1621,7 @@ def test_product_task_detail_returns_exact_task_run_and_declared_artifact_metada
         "task_journal_revision": 4,
         "current_run_storage_revision": 7,
     }
+    assert body["review_target"] is None
     assert "locator" not in response.content.decode()
     assert "private/path" not in response.content.decode()
     assert resources.validate_calls == 1
@@ -1546,6 +1629,259 @@ def test_product_task_detail_returns_exact_task_run_and_declared_artifact_metada
     assert resources.execution.run_calls == [stored.current_run]
     assert len(resources.execution.artifact_calls) == 1
     assert resources.submissions.register_calls == 0
+
+
+def test_product_task_detail_exposes_last_current_run_result_as_review_target() -> None:
+    service, resources, _ = make_service()
+    stored = _detail_task(task_id="task.product-api.review-target-last")
+    assert stored.current_run is not None
+    earlier = _detail_artifact(
+        stored,
+        "artifact.result.earlier",
+        run_id="run.product-api.prior",
+        digest="a" * 64,
+        byte_count=11,
+    )
+    selected = _detail_artifact(
+        stored,
+        "artifact.result.selected",
+        digest="b" * 64,
+        byte_count=29,
+        media_type="application/json",
+    )
+    validation = _detail_artifact(
+        stored,
+        "artifact.validation.current",
+        digest="c" * 64,
+        byte_count=37,
+        media_type="text/plain",
+    )
+    earlier_ref = ArtifactReference(artifact_id=earlier.artifact_id, scope=earlier.scope)
+    selected_ref = ArtifactReference(artifact_id=selected.artifact_id, scope=selected.scope)
+    validation_ref = ArtifactReference(artifact_id=validation.artifact_id, scope=validation.scope)
+    _review_target_case(
+        resources,
+        stored.task.task_id,
+        result_references=(earlier_ref, selected_ref),
+        validation_references=(validation_ref,),
+        artifact_records=(earlier, selected, validation),
+    )
+
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["review_target"] == {
+        "run_id": stored.current_run.run_id,
+        "artifact_id": selected.artifact_id,
+        "sha256": "b" * 64,
+        "byte_count": 29,
+        "media_type": "application/json",
+    }
+    assert resources.artifacts.read_calls == []
+    assert resources.review_runner.calls == []
+
+
+def test_product_task_detail_review_target_accepts_same_reference_in_both_categories() -> None:
+    service, resources, _ = make_service()
+    stored = _detail_task(task_id="task.product-api.review-target-duplicate-ref")
+    assert stored.current_run is not None
+    artifact = _detail_artifact(stored, "artifact.result.same-run")
+    reference = ArtifactReference(artifact_id=artifact.artifact_id, scope=artifact.scope)
+    _review_target_case(
+        resources,
+        stored.task.task_id,
+        result_references=(reference,),
+        validation_references=(reference,),
+        artifact_records=(artifact,),
+    )
+
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["review_target"] == {
+        "run_id": stored.current_run.run_id,
+        "artifact_id": artifact.artifact_id,
+        "sha256": "b" * 64,
+        "byte_count": 17,
+        "media_type": "text/plain",
+    }
+
+
+def test_product_task_detail_hides_ambiguous_cross_run_review_target() -> None:
+    service, resources, _ = make_service()
+    stored = _detail_task(task_id="task.product-api.review-target-ambiguous")
+    assert stored.current_run is not None
+    selected = _detail_artifact(stored, "artifact.result.same-id")
+    other_run = _detail_artifact(
+        stored,
+        selected.artifact_id,
+        run_id="run.product-api.prior",
+        digest="c" * 64,
+    )
+    selected_ref = ArtifactReference(artifact_id=selected.artifact_id, scope=selected.scope)
+    other_ref = ArtifactReference(artifact_id=other_run.artifact_id, scope=other_run.scope)
+    _review_target_case(
+        resources,
+        stored.task.task_id,
+        result_references=(selected_ref,),
+        validation_references=(other_ref,),
+        artifact_records=(selected, other_run),
+    )
+
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["review_target"] is None
+    assert {item["run_id"] for item in response.json()["artifacts"]} == {
+        stored.current_run.run_id,
+        "run.product-api.prior",
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["not_waiting", "no_result", "no_current_run", "last_result_other_run", "retained_review"],
+)
+def test_product_task_detail_hides_review_target_without_exact_eligibility(case: str) -> None:
+    service, resources, _ = make_service()
+    stored = _detail_task(
+        task_id=f"task.product-api.review-target-{case}", with_run=case != "no_current_run"
+    )
+    current = stored.current_run
+    current_run_id = current.run_id if current is not None else "run.product-api.prior"
+    selected_run_id = "run.product-api.prior" if case == "last_result_other_run" else current_run_id
+    artifact = _detail_artifact(
+        stored,
+        "artifact.result.target",
+        run_id=selected_run_id,
+    )
+    reference = ArtifactReference(artifact_id=artifact.artifact_id, scope=artifact.scope)
+    result_references = () if case == "no_result" else (reference,)
+    state: TaskState = "RUNNING" if case == "not_waiting" else "WAITING_FOR_APPROVAL"
+    review = None
+    if case == "retained_review":
+        review = TaskReviewDecision(
+            decision="APPROVED",
+            actor_id="operator.local",
+            decided_at=NOW,
+            result_artifact=reference,
+            result_artifact_sha256=artifact.content_sha256,
+            head_commit_id="a" * 40,
+        )
+    stored = _review_target_case(
+        resources,
+        stored.task.task_id,
+        result_references=result_references,
+        artifact_records=() if case == "no_result" else (artifact,),
+        task_state=state,
+        with_run=case != "no_current_run",
+        review=review,
+    )
+
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["review_target"] is None
+    if case == "retained_review":
+        assert stored.review is not None
+        assert stored.closure is None
+
+
+def test_product_review_post_revalidates_read_target_and_preserves_exact_retry() -> None:
+    service, resources, _ = make_service()
+    stored = _detail_task(task_id="task.product-api.review-target-changed")
+    assert stored.current_run is not None
+    original = _detail_artifact(stored, "artifact.result.original", digest="b" * 64)
+    original_ref = ArtifactReference(artifact_id=original.artifact_id, scope=original.scope)
+    stored = _review_target_case(
+        resources,
+        stored.task.task_id,
+        result_references=(original_ref,),
+        artifact_records=(original,),
+    )
+    review_scope = stored.current_run
+    assert review_scope is not None
+    app = make_app(service)
+    initial_detail = request(
+        app,
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}",
+    )
+    old_target = initial_detail.json()["review_target"]
+    assert old_target == {
+        "run_id": review_scope.run_id,
+        "artifact_id": original.artifact_id,
+        "sha256": original.content_sha256,
+        "byte_count": original.byte_count,
+        "media_type": original.media_type,
+    }
+
+    changed = _detail_artifact(stored, "artifact.result.changed", digest="c" * 64)
+    changed_ref = ArtifactReference(artifact_id=changed.artifact_id, scope=changed.scope)
+    updated_task = stored.task.model_copy(update={"result_artifact_refs": (changed_ref,)})
+    updated_stored = stored.model_copy(update={"task": updated_task, "storage_revision": 5})
+    resources.tasks.records[(PROJECT_ID, stored.task.task_id)] = updated_stored
+    resources.execution.runs[review_scope] = _detail_run(
+        updated_stored, artifacts=(original, changed)
+    )
+    resources.execution.artifacts[
+        (PROJECT_ID, stored.task.task_id, changed.scope.run_id, changed.artifact_id)
+    ] = changed
+
+    stale_decision = review(
+        app,
+        stored.task.task_id,
+        result_artifact_id=old_target["artifact_id"],
+        result_artifact_sha256=old_target["sha256"],
+    )
+    current_detail = request(
+        app,
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}",
+    )
+    new_target = current_detail.json()["review_target"]
+    accepted = review(
+        app,
+        stored.task.task_id,
+        result_artifact_id=new_target["artifact_id"],
+        result_artifact_sha256=new_target["sha256"],
+    )
+    exact_retry = review(
+        app,
+        stored.task.task_id,
+        result_artifact_id=new_target["artifact_id"],
+        result_artifact_sha256=new_target["sha256"],
+    )
+    closed_detail = request(
+        app,
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}",
+    )
+
+    assert stale_decision.status_code == 409
+    assert stale_decision.json()["error"]["code"] == "review_conflict"
+    assert current_detail.status_code == 200
+    assert new_target["artifact_id"] == changed.artifact_id
+    assert accepted.status_code == exact_retry.status_code == 200
+    assert accepted.json() == exact_retry.json()
+    assert closed_detail.status_code == 200
+    assert closed_detail.json()["review_target"] is None
 
 
 def test_product_task_detail_hides_absent_foreign_and_fixture_tasks_identically() -> None:
