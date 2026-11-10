@@ -5261,3 +5261,23 @@ light/dark themes and a narrow viewport. Browser mocks do not establish backend 
 Resume, cancellation, review and Runtime controls are still absent from the Product UI. P3, R1,
 live admission and M2 acceptance remain open. No live provider, account, credential, model or paid
 action was used.
+
+## 282. M2 Product Task cancellation UI (2026-11-11)
+
+Source commit: `5a743fc`.
+
+Product Task details can now queue a cancellation request for the exact selected nonterminal Task.
+The UI retains and verifies an independent tab-scoped request identity before POST, retries the same
+path and body after an uncertain response or reload, and matches the durable `REQUESTED` receipt to
+the Project, Task and request. The receipt reports intent only; current Task state continues to come
+from the detail API. A pending exact retry remains available when detail reads fail, but a new
+cancellation is disabled without a current matching detail. Other Task/Project contexts do not show
+the saved request's details. An explicit local discard does not withdraw the original request.
+
+The 44 focused shell tests passed; JavaScript syntax, scoped Ruff/format and diff checks passed.
+Independent review approved the change after copy and retry-visibility fixes. Headless browser tests
+with disposable mocks verified lost-response retry across reload, unchanged Task state after the
+receipt, retry while detail returns 503, and dark narrow-layout behavior. Those mocks do not establish
+backend cancellation, process termination or installed-owner behavior. Product resume, review and
+Runtime controls, P3, R1, live admission and M2 acceptance remain open. No live provider, account,
+credential, model or paid action was used.
