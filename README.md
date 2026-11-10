@@ -18,6 +18,8 @@ snapshot context without changing existing records. Capture and persistence are 
 [MASTER_PLAN section 277](docs/MASTER_PLAN.md#277-m2-r1-attempt-account-binding-context-validation-2026-11-10).
 The [ExecutionStore v2 migration direction](docs/M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) is
 independently reviewed; its maintenance fence, durable baseline and migration are not implemented.
+The independently reviewed [maintenance direction](docs/M2_MAINTENANCE_AUTHORITY_PROTOCOL.md)
+defines required admission and process fences; no authority or OS enforcement is implemented.
 ExecutionStore v1 writes now recheck format identity and metadata after taking the SQLite write
 lock, preventing a checked writer from writing after an intervening format change. See
 [MASTER_PLAN section 276](docs/MASTER_PLAN.md#276-m2-executionstore-post-lock-format-check-2026-11-10).

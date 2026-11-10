@@ -1450,6 +1450,8 @@ The model now has a separately reviewed pure validator for exact Run, Attempt an
 capture and persistence remain open. See [MASTER_PLAN section 277](MASTER_PLAN.md#277-m2-r1-attempt-account-binding-context-validation-2026-11-10).
 The [ExecutionStore v2 migration direction](M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) is reviewed,
 but its maintenance fence, baseline and implementation remain open.
+The [maintenance authority direction](M2_MAINTENANCE_AUTHORITY_PROTOCOL.md) passed independent
+review; its authority, cross-process admission and OS enforcement remain unimplemented gates.
 The existing ExecutionStore v1 writer now rechecks format identity and metadata after acquiring its
 write transaction; this bounded race fix does not implement migration or global maintenance. See
 [MASTER_PLAN section 276](MASTER_PLAN.md#276-m2-executionstore-post-lock-format-check-2026-11-10).

@@ -3,6 +3,8 @@
 Status: bounded migration direction independently reviewed on 2026-11-10. The maintenance
 authority, baseline, deployment enforcement and migration are not implemented. Do not enable v2
 writes, automatic observation rounds, or live dispatch on the basis of this document.
+The related [maintenance authority direction](M2_MAINTENANCE_AUTHORITY_PROTOCOL.md) is reviewed
+but not implemented; it does not establish that the current host can enforce the required fence.
 The existing v1 writer now rechecks its format after acquiring `BEGIN IMMEDIATE`; v2 writer and
 deployment fencing remain separate requirements. See [MASTER_PLAN section 276](MASTER_PLAN.md#276-m2-executionstore-post-lock-format-check-2026-11-10).
 

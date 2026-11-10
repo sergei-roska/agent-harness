@@ -5187,3 +5187,17 @@ The 88 focused binding, snapshot and Catalog tests passed. Scoped Ruff lint/form
 checks passed; independent review approved the implementation after a warning-leak regression was
 fixed. Selection capture, durable binding, migration, provider-boundary checks, retry scheduling
 and M2 acceptance remain open. No live provider, account, credential, model or paid action was used.
+
+## 278. M2 maintenance authority direction reviewed (2026-11-10)
+
+The [maintenance authority direction](M2_MAINTENANCE_AUTHORITY_PROTOCOL.md) passed independent
+review as a gated design. It specifies durable admission state, fresh authenticated authority
+responses, bounded leases and drain epochs, and a required OS boundary against untrusted same-UID
+access. It treats a one-shot manager integration and a separate broker as conditional options; no
+always-on privileged service is selected. Abandoned owner recovery must finish before maintenance
+closes admission, and ambiguous drain remains fenced for separate reconciliation.
+
+No maintenance authority, cross-process gate, deployment fence, authenticated baseline, OS
+containment proof or migration was implemented or exercised. The current local shared-user setup
+cannot be assumed to satisfy the required boundary. M2-R1, live admission and M2 remain open. No
+provider, account, credential, model or paid action was used.
