@@ -816,7 +816,7 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
         support_binary=str(support_binary),
     )
 
-    from agent_harness.contracts import GlobalInstructionBundle
+    from agent_harness.contracts import GlobalInstructionBundle, ProductTaskResumeRequest
     from agent_harness.core.product_runner import ProductRunner
     from agent_harness.core.product_snapshot import build_product_snapshot
 
@@ -838,6 +838,27 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
         created_at=datetime.now(UTC),
     )
 
+    runner = next(
+        binding.runner for binding in resources.bindings if binding.project_id == project_id
+    )
+    assert isinstance(runner, ProductRunner)
+    queued_task_key = asyncio.run(
+        runner.submit(
+            task_id="task.installed-active-recovery",
+            goal="Complete one local fake Codex Task.",
+            acceptance_criteria=("The offline fake Task reaches its normal review state.",),
+            snapshot_id="snapshot.installed-active-recovery",
+        )
+    )
+    resume_request = ProductTaskResumeRequest(
+        project_id=project_id,
+        task_id=queued_task_key.task_id,
+        client_request_id="request.installed-active-recovery",
+    )
+    queued_resume = resources.task_resumes.register(
+        resume_request.canonical_request_json.encode("ascii")
+    )
+
     controller = ProductRuntimeProcessController(
         root,
         RUNTIME,
@@ -853,20 +874,7 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
         assert first_owner is not None and first_owner.state == "RUNNING"
         assert first_owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
 
-        runner = next(
-            binding.runner for binding in resources.bindings if binding.project_id == project_id
-        )
-        assert isinstance(runner, ProductRunner)
-
-        def submit_and_wait(task_id: str) -> Any:
-            task_key = asyncio.run(
-                runner.submit(
-                    task_id=task_id,
-                    goal="Complete one local fake Codex Task.",
-                    acceptance_criteria=("The offline fake Task reaches its normal review state.",),
-                    snapshot_id="snapshot.installed-active-recovery",
-                )
-            )
+        def wait_for_review_state(task_key: Any) -> Any:
             deadline = time.monotonic() + 30
             stored = None
             while time.monotonic() < deadline:
@@ -883,9 +891,40 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
                 pytest.fail("the installed private fake Task did not reach a terminal review state")
             assert stored is not None
             assert stored.task.state == "WAITING_FOR_APPROVAL"
+
+            return stored
+
+        def submit_and_wait(task_id: str) -> Any:
+            task_key = asyncio.run(
+                runner.submit(
+                    task_id=task_id,
+                    goal="Complete one local fake Codex Task.",
+                    acceptance_criteria=("The offline fake Task reaches its normal review state.",),
+                    snapshot_id="snapshot.installed-active-recovery",
+                )
+            )
+            wait_for_review_state(task_key)
             return task_key
 
-        task_key = submit_and_wait("task.installed-active-recovery")
+        task_key = queued_task_key
+        first_task_state = wait_for_review_state(task_key)
+        delivered_resume = resources.task_resumes.get_by_identity(
+            project_id, task_key.task_id, resume_request.client_request_id
+        )
+        assert delivered_resume is not None
+        assert delivered_resume.receipt.delivery_state == "DELIVERED"
+        assert delivered_resume.receipt.request_sha256 == queued_resume.receipt.request_sha256
+        assert delivered_resume.receipt.latest_claim_id is not None
+        assert delivered_resume.receipt.latest_claim_event_kind == "DELIVERED"
+        first_claim = resources.task_resumes.get_claim(
+            project_id,
+            task_key.task_id,
+            resume_request.client_request_id,
+            delivered_resume.receipt.latest_claim_id,
+        )
+        assert first_claim is not None
+        assert [event.event_kind for event in first_claim.events] == ["ADMITTED", "DELIVERED"]
+        assert first_task_state.task.state == "WAITING_FOR_APPROVAL"
         stopped_first = controller.stop(
             _runtime_command("command.installed-active-recovery.active-stop", "STOP", 1)
         )

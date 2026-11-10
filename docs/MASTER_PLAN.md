@@ -4857,9 +4857,12 @@ Two direct reconciler cases passed, covering a fresh queued delivery and `ADMITT
 by delivery on a later owner turn. Two owner-loop tests passed, covering submission/resume priority
 alternation, queue checks before scheduler discovery, and existing Project rotation. Scoped Ruff,
 format, and mypy checks passed. The wider combined owner/recovery test command did not return a
-reliable result and was stopped; it is not acceptance evidence. No independent implementation
-review or installed-wheel owner delivery test has run. This offline integration does not close P3
-host recovery, R1 profile switching, cancellation delivery, live Codex use, or full T1 acceptance.
+reliable result and was stopped; it is not acceptance evidence. A source-external installed-wheel
+P2 process-bound child START/STOP smoke passed, while the installed active-Task/recovery case that
+would exercise queued resume delivery was skipped because the managed sandbox blocks the asyncio
+socketpair wakeup. No independent implementation review has run. This offline integration does not
+close P3 host recovery, R1 profile switching, cancellation delivery, live Codex use, or full T1
+acceptance.
 See the [resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md#owner-delivery), the
 [M2 delivery plan](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and the
 [README status](../README.md).
