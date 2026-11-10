@@ -374,6 +374,16 @@ class ProductTaskReviewResponseBody(BaseModel):
     review: ProductTaskReviewReceiptBody
 
 
+class ProductProjectSummaryBody(BaseModel):
+    """Bounded identity metadata for one existing Product Project."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: OpaqueId
+    name: str
+    config_revision: PositiveRevision
+
+
 class ProductTaskSubmissionService:
     """Validate and durably queue one Product request without creating a Task or dispatching."""
 
@@ -389,6 +399,46 @@ class ProductTaskSubmissionService:
             raise ValueError("a server-owned Product snapshot selector is required")
         self._resources = resources
         self._snapshot_selector = snapshot_selector
+
+    def list_projects(self) -> tuple[ProductProjectSummaryBody, ...]:
+        """Read current metadata for the unique Projects bound to existing resources."""
+        try:
+            self._resources.validate()
+            bindings = self._resources.bindings
+            if not isinstance(bindings, (tuple, list)) or not 1 <= len(bindings) <= 16:
+                raise ValueError("Product Project bindings are invalid")
+
+            project_ids: set[str] = set()
+            result: list[ProductProjectSummaryBody] = []
+            for binding in bindings:
+                project_id = _ID.validate_python(binding.project_id, strict=True)
+                role_id = _ID.validate_python(binding.role_id, strict=True)
+                if project_id in project_ids:
+                    raise ValueError("Product Project bindings are duplicated")
+                project_ids.add(project_id)
+
+                current = self._resources.configuration.get_latest_project(project_id)
+                if current is None or current.project_id != project_id:
+                    raise ValueError("bound Product Project is unavailable")
+                if role_id not in current.enabled_role_ids:
+                    raise ValueError("bound Product Role is not enabled")
+                exact = self._resources.configuration.get_project_revision(
+                    project_id, current.config_revision
+                )
+                if exact is None or exact != current or exact.project_id != project_id:
+                    raise ValueError("bound Product Project revision is inconsistent")
+                result.append(
+                    ProductProjectSummaryBody(
+                        project_id=project_id,
+                        name=current.name,
+                        config_revision=current.config_revision,
+                    )
+                )
+
+            self._resources.validate()
+            return tuple(sorted(result, key=lambda item: item.project_id))
+        except Exception as error:
+            raise _projects_unavailable() from error
 
     def submit(self, project_id: str, body: ProductTaskSubmissionBody) -> StoredProductSubmission:
         """Queue a validated request, resolving exact retries before current Project checks."""
@@ -1160,6 +1210,12 @@ def _unavailable() -> ProductTaskApiError:
     )
 
 
+def _projects_unavailable() -> ProductTaskApiError:
+    return ProductTaskApiError(
+        503, "product_projects_unavailable", "the Product Projects are unavailable"
+    )
+
+
 def _detail_unavailable() -> ProductTaskApiError:
     return ProductTaskApiError(
         503, "product_storage_unavailable", "the Product Task details are unavailable"
@@ -1299,6 +1355,22 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
                 503, "product_api_not_configured", "the Product Task API is not configured"
             )
         return selected
+
+    @router.get(
+        "/projects",
+        summary="List bound Product Projects",
+        description=(
+            "Returns bounded identity metadata for Projects bound to the existing Product Runtime. "
+            "Each Project is read independently, so the response is not an atomic cross-Project "
+            "snapshot."
+        ),
+    )
+    async def list_product_projects(request: Request) -> JSONResponse:
+        projects = await run_in_threadpool(_service(request).list_projects)
+        return JSONResponse(
+            {"projects": [item.model_dump(mode="json") for item in projects]},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @router.post("/projects/{project_id}/tasks")
     async def submit_product_task(
