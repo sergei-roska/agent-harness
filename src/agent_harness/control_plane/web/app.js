@@ -10,6 +10,7 @@
   const requestTimeout = 10000;
   const productRequested = new URLSearchParams(location.search).get('mode') === 'product';
   const productSubmissionStorageKey = 'harness-ui-product-submission-v1';
+  const productCancellationStorageKey = 'harness-ui-product-cancellation-v1';
   const state = {
     theme: root.dataset.theme,
     mode: productRequested ? 'product-loading' : 'detecting',
@@ -43,6 +44,12 @@
     productSubmissionInFlight: false,
     productSubmissionRequest: 0,
     productSubmissionError: null,
+    productCancellationRecord: null,
+    productCancellationRecordError: null,
+    productCancellationStorageError: null,
+    productCancellationInFlight: false,
+    productCancellationRequest: 0,
+    productCancellationError: null,
     currentProject: null,
     drafts: new Map(),
     taskRows: [],
@@ -369,7 +376,7 @@
         (state.mode === 'product' ? 'Project selection stays active across pages.' : 'Project data is unavailable.');
       document.getElementById('modeLabel').textContent = state.mode === 'product' ? 'Product data' : 'Product data unavailable';
       document.getElementById('modeNote').textContent = state.mode === 'product' ?
-        'Project details and current Tasks are read-only. Task requests can be queued; Runtime and provider actions are unavailable.' :
+        'Project details and current Tasks are read-only. Task and cancellation requests can be queued; Runtime, provider, resume and review actions are unavailable.' :
         'Product data could not be confirmed. Fixture data is not substituted.';
       return;
     }
@@ -491,13 +498,13 @@
     const body = el('div', { className: 'runtime-summary' });
     if (project) {
       body.append(el('div', { className: 'revision-line' }, [statusBadge('PRODUCT'), el('span', { text: project.project_id + ' / revision ' + project.config_revision })]));
-      body.append(el('p', { text: 'This Project is available to the local read-only view. Runtime and provider actions are not available here.' }));
+      body.append(el('p', { text: 'Project details and current Task records are read-only. Task and cancellation requests can be queued from Tasks; Runtime, provider, resume and review actions are unavailable.' }));
       body.append(keyed(button('Open Tasks', () => navigate('tasks'), 'primary', false), 'product-open-tasks'));
     } else {
       body.append(el('p', { className: 'inline-message warning', role: 'status', text: state.productProjects.length ? 'Choose a Project from the selector.' : 'No Project is available.' }));
     }
     app.append(card('Product Project', 'Existing resources', body));
-    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task requests can be queued. Current Task records are read-only; Runtime, provider, resume, cancel and review actions are unavailable.' }));
+    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task and cancellation requests can be queued. Current Task records are read-only; Runtime, provider, resume and review actions are unavailable.' }));
   }
 
   function renderProductTasks() {
@@ -560,7 +567,7 @@
       }
     }
     body.append(rows);
-    body.append(el('p', { className: 'help', text: 'Task states and Run details are read-only. Task actions are unavailable in this view.' }));
+    body.append(el('p', { className: 'help', text: 'Task states and Run details are read-only. Cancellation intent can be queued from Task details; its receipt does not confirm cancellation.' }));
     app.append(card('Current Tasks', 'Read only', body));
   }
 
@@ -849,6 +856,132 @@
     renderProductSubmissionState();
   }
 
+  function productCancellationMatchesSelection(record) {
+    return Boolean(record && state.mode === 'product' && activeRoute() === 'task-detail' &&
+      record.project_id === state.productProjectId && record.task_id === state.selectedSubmission);
+  }
+
+  function returnToProductCancellationTask(projectId, taskId) {
+    if (state.mode !== 'product' ||
+        !state.productProjects.some(item => item.project_id === projectId) ||
+        !validOpaqueProductId(taskId)) return;
+    if (state.productProjectId !== projectId) {
+      selector.value = projectId;
+      selector.dispatchEvent(new Event('change'));
+    }
+    navigate('task-detail/' + encodeURIComponent(taskId));
+  }
+
+  function renderProductCancellationState() {
+    if (state.mode === 'product' && activeRoute() === 'task-detail') {
+      const target = document.getElementById('productDetailBody');
+      if (target) renderKeepingFocus(target, () => renderProductTaskDetailBody(target));
+    }
+  }
+
+  async function requestProductCancellation(detail) {
+    if (state.productCancellationInFlight || state.productCancellationRecord ||
+        state.productCancellationRecordError || state.productCancellationStorageError ||
+        !productDetailMatchesSelection() || state.productDetail !== detail ||
+        state.productDetailInFlight || state.productDetailError ||
+        !['PENDING', 'RUNNING', 'WAITING_FOR_QUOTA', 'WAITING_FOR_APPROVAL', 'RECOVERING'].includes(detail.task.state)) return;
+    let requestId;
+    try {
+      requestId = createProductRequestId();
+    } catch (error) {
+      state.productCancellationError = error.message;
+      renderProductCancellationState();
+      return;
+    }
+    const bodyJson = JSON.stringify({ client_request_id: requestId });
+    const record = {
+      version: 1,
+      status: 'PENDING',
+      project_id: detail.task.project_id,
+      task_id: detail.task.task_id,
+      client_request_id: requestId,
+      body_json: bodyJson,
+    };
+    if (!saveProductCancellationRecord(record)) {
+      const failure = state.productCancellationStorageError || state.productCancellationError ||
+        'The cancellation request could not be saved.';
+      state.productCancellationError = failure + ' The request was not sent.';
+      renderProductCancellationState();
+      return;
+    }
+    await sendProductCancellationRecord(state.productCancellationRecord);
+  }
+
+  async function retryProductCancellation() {
+    if (state.productCancellationInFlight || !state.productCancellationRecord ||
+        state.productCancellationRecord.status !== 'PENDING') return;
+    await sendProductCancellationRecord(state.productCancellationRecord);
+  }
+
+  async function sendProductCancellationRecord(record) {
+    if (!record || record.status !== 'PENDING' || state.productCancellationInFlight) return;
+    const request = ++state.productCancellationRequest;
+    state.productCancellationInFlight = true;
+    state.productCancellationError = null;
+    renderProductCancellationState();
+    try {
+      const response = await api('/product/projects/' + encodeURIComponent(record.project_id) +
+        '/tasks/' + encodeURIComponent(record.task_id) + '/cancel', {
+          method: 'POST',
+          rawBody: record.body_json,
+        });
+      const receipt = validateProductCancellationReceipt(response, record);
+      const confirmed = {
+        version: 1,
+        status: 'CONFIRMED',
+        project_id: record.project_id,
+        task_id: record.task_id,
+        client_request_id: record.client_request_id,
+        body_json: record.body_json,
+        receipt,
+      };
+      if (!saveProductCancellationRecord(confirmed)) {
+        state.productCancellationError = 'A cancellation receipt arrived, but tab storage could not confirm it. The exact request and ID remain available here; retry resends the same request.';
+      } else {
+        state.productCancellationError = null;
+        const sameContext = productCancellationMatchesSelection(receipt);
+        setNotice(sameContext ?
+          'Cancellation request recorded for the selected Task. This confirms intent only.' :
+          'A cancellation request receipt was recorded. Details are hidden because the current view changed.', 'subtle');
+        if (sameContext) await loadProductTaskDetail();
+      }
+    } catch (error) {
+      state.productCancellationError = describeError(error) + ' The outcome may be unknown. The exact request and ID remain saved for retry.';
+    } finally {
+      if (state.productCancellationRequest === request) {
+        state.productCancellationInFlight = false;
+        renderProductCancellationState();
+      }
+    }
+  }
+
+  function discardPendingProductCancellation() {
+    if (state.productCancellationInFlight) return;
+    const accepted = window.confirm('The original cancellation request may already be retained. Discarding removes only this tab retry record; it does not withdraw the original request. Continue?');
+    if (!accepted || !clearProductCancellationRecord()) return;
+    setNotice('Local cancellation retry cleared. The original request may still be retained.', 'error');
+    renderProductCancellationState();
+  }
+
+  function discardInvalidProductCancellation() {
+    if (state.productCancellationInFlight) return;
+    const accepted = window.confirm('The saved cancellation request could not be validated. Its original may still be retained. Clearing local data does not withdraw it. Clear the local record?');
+    if (!accepted || !clearProductCancellationRecord()) return;
+    renderProductCancellationState();
+  }
+
+  function closeProductCancellationReceipt() {
+    if (state.productCancellationInFlight) return;
+    const accepted = window.confirm('The server retains the accepted cancellation request. Closing this receipt does not remove it. Another request could add duplicate intent. Close the local receipt?');
+    if (!accepted || !clearProductCancellationRecord()) return;
+    renderProductCancellationState();
+  }
+
   function productTaskRow(task, stale) {
     const row = el('article', { className: 'task-row' });
     const summary = el('div', { className: 'task-row-summary' });
@@ -864,8 +997,10 @@
   function renderProductTaskDetail() {
     const project = selectedProductProject();
     const taskId = state.selectedSubmission;
-    app.append(heading('Tasks / Details', 'Task details', project && taskId ? 'Read-only details for the selected Task.' : 'Choose a Task from the current Project page.', keyed(button('Back to Tasks', () => navigate('tasks'), '', !project), 'product-back-tasks')));
+    app.append(heading('Tasks / Details', 'Task details', project && taskId ? 'Review the selected Task. Cancellation requests record intent only.' : 'Choose a Task from the current Project page.', keyed(button('Back to Tasks', () => navigate('tasks'), '', !project), 'product-back-tasks')));
     if (!project || !taskId) {
+      const cancellationPanel = renderProductCancellationPanel(null);
+      if (cancellationPanel) app.append(cancellationPanel);
       app.append(el('article', { className: 'card empty-state' }, [
         el('h2', { text: 'No Task selected' }),
         el('p', { text: 'Open details from a Task row in the selected Project.' }),
@@ -881,7 +1016,9 @@
   function renderProductTaskDetailBody(target) {
     target.replaceChildren();
     const detail = productDetailMatchesSelection() ? state.productDetail : null;
+    const cancellationPanel = renderProductCancellationPanel(detail);
     if (!detail) {
+      if (cancellationPanel) target.append(cancellationPanel);
       if (state.productDetailError) {
         target.append(el('article', { className: 'card empty-state' }, [
           el('h2', { text: 'Task details unavailable' }),
@@ -940,7 +1077,88 @@
       artifacts.append(el('p', { className: 'help', text: 'No Task-declared artifact metadata is available.' }));
     }
     target.append(card('Declared artifact metadata', 'Not byte-verified', artifacts));
-    target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Read-only: Task, Runtime and provider actions are unavailable.' }));
+    if (cancellationPanel) target.append(cancellationPanel);
+    target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Task state is read-only. A cancellation request records intent only and does not confirm cancellation. Runtime, provider, resume and review actions are unavailable.' }));
+  }
+
+  function renderProductCancellationPanel(detail) {
+    if (state.productCancellationRecordError) {
+      return card('Cancellation request needs attention', 'Retry protection', el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productCancellationRecordError }),
+        el('p', { className: 'inline-message warning', role: 'note', text: 'The original request may still be retained. Clearing local data does not cancel it.' }),
+        keyed(button('Discard invalid local record', discardInvalidProductCancellation), 'product-cancel-discard-invalid'),
+      ]));
+    }
+    const record = state.productCancellationRecord;
+    if (record && !productCancellationMatchesSelection(record)) {
+      const body = el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message warning', role: 'status', text: 'A cancellation request for another Task needs attention. Its details are hidden here.' }),
+      ]);
+      if (state.productProjects.some(item => item.project_id === record.project_id)) {
+        body.append(keyed(button('Return to original Task', () => returnToProductCancellationTask(record.project_id, record.task_id)), 'product-cancel-return'));
+      } else {
+        body.append(el('p', { className: 'help', text: 'The original Project is unavailable. Retry protection remains active.' }));
+      }
+      return card('Another Task request needs attention', 'Request details hidden', body);
+    }
+    if (record && record.status === 'PENDING') {
+      const body = el('div', { className: 'runtime-summary' });
+      body.append(el('p', { className: 'inline-message warning', role: 'status', text: 'No receipt is confirmed. The original request may already be retained. Retry sends the exact saved request and ID.' }));
+      body.append(el('p', { className: 'help', text: 'A recorded request is intent only. If Runtime is stopped or stopping, it remains queued until a later START.' }));
+      if (state.productCancellationError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productCancellationError }));
+      if (state.productCancellationStorageError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productCancellationStorageError }));
+      const controls = el('div', { className: 'actions' });
+      controls.append(keyed(button(state.productCancellationInFlight ? 'Sending exact request...' : 'Retry exact request', retryProductCancellation, 'primary', state.productCancellationInFlight), 'product-cancel-retry'));
+      controls.append(keyed(button('Refresh Task details', loadProductTaskDetail, '', state.productDetailInFlight), 'product-cancel-refresh'));
+      controls.append(keyed(button('Discard local retry', discardPendingProductCancellation, '', state.productCancellationInFlight), 'product-cancel-discard'));
+      body.append(controls);
+      body.append(el('p', { className: 'help', text: 'Discarding removes only this tab retry record; it does not withdraw the original request.' }));
+      return card('Cancellation request awaiting confirmation', 'Exact retry retained', body);
+    }
+    if (record && record.status === 'CONFIRMED') {
+      const body = el('div', { className: 'runtime-summary' });
+      body.append(el('div', { className: 'detail-status' }, [statusBadge(record.receipt.request_status)]));
+      body.append(el('p', { text: 'The cancellation request was recorded. This does not confirm that the Task was canceled or that a provider stopped.' }));
+      body.append(el('p', { className: 'help', text: 'If Runtime is stopped or stopping, the request remains queued until a later START. Task state below comes from the current detail read.' }));
+      body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Request recorded' }), el('span', { text: record.receipt.recorded_at })]));
+      if (state.productCancellationStorageError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productCancellationStorageError }));
+      const controls = el('div', { className: 'actions' });
+      controls.append(keyed(button('Refresh Task details', loadProductTaskDetail, '', state.productDetailInFlight), 'product-cancel-refresh'));
+      controls.append(keyed(button('Close receipt and continue', closeProductCancellationReceipt, '', state.productCancellationInFlight), 'product-cancel-close'));
+      body.append(controls);
+      return card('Cancellation request recorded', 'REQUESTED is not Task status', body);
+    }
+    if (state.productCancellationStorageError) {
+      const body = el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productCancellationStorageError }),
+      ]);
+      if (state.productCancellationError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productCancellationError }));
+      body.append(keyed(button('Retry tab storage check', () => {
+        restoreProductCancellationRecord();
+        renderProductCancellationState();
+      }), 'product-cancel-storage-retry'));
+      return card('Cancellation request unavailable', 'Retry protection', body);
+    }
+    if (!detail) return null;
+    const task = detail.task;
+    const terminal = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(task.state);
+    const knownState = ['PENDING', 'RUNNING', 'WAITING_FOR_QUOTA', 'WAITING_FOR_APPROVAL', 'RECOVERING', 'COMPLETED', 'FAILED', 'CANCELLED'].includes(task.state);
+    const unavailable = !knownState || terminal || state.productDetailInFlight || state.productDetailError || !productDetailMatchesSelection();
+    const body = el('div', { className: 'runtime-summary' }, [
+      el('p', { className: 'help', text: 'This requests cancellation of the selected Task. It does not reverse work already completed.' }),
+    ]);
+    if (state.productCancellationError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productCancellationError }));
+    if (terminal) {
+      body.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'This Task is already in a terminal state. A new cancellation request is unavailable.' }));
+    } else if (!knownState || state.productDetailError) {
+      body.append(el('p', { className: 'inline-message warning', role: 'status', text: 'The current Task state could not be verified. Refresh details before requesting cancellation.' }));
+    } else if (state.productDetailInFlight) {
+      body.append(el('p', { className: 'inline-message pending', role: 'status', text: 'Refreshing Task details. Cancellation is disabled until that read finishes.' }));
+    } else {
+      body.append(el('p', { className: 'help', text: 'If Runtime is stopped or stopping, the request waits until it starts again.' }));
+    }
+    body.append(keyed(button('Request cancellation', () => requestProductCancellation(detail), '', unavailable), 'product-request-cancel'));
+    return card('Request Task cancellation', 'Cancellation request', body);
   }
 
   function validateProductProjects(projects) {
@@ -1084,6 +1302,109 @@
     }
   }
 
+  function validateProductCancellationReceipt(response, record) {
+    const receipt = response && response.cancellation;
+    if (!receipt || receipt.project_id !== record.project_id || receipt.task_id !== record.task_id ||
+        receipt.client_request_id !== record.client_request_id ||
+        !Number.isInteger(receipt.sequence) || receipt.sequence < 1 ||
+        receipt.request_status !== 'REQUESTED' || typeof receipt.recorded_at !== 'string' ||
+        !Number.isFinite(Date.parse(receipt.recorded_at))) {
+      throw new Error('The cancellation receipt could not be matched to this request.');
+    }
+    return {
+      project_id: receipt.project_id,
+      task_id: receipt.task_id,
+      client_request_id: receipt.client_request_id,
+      sequence: receipt.sequence,
+      request_status: 'REQUESTED',
+      recorded_at: receipt.recorded_at,
+    };
+  }
+
+  function validateStoredProductCancellation(value) {
+    const expectedKeys = value && value.status === 'CONFIRMED' ?
+      'body_json,client_request_id,project_id,receipt,status,task_id,version' :
+      'body_json,client_request_id,project_id,status,task_id,version';
+    if (!value || Object.keys(value).sort().join(',') !== expectedKeys || value.version !== 1 ||
+        !['PENDING', 'CONFIRMED'].includes(value.status) ||
+        !validOpaqueProductId(value.project_id) || !validOpaqueProductId(value.task_id) ||
+        !validOpaqueProductId(value.client_request_id) || typeof value.body_json !== 'string' ||
+        value.body_json.length > 256) {
+      throw new Error('saved cancellation identity is invalid');
+    }
+    const body = JSON.parse(value.body_json);
+    if (!body || Object.keys(body).sort().join(',') !== 'client_request_id' ||
+        body.client_request_id !== value.client_request_id) {
+      throw new Error('saved cancellation body is invalid');
+    }
+    if (value.status === 'CONFIRMED') {
+      return { ...value, receipt: validateProductCancellationReceipt({ cancellation: value.receipt }, value) };
+    }
+    return value;
+  }
+
+  function restoreProductCancellationRecord() {
+    state.productCancellationRecordError = null;
+    state.productCancellationStorageError = null;
+    state.productCancellationError = null;
+    let serialized;
+    try {
+      serialized = sessionStorage.getItem(productCancellationStorageKey);
+    } catch (error) {
+      state.productCancellationStorageError = 'Tab storage is unavailable. Cancellation retry is disabled until saved state can be read.';
+      state.productCancellationRecord = null;
+      return;
+    }
+    if (serialized === null) {
+      state.productCancellationRecord = null;
+      return;
+    }
+    try {
+      state.productCancellationRecord = validateStoredProductCancellation(JSON.parse(serialized));
+    } catch (error) {
+      state.productCancellationRecordError = 'Saved cancellation data is invalid. New cancellation requests are disabled to protect its identity.';
+      state.productCancellationRecord = null;
+    }
+  }
+
+  function saveProductCancellationRecord(record) {
+    let validated;
+    try {
+      validated = validateStoredProductCancellation(record);
+    } catch (error) {
+      state.productCancellationError = 'The saved cancellation request failed local validation.';
+      return false;
+    }
+    try {
+      const serialized = JSON.stringify(record);
+      sessionStorage.setItem(productCancellationStorageKey, serialized);
+      if (sessionStorage.getItem(productCancellationStorageKey) !== serialized) {
+        throw new Error('tab storage did not preserve the cancellation request');
+      }
+      state.productCancellationRecord = validated;
+      state.productCancellationRecordError = null;
+      state.productCancellationStorageError = null;
+      return true;
+    } catch (error) {
+      state.productCancellationStorageError = 'The saved cancellation request could not be confirmed in this tab.';
+      return false;
+    }
+  }
+
+  function clearProductCancellationRecord() {
+    try {
+      sessionStorage.removeItem(productCancellationStorageKey);
+      state.productCancellationRecord = null;
+      state.productCancellationRecordError = null;
+      state.productCancellationStorageError = null;
+      state.productCancellationError = null;
+      return true;
+    } catch (error) {
+      state.productCancellationStorageError = 'Tab storage could not clear the local cancellation record.';
+      return false;
+    }
+  }
+
   async function loadProductProjects() {
     state.mode = 'product-loading';
     state.productProjectsError = null;
@@ -1092,6 +1413,7 @@
       const result = await api('/product/projects');
       state.productProjects = validateProductProjects(result.projects);
       restoreProductSubmissionRecord();
+      restoreProductCancellationRecord();
       if (!state.productProjects.some(item => item.project_id === state.productProjectId)) {
         state.productProjectId = state.productProjects[0] ? state.productProjects[0].project_id : '';
       }
@@ -1209,6 +1531,7 @@
       if (!result || !result.task || result.task.project_id !== project.project_id ||
           result.task.task_id !== taskId || !Array.isArray(result.task.acceptance_criteria) ||
           !Array.isArray(result.task.constraints) || !Array.isArray(result.artifacts) ||
+          !['PENDING', 'RUNNING', 'WAITING_FOR_QUOTA', 'WAITING_FOR_APPROVAL', 'RECOVERING', 'COMPLETED', 'FAILED', 'CANCELLED'].includes(result.task.state) ||
           !(result.current_run === null || typeof result.current_run === 'object')) {
         throw new Error('The Product Task detail response is invalid.');
       }
@@ -1869,7 +2192,7 @@
       if (productRequested) {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. Task requests can be queued; other actions are unavailable.', '');
+        setNotice('Connected. Task and cancellation requests can be queued; Runtime, provider, resume and review actions are unavailable.', '');
         return;
       }
       const status = await api('/status');
@@ -1886,7 +2209,7 @@
       } else {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. Task requests can be queued; other actions are unavailable.', 'subtle');
+        setNotice('Connected. Task and cancellation requests can be queued; Runtime, provider, resume and review actions are unavailable.', 'subtle');
       }
     } catch (error) {
       if (state.mode === 'fixture') state.configured = false;
