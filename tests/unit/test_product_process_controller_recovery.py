@@ -1023,6 +1023,184 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
                 candidate.process.wait(timeout=10)
 
 
+def test_installed_wheel_product_owner_interrupts_and_drains_active_task_cancellation(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed-wheel interpreter")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    try:
+        writer, reader = socket.socketpair()
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks local socketpair creation")
+    try:
+        writer.send(b"x")
+        assert reader.recv(1) == b"x"
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks the asyncio socketpair wakeup")
+    finally:
+        writer.close()
+        reader.close()
+
+    fixture_role_id = "role.codex.test-fixture"
+    root = _valid_root(tmp_path, role_id=fixture_role_id)
+    LocalOwnerLock(root).acquire().close()
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-fake-codex"
+    prepare_fake_app_server(fake_codex, wait_for_cancel=True)
+    provider_digest, profiles_root = _configure_codex_capsule(
+        root,
+        role_id=fixture_role_id,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+
+    from agent_harness.contracts import (
+        GlobalInstructionBundle,
+        ProductTaskCancellationRequest,
+    )
+    from agent_harness.core.product_runner import ProductRunner
+    from agent_harness.core.product_snapshot import build_product_snapshot
+
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=provider_digest
+    ).open_existing()
+    project_id = "project.alpha"
+    snapshot_id = "snapshot.installed-active-cancellation"
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.codex", "agent.fake"),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.installed-active-cancellation",
+            revision=1,
+            text="Run only the local fixed fake AppServer fixture.",
+        ),
+        snapshot_id=snapshot_id,
+        created_at=datetime.now(UTC),
+    )
+    runner = next(
+        binding.runner for binding in resources.bindings if binding.project_id == project_id
+    )
+    assert isinstance(runner, ProductRunner)
+    profile_home = profiles_root / "profile.codex" / "codex"
+    ready_marker = profile_home / ".agent-harness-offline-cancel-ready"
+    interrupt_marker = profile_home / ".agent-harness-offline-cancel-interrupted"
+    task_key = asyncio.run(
+        runner.submit(
+            task_id="task.installed-active-cancellation",
+            goal="Wait for the retained owner cancellation request.",
+            acceptance_criteria=("The fixed fake turn remains cancellable.",),
+            snapshot_id=snapshot_id,
+        )
+    )
+    controller = ProductRuntimeProcessController(
+        root,
+        RUNTIME,
+        _offline_composition=ProductOfflineComposition(),
+    )
+    try:
+        started = controller.start(
+            _runtime_command("command.installed-active-cancellation.start", "START", 0)
+        )
+        assert started.wait_status == "RESOLVED"
+        assert started.command is not None and started.command.outcome == "SUCCEEDED"
+        owner = started.inspection.head.owner if started.inspection.head is not None else None
+        assert owner is not None and owner.state == "RUNNING"
+        assert owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                if ready_marker.read_bytes() == b"ready\n":
+                    break
+            except FileNotFoundError:
+                pass
+            time.sleep(0.05)
+        assert ready_marker.read_bytes() == b"ready\n"
+
+        request = ProductTaskCancellationRequest(
+            project_id=project_id,
+            task_id=task_key.task_id,
+            client_request_id="request.installed-active-cancellation",
+        )
+        queued = resources.task_cancellations.register(
+            request.canonical_request_json.encode("ascii")
+        )
+        assert queued.request == request
+        assert queued.receipt.request_status == "REQUESTED"
+
+        current = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            current = resources.tasks.get_task(task_key)
+            if current is not None and current.task.state in (
+                "COMPLETED",
+                "FAILED",
+                "CANCELLED",
+            ):
+                break
+            time.sleep(0.05)
+        assert current is not None and current.task.state == "CANCELLED"
+        assert current.closure is not None
+        assert interrupt_marker.read_bytes() == b"ready\n"
+        assert current.current_run is not None
+
+        scope = current.current_run
+        stored_run = resources.execution.get_run_bundle(scope)
+        assert stored_run is not None
+        assert stored_run.bundle.run.state == "CANCELLED"
+        assert len(stored_run.bundle.attempts) == 1
+        attempt = stored_run.bundle.attempts[0]
+        assert attempt.outcome == "CANCELLED"
+        invocation = resources.invocations.get_invocation_for_attempt(scope, attempt.attempt_id)
+        assert invocation is not None and invocation.receipt is not None
+        result = invocation.receipt.response.exchange.result
+        assert result is not None
+        assert result.outcome == "CANCELLED"
+        assert result.process_terminated is True
+
+        process_uses = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+        assert process_uses.next_cursor is None
+        task_uses = [
+            record
+            for record in process_uses.records
+            if json.loads(record.intent.intent_payload)["purpose"] == "TASK_ATTEMPT"
+        ]
+        assert len(task_uses) == 1
+        assert [event.event_kind for event in task_uses[0].events] == ["OBSERVED"]
+
+        ready_marker.unlink(missing_ok=True)
+        interrupt_marker.unlink(missing_ok=True)
+        stopped = controller.stop(
+            _runtime_command("command.installed-active-cancellation.stop", "STOP", 1)
+        )
+        assert stopped.wait_status == "RESOLVED"
+        assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+        assert stopped.child_exit_code == 0
+        assert stopped.inspection.lock_status == "AVAILABLE"
+        drained = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+        assert drained.next_cursor is None and len(drained.records) == 2
+        assert all(
+            len(record.events) == 1 and record.events[0].event_kind == "OBSERVED"
+            for record in drained.records
+        )
+    finally:
+        ready_marker.unlink(missing_ok=True)
+        interrupt_marker.unlink(missing_ok=True)
+        for candidate in controller._candidates:
+            if candidate.process.poll() is None:
+                candidate.process.terminate()
+                candidate.process.wait(timeout=10)
+
+
 def test_installed_wheel_controller_recovers_partial_proof_and_drains_stop(
     tmp_path: Path,
 ) -> None:

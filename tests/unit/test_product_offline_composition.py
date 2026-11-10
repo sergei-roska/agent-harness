@@ -65,6 +65,28 @@ def test_fake_app_server_reports_effective_thread_sandbox(
     )
 
 
+def test_fake_wrapper_validation_opens_fifo_without_blocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fifo = tmp_path / "codex-fifo"
+    os.mkfifo(fifo, 0o700)
+    original_open = os.open
+
+    def open_fifo_without_blocking(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        *args: Any,
+        **kwargs: Any,
+    ) -> int:
+        if os.fsdecode(path) == str(fifo):
+            assert flags & getattr(os, "O_NONBLOCK", 0)
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_fifo_without_blocking)
+    with pytest.raises(ValueError, match="fixed fake AppServer"):
+        offline.ProductOfflineComposition.validate_binary(fifo)
+
+
 def test_exact_process_observation_rejects_invalid_pid_and_unknown_proc(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

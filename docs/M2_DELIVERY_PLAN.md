@@ -1266,8 +1266,12 @@ The bounded fixed-fake Task-closure STOP/drain probe in P3c, child-death-during-
 in P3d, delayed owner-lock gate in P3e, injected process-observation gate in P3f, injected
 owner-lock-observation gate in P3g, installed ClaimStart-before-READY recovery in P3h,
 pre-ClaimStart same-command retry in P3i, after-intent/before-spawn recovery in P3j, and
-before-intent same-command retry in P3k are
-partial evidence; they do not satisfy the cancellation or process-containment requirements below.
+before-intent same-command retry in P3k are partial evidence; they do not satisfy the full crash,
+refusal, cancellation, or process-containment requirements below. A separate T1 installed-wheel
+offline test now holds a fake Codex turn until active Task cancellation sends `turn/interrupt`, then
+verifies journal-derived cancellation and owner STOP. This is one cancellation scenario, not the P3
+failure matrix, real systemd containment, or host recovery acceptance; see
+[MASTER_PLAN section 265](MASTER_PLAN.md#265-m2-t1-active-owner-cancellation-interrupts-installed-fake-codex-turn-offline-2026-11-10).
 Accept crash points before intent commit; after intent and before spawn across the supported launch
 path (P3j and P3k are fixed-fake partial evidence); after scope creation before acknowledgement; after
 observation; at turn-start; during exact stop; during proof append, including a durable append whose

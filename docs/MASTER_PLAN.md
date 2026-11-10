@@ -4934,3 +4934,27 @@ containment, and full T1/M2 acceptance remain open. See the
 [cancellation protocol](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md),
 [M2 delivery plan](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path), and
 [README status](../README.md).
+
+## 265. M2-T1 active owner cancellation interrupts installed fake Codex turn offline (2026-11-10)
+
+The user selected active Task interruption and visit drain. Requests received while the Runtime is
+STOPPED or STOPPING remain retained until the next START. A source-external installed-wheel
+regression uses the private `ProductOfflineComposition` with an exact test-only fake AppServer
+wrapper that holds a turn until the owner sends `turn/interrupt`. It confirms CANCELLED Task, Run and
+Attempt records and a terminal invocation receipt with `process_terminated=true`, then verifies a
+successful owner STOP. Outcome assertions use retained Task, execution and invocation journals.
+
+The fixture wrapper opens only through the exact offline composition allowlist and the blocked turn
+wait is released by `turn/interrupt`; owner teardown bounds a failed test. A FIFO validation check
+confirms wrapper inspection refuses a nonregular path without blocking. Ruff lint/format, targeted
+mypy, the 10-test offline composition module and the installed-wheel active cancellation test passed.
+An offline wheel build also succeeded. Independent review approved the cancellation and wrapper
+changes. No real Codex process, systemd/cgroup containment, live account, model turn, or paid action
+was used. The process-use rows remain `OBSERVED`; this is not `PROVEN_EMPTY` evidence.
+
+This supplies one offline active-cancellation scenario for T1 and partial cancellation evidence for
+P3. It does not close the full P3 crash/refusal/cancellation matrix, host process-containment or
+recovery acceptance, end-to-end Product API acceptance, Product UI, or full T1/M2. See the
+[Product cancellation protocol](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md),
+[P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain),
+and [README status](../README.md).

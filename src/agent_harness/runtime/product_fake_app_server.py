@@ -1,21 +1,33 @@
-"""Fixed stdio AppServer fixture for the private offline Product composition."""
+"""Fixed stdio AppServer fixture for the private offline Product composition.
+
+One explicit test-only wrapper mode holds a turn until the Product owner interrupts it.
+"""
 
 from __future__ import annotations
 
 import json
 import os
 import sys
+import threading
 import tomllib
+from pathlib import Path
 from typing import Any
 
 _THREAD_ID = "thr-offline-fixture"
 _TURN_ID = "turn-offline-fixture"
 _DEFAULT_USER_AGENT = "codex_cli_rs/0.166.0 (Fake; x86_64) fake"
+_CANCEL_READY_FILE = ".agent-harness-offline-cancel-ready"
+_CANCEL_INTERRUPT_FILE = ".agent-harness-offline-cancel-interrupted"
+_WRITE_LOCK = threading.Lock()
+_INTERRUPTED = threading.Event()
+_WAITING_FOR_INTERRUPT = False
+_CANCEL_WAIT_TEST = False
 
 
 def _emit(value: dict[str, Any]) -> None:
-    sys.stdout.buffer.write(json.dumps(value, separators=(",", ":")).encode("ascii") + b"\n")
-    sys.stdout.buffer.flush()
+    with _WRITE_LOCK:
+        sys.stdout.buffer.write(json.dumps(value, separators=(",", ":")).encode("ascii") + b"\n")
+        sys.stdout.buffer.flush()
 
 
 def _respond(request_id: Any, result: Any) -> None:
@@ -54,7 +66,45 @@ def _effective_sandbox(requested: Any, cwd: str) -> dict[str, Any]:
     return {"type": "unsupported"}
 
 
+def _write_cancel_marker(name: str) -> None:
+    home = Path(os.environ["CODEX_HOME"])
+    if not home.is_absolute():
+        raise RuntimeError("fake AppServer CODEX_HOME must be absolute")
+    descriptor = os.open(
+        home / name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(b"ready\n")
+
+
+def _emit_interrupted_turn() -> None:
+    _emit(
+        {
+            "method": "turn/completed",
+            "params": {
+                "threadId": _THREAD_ID,
+                "turn": {
+                    "id": _TURN_ID,
+                    "items": [],
+                    "status": "interrupted",
+                    "error": None,
+                },
+            },
+        }
+    )
+
+
+def _complete_cancel_wait_turn() -> None:
+    global _WAITING_FOR_INTERRUPT
+    _INTERRUPTED.wait()
+    _WAITING_FOR_INTERRUPT = False
+    _emit_interrupted_turn()
+
+
 def _handle(request: dict[str, Any]) -> None:
+    global _WAITING_FOR_INTERRUPT
     request_id = request.get("id")
     method = request.get("method")
     params = request.get("params") or {}
@@ -123,6 +173,12 @@ def _handle(request: dict[str, Any]) -> None:
         )
     elif method == "turn/start":
         _respond(request_id, {"turn": {"id": _TURN_ID, "items": [], "status": "inProgress"}})
+        if _CANCEL_WAIT_TEST:
+            _WAITING_FOR_INTERRUPT = True
+            _INTERRUPTED.clear()
+            _write_cancel_marker(_CANCEL_READY_FILE)
+            threading.Thread(target=_complete_cancel_wait_turn, daemon=True).start()
+            return
         _emit(
             {
                 "method": "item/completed",
@@ -149,20 +205,20 @@ def _handle(request: dict[str, Any]) -> None:
         )
     elif method == "turn/interrupt":
         _respond(request_id, {})
-        _emit(
-            {
-                "method": "turn/completed",
-                "params": {
-                    "threadId": _THREAD_ID,
-                    "turn": {"id": _TURN_ID, "items": [], "status": "interrupted", "error": None},
-                },
-            }
-        )
+        if _WAITING_FOR_INTERRUPT:
+            _write_cancel_marker(_CANCEL_INTERRUPT_FILE)
+            _INTERRUPTED.set()
+            return
+        _emit_interrupted_turn()
     else:
         _emit({"id": request_id, "error": {"code": -32601, "message": "method not found"}})
 
 
 def main() -> None:
+    global _CANCEL_WAIT_TEST
+    if sys.argv[1:2] == ["--offline-cancel-test"]:
+        _CANCEL_WAIT_TEST = True
+        del sys.argv[1]
     for raw in sys.stdin.buffer:
         try:
             message = json.loads(raw)

@@ -48,9 +48,9 @@ exercise installed-wheel Product owner recovery or real Codex execution. See [MA
 229](docs/MASTER_PLAN.md#229-m2-productrunner-fake-appserver-path-passed-with-real-scopes-2026-11-09).
 
 P3 now has a separate private `CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1` owner composition and child
-entrypoint. The complete fake-port `ProductOfflineComposition` remains unchanged. The new mode binds
-real systemd/process-use launch, observation, cleanup and recovery to its own persisted basis; ordinary
-startup still selects `FIXED_FAKE_V1`. Cross-mode START/recovery checks refuse before host
+entrypoint. It remains separate from the fake-port `ProductOfflineComposition`; ordinary startup
+still selects `FIXED_FAKE_V1`. The new mode binds real systemd/process-use launch, observation,
+cleanup and recovery to its own persisted basis. Cross-mode START/recovery checks refuse before host
 observations or Task scans. A host-gated installed-wheel test covers fake Task scope observation,
 STOP empty proof and same-mode clean restart. Its fixture now pins private copies of the local
 systemd tools and the actual user-manager/cgroup roots. The supported Python 3.13.12 runtime has no
@@ -68,6 +68,14 @@ require the systemd-test basis capsule digest; an offline registration/claim/rea
 passes. Full P3 recovery, crash/refusal and cancellation acceptance remain open. See [MASTER_PLAN section
 231](docs/MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09)
 and [section 232](docs/MASTER_PLAN.md#232-m2-p3-systemd-fake-owner-composition-implemented-with-host-gate-2026-11-09).
+
+The private offline fake composition now also accepts one exact test-only AppServer wrapper that
+holds a turn until the owner sends `turn/interrupt`. A source-external installed-wheel regression
+confirms active cancellation through the Task, Run, Attempt and invocation journals, then completes
+STOP. The process-use records remain `OBSERVED` in this case; the test does not claim `PROVEN_EMPTY`,
+real systemd containment, or full P3 recovery/cancellation acceptance. See [MASTER_PLAN section
+265](docs/MASTER_PLAN.md#265-m2-t1-active-owner-cancellation-interrupts-installed-fake-codex-turn-offline-2026-11-10)
+and the [cancellation protocol](docs/PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md).
 
 An additional installed-wheel recovery check injects an unknown profile-inventory entry after
 generation 2 owner death. Recovery leaves the START pending, retains generation 2 as

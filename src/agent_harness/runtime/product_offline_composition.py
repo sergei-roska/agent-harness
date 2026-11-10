@@ -58,15 +58,13 @@ _SYS_PIDFD_SEND_SIGNAL = 424
 _SYS_PIDFD_OPEN = 434
 
 
-def prepare_fake_app_server(binary: Path) -> str:
-    """Write the one code-owned executable shim used by offline fixtures."""
+def prepare_fake_app_server(binary: Path, *, wait_for_cancel: bool = False) -> str:
+    """Write the exact code-owned fake wrapper used by offline fixtures."""
     if not isinstance(binary, Path) or not binary.is_absolute():
         raise ValueError("fake AppServer destination must be an absolute path")
-    body = (
-        "#!/bin/sh\n"
-        + _WRAPPER_MARKER
-        + f'exec {sys.executable!r} -I -m agent_harness.runtime.product_fake_app_server "$@"\n'
-    ).encode("ascii")
+    if type(wait_for_cancel) is not bool:
+        raise ValueError("wait_for_cancel must be a bool")
+    body = _wrapper_bytes(wait_for_cancel=wait_for_cancel)
     binary.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor = os.open(binary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
     try:
@@ -160,7 +158,8 @@ class ProductOfflineComposition:
             _fsync_directory(profile_root)
 
     def _bind_pins(self, provider_digest: str, binary: Path) -> None:
-        content_digest = hashlib.sha256(_wrapper_bytes()).hexdigest()
+        content = _read_fake_wrapper(binary)
+        content_digest = hashlib.sha256(content).hexdigest()
         if self._provider_runtime_digest not in (None, provider_digest):
             raise ValueError("offline provider-runtime digest changed")
         if self._fake_binary_path not in (None, str(binary)):
@@ -173,16 +172,7 @@ class ProductOfflineComposition:
 
     @staticmethod
     def validate_binary(binary: Path) -> None:
-        body = _wrapper_bytes()
-        info = binary.stat(follow_symlinks=False)
-        if (
-            binary.is_symlink()
-            or not stat.S_ISREG(info.st_mode)
-            or (info.st_uid, stat.S_IMODE(info.st_mode)) != (os.getuid(), 0o700)
-            or binary.read_bytes() != body
-            or hashlib.sha256(binary.read_bytes()).hexdigest() != hashlib.sha256(body).hexdigest()
-        ):
-            raise ValueError("configured Codex executable is not the fixed fake AppServer")
+        _read_fake_wrapper(binary)
 
     @asynccontextmanager
     async def capture_manager(
@@ -471,13 +461,9 @@ class ProductOfflineComposition:
         codex = next(
             (entry for entry in context.capsule.executables if entry.name == "codex"), None
         )
-        if (
-            codex is None
-            or not argv
-            or argv[0] != codex.identity.physical.path
-            or Path(argv[0]).read_bytes() != _wrapper_bytes()
-        ):
+        if codex is None or not argv or argv[0] != codex.identity.physical.path:
             raise ValueError("fake spawn executable differs from retained capsule")
+        _read_fake_wrapper(Path(argv[0]))
         verify_capsule_physical_identities(context.capsule)
         state_path = self._state_path(checked, context.capsule)
         state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -597,8 +583,7 @@ class ProductOfflineComposition:
         if codex is None or not argv or argv[0] != codex.identity.physical.path:
             raise ValueError("offline fake AppServer differs from retained capsule")
         binary = Path(argv[0])
-        if binary.read_bytes() != _wrapper_bytes():
-            raise ValueError("offline fake AppServer content identity changed")
+        _read_fake_wrapper(binary)
         if env.get("HOME") != cwd or not cwd.startswith(str(binary.parent.parent)):
             raise ValueError("offline AppServer profile environment is outside fixture")
 
@@ -684,12 +669,43 @@ class ProductOfflineComposition:
             raise RuntimeError("fake AppServer stop did not settle")
 
 
-def _wrapper_bytes() -> bytes:
+def _wrapper_bytes(*, wait_for_cancel: bool = False) -> bytes:
+    mode_argument = " --offline-cancel-test" if wait_for_cancel else ""
     return (
         "#!/bin/sh\n"
         + _WRAPPER_MARKER
-        + f'exec {sys.executable!r} -I -m agent_harness.runtime.product_fake_app_server "$@"\n'
+        + f"exec {sys.executable!r} -I -m agent_harness.runtime.product_fake_app_server"
+        + mode_argument
+        + ' "$@"\n'
     ).encode("ascii")
+
+
+def _read_fake_wrapper(binary: Path) -> bytes:
+    if not isinstance(binary, Path) or not binary.is_absolute():
+        raise ValueError("configured fake AppServer path is invalid")
+    descriptor = os.open(
+        binary,
+        os.O_RDONLY
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0),
+    )
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or (info.st_uid, stat.S_IMODE(info.st_mode)) != (
+            os.getuid(),
+            0o700,
+        ):
+            raise ValueError("configured Codex executable is not the fixed fake AppServer")
+        with os.fdopen(descriptor, "rb") as stream:
+            descriptor = -1
+            body = stream.read(1025)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    if body not in (_wrapper_bytes(), _wrapper_bytes(wait_for_cancel=True)):
+        raise ValueError("configured Codex executable is not the fixed fake AppServer")
+    return body
 
 
 def _manager_identity(capsule: RecoveryCapsuleV2) -> tuple[str, PhysicalIdentity]:

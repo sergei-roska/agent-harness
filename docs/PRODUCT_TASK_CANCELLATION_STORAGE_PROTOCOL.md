@@ -1,11 +1,11 @@
 # Product Task cancellation intent storage protocol
 
 Status: Product-only storage, queue-only API integration, owner delivery, and journal-derived Task
-outcome projection are implemented and independently accepted offline on 2026-11-10. This protocol
-implements the user-approved cancellation identity defaults in
-[the Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md). The user selected active Task
-interruption and drain, with requests received during STOPPED or STOPPING retained until the next
-START.
+outcome projection are implemented and independently accepted offline on 2026-11-10. The user
+selected active Task interruption and visit drain on 2026-11-10; requests received during STOPPED
+or STOPPING remain retained until the next START. This protocol implements the user-approved
+cancellation identity defaults in
+[the Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md).
 
 ## Scope and ownership
 
@@ -191,3 +191,10 @@ and journal action projection. The cancellation storage, delivery, and resume re
 passed 34 focused tests; scoped Ruff lint and format, mypy, and `git diff --check` passed. No live
 provider, model turn, account operation, or paid action ran. Full T1/M2, Product UI, P3 host recovery,
 and provider-containment acceptance remain open.
+
+A source-external installed-wheel offline regression now holds one fake Codex turn until the owner
+sends `turn/interrupt`. It verifies CANCELLED Task, Run and Attempt records plus the terminal
+invocation receipt, then verifies successful owner STOP. The selected wrapper is an exact private
+test fixture. Its process-use records remain `OBSERVED`; this does not establish `PROVEN_EMPTY`, real
+systemd/cgroup containment, or full P3 cancellation acceptance. No live provider or model turn ran.
+See [MASTER_PLAN section 265](MASTER_PLAN.md#265-m2-t1-active-owner-cancellation-interrupts-installed-fake-codex-turn-offline-2026-11-10).
