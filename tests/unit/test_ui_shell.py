@@ -75,14 +75,14 @@ def test_ui_exposes_product_mode_without_falling_back_to_fixture_data() -> None:
             "function renderProductTasks()"
         )
     ]
-    assert "Task and cancellation requests can be queued." in overview
+    assert "Task, cancellation and resume requests can be queued." in overview
     assert "Current Task records are read-only" in overview
-    assert "cancellation requests can be queued" in overview
-    assert "resume and review actions are unavailable" in overview
+    assert "Task, cancellation and resume requests can be queued from Tasks" in overview
+    assert "Runtime, provider and review actions are unavailable" in overview
     assert "Task actions, Runtime controls" not in overview
     product_notice = (
-        "setNotice('Connected. Task and cancellation requests can be queued; "
-        "Runtime, provider, resume and review actions are unavailable.'"
+        "setNotice('Connected. Task, cancellation and resume requests can be queued; "
+        "Runtime, provider and review actions are unavailable.'"
     )
     assert script.count(product_notice) == 2
 
@@ -117,7 +117,10 @@ def test_product_detail_renders_task_and_run_facts_without_claiming_artifact_ver
     assert "detail.current_run" in detail
     assert "detail.artifacts" in detail
     assert "Artifact entries are metadata only; file bytes are not verified here." in detail
-    assert "Task state is read-only. A cancellation request records intent only" in detail
+    assert (
+        "Task state is read-only. Cancellation and resume receipts report request handling only"
+        in detail
+    )
     assert "innerHTML" not in detail
     assert (
         "decodeURIComponent" in script
@@ -146,8 +149,8 @@ def test_product_detail_leads_with_goal_and_criteria_before_secondary_ids() -> N
     ):
         assert implementation_label not in detail
     assert (
-        "Connected. Task and cancellation requests can be queued; "
-        "Runtime, provider, resume and review actions are unavailable." in script
+        "Connected. Task, cancellation and resume requests can be queued; "
+        "Runtime, provider and review actions are unavailable." in script
     )
 
 
@@ -716,17 +719,16 @@ def test_product_connection_notice_names_available_and_unavailable_actions() -> 
         script = client.get("/ui/app.js").text
 
     assert (
-        "Connected. Task and cancellation requests can be queued; "
-        "Runtime, provider, resume and review actions are unavailable." in script
+        "Connected. Task, cancellation and resume requests can be queued; "
+        "Runtime, provider and review actions are unavailable." in script
     )
     assert (
-        "Project details and current Tasks are read-only. Task and cancellation "
-        "requests can be queued; Runtime, provider, resume and review actions are unavailable."
-        in script
+        "Project details and current Tasks are read-only. Task, cancellation and resume "
+        "requests can be queued; Runtime, provider and review actions are unavailable." in script
     )
     assert (
-        "Task states and Run details are read-only. Cancellation intent can be queued from Task "
-        "details" in script
+        "Task states and Run details are read-only. Cancellation and resume requests can be "
+        "queued from Task details" in script
     )
 
 
@@ -790,6 +792,243 @@ def test_product_cancellation_retry_remains_available_when_detail_read_fails() -
     assert "Retry exact request" in pending
     assert "Refresh Task details" in pending
     assert panel.index("if (!detail) return null;") < panel.index("Request cancellation")
+
+
+def test_product_resume_exact_retry_remains_available_when_task_detail_fails() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    detail_renderer = script[
+        script.index("function renderProductTaskDetailBody(target)") : script.index(
+            "function renderProductCancellationPanel(detail)"
+        )
+    ]
+    panel = script[
+        script.index("function renderProductResumePanel(detail)") : script.index(
+            "function validateProductProjects(projects)"
+        )
+    ]
+    pending = panel[
+        panel.index("if (record && record.status === 'PENDING')") : panel.index(
+            "if (record && record.status === 'CONFIRMED'"
+        )
+    ]
+    assert detail_renderer.index("renderProductResumePanel(detail)") < detail_renderer.index(
+        "if (!detail) {"
+    )
+    assert detail_renderer.index(
+        "if (resumePanel) target.append(resumePanel);"
+    ) < detail_renderer.index("Task details unavailable")
+    assert "Retry exact request" in pending
+    assert "Refresh Task details" in pending
+    assert "if (!detail) return null;" not in pending
+    assert panel.index("if (!detail) return null;") < panel.index("Request resume")
+
+
+def test_product_resume_requires_fresh_eligible_detail_and_exact_saved_request() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    panel = script[
+        script.index("function renderProductResumePanel(detail)") : script.index(
+            "function validateProductProjects(projects)"
+        )
+    ]
+    request = script[
+        script.index("async function requestProductResume(detail)") : script.index(
+            "async function retryProductResume()"
+        )
+    ]
+    send = script[
+        script.index("async function sendProductResumeRecord(record)") : script.index(
+            "function discardPendingProductResume()"
+        )
+    ]
+    save = script[
+        script.index("function saveProductResumeRecord(record)") : script.index(
+            "function clearProductResumeRecord()"
+        )
+    ]
+    assert "['PENDING', 'RUNNING', 'WAITING_FOR_QUOTA', 'RECOVERING']" in panel
+    assert "task.state === 'WAITING_FOR_APPROVAL'" in panel
+    assert "['COMPLETED', 'FAILED', 'CANCELLED'].includes(task.state)" in panel
+    assert "state.productDetailInFlight" in panel
+    assert "state.productDetailError" in panel
+    assert "!productDetailMatchesSelection()" in panel
+    assert "state.productDetail !== detail" in request
+    assert "['PENDING', 'RUNNING', 'WAITING_FOR_QUOTA', 'RECOVERING']" in request
+    assert "harness-ui-product-resume-v1" in script
+    assert "createProductRequestId()" in request
+    assert request.index("saveProductResumeRecord(record)") < request.index(
+        "sendProductResumeRecord(state.productResumeRecord)"
+    )
+    assert "'/tasks/' + encodeURIComponent(record.task_id) + '/resume'" in send
+    assert "rawBody: record.body_json" in send
+    assert save.index("validateStoredProductResume(record)") < save.index(
+        "sessionStorage.setItem(productResumeStorageKey"
+    )
+    assert "sessionStorage.getItem(productResumeStorageKey) !== serialized" in save
+    assert "state.productCancellationRecord" not in save
+    assert "state.productSubmissionRecord" not in save
+
+
+def test_product_resume_receipts_are_validated_and_never_project_task_state() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    receipt = script[
+        script.index("function validateProductResumeReceipt(") : script.index(
+            "function validateStoredProductResume("
+        )
+    ]
+    send = script[
+        script.index("async function sendProductResumeRecord(record)") : script.index(
+            "function discardPendingProductResume()"
+        )
+    ]
+    retry = script[
+        script.index("async function retryProductResume()") : script.index(
+            "async function sendProductResumeRecord(record)"
+        )
+    ]
+    unresolved_start = (
+        "if (record && record.status === 'CONFIRMED' && "
+        "record.receipt.delivery_state === 'UNRESOLVED')"
+    )
+    queued_start = (
+        "if (record && record.status === 'CONFIRMED' && record.receipt.delivery_state === 'QUEUED')"
+    )
+    unresolved = script[script.index(unresolved_start) : script.index(queued_start)]
+    assert "receipt.project_id !== record.project_id" in receipt
+    assert "receipt.task_id !== record.task_id" in receipt
+    assert "receipt.client_request_id !== record.client_request_id" in receipt
+    assert "receipt.sequence < 1" in receipt
+    assert "['QUEUED', 'DELIVERED', 'UNRESOLVED']" in receipt
+    assert "Date.parse(receipt.recorded_at)" in receipt
+    assert "record.status === 'PENDING'" in retry
+    assert "record.receipt.delivery_state === 'QUEUED'" in retry
+    assert "record.receipt.delivery_state === 'UNRESOLVED'" not in retry
+    assert "record.receipt.delivery_state === 'DELIVERED'" not in retry
+    assert "Do not retry it or create another resume request" in unresolved
+    assert "Request resume" not in unresolved
+    assert "await loadProductTaskDetail()" in send
+    assert "state.productDetail.task.state =" not in send
+    assert (
+        "state.productDetail.task.state ="
+        not in script[
+            script.index("async function sendProductResumeRecord(record)") : script.index(
+                "function productTaskRow(task, stale)"
+            )
+        ]
+    )
+
+
+def test_product_resume_terminal_receipt_survives_confirmation_storage_failure_in_memory() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    send = script[
+        script.index("async function sendProductResumeRecord(record)") : script.index(
+            "function discardPendingProductResume()"
+        )
+    ]
+    unresolved_start = (
+        "if (record && record.status === 'CONFIRMED' && "
+        "record.receipt.delivery_state === 'UNRESOLVED')"
+    )
+    queued_start = (
+        "if (record && record.status === 'CONFIRMED' && record.receipt.delivery_state === 'QUEUED')"
+    )
+    delivered_start = (
+        "if (record && record.status === 'CONFIRMED' && "
+        "record.receipt.delivery_state === 'DELIVERED')"
+    )
+    unresolved = script[script.index(unresolved_start) : script.index(queued_start)]
+    delivered = script[
+        script.index(delivered_start) : script.index("return card('Resume request delivered'")
+    ]
+    failed_save = send[
+        send.index("if (!saveProductResumeRecord(confirmed))") : send.index(
+            "} else {", send.index("if (!saveProductResumeRecord(confirmed))")
+        )
+    ]
+    assert "state.productResumeRecord = confirmed" in failed_save
+    assert "state.productResumeStorageError" in unresolved
+    assert "state.productResumeStorageError" in delivered
+    assert "Do not retry it or create another resume request" in unresolved
+    assert "retryProductResume" not in unresolved
+    assert "retryProductResume" not in delivered
+    assert "await loadProductTaskDetail()" in send
+    assert "state.productDetail.task.state =" not in send
+
+
+def test_product_resume_reload_recovery_replays_only_the_saved_request_identity() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    request = script[
+        script.index("async function requestProductResume(detail)") : script.index(
+            "async function retryProductResume()"
+        )
+    ]
+    retry = script[
+        script.index("async function retryProductResume()") : script.index(
+            "async function sendProductResumeRecord(record)"
+        )
+    ]
+    send = script[
+        script.index("async function sendProductResumeRecord(record)") : script.index(
+            "function discardPendingProductResume()"
+        )
+    ]
+    restore = script[
+        script.index("function restoreProductResumeRecord()") : script.index(
+            "function saveProductResumeRecord(record)"
+        )
+    ]
+    assert "if (state.productResumeInFlight || state.productResumeRecord" in request
+    assert "createProductRequestId()" in request
+    assert "const record = state.productResumeRecord" in retry
+    assert "sendProductResumeRecord(record)" in retry
+    assert "createProductRequestId()" not in retry
+    assert "rawBody: record.body_json" in send
+    assert "sessionStorage.getItem(productResumeStorageKey)" in restore
+    assert "validateStoredProductResume(JSON.parse(serialized))" in restore
+
+
+def test_product_resume_context_and_other_request_records_remain_separate() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    context = script[
+        script.index("function renderProductResumePanel(detail)") : script.index(
+            "function validateProductProjects(projects)"
+        )
+    ]
+    send = script[
+        script.index("async function sendProductResumeRecord(record)") : script.index(
+            "function discardPendingProductResume()"
+        )
+    ]
+    assert (
+        "A resume request for another Task needs attention. Its details are hidden here." in context
+    )
+    assert "Return to original Task" in context
+    other_context = context[
+        context.index("if (record && !productResumeMatchesSelection(record))") : context.index(
+            "if (record && record.status === 'PENDING')"
+        )
+    ]
+    assert "record.goal" not in other_context
+    assert "text: record.task_id" not in other_context
+    assert "text: record.project_id" not in other_context
+    assert "Details are hidden because the current view changed." in send
+    assert "state.productCancellationRecord" not in send
+    assert "state.productSubmissionRecord" not in send
+    assert "harness-ui-product-submission-v1" in script
+    assert "harness-ui-product-cancellation-v1" in script
+    assert "harness-ui-product-resume-v1" in script
+    assert "function renderTasks()" in script
 
 
 def test_product_cancellation_saves_exact_request_before_post_and_retries_it() -> None:
