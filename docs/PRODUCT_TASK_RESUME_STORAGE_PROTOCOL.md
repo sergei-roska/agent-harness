@@ -3,12 +3,13 @@
 Status: storage/delivery design independently reviewed and accepted on 2026-11-09. The pure
 `ProductTaskResumeRequest` envelope and standalone SQLite request/claim store are implemented and
 independently accepted offline. Fixed Product Runtime resource v3 binding is implemented and
-independently accepted offline. The queue-only Product HTTP schema and Task-scoped resume POST are
-implemented offline; owner delivery is not implemented. The user-approved API behavior remains in
+independently accepted offline. The Task-scoped resume POST and recovery-first owner delivery are
+implemented offline; bounded owner queue scanning and STOP/drain race repairs passed independent
+review on 2026-11-10. The user-approved API behavior remains in
 [M2_PRODUCT_TASK_API_PROPOSAL.md](M2_PRODUCT_TASK_API_PROPOSAL.md): a Task-scoped resume accepted
 while Runtime is STOPPED or STOPPING is durably retained until the next START, and it cannot be
-dispatched in the stopping generation. Standalone storage acceptance does not claim Runtime or API
-integration.
+dispatched in the stopping generation. This status does not establish live-provider use, host
+recovery acceptance, or overall M2 acceptance.
 
 ## Scope and invariants
 

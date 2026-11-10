@@ -5496,6 +5496,48 @@ async def test_owner_turn_alternates_submission_and_resume_queues_before_schedul
 
 
 @pytest.mark.asyncio
+async def test_owner_turn_keeps_scheduler_idle_while_resume_queue_scan_is_incomplete(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, _, _, generation = running_generation
+    scheduler_calls = 0
+
+    class RecordingScheduler:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def run_one(self, *_args: object, **_kwargs: object) -> object:
+            nonlocal scheduler_calls
+            scheduler_calls += 1
+            return type("Turn", (), {"status": "IDLE"})()
+
+    class IdleSubmissionQueue:
+        async def reconcile_one(self) -> object:
+            return type("Outcome", (), {"status": "IDLE"})()
+
+    class ScanningResumeQueue:
+        async def deliver_one(self) -> object:
+            return type("Outcome", (), {"status": "SCANNING"})()
+
+    monkeypatch.setattr(product_owner, "ProductRuntimeScheduler", RecordingScheduler)
+    owner = product_owner.ProductRuntimeOwnerLoop(generation)
+    owner._submission_reconcilers = (IdleSubmissionQueue(),)  # type: ignore[assignment]
+    owner._resume_reconcilers = (ScanningResumeQueue(),)  # type: ignore[assignment]
+
+    turn = await owner._run_owner_turn()
+
+    assert turn.status == "SCANNING"
+    assert scheduler_calls == 0
+
+
+@pytest.mark.asyncio
 async def test_owner_turn_fences_before_queue_read_when_manifest_is_invalidated(
     running_generation: tuple[
         Path,
@@ -5632,6 +5674,49 @@ async def test_owner_stop_waits_for_in_flight_submission_reconciliation(
     result = await asyncio.wait_for(task, timeout=2)
     assert result.status == "STOPPED"
     assert reconcile_drained.is_set()
+
+
+@pytest.mark.parametrize("resume_status", ["DELIVERED", "RECOVERY_PARKED"])
+@pytest.mark.asyncio
+async def test_owner_stop_confirms_after_completed_resume_delivery(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+    resume_status: str,
+) -> None:
+    _, resources, _, _, generation = running_generation
+
+    class IdleSubmissionQueue:
+        async def reconcile_one(self) -> object:
+            return type("Outcome", (), {"status": "IDLE"})()
+
+    class ResumeQueue:
+        async def deliver_one(self) -> object:
+            _register_stop(resources.control)
+            return type("Outcome", (), {"status": resume_status})()
+
+    class NeverVisitScheduler:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def run_one(self, *_args: object, **_kwargs: object) -> object:
+            raise AssertionError("scheduler must not run after resume delivery")
+
+    monkeypatch.setattr(product_owner, "ProductRuntimeScheduler", NeverVisitScheduler)
+    owner = product_owner.ProductRuntimeOwnerLoop(
+        generation, poll_interval_seconds=0.01, drain_timeout_seconds=1
+    )
+    owner._submission_reconcilers = (IdleSubmissionQueue(),)  # type: ignore[assignment]
+    owner._resume_reconcilers = (ResumeQueue(),)  # type: ignore[assignment]
+
+    result = await asyncio.wait_for(owner.run_until_stopped(), timeout=2)
+
+    assert result.status == "STOPPED"
 
 
 @pytest.mark.asyncio

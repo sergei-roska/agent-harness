@@ -127,9 +127,11 @@ lineage, invocation records and action facts. It records only
 `NO_DISPATCH`, `DELIVERED`, or `UNRESOLVED`; it never re-enters the forward path, and a later owner
 turn may create a distinct claim only after `NO_DISPATCH`. Both the facade and reconciler are wired
 into the Runtime owner loop, which fairly alternates submission/resume queue priority and processes
-at most one queue record per turn. See the accepted
+at most one queue record per turn. Project cursors traverse bounded pages across terminal requests;
+the scheduler waits until each pinned scan completes, and STOP drains settled resume outcomes. See
+the accepted
 [resume-store protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) and
-[MASTER_PLAN section 262](docs/MASTER_PLAN.md#262-m2-t1-resume-request-owner-loop-delivery-integrated-offline-2026-11-10).
+[MASTER_PLAN section 263](docs/MASTER_PLAN.md#263-m2-t1-resume-owner-pagination-and-stop-drain-fixes-accepted-offline-2026-11-10).
 The pure submission request envelope and a separate SQLite Product submission queue are implemented
 and independently accepted offline. The queue pins canonical request data, snapshot and Task ID,
 supports bounded Project pages, and records caller-verified `QUEUED` to `RECONCILED` evidence. It

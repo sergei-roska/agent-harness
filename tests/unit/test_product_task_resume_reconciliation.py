@@ -45,7 +45,7 @@ class _Runner:
             key.project_id,
             key.task_id,
             request.request.client_request_id,
-            claim_id="claim.next",
+            claim_id=f"claim.next.{request.request.client_request_id}",
             runtime_id=kwargs["runtime_id"],
             generation=kwargs["owner_generation"],
             baseline=ProductTaskResumeBaseline(task_revision=1),
@@ -56,7 +56,7 @@ class _Runner:
             request.request.client_request_id,
             claim.claim_id,
             ProductTaskResumeClaimEventDraft(
-                event_id="event.delivered",
+                event_id=f"event.delivered.{request.request.client_request_id}",
                 event_kind="DELIVERED",
                 recorded_at=datetime.now(UTC),
                 outcome="FORWARD_VISIT",
@@ -136,6 +136,13 @@ async def test_owner_delivers_one_queued_resume_request(tmp_path: Path) -> None:
 async def test_owner_reconciles_admitted_claim_before_later_delivery(tmp_path: Path) -> None:
     store = SQLiteProductTaskResumeStore.initialize(tmp_path / "resumes.sqlite")
     queued = _request(store)
+    store.register(
+        ProductTaskResumeRequest(
+            project_id="project.one",
+            task_id="task.two",
+            client_request_id="request.two",
+        ).canonical_request_json.encode("ascii")
+    )
     store.admit_claim(
         "project.one",
         "task.one",
@@ -161,3 +168,71 @@ async def test_owner_reconciles_admitted_claim_before_later_delivery(tmp_path: P
     assert current is not None
     assert current.receipt.latest_claim_event_kind == "DELIVERED"
     assert current.receipt.latest_claim_id != queued.receipt.latest_claim_id
+
+    later_request = await reconciler.deliver_one()
+    assert later_request.status == "DELIVERED"
+    assert runner.deliveries == ["request.one", "request.two"]
+
+
+@pytest.mark.asyncio
+async def test_owner_scans_past_terminal_request_page_before_delivering_queued_request(
+    tmp_path: Path,
+) -> None:
+    store = SQLiteProductTaskResumeStore.initialize(tmp_path / "resumes.sqlite")
+    for sequence in range(256):
+        task_id = f"task.terminal.{sequence}"
+        request_id = f"request.terminal.{sequence}"
+        store.register(
+            ProductTaskResumeRequest(
+                project_id="project.one",
+                task_id=task_id,
+                client_request_id=request_id,
+            ).canonical_request_json.encode("ascii")
+        )
+        claim = store.admit_claim(
+            "project.one",
+            task_id,
+            request_id,
+            claim_id=f"claim.terminal.{sequence}",
+            runtime_id="runtime.one",
+            generation=1,
+            baseline=ProductTaskResumeBaseline(task_revision=1),
+        )
+        store.record_claim_event(
+            "project.one",
+            task_id,
+            request_id,
+            claim.claim_id,
+            ProductTaskResumeClaimEventDraft(
+                event_id=f"event.terminal.{sequence}",
+                event_kind="UNRESOLVED",
+                recorded_at=datetime.now(UTC),
+                outcome="JOURNAL_UNAVAILABLE",
+            ),
+        )
+    _request(store)
+    runner = _Runner(store)
+    reconciler = _reconciler(store, runner)
+
+    scan = await reconciler.deliver_one()
+    assert scan.status == "SCANNING"
+    assert runner.deliveries == []
+
+    delivery = await reconciler.deliver_one()
+    assert delivery.status == "DELIVERED"
+    assert runner.deliveries == ["request.one"]
+
+    store.register(
+        ProductTaskResumeRequest(
+            project_id="project.one",
+            task_id="task.two",
+            client_request_id="request.two",
+        ).canonical_request_json.encode("ascii")
+    )
+    refreshed_scan = await reconciler.deliver_one()
+    assert refreshed_scan.status == "SCANNING"
+    assert runner.deliveries == ["request.one"]
+
+    refreshed_delivery = await reconciler.deliver_one()
+    assert refreshed_delivery.status == "DELIVERED"
+    assert runner.deliveries == ["request.one", "request.two"]

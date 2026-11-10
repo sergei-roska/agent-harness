@@ -10,6 +10,8 @@ from pydantic import TypeAdapter
 from agent_harness.contracts.common import OpaqueId
 from agent_harness.state import TaskKey
 from agent_harness.state.product_task_resumes import (
+    ProductTaskResumePage,
+    ProductTaskResumePageCursor,
     ProductTaskResumeStore,
     StoredProductTaskResumeRequest,
 )
@@ -51,7 +53,7 @@ class ProductTaskResumeRunnerPort(Protocol):
 
 
 ProductTaskResumeDeliveryStatus = Literal[
-    "IDLE", "DEFERRED", "DELIVERED", "RECOVERY_PARKED", "RECONCILED"
+    "IDLE", "SCANNING", "DEFERRED", "DELIVERED", "RECOVERY_PARKED", "RECONCILED"
 ]
 
 
@@ -99,14 +101,21 @@ class ProductTaskResumeReconciler:
         self._runner = runner
         self._runtime_id = _ID.validate_python(runtime_id)
         self._owner_generation = owner_generation
+        self._page_cursor: ProductTaskResumePageCursor | None = None
 
     async def deliver_one(self) -> ProductTaskResumeDeliveryOutcome:
-        """Inspect only the oldest queued request and perform at most one owner action."""
+        """Inspect one bounded page and perform at most one owner action."""
         try:
-            page = self._resume_store.list_queued(self._project_id, page_size=1)
-            if page.project_id != self._project_id or len(page.items) > 1:
-                raise ProductTaskResumeReconciliationError("resume queue page is invalid")
+            cursor = self._page_cursor
+            page = self._resume_store.list_queued(self._project_id, page_size=1, after=cursor)
+            self._validate_page(page, cursor)
             if not page.items:
+                self._page_cursor = page.next_cursor
+                if page.next_cursor is not None:
+                    return ProductTaskResumeDeliveryOutcome(
+                        status="SCANNING", project_id=self._project_id
+                    )
+                self._page_cursor = None
                 return ProductTaskResumeDeliveryOutcome(status="IDLE", project_id=self._project_id)
             request = page.items[0]
             self._validate_request(request)
@@ -138,7 +147,9 @@ class ProductTaskResumeReconciler:
                     if recovery_result.status == "NO_DISPATCH":
                         return self._outcome("RECONCILED", request, "NO_DISPATCH")
                     if recovery_result.status in {"UNRESOLVED", "DELIVERED"}:
-                        return self._outcome("RECONCILED", request, recovery_result.status)
+                        return self._outcome(
+                            "RECONCILED", request, recovery_result.status, page=page
+                        )
                     if recovery_result.status == "DEFERRED":
                         return self._outcome("DEFERRED", request, recovery_result.reason)
                     raise ProductTaskResumeReconciliationError(
@@ -159,9 +170,9 @@ class ProductTaskResumeReconciler:
             if delivery_result.status == "DEFERRED":
                 return self._outcome("DEFERRED", request, delivery_result.reason)
             if delivery_result.status == "DELIVERED":
-                return self._outcome("DELIVERED", request)
+                return self._outcome("DELIVERED", request, page=page)
             if delivery_result.status == "RECOVERY_PARKED":
-                return self._outcome("RECOVERY_PARKED", request)
+                return self._outcome("RECOVERY_PARKED", request, page=page)
             raise ProductTaskResumeReconciliationError("resume delivery returned an invalid status")
         except ProductTaskResumeReconciliationError:
             raise
@@ -169,6 +180,29 @@ class ProductTaskResumeReconciler:
             raise ProductTaskResumeReconciliationError(
                 f"resume delivery failed ({type(error).__name__})"
             ) from error
+
+    def _validate_page(
+        self, page: ProductTaskResumePage, cursor: ProductTaskResumePageCursor | None
+    ) -> None:
+        if (
+            type(page) is not ProductTaskResumePage
+            or page.project_id != self._project_id
+            or len(page.items) > 1
+            or (cursor is not None and page.through_sequence != cursor.through_sequence)
+        ):
+            raise ProductTaskResumeReconciliationError("resume queue page is invalid")
+        after_sequence = 0 if cursor is None else cursor.after_sequence
+        if any(
+            item.receipt.sequence <= after_sequence or item.receipt.sequence > page.through_sequence
+            for item in page.items
+        ):
+            raise ProductTaskResumeReconciliationError("resume queue page did not advance")
+        if page.next_cursor is not None and (
+            page.next_cursor.project_id != self._project_id
+            or page.next_cursor.through_sequence != page.through_sequence
+            or page.next_cursor.after_sequence <= after_sequence
+        ):
+            raise ProductTaskResumeReconciliationError("resume queue cursor is invalid")
 
     def _validate_request(self, request: StoredProductTaskResumeRequest) -> None:
         if (
@@ -188,7 +222,11 @@ class ProductTaskResumeReconciler:
         status: ProductTaskResumeDeliveryStatus,
         request: StoredProductTaskResumeRequest,
         detail: str | None = None,
+        *,
+        page: ProductTaskResumePage | None = None,
     ) -> ProductTaskResumeDeliveryOutcome:
+        if page is not None:
+            self._page_cursor = page.next_cursor
         return ProductTaskResumeDeliveryOutcome(
             status=status,
             project_id=self._project_id,

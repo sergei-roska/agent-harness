@@ -4871,3 +4871,32 @@ See the [resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md#owner-
 - See the [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), the [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path),
   and the focused [API tests](../tests/unit/test_product_task_submission_api.py) and
   [ProductRunner tests](../tests/unit/test_product_runner.py).
+
+## 263. M2-T1 resume owner pagination and STOP drain fixes accepted offline (2026-11-10)
+
+The resume owner now retains a Project-scoped queue cursor across bounded storage reads. It reports
+`SCANNING` when a page contains no queued request but still has a continuation cursor, and scheduler
+discovery remains fenced until the pinned high-water scan completes. A completed scan resets its
+cursor so requests registered later are visible. A `NO_DISPATCH` claim stays on the current request
+for a later owner turn; settled deliveries and terminal claim reconciliation advance the cursor.
+
+The STOP drain accepts completed `DELIVERED`, `RECOVERY_PARKED`, and `SCANNING` owner-turn results,
+so a STOP observed before the owner consumes a completed turn can still be durably confirmed. New
+tests cover a queued request behind 256 terminal rows, cursor reset for later requests, retry after
+`NO_DISPATCH`, scheduler fencing during incomplete scanning, and STOP after each successful delivery
+outcome.
+
+The repair passed independent review with no findings. Seven focused owner/reconciler tests and the
+SQLite resume storage plus reconciler suites (28 tests) passed. Full Ruff lint and format checks
+passed across 437 files; targeted mypy passed for the four changed Python files; `git diff --check`
+and ASCII checks passed. The updated installed-wheel owner regression skipped in the managed
+sandbox at its socketpair guard. The broader `test_product_runner_resume.py` run was stopped after
+its first forward-delivery test remained in the event-loop selector for over 30 seconds; this is not
+acceptance evidence. Full `mypy src tests` reported 32 errors in the untouched
+`tests/unit/test_product_generation_active_recovery.py`; targeted mypy for this repair passed.
+
+This closes the bounded-queue and settled-STOP/drain defects in the offline resume owner integration.
+It does not establish the post-repair installed-wheel host run, P3 host recovery, live Codex use,
+cancellation delivery, Product UI review actions, or full T1/M2 acceptance. See the
+[resume storage protocol](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), [M2 delivery plan](M2_DELIVERY_PLAN.md),
+and [README status](../README.md).

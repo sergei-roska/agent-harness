@@ -204,7 +204,7 @@ class ProductRuntimeOwnerLoop:
                 continue
             if outcome.status == "DEFERRED":
                 return ProductSchedulerTurn(status="FENCED")
-            if outcome.status in {"DELIVERED", "RECOVERY_PARKED", "RECONCILED"}:
+            if outcome.status in {"SCANNING", "DELIVERED", "RECOVERY_PARKED", "RECONCILED"}:
                 return outcome
             raise ProductRuntimeOwnerLoopError("Task resume reconciliation outcome is invalid")
         return None
@@ -330,6 +330,9 @@ class ProductRuntimeOwnerLoop:
                 "RECOVERING",
                 "VISITED",
                 "RECONCILED",
+                "SCANNING",
+                "DELIVERED",
+                "RECOVERY_PARKED",
                 "STOPPED",
                 "FENCED",
             ):
