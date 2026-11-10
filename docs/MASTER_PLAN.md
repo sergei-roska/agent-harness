@@ -4811,3 +4811,31 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
   acceptance remain open. No provider, model turn, account operation or paid action was authorized.
 - See the [W2 workflow contract](M2_REVIEWER_WORKFLOW_PROPOSAL.md), the [M2 delivery plan](M2_DELIVERY_PLAN.md),
   and [accepted Reviewer/Tester v1](roles/reviewer-tester.md).
+
+## 261. M2-T1 exact-result Product Task review POST implemented offline (2026-11-10)
+
+- Source commit: 573f84e; review edge regressions: 31e2d3f.
+- Added `POST /api/v1/product/projects/{project_id}/tasks/{task_id}/review`. Its strict body accepts
+  only `APPROVED` or `REJECTED` plus the exact result artifact ID and SHA-256 shown to the user.
+  The route derives `operator.local`; it does not accept an actor ID.
+- Extended `ProductRunner.record_review` to validate that expected result identity under the
+  existing per-Task lock. The stored decision remains bound to the change report's exact workspace
+  head. Exact replay finishes fixed-point closure without rereading the workspace head; a changed
+  decision or result identity conflicts.
+- The route returns a no-store receipt only after the Task review, terminal Task journal, completed
+  Run and closure evidence agree on the exact result, digest, and head commit. It does not dispatch.
+  Missing and fixture Tasks use the same not-found response, and failures are sanitized.
+- Verification: the focused Product Task API suite passed 61 tests. Nine ProductRunner tests
+  matching `review` passed against disposable stores and temporary Git workspaces outside the
+  managed sandbox because its blocked asyncio worker wakeups stalled those tests. Scoped Ruff lint,
+  formatting, and mypy passed for the four changed Python files. A full `mypy src tests` run reports
+  32 errors in the unchanged `tests/unit/test_product_generation_active_recovery.py`; no other
+  file reports a typing error. Independent source review returned PASS. Its three non-blocking
+  coverage notes were addressed by the test-only follow-up, which also returned PASS. `git diff
+  --check`, 7-bit ASCII, and new local Markdown link checks passed.
+- This implements only the offline review route and its ProductRunner result-identity binding. It
+  does not implement Product UI actions, activate a Role, add owner dispatch, or enable a live
+  provider. Cancellation delivery, P3/R1/T1 end-to-end acceptance and M2 exit remain open.
+- See the [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), the [T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path),
+  and the focused [API tests](../tests/unit/test_product_task_submission_api.py) and
+  [ProductRunner tests](../tests/unit/test_product_runner.py).
