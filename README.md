@@ -116,8 +116,8 @@ while Runtime is STOPPED or STOPPING and Task-scoped resume requests received wh
 STOPPED or STOPPING wait durably for the next START. Neither request may dispatch in the stopping
 generation. Task-scoped resume storage and delivery are separate from the implemented submission
 queue path. The pure `ProductTaskResumeRequest` envelope and standalone SQLite resume store are
-implemented and independently accepted offline. The resume database is now an explicitly
-provisioned ninth fixed Product Runtime resource pinned by digest v3. A queue-only Task resume route
+implemented and independently accepted offline. The resume database is an explicitly provisioned
+ninth fixed Product Runtime resource pinned by digest v3. A queue-only Task resume route
 records an exact Project/Task/request identity and returns its durable receipt. A ProductRunner core
 facade now performs recovery-first delivery under one Task lock and process-use lease, records
 bounded claims, and defers requests with claims that still require reconciliation. After a
@@ -142,20 +142,23 @@ recovery skips only the exact pristine QUEUED Task/Run states from `ProductRunne
 mismatched, advanced, cross-kind, or unreadable queue evidence fails closed. Product Runtime
 resources open the queue at the fixed
 `product-submissions.sqlite` path, and the parent/child fixed-resource digest pins it. The separate
-`product-task-resumes.sqlite` store is also pinned by the v3 digest. Product HTTP integration remains
-partial. A separate Product cancellation intent envelope and existing-only SQLite store are
-implemented offline; they are not pinned as Runtime resources or exposed by an API route. Owner
-handling, review persistence and end-to-end API delivery remain open. See the
+`product-task-resumes.sqlite` store is pinned by digest v3. Product cancellation intent storage is
+also included as the tenth explicitly provisioned fixed resource under digest v4. Its queue-only
+API route is implemented offline; cancellation owner handling, review persistence and end-to-end
+API delivery remain open. See the
 [Product cancellation storage protocol](docs/PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md).
-Five protected Product Task routes are implemented in
+Six protected Product Task routes are implemented in
 [control_plane/product_api.py](src/agent_harness/control_plane/product_api.py):
 `POST /api/v1/product/projects/{project_id}/tasks` and
 `GET /api/v1/product/projects/{project_id}/tasks`,
 `GET /api/v1/product/projects/{project_id}/tasks/{task_id}`, and
 `GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}`, plus
-`POST /api/v1/product/projects/{project_id}/tasks/{task_id}/resume`. Submission and resume POSTs
-queue only. The resume body accepts only `client_request_id`, resolves the exact Project-scoped
-PRODUCT Task, and returns a 202 no-store receipt. It does not call ProductRunner or dispatch. The list reads a
+`POST /api/v1/product/projects/{project_id}/tasks/{task_id}/resume` and
+`POST /api/v1/product/projects/{project_id}/tasks/{task_id}/cancel`. Submission, resume, and
+cancellation POSTs queue intent only. The resume and cancellation bodies accept only
+`client_request_id`, resolve the exact Project-scoped PRODUCT Task, and return a 202 no-store
+receipt. The cancellation receipt reports request identity, sequence, `REQUESTED`, and timestamp.
+It does not change Task or Run state, call ProductRunner, dispatch, or signal a provider. The list reads a
 bounded page of current Product Task journal records and omits queued submissions without a Task
 record. Detail returns the exact Task journal snapshot ID, inputs, state, revision, and timestamps;
 it returns the exact current Run summary when its scoped execution bundle resolves, and bounded
@@ -164,30 +167,29 @@ exposes no artifact bytes or paths and makes no byte-verification claim. Missing
 history fails closed. Artifact GET returns bytes only for an unambiguous Task-declared reference after
 `read_verified_artifact` confirms exact metadata, size and SHA-256. It sets safe MIME, length, digest,
 no-store, nosniff, and attachment headers; unsafe MIME and missing/corrupt bytes fail closed. Range
-requests receive the full response and are not honored. Neither GET writes, reconciles, dispatches,
-recovers, or starts an owner. All four routes are available only when the application is explicitly
+requests receive the full response and are not honored. GET routes do not write, reconcile, dispatch,
+recover, or start an owner. All routes are available only when the application is explicitly
 composed with existing Product Runtime resources; POST also requires a server-owned Project-revision
-snapshot selector. The launcher
+snapshot selector on submission POST. The launcher
 exposes these routes only in an explicit Product mode configured with an existing state root,
 Runtime ID and exact Project-revision snapshot bindings. Startup refuses missing resources and
 invocation-store migration; it does not start Runtime. The default launcher and fixture mode do not
-compose Product resources. Cancel/review and Product UI routes are not implemented. Resume requests
-remain queue-only until owner-loop delivery is integrated; the isolated ProductRunner delivery and
-claim-reconciliation facades are not called by Runtime today.
+compose Product resources. Review and Product UI routes are not implemented. Resume and cancellation
+requests remain queue-only until owner-loop delivery is integrated; the isolated ProductRunner
+resume delivery and claim-reconciliation facades are not called by Runtime today.
 The accepted [T1 submission queue protocol](docs/PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md) defines
 its boundary.
-Submission and resume store provisioning remain explicit setup operations; Runtime open never
-creates either database. Cancellation storage also requires explicit provisioning and is not yet
-part of the fixed Product resource set. A cleanly STOPPED v2 owner can start on the v3 resource digest after the
-resume store is provisioned. An abandoned or recovery-fenced v2 owner must be recovered with the v2
-implementation while its original eight stores remain intact; the v3 digest intentionally refuses
-old abandoned-owner recovery. A v1 owner must first complete the earlier v1-to-v2 submission-store
-transition.
-The cancellation HTTP route, owner handling, review persistence, Runtime owner-loop integration, and
-end-to-end Task delivery remain open. The standalone cancellation intent store is separate from
-fixture storage and does not claim cancellation completion. The pure resume request envelope,
+Submission, resume, and cancellation stores require explicit provisioning; Runtime open never
+creates them. A cleanly STOPPED v3 owner can start with the v4 resource digest after the cancellation
+store is provisioned. An abandoned or recovery-fenced v3 owner must be recovered with the v3
+implementation while its original nine stores remain intact; the v4 digest intentionally refuses
+old abandoned-owner recovery. A v2 owner must first complete the earlier v2-to-v3 resume-store
+transition with its original eight stores. A v1 owner must first complete the earlier v1-to-v2
+submission-store transition. Cancellation owner handling, review persistence, Runtime owner-loop
+integration, and end-to-end Task delivery remain open. The standalone cancellation intent store is
+separate from fixture storage and does not claim cancellation completion. The pure resume request envelope,
 standalone SQLite resume store, v3 fixed-resource
-binding, queue-only resume route, and isolated ProductRunner delivery/reconciliation facades are
+binding, queue-only resume and cancellation routes, and isolated ProductRunner delivery/reconciliation facades are
 implemented offline. See the
 [Task resume storage protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md),
 [MASTER_PLAN section 243](docs/MASTER_PLAN.md#243-m2-t1-owner-loop-delivery-and-pristine-recovery-2026-11-09),

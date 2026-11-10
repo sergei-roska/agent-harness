@@ -45,6 +45,9 @@ from agent_harness.state.product_submissions import (
     ProductSubmissionReceipt,
     StoredProductSubmission,
 )
+from agent_harness.state.sqlite_product_task_cancellations import (
+    SQLiteProductTaskCancellationStore,
+)
 from agent_harness.state.sqlite_product_task_resumes import SQLiteProductTaskResumeStore
 from agent_harness.state.tasks import StoredTaskRecord, TaskPage, TaskPageCursor
 
@@ -240,6 +243,7 @@ class FakeResources:
         self.catalog = FakeCatalog(selected_snapshot)
         self.submissions = FakeSubmissions()
         self.task_resumes: Any = FakeTaskResumes()
+        self.task_cancellations: Any = FakeTaskCancellations()
         self.tasks = FakeTasks()
         self.execution = FakeExecution()
         self.artifacts = FakeArtifactContentStore()
@@ -260,6 +264,18 @@ class FakeTaskResumes:
         if self.error is not None:
             raise self.error
         raise AssertionError("resume test must install an explicit store")
+
+
+class FakeTaskCancellations:
+    def __init__(self) -> None:
+        self.register_calls: list[bytes] = []
+        self.error: Exception | None = None
+
+    def register(self, request_json: bytes) -> Any:
+        self.register_calls.append(request_json)
+        if self.error is not None:
+            raise self.error
+        raise AssertionError("cancellation test must install an explicit store")
 
 
 @dataclass(frozen=True)
@@ -430,6 +446,17 @@ def resume(app: FastAPI, task_id: str, client_request_id: str) -> LocalResponse:
         app,
         "POST",
         f"/api/v1/product/projects/{PROJECT_ID}/tasks/{task_id}/resume",
+        {"client_request_id": client_request_id},
+    )
+
+
+def cancel(
+    app: FastAPI, task_id: str, client_request_id: str, *, project_id: str = PROJECT_ID
+) -> LocalResponse:
+    return request(
+        app,
+        "POST",
+        f"/api/v1/product/projects/{project_id}/tasks/{task_id}/cancel",
         {"client_request_id": client_request_id},
     )
 
@@ -616,6 +643,137 @@ def test_product_task_resume_route_has_strict_body_and_sanitized_store_failure()
             client_request_id="request.product-api.resume",
         ).canonical_request_json.encode("ascii")
     ]
+
+
+def test_product_task_cancel_route_records_and_replays_durable_receipt(tmp_path: Any) -> None:
+    service, resources, _ = make_service()
+    task = _stored_task("task.product-api.cancel", NOW, current_run_id="run.product-api.cancel")
+    resources.tasks.records[(PROJECT_ID, task.task.task_id)] = task
+    store = SQLiteProductTaskCancellationStore.initialize(
+        tmp_path / "product-task-cancellations.sqlite"
+    )
+    resources.task_cancellations = store
+    app = make_app(service)
+
+    first = cancel(app, task.task.task_id, "request.product-api.cancel")
+    retry = cancel(app, task.task.task_id, "request.product-api.cancel")
+    retained = store.get_by_identity(PROJECT_ID, task.task.task_id, "request.product-api.cancel")
+
+    assert first.status_code == 202
+    assert first.headers["cache-control"] == "no-store"
+    assert first.json() == retry.json()
+    assert first.json()["cancellation"]["sequence"] == 1
+    assert first.json()["cancellation"]["request_status"] == "REQUESTED"
+    assert set(first.json()["cancellation"]) == {
+        "project_id",
+        "task_id",
+        "client_request_id",
+        "sequence",
+        "request_status",
+        "recorded_at",
+    }
+    assert retained is not None
+    assert retained.request.project_id == PROJECT_ID
+    assert retained.request.task_id == task.task.task_id
+    assert resources.tasks.get_calls == [
+        (PROJECT_ID, task.task.task_id),
+        (PROJECT_ID, task.task.task_id),
+    ]
+    assert resources.tasks.records[(PROJECT_ID, task.task.task_id)] == task
+    assert resources.execution.run_calls == []
+
+
+def test_product_task_cancel_route_refuses_missing_and_fixture_tasks(tmp_path: Any) -> None:
+    service, resources, _ = make_service()
+    fixture = _stored_task("task.fixture.cancel", NOW, runner_kind="FIXTURE")
+    resources.tasks.records[(PROJECT_ID, fixture.task.task_id)] = fixture
+    store = SQLiteProductTaskCancellationStore.initialize(
+        tmp_path / "product-task-cancellations.sqlite"
+    )
+    resources.task_cancellations = store
+    app = make_app(service)
+
+    missing = cancel(app, "task.product-api.missing", "request.product-api.missing")
+    foreign_kind = cancel(app, fixture.task.task_id, "request.product-api.fixture")
+    foreign_project = cancel(
+        app,
+        fixture.task.task_id,
+        "request.product-api.foreign-project",
+        project_id="project.foreign",
+    )
+
+    assert missing.status_code == foreign_kind.status_code == foreign_project.status_code == 404
+    assert missing.json() == foreign_kind.json()
+    assert missing.json() == foreign_project.json()
+    assert store.list_for_task(PROJECT_ID, fixture.task.task_id).requests == ()
+
+
+def test_product_task_cancel_route_has_strict_body_and_sanitized_store_failure() -> None:
+    service, resources, _ = make_service()
+    task = _stored_task("task.product-api.cancel", NOW)
+    resources.tasks.records[(PROJECT_ID, task.task.task_id)] = task
+    resources.task_cancellations.error = RuntimeError("private database detail")
+    app = make_app(service)
+    schema = app.openapi()
+    route = schema["paths"]["/api/v1/product/projects/{project_id}/tasks/{task_id}/cancel"]["post"]
+    body_schema = schema["components"]["schemas"]["ProductTaskCancellationBody"]
+    response_schema = schema["components"]["schemas"]["ProductTaskCancellationResponseBody"]
+    receipt_schema = schema["components"]["schemas"]["ProductTaskCancellationReceiptBody"]
+
+    assert route["responses"]["202"]["description"] == "Successful Response"
+    assert body_schema["required"] == ["client_request_id"]
+    assert body_schema["additionalProperties"] is False
+    assert set(body_schema["properties"]) == {"client_request_id"}
+    assert route["responses"]["202"]["content"]["application/json"]["schema"]["$ref"] == (
+        "#/components/schemas/ProductTaskCancellationResponseBody"
+    )
+    assert response_schema["additionalProperties"] is False
+    assert response_schema["required"] == ["cancellation"]
+    expected_receipt_fields = {
+        "project_id",
+        "task_id",
+        "client_request_id",
+        "sequence",
+        "request_status",
+        "recorded_at",
+    }
+    assert set(receipt_schema["properties"]) == expected_receipt_fields
+    assert set(receipt_schema["required"]) == expected_receipt_fields
+    assert {
+        "ProductTaskApiCompositionError",
+        "ProductTaskApiError",
+        "ProductTaskResumeBody",
+        "ProductTaskResumeReceiptBody",
+        "ProductTaskResumeResponseBody",
+        "ProductTaskSnapshotBinding",
+        "ProductTaskSnapshotSelector",
+        "ProductTaskSubmissionBody",
+        "ProductTaskSubmissionService",
+        "install_product_api",
+        "open_existing_product_task_submission_service",
+    }.issubset(set(product_api.__all__))
+    assert {
+        "ProductTaskCancellationBody",
+        "ProductTaskCancellationReceiptBody",
+        "ProductTaskCancellationResponseBody",
+    }.issubset(set(product_api.__all__))
+    invalid = request(
+        app,
+        "POST",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{task.task.task_id}/cancel",
+        {"client_request_id": "request.product-api.cancel", "unexpected": "secret-value"},
+    )
+    response = cancel(app, task.task.task_id, "request.product-api.cancel")
+
+    assert invalid.status_code == 422
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": {
+            "code": "product_cancellation_unavailable",
+            "message": "the Product Task cancellation request could not be recorded",
+        }
+    }
+    assert "private database detail" not in response.content.decode("utf-8")
 
 
 def test_product_task_list_returns_bounded_project_pages_and_scoped_cursor() -> None:

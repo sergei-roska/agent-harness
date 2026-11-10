@@ -31,6 +31,7 @@ from agent_harness.contracts.common import (
 from agent_harness.contracts.configuration import ConfigurationSnapshot, ProjectDefinition
 from agent_harness.contracts.execution import ArtifactRecord, ArtifactReference, RunScope
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
+from agent_harness.contracts.product_task_cancellation import ProductTaskCancellationRequest
 from agent_harness.contracts.product_task_resume import ProductTaskResumeRequest
 from agent_harness.core.product_snapshot import (
     PRODUCT_WORKSPACE_REF,
@@ -46,6 +47,13 @@ from agent_harness.state.product_submissions import (
     ProductSubmissionInvalidInput,
     ProductSubmissionStoreFull,
     StoredProductSubmission,
+)
+from agent_harness.state.product_task_cancellations import (
+    ProductTaskCancellationConflict,
+    ProductTaskCancellationInvalidInput,
+    ProductTaskCancellationStore,
+    ProductTaskCancellationStoreFull,
+    StoredProductTaskCancellation,
 )
 from agent_harness.state.product_task_resumes import (
     ProductTaskResumeConflict,
@@ -203,6 +211,9 @@ class _ProductTaskApiResources(Protocol):
     def task_resumes(self) -> _ProductTaskResumeStore: ...
 
     @property
+    def task_cancellations(self) -> ProductTaskCancellationStore: ...
+
+    @property
     def tasks(self) -> _ProductTaskStore: ...
 
     @property
@@ -270,6 +281,33 @@ class ProductTaskResumeResponseBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     resume: ProductTaskResumeReceiptBody
+
+
+class ProductTaskCancellationBody(BaseModel):
+    """Caller identity for one cancellation intent; Task scope comes from the route."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    client_request_id: OpaqueId
+
+
+class ProductTaskCancellationReceiptBody(BaseModel):
+    """Public receipt for durable cancellation intent acceptance."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: OpaqueId
+    task_id: OpaqueId
+    client_request_id: OpaqueId
+    sequence: PositiveRevision
+    request_status: Literal["REQUESTED"]
+    recorded_at: AwareUtcTimestamp
+
+
+class ProductTaskCancellationResponseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cancellation: ProductTaskCancellationReceiptBody
 
 
 class ProductTaskSubmissionService:
@@ -661,6 +699,83 @@ class ProductTaskSubmissionService:
         except Exception as error:
             raise _resume_unavailable() from error
 
+    def cancel_task(
+        self, project_id: str, task_id: str, body: ProductTaskCancellationBody
+    ) -> StoredProductTaskCancellation:
+        """Persist scoped cancellation intent without changing Task state or dispatching."""
+        try:
+            valid_project_id = _ID.validate_python(project_id, strict=True)
+            valid_task_id = _ID.validate_python(task_id, strict=True)
+            request = ProductTaskCancellationRequest(
+                project_id=valid_project_id,
+                task_id=valid_task_id,
+                client_request_id=body.client_request_id,
+            )
+        except (ValidationError, TypeError, ValueError) as error:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Product Task cancellation request is invalid"
+            ) from error
+
+        try:
+            self._resources.validate()
+            project = self._resources.configuration.get_latest_project(valid_project_id)
+            binding = next(
+                (item for item in self._resources.bindings if item.project_id == valid_project_id),
+                None,
+            )
+        except Exception as error:
+            raise _cancellation_unavailable() from error
+        if (
+            project is None
+            or project.project_id != valid_project_id
+            or binding is None
+            or binding.role_id not in project.enabled_role_ids
+        ):
+            raise ProductTaskApiError(404, "not_found", "the Product Task was not found")
+
+        try:
+            stored_task = self._resources.tasks.get_task(
+                TaskKey(project_id=valid_project_id, task_id=valid_task_id)
+            )
+            if (
+                stored_task is None
+                or stored_task.task.project_id != valid_project_id
+                or stored_task.task.task_id != valid_task_id
+                or stored_task.task.runner_kind != "PRODUCT"
+            ):
+                raise ProductTaskApiError(404, "not_found", "the Product Task was not found")
+            if stored_task.storage_revision <= 0:
+                raise ValueError("TaskStore returned an invalid journal revision")
+        except ProductTaskApiError:
+            raise
+        except Exception as error:
+            raise _cancellation_unavailable() from error
+
+        try:
+            stored = self._resources.task_cancellations.register(
+                request.canonical_request_json.encode("ascii")
+            )
+            if (
+                not isinstance(stored, StoredProductTaskCancellation)
+                or stored.request.canonical_request_json != request.canonical_request_json
+            ):
+                raise ValueError("cancellation store returned a mismatched request receipt")
+            return stored
+        except ProductTaskCancellationConflict as error:
+            raise ProductTaskApiError(
+                409,
+                "cancellation_conflict",
+                "the Product Task cancellation identity conflicts with retained data",
+            ) from error
+        except ProductTaskCancellationInvalidInput as error:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Product Task cancellation request is invalid"
+            ) from error
+        except (ProductTaskCancellationStoreFull, StorageError, OSError) as error:
+            raise _cancellation_unavailable() from error
+        except Exception as error:
+            raise _cancellation_unavailable() from error
+
     def get_artifact(
         self, project_id: str, task_id: str, artifact_id: str
     ) -> tuple[bytes, ArtifactRecord, str]:
@@ -842,6 +957,14 @@ def _resume_unavailable() -> ProductTaskApiError:
         503,
         "product_resume_unavailable",
         "the Product Task resume request could not be recorded",
+    )
+
+
+def _cancellation_unavailable() -> ProductTaskApiError:
+    return ProductTaskApiError(
+        503,
+        "product_cancellation_unavailable",
+        "the Product Task cancellation request could not be recorded",
     )
 
 
@@ -1109,6 +1232,37 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
             )
         )
 
+    @router.post(
+        "/projects/{project_id}/tasks/{task_id}/cancel",
+        status_code=202,
+        response_model=ProductTaskCancellationResponseBody,
+        summary="Queue a Product Task cancellation request",
+        description=(
+            "Persists one scoped cancellation intent for the Product Runtime owner. The receipt "
+            "confirms accepted intent only; it does not change Task state or report an outcome."
+        ),
+    )
+    async def cancel_product_task(
+        request: Request,
+        response: Response,
+        project_id: str,
+        task_id: str,
+        body: ProductTaskCancellationBody,
+    ) -> ProductTaskCancellationResponseBody:
+        stored = await run_in_threadpool(_service(request).cancel_task, project_id, task_id, body)
+        receipt = stored.receipt
+        response.headers["Cache-Control"] = "no-store"
+        return ProductTaskCancellationResponseBody(
+            cancellation=ProductTaskCancellationReceiptBody(
+                project_id=receipt.project_id,
+                task_id=receipt.task_id,
+                client_request_id=receipt.client_request_id,
+                sequence=receipt.sequence,
+                request_status=receipt.request_status,
+                recorded_at=receipt.recorded_at,
+            )
+        )
+
     app.include_router(router)
 
     @app.exception_handler(ProductTaskApiError)
@@ -1125,6 +1279,9 @@ __all__ = [
     "PinnedProductTaskSnapshotSelector",
     "ProductTaskApiCompositionError",
     "ProductTaskApiError",
+    "ProductTaskCancellationBody",
+    "ProductTaskCancellationReceiptBody",
+    "ProductTaskCancellationResponseBody",
     "ProductTaskResumeBody",
     "ProductTaskResumeReceiptBody",
     "ProductTaskResumeResponseBody",

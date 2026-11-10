@@ -14,7 +14,7 @@ from agent_harness.contracts.runtime import RuntimeExecutionBasis
 
 _MAX_IDENTITY_VALUE = 2**64 - 1
 _OPAQUE_ID = TypeAdapter(OpaqueId)
-_RESOURCE_FORMAT = "agent-harness-product-fixed-resource-v3"
+_RESOURCE_FORMAT = "agent-harness-product-fixed-resource-v4"
 _STORE_NAMES = (
     "artifacts.sqlite",
     "configuration.sqlite",
@@ -23,6 +23,7 @@ _STORE_NAMES = (
     "product-catalog.sqlite",
     "product-submissions.sqlite",
     "product-task-resumes.sqlite",
+    "product-task-cancellations.sqlite",
     "runtime-control.sqlite",
     "tasks.sqlite",
 )
@@ -106,7 +107,7 @@ def product_runtime_resource_digest(
         _validate_metadata_identity(directory_identity)
 
     payload = {
-        "binding_format": 3,
+        "binding_format": 4,
         "directories": [
             _metadata_identity(name, directory_identities[name])
             for name in sorted(directory_identities)

@@ -1,10 +1,9 @@
 # Product Task cancellation intent storage protocol
 
-Status: standalone Product-only storage implementation independently accepted offline on
+Status: standalone Product-only storage and queue-only API integration implemented offline on
 2026-11-10. This protocol implements the user-approved cancellation identity defaults in
 [the Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md).
-It does not implement the HTTP route, owner polling, cancellation delivery, Task outcome recording,
-or Runtime resource binding.
+It does not implement owner polling, cancellation delivery, or Task outcome recording.
 
 ## Scope and ownership
 
@@ -16,7 +15,7 @@ The public route body is limited to client_request_id; Project and Task IDs come
 The normalized storage record binds all three values. The key is
 (project_id, task_id, client_request_id). Reusing the same request ID for another Task or Project
 creates an independent request. The store does not resolve Task existence or Product provenance;
-the future API handler must resolve the exact current Project-scoped PRODUCT Task before registration.
+the protected API handler resolves the exact current Project-scoped PRODUCT Task before registration.
 
 The store accepts canonical bounded request JSON. Exact retries return the original immutable
 record and timestamp. The full canonical JSON is compared after key lookup; SHA-256 is an index and
@@ -40,10 +39,10 @@ provider processes, cancellation tokens, or user credentials.
 
 The explicit file is product-task-cancellations.sqlite. initialize(path) is the only operation
 that creates it. The constructor and all reads require an existing database with the exact Product
-format identity, version, tables, index, triggers and metadata. This standalone slice is not yet
-bound into ProductRuntimeResources; future API or owner composition must add it through an explicit
-versioned fixed-resource change. Runtime open, API import, route handling and reads must never create
-or repair the file.
+format identity, version, tables, index, triggers and metadata. ProductRuntimeResources includes it
+as the tenth fixed database under digest v4. Setup must explicitly call
+SQLiteProductTaskCancellationStore.initialize(paths.product_task_cancellations). Runtime and API
+open paths, imports, route handling and reads must never create or repair the file.
 
 The format contains:
 
@@ -83,8 +82,14 @@ canonical JSON refusal, foreign-format refusal without mutation, integrity refus
 tampered row, and busy storage refusal. These checks establish only durable intent storage; they do
 not establish full historical-chain verification.
 
-The fixed-resource binding, protected HTTP route, Task existence checks, owner polling, cancellation
-token delivery, STOP drain, restart reconciliation, Task outcome projection, and installed Product
-integration remain separate work. No test or receipt from this store establishes process
+The Product database is pinned as the tenth fixed resource under digest v4 and opened existing-only.
+Setup must explicitly call `SQLiteProductTaskCancellationStore.initialize`; Runtime and API opening
+never create it. The protected `POST /api/v1/product/projects/{project_id}/tasks/{task_id}/cancel`
+route accepts only `client_request_id`, resolves the exact Project-scoped PRODUCT Task, and returns
+a 202 no-store receipt containing the request identity, sequence, `REQUESTED`, and timestamp.
+An exact retry returns the retained receipt. The route does not change Task or Run state, invoke
+`ProductRunner.run` or `recover`, dispatch, signal a provider, or establish cancellation delivery
+timing. STOPPED/STOPPING handling and owner delivery are outside this slice. No test or receipt from
+this store establishes process
 containment, provider cancellation, a terminal Task state, M2 acceptance, or authorization for a
 live provider, account action, model turn or paid operation.

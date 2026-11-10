@@ -7,14 +7,16 @@ or STOPPING. Neither request type may dispatch in the stopping generation. The s
 Product submission queue and one-record owner reconciler are implemented and independently accepted
 offline; the existing-only queue is pinned as a fixed Product Runtime resource, and tracked owner-loop
 submission delivery is implemented offline. The protected submission POST, bounded Task list GET,
-read-only Task detail GET, verified artifact-byte GET, and queue-only Task resume POST are
-implemented.
+read-only Task detail GET, verified artifact-byte GET, and queue-only Task resume and cancellation
+POSTs are implemented.
 `POST /api/v1/product/projects/{project_id}/tasks`
 queues a request; `GET /api/v1/product/projects/{project_id}/tasks` reads current TaskStore heads;
 `GET /api/v1/product/projects/{project_id}/tasks/{task_id}` reads one exact Product Task;
 `GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}` reads a declared
 artifact; `POST /api/v1/product/projects/{project_id}/tasks/{task_id}/resume` records a durable
-Task-scoped resume request without dispatch. The list
+Task-scoped resume request without dispatch. The cancel POST records a durable cancellation intent
+without dispatch. The cancellation store is explicitly provisioned and pinned as the tenth fixed
+Product resource under digest v4. The list
 omits queued submissions without a Task record and does not expose goal text. Detail returns the
 Task's pinned snapshot ID and exact journal inputs, state, revision and timestamps; it resolves a
 current Run only by its exact scope and returns at most 128 Task-declared artifact metadata records found by exact
@@ -43,10 +45,13 @@ invocation-store migration. Its default and fixture modes do not compose Product
 The fixed-resource resume database and queue-only Task resume route are implemented. The route
 accepts only `client_request_id`, resolves the exact Project-scoped PRODUCT Task, stores the
 request, and returns a `202` no-store receipt with the current delivery state. It never creates a
-Task or Run, calls `ProductRunner.run` or `recover`, or dispatches. A standalone Product
-cancellation intent envelope and SQLite store are implemented offline, but are not bound into the
-Runtime resources or API. Owner delivery, the cancellation route, review actor mapping, and UI
-actions remain unimplemented. The existing fixture API remains test-only and is not a Product Task
+Task or Run, calls `ProductRunner.run` or `recover`, or dispatches. The standalone Product
+cancellation intent store is pinned as a tenth fixed resource under digest v4. Its queue-only
+`POST .../cancel` route accepts only `client_request_id`, resolves the exact Project-scoped PRODUCT
+Task, and returns a `202` no-store receipt with request identity, sequence, `REQUESTED`, and
+timestamp. Exact retry returns the retained receipt. It does not change Task or Run state or signal
+a provider. Cancellation delivery and outcome reporting remain unimplemented. Review actor mapping
+and UI actions remain open. The existing fixture API remains test-only and is not a Product Task
 interface.
 
 ## Scope
@@ -167,20 +172,18 @@ list; the accepted POST receipt remains its durable delivery observation until t
 
 ## Cancellation
 
-The HTTP response acknowledges a durable cancellation request, not cancellation completion. The
-response keeps request creation/replay status separate from Task status. The owner observes the
-request during its admitted Task visit and uses the existing drain and reconciliation rules. STOP
-must close admission and drain the current visit before releasing its generation resources. A
-request that arrives before dispatch may prove `NOT_DISPATCHED`; an active or interrupted provider
-action can remain `REQUESTED` or `UNRESOLVED`. The API never signals an arbitrary PID, deletes a
-workspace, clears an invocation, fabricates a terminal Task state, or authorizes replay of an
-unknown effect.
+The implemented HTTP response acknowledges a durable cancellation request, not cancellation
+completion. It keeps request identity/status separate from Task status and does not state a Task
+outcome. This slice does not define when a Runtime owner observes or delivers the request. The API
+does not signal a provider, delete a workspace, clear an invocation, fabricate a terminal Task
+state, or authorize replay of an unknown effect.
 
 The standalone Product cancellation request identity and record format are implemented as a
-separate existing-only SQLite store; the future fixed-resource binding, HTTP route, and owner
-polling/notification mechanism remain implementation work. The accepted Task-scoped request
-identity, replay behavior and separation from Task outcome must be preserved. Fixture cancellation
-storage is not implicitly Product-compatible. See the
+separate existing-only SQLite store, included in the v4 fixed-resource digest, and exposed through
+the queue-only Product route described above. Owner polling/notification and outcome reporting
+remain implementation work. Cancellation delivery timing remains unspecified by this slice.
+The accepted Task-scoped request identity, replay behavior and separation from Task outcome must be
+preserved. Fixture cancellation storage is not implicitly Product-compatible. See the
 [Product cancellation storage protocol](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md).
 
 ## Review and result
@@ -221,20 +224,19 @@ the accepted Task, Run, artifact, owner and loopback API contracts.
 | Project revision and snapshot | Require the caller's expected Project revision. The server selects and pins the accepted snapshot for that exact revision. A stale revision conflicts; never silently choose the newest snapshot. | `ProductRunner.submit` requires a pinned snapshot, and accepted configuration revisions are immutable. |
 | Durable submission delivery | Persist an immutable Product submission request and stable Task identity before acknowledging acceptance. The Product owner later reconciles that request into the Task and initial Run through an idempotent path. Keep the request delivery state separate from Task state until the Task journal exists. | User-approved retention until the next START for submissions received while Runtime is STOPPED or STOPPING. HTTP must not call `ProductRunner.run` or `recover`; fixture storage cannot be reused as Product authority. |
 | Status projection | Once a Task record exists, report its exact TaskStore state. Before then, report a separate delivery state such as `QUEUED_FOR_START` and no synthesized Task state. Keep owner/process observations, freshness and read errors separate. | The current `TaskState` already represents Product lifecycle states. A final provider message or unread journal is not Task closure. |
-| Cancellation | Use a stable cancellation request ID scoped to the Task. Exact retry returns the original request; changed content conflicts. Keep request status separate from Task state, and let the owner record any execution outcome. | Cancellation is an intent, not proof of a stopped provider or terminal Task. Standalone Product intent storage is implemented and remains separate from fixture cancellation data; API, resource binding and owner delivery remain open. |
+| Cancellation | Use a stable cancellation request ID scoped to the Task. Exact retry returns the original request; changed content conflicts. Keep request status separate from Task state, and let the owner record any execution outcome. | Cancellation is an intent, not proof of a stopped provider or terminal Task. Standalone storage, v4 resource binding, and queue-only API receipt are implemented; delivery and outcome projection remain open. |
 | Review identity and replay | Derive the actor from a Harness-owned local operator identity, never the request body. Bind the first decision to the exact artifact ID, digest and workspace head. Exact replay after commit resumes fixed-point closure; a changed decision or artifact conflicts. | `ProductRunner.record_review` already serializes review and Task closure. If the API cannot obtain an authenticated local operator identity, keep review writes unavailable until that boundary is defined. |
 | Result bytes | Return only Task-declared, digest-verified bytes with media type, content length and SHA-256 metadata. Apply the artifact store's 16 MiB hard ceiling and do not produce range responses. | The route uses the shared byte-verification function, validates media types before header construction, and never exposes its storage path. A missing media type defaults to `application/octet-stream`. |
 | Project authorization | Preserve the current trusted local loopback model and HTTP write guards. Scope every route by Project and return the same not-found result for foreign Task identifiers. Do not accept caller-selected Role, profile, model or workspace values. | Approved scope is one trusted local operator. It adds no multi-user authentication or per-Project ACLs. |
 | Resume while stopped | Durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. The separate resume store, queue-only route, recovery-first facade, and isolated prior-claim reconciler are implemented offline. Runtime owner-loop delivery remains open. |
 
-All defaults in this table are user-approved. Standalone submission and resume storage, bounded
+All defaults in this table are user-approved. Standalone submission, resume, and cancellation storage, bounded
 owner reconciliation, tracked submission delivery, the fixed-resource resume binding, and the
 explicitly composed Product submission POST, Task list GET, Task detail GET, verified artifact-byte
-GET, queue-only Task resume POST routes, and standalone cancellation intent storage are implemented
+GET, queue-only Task resume and cancellation POST routes are implemented
 offline. The launcher can explicitly
 compose existing Product resources with fixed Project-revision snapshot bindings; the default and
-fixture modes do not enable these routes. Resume owner delivery, cancellation API/resource
-integration, review actor
+fixture modes do not enable these routes. Resume and cancellation owner delivery, review actor
 mapping, and UI actions remain unimplemented.
 
 ## Acceptance gates

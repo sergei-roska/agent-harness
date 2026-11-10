@@ -197,6 +197,9 @@ from agent_harness.state.sqlite_execution import SQLiteExecutionStore
 from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
 from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 from agent_harness.state.sqlite_product_submissions import SQLiteProductSubmissionStore
+from agent_harness.state.sqlite_product_task_cancellations import (
+    SQLiteProductTaskCancellationStore,
+)
 from agent_harness.state.sqlite_product_task_resumes import SQLiteProductTaskResumeStore
 from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
 from agent_harness.state.sqlite_tasks import SQLiteTaskStore
@@ -401,6 +404,7 @@ def _provision(
     artifacts = SQLiteArtifactContentStore(root / "artifacts.sqlite")
     SQLiteProductSubmissionStore.initialize(root / "product-submissions.sqlite")
     SQLiteProductTaskResumeStore.initialize(root / "product-task-resumes.sqlite")
+    SQLiteProductTaskCancellationStore.initialize(root / "product-task-cancellations.sqlite")
     SQLiteTaskStore(
         root / "tasks.sqlite",
         configuration,
@@ -601,6 +605,8 @@ def test_parent_launch_binding_uses_metadata_without_opening_other_stores(
         "SQLiteProviderInvocationStore",
         "SQLiteArtifactContentStore",
         "SQLiteProductSubmissionStore",
+        "SQLiteProductTaskResumeStore",
+        "SQLiteProductTaskCancellationStore",
     ):
         monkeypatch.setattr(product_resources, name, refused)
 
@@ -609,7 +615,7 @@ def test_parent_launch_binding_uses_metadata_without_opening_other_stores(
     assert binding.provider_runtime_digest == "ABSENT"
 
 
-def test_parent_and_child_compute_the_same_digest_with_resume_store(tmp_path: Path) -> None:
+def test_parent_and_child_compute_the_same_digest_with_all_fixed_stores(tmp_path: Path) -> None:
     root = _valid_root(tmp_path)
     lease = LocalOwnerLock(root).acquire()
     lease.close()
@@ -622,8 +628,10 @@ def test_parent_and_child_compute_the_same_digest_with_resume_store(tmp_path: Pa
     )
     assert isinstance(resources.submissions, SQLiteProductSubmissionStore)
     assert isinstance(resources.task_resumes, SQLiteProductTaskResumeStore)
+    assert isinstance(resources.task_cancellations, SQLiteProductTaskCancellationStore)
     assert resources.paths.product_submissions == root / "product-submissions.sqlite"
     assert resources.paths.product_task_resumes == root / "product-task-resumes.sqlite"
+    assert resources.paths.product_task_cancellations == root / "product-task-cancellations.sqlite"
 
 
 def test_missing_resume_store_is_not_created_and_explicit_setup_reopens(tmp_path: Path) -> None:
@@ -646,6 +654,23 @@ def test_missing_resume_store_is_not_created_and_explicit_setup_reopens(tmp_path
     assert hashlib.sha256((root / "runtime-control.sqlite").read_bytes()).hexdigest() == (
         control_digest
     )
+
+
+def test_missing_cancellation_store_is_not_created_and_explicit_setup_reopens(
+    tmp_path: Path,
+) -> None:
+    root = _valid_root(tmp_path)
+    path = root / "product-task-cancellations.sqlite"
+    path.unlink()
+
+    with pytest.raises(ProductResourceStoreError):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert not path.exists()
+
+    SQLiteProductTaskCancellationStore.initialize(path)
+    path.chmod(0o600)
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert isinstance(resources.task_cancellations, SQLiteProductTaskCancellationStore)
 
 
 @pytest.mark.parametrize("failure", ["wrong-format", "symlink"])
@@ -680,6 +705,28 @@ def test_replaced_resume_store_is_detected_by_open_resource_pins(tmp_path: Path)
     path = resources.paths.product_task_resumes
     replacement = tmp_path / "product-task-resumes.replacement.sqlite"
     SQLiteProductTaskResumeStore.initialize(replacement)
+    replacement.chmod(0o600)
+    os.replace(replacement, path)
+
+    with pytest.raises(ProductResourceStoreError):
+        resources.validate_storage()
+    assert ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding().resource_digest != (
+        original_digest
+    )
+
+
+def test_replaced_cancellation_store_is_detected_by_open_resource_pins(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    lock = (root / "runtime-owner.lock").stat()
+    original_digest = resources.fixed_resource_digest(
+        (lock.st_dev, lock.st_ino, lock.st_uid, stat.S_IMODE(lock.st_mode))
+    )
+    path = resources.paths.product_task_cancellations
+    replacement = tmp_path / "product-task-cancellations.replacement.sqlite"
+    SQLiteProductTaskCancellationStore.initialize(replacement)
     replacement.chmod(0o600)
     os.replace(replacement, path)
 
@@ -1319,6 +1366,7 @@ def _start_product_runtime(
         "artifacts.sqlite": paths.artifacts,
         "product-submissions.sqlite": paths.product_submissions,
         "product-task-resumes.sqlite": paths.product_task_resumes,
+        "product-task-cancellations.sqlite": paths.product_task_cancellations,
     }
     directory_identities = product_resources._check_resource_directories(
         paths, project_ids, allow_missing=False
@@ -3264,7 +3312,7 @@ def _legacy_v2_metadata_identity(
     }
 
 
-def _legacy_v2_resource_digest(root: Path) -> str:
+def _legacy_v3_resource_digest(root: Path) -> str:
     paths = product_resources.derive_product_runtime_paths(root)
     manifest_path = root / "product-runtime.json"
     manifest = json.loads(manifest_path.read_bytes())
@@ -3276,6 +3324,7 @@ def _legacy_v2_resource_digest(root: Path) -> str:
         "invocations.sqlite": paths.invocations,
         "product-catalog.sqlite": paths.product_catalog,
         "product-submissions.sqlite": paths.product_submissions,
+        "product-task-resumes.sqlite": paths.product_task_resumes,
         "runtime-control.sqlite": paths.runtime_control,
         "tasks.sqlite": paths.tasks,
     }
@@ -3286,11 +3335,11 @@ def _legacy_v2_resource_digest(root: Path) -> str:
         paths, project_ids, allow_missing=False
     )
     payload = {
-        "binding_format": 2,
+        "binding_format": 3,
         "directories": [
             _legacy_v2_metadata_identity(name, directories[name]) for name in sorted(directories)
         ],
-        "format": "agent-harness-product-fixed-resource-v2",
+        "format": "agent-harness-product-fixed-resource-v3",
         "manifest": {
             "device": manifest_stat.st_dev,
             "inode": manifest_stat.st_ino,
@@ -3328,19 +3377,19 @@ def _legacy_v2_resource_digest(root: Path) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
-def test_cleanly_stopped_v2_owner_can_claim_a_new_v3_resource_digest(tmp_path: Path) -> None:
+def test_cleanly_stopped_v3_owner_can_claim_a_new_v4_resource_digest(tmp_path: Path) -> None:
     root = _valid_root(tmp_path)
     lease = LocalOwnerLock(root).acquire()
     lease.close()
-    resume_path = root / "product-task-resumes.sqlite"
-    resume_path.unlink()
-    v2_digest = _legacy_v2_resource_digest(root)
+    cancellation_path = root / "product-task-cancellations.sqlite"
+    cancellation_path.unlink()
+    v3_digest = _legacy_v3_resource_digest(root)
     control = SQLiteRuntimeControlStore(
         root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
     )
     now = datetime.now(UTC)
     first = RuntimeCommand(
-        command_id="command.start.v2",
+        command_id="command.start.v3",
         runtime_id=RUNTIME,
         actor_ref="user.owner",
         operation="START",
@@ -3356,13 +3405,13 @@ def test_cleanly_stopped_v2_owner_can_claim_a_new_v3_resource_digest(tmp_path: P
             command_id=first.command_id,
             owner_identity=old_identity,
             process_identity=read_current_process_identity(),
-            resource_digest=v2_digest,
+            resource_digest=v3_digest,
             execution_basis="FIXED_FAKE_V1",
         ),
     )
     _apply_control(control, Ready(command_id=first.command_id, owner_identity=old_identity))
     stop = RuntimeCommand(
-        command_id="command.stop.v2",
+        command_id="command.stop.v3",
         runtime_id=RUNTIME,
         actor_ref="user.owner",
         operation="STOP",
@@ -3374,11 +3423,11 @@ def test_cleanly_stopped_v2_owner_can_claim_a_new_v3_resource_digest(tmp_path: P
     _apply_control(control, BeginStop(command_id=stop.command_id, owner_identity=old_identity))
     _apply_control(control, ConfirmStop(command_id=stop.command_id, owner_identity=old_identity))
     control_bytes = (root / "runtime-control.sqlite").read_bytes()
-    SQLiteProductTaskResumeStore.initialize(resume_path)
-    resume_path.chmod(0o600)
+    SQLiteProductTaskCancellationStore.initialize(cancellation_path)
+    cancellation_path.chmod(0o600)
     assert (root / "runtime-control.sqlite").read_bytes() == control_bytes
     second = RuntimeCommand(
-        command_id="command.start.v3",
+        command_id="command.start.v4",
         runtime_id=RUNTIME,
         actor_ref="user.owner",
         operation="START",
@@ -3398,24 +3447,24 @@ def test_cleanly_stopped_v2_owner_can_claim_a_new_v3_resource_digest(tmp_path: P
         assert head.owner.resource_digest == generation.resources.fixed_resource_digest(
             (lock.st_dev, lock.st_ino, lock.st_uid, stat.S_IMODE(lock.st_mode))
         )
-        assert head.owner.resource_digest != v2_digest
+        assert head.owner.resource_digest != v3_digest
     finally:
         generation._owner_lock.close()
 
 
-def test_abandoned_v2_owner_is_refused_after_resume_store_provisioning(
+def test_abandoned_v3_owner_is_refused_after_cancellation_store_provisioning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _valid_root(tmp_path)
     lease = LocalOwnerLock(root).acquire()
     lease.close()
-    resume_path = root / "product-task-resumes.sqlite"
-    resume_path.unlink()
-    v2_digest = _legacy_v2_resource_digest(root)
+    cancellation_path = root / "product-task-cancellations.sqlite"
+    cancellation_path.unlink()
+    v3_digest = _legacy_v3_resource_digest(root)
     control = SQLiteRuntimeControlStore(
         root / "runtime-control.sqlite", RUNTIME, mode="PRODUCT_DISPATCH"
     )
-    first = _runtime_command("command.start.v2-owner", "START", 0).model_copy(
+    first = _runtime_command("command.start.v3-owner", "START", 0).model_copy(
         update={"execution_basis": "FIXED_FAKE_V1"}
     )
     _apply_control(control, RegisterCommand(command=first))
@@ -3426,15 +3475,15 @@ def test_abandoned_v2_owner_is_refused_after_resume_store_provisioning(
             command_id=first.command_id,
             owner_identity=old_identity,
             process_identity=read_current_process_identity(),
-            resource_digest=v2_digest,
+            resource_digest=v3_digest,
             execution_basis="FIXED_FAKE_V1",
         ),
     )
     _apply_control(control, Ready(command_id=first.command_id, owner_identity=old_identity))
     prior_owner = control.get_head().owner
     assert prior_owner is not None
-    SQLiteProductTaskResumeStore.initialize(resume_path)
-    resume_path.chmod(0o600)
+    SQLiteProductTaskCancellationStore.initialize(cancellation_path)
+    cancellation_path.chmod(0o600)
     second = RuntimeCommand(
         command_id="command.start.after-v2-owner",
         runtime_id=RUNTIME,
@@ -5937,6 +5986,7 @@ def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
         "product-catalog.sqlite",
         "product-submissions.sqlite",
         "product-task-resumes.sqlite",
+        "product-task-cancellations.sqlite",
         "runtime-control.sqlite",
         "tasks.sqlite",
     )
@@ -5951,6 +6001,46 @@ def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
         "directory_identities": directories,
     }
     digest = _resource_digest(arguments)
+    expected_payload = {
+        "binding_format": 4,
+        "directories": [
+            {
+                "device": identity[0],
+                "inode": identity[1],
+                "mode": identity[3],
+                "name": name,
+                "owner": identity[2],
+            }
+            for name, identity in sorted(directories.items())
+        ],
+        "format": "agent-harness-product-fixed-resource-v4",
+        "manifest": {"device": 1, "inode": 3, "sha256": "a" * 64},
+        "mode": "PRODUCT_DISPATCH",
+        "owner_lock": {
+            "device": 1,
+            "inode": 4,
+            "mode": 0o600,
+            "name": "runtime-owner.lock",
+            "owner": 1000,
+        },
+        "projects": ["project.alpha"],
+        "root": {"device": 1, "inode": 2},
+        "runtime_id": "runtime.local",
+        "stores": [
+            {"device": databases[name][0], "inode": databases[name][1], "name": name}
+            for name in database_names
+        ],
+    }
+    expected_digest = hashlib.sha256(
+        json.dumps(
+            expected_payload,
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("ascii")
+    ).hexdigest()
+    assert digest == expected_digest
     assert digest == _resource_digest(arguments)
     assert digest == _resource_digest(
         arguments,
@@ -6155,6 +6245,7 @@ _FIXED_DATABASE_NAMES = (
     "product-catalog.sqlite",
     "product-submissions.sqlite",
     "product-task-resumes.sqlite",
+    "product-task-cancellations.sqlite",
     "runtime-control.sqlite",
     "tasks.sqlite",
 )
