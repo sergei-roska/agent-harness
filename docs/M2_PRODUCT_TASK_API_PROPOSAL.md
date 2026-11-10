@@ -52,11 +52,12 @@ cancellation intent store is pinned as a tenth fixed resource under digest v4. I
 `POST .../cancel` route accepts only `client_request_id`, resolves the exact Project-scoped PRODUCT
 Task, and returns a `202` no-store receipt with request identity, sequence, `REQUESTED`, and
 timestamp. Exact retry returns the retained receipt. It does not change Task or Run state or signal
-a provider. Cancellation delivery and outcome reporting remain unimplemented. The Product review
+a provider. Offline owner delivery and journal-derived cancellation outcome projection are implemented;
+full end-to-end acceptance remains open. The Product review
 POST is implemented offline: it accepts only a decision and the exact result artifact ID and
 digest, derives `operator.local` as the actor, and returns a no-store receipt only after the stored
-review, terminal Task, Run and closure evidence verify. It never dispatches. Product UI actions
-remain open. The existing fixture API remains test-only and is not a Product Task interface. See
+review, terminal Task, Run and closure evidence verify. It never dispatches. Product UI review
+actions remain open. The existing fixture API remains test-only and is not a Product Task interface. See
 [MASTER_PLAN section 261](MASTER_PLAN.md#261-m2-t1-exact-result-product-task-review-post-implemented-offline-2026-11-10).
 
 ## Scope
@@ -93,8 +94,9 @@ and current revisions, sorted by ID, with resource validation before and after t
 inconsistent bound configuration fails closed with a sanitized 503. Each Project is read separately;
 the result is not an atomic cross-Project snapshot. It does not create resources or grant submission
 or dispatch authority. The Product UI now uses this route with Task list, detail and queue-only
-submission and cancellation requests. A cancellation receipt records intent, not Task outcome.
-The UI does not review, resume, start Runtime or verify artifact bytes. See
+submission, cancellation and resume requests. Cancellation and resume receipts report request
+handling, not Task outcome. The UI does not review, start Runtime or verify artifact bytes. See
+[MASTER_PLAN section 283](MASTER_PLAN.md#283-m2-product-task-resume-ui-2026-11-11),
 [MASTER_PLAN section 282](MASTER_PLAN.md#282-m2-product-task-cancellation-ui-2026-11-11),
 [section 281](MASTER_PLAN.md#281-m2-product-task-submission-ui-2026-11-11),
 [section 280](MASTER_PLAN.md#280-m2-product-task-read-only-ui-2026-11-11) and
@@ -260,8 +262,8 @@ resume delivery through the Runtime owner loop, and the explicitly composed Prod
 POST, Task list GET, Task detail GET, verified artifact-byte GET, queue-only Task resume and
 cancellation POST routes, and exact-result Task review POST are implemented offline. The launcher
 can explicitly compose existing Product resources with fixed Project-revision snapshot bindings; the default and
-fixture modes do not enable these routes. Cancellation owner delivery and Product UI actions remain
-unimplemented.
+fixture modes do not enable these routes. Cancellation owner delivery is implemented offline;
+Product UI review actions and complete T1 acceptance remain open.
 
 ## Acceptance gates
 
