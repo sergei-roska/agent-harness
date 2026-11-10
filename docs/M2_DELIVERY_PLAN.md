@@ -1436,6 +1436,10 @@ review decides eligibility. This card alone does not activate Developer or autho
 
 ### M2-R1. Integrate automatic continuation, wait and profile switch
 
+An installed-wheel fake-owner regression verifies that two configured profile IDs with the same
+account hash do not create a second dispatch after the first profile reports quota exhaustion.
+It retains the distinct-account switch case. See [MASTER_PLAN section 270](MASTER_PLAN.md#270-m2-r1-shared-account-quota-refusal-tested-offline-2026-11-10).
+
 An installed-wheel fake-owner test now also covers owner death during `WAITING_FOR_QUOTA`, recovery
 to the next generation, and a fresh available observation before the one successful dispatch. The
 same-generation case remains covered. See [MASTER_PLAN section 269](MASTER_PLAN.md#269-m2-r1-quota-wait-owner-recovery-tested-offline-2026-11-10). This does not close R1, P3, or live admission.
