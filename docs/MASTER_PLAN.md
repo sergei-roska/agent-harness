@@ -4733,3 +4733,29 @@ Update after the quota reset (2026-11-03): the first independent milestone audit
 - See the [Product cancellation storage protocol](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md),
   [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), and
   [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
+
+## 257. M2-T1 Product Task cancellation POST and fixed resource v4 implemented offline (2026-11-10)
+
+- Source commit: 4ef194b.
+- Added the protected queue-only cancel POST. It accepts only client_request_id, resolves the exact
+  Project-scoped PRODUCT Task, and returns a 202 no-store REQUESTED receipt. Exact retry returns
+  the retained receipt. The route does not mutate Task or Run state, dispatch, signal a provider or
+  claim cancellation completion.
+- Bound the cancellation database as the tenth existing-only Product resource under fixed digest
+  v4. Provisioning remains explicit. A cleanly STOPPED v3 owner may start with provisioned v4
+  resources; an abandoned or recovery-fenced v3 generation must be handled with the v3
+  implementation and original nine-store set before provisioning. No automatic migration or owner
+  record rewrite is performed.
+- Verification: 77 focused API, resource and format-identity checks passed. Scoped Ruff,
+  formatting, mypy, git diff, ASCII and local Markdown-link checks passed. Independent API/resource
+  review approved the change. An attempted full mypy run reported 32 errors in the unchanged
+  tests/unit/test_product_generation_active_recovery.py; scoped mypy on changed modules passed.
+  Full repository and full resource-factory suites were not run. No Runtime owner, provider, model
+  turn, account or paid operation was used.
+- Owner polling, cancellation delivery, STOP drain and Task outcome projection remain open. The
+  accepted STOPPED/STOPPING queue-until-next-START policy for submissions and Task resumes remains
+  unchanged; cancellation delivery timing is unspecified by this slice. M2 remains open.
+- See the [Product cancellation storage protocol](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md),
+  [Product Runtime resource protocol](PRODUCT_RUNTIME_RESOURCES_PROTOCOL.md),
+  [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md), and
+  [M2 T1 delivery card](M2_DELIVERY_PLAN.md#m2-t1-expose-the-product-task-and-result-path).
