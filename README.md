@@ -6,7 +6,10 @@ A provider-neutral system for running engineering tasks across independently con
 
 The protected `GET /api/v1/product/projects` route now lists only the existing Product Runtime's
 bound Project IDs, names and current revisions. It does not provision resources or start Runtime;
-the Product UI remains unimplemented. See [MASTER_PLAN section 279](docs/MASTER_PLAN.md#279-m2-t1-product-project-discovery-api-2026-11-10).
+the UI can now read Product Projects, paged Tasks and exact Task details. Use `/ui/?mode=product`
+to select Product explicitly; without that parameter the shell uses a configured fixture first and
+otherwise attempts Product discovery. The Product view is read-only and does not start Runtime or
+verify artifact bytes. See [MASTER_PLAN section 280](docs/MASTER_PLAN.md#280-m2-product-task-read-only-ui-2026-11-11).
 
 An offline owner probe exposed an unresolved M2-R1 safety gap: after a verified quota failure, an
 error observing another candidate can leave the Task RUNNING without an observation-retry delay.

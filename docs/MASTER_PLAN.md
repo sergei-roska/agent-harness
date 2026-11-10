@@ -5218,3 +5218,24 @@ The 69 focused API tests passed; scoped Ruff lint/format, mypy and diff checks p
 review approved the change and reran the focused API tests and scoped lint/format. Product UI and
 full T1/M2 acceptance remain open. No provider, account, credential, model or paid action was used.
 See the [Product Task API contract](M2_PRODUCT_TASK_API_PROPOSAL.md).
+
+## 280. M2 Product Task read-only UI (2026-11-11)
+
+Source commit: `8cd516d`.
+
+The existing shell now supports read-only Product Project selection, paged Task lists and exact Task
+and Run detail through the Product API. `/ui/?mode=product` selects Product explicitly; otherwise a
+configured fixture is used first and Product discovery is attempted when no fixture is configured.
+A failed Product read remains an error, not an empty list or fixture substitution. Queued requests
+without a Task are identified as absent from the list. Artifact entries are metadata only, not a
+claim that bytes were verified. Task creation, cancellation, resume, review, Runtime controls and
+provider operations are not implemented in this Product view.
+
+The 31 focused shell tests passed, along with JavaScript syntax, scoped Ruff/format and diff checks.
+Independent review approved after fixing a stale pagination cursor and keyboard-focus handling.
+Headless browser checks with a disposable local mock verified Project selection, list refresh, Task
+detail, failed-page retry and previous navigation, stale Project response isolation, focus during
+loading and error, light/dark themes and a 390-pixel viewport without horizontal overflow. Those
+browser mocks do not establish backend or installed-owner behavior. Product workflow/UI acceptance,
+P3, R1, live admission and M2 remain open. No live provider, account, credential, model or paid
+action was used.
