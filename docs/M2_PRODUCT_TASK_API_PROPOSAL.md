@@ -95,7 +95,9 @@ inconsistent bound configuration fails closed with a sanitized 503. Each Project
 the result is not an atomic cross-Project snapshot. It does not create resources or grant submission
 or dispatch authority. The Product UI now uses this route with Task list, detail and queue-only
 submission, cancellation and resume requests. Cancellation and resume receipts report request
-handling, not Task outcome. The UI does not review, start Runtime or verify artifact bytes. See
+handling, not Task outcome. The UI links eligible artifact metadata to the server-verified download;
+metadata alone does not verify bytes. The UI does not review or start Runtime. See
+[MASTER_PLAN section 284](MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11),
 [MASTER_PLAN section 283](MASTER_PLAN.md#283-m2-product-task-resume-ui-2026-11-11),
 [MASTER_PLAN section 282](MASTER_PLAN.md#282-m2-product-task-cancellation-ui-2026-11-11),
 [section 281](MASTER_PLAN.md#281-m2-product-task-submission-ui-2026-11-11),

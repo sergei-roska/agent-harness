@@ -1537,7 +1537,9 @@ section 267](MASTER_PLAN.md#267-m2-r1-due-quota-wait-rechecked-by-installed-fake
 The protected Product API now provides bounded read-only Project discovery for the Product UI,
 limited to bound Project ID, name and current revision. The read-only Product UI displays bound
 Projects, paged Tasks and exact Task details, and can queue Product Task, cancellation and resume
-requests. Review and Runtime controls remain unavailable in the Product UI. See
+requests. Eligible artifact metadata links to the server-verified attachment download. Review and
+Runtime controls remain unavailable in the Product UI. See
+[MASTER_PLAN section 284](MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11),
 [MASTER_PLAN section 283](MASTER_PLAN.md#283-m2-product-task-resume-ui-2026-11-11),
 [MASTER_PLAN section 282](MASTER_PLAN.md#282-m2-product-task-cancellation-ui-2026-11-11),
 [section 281](MASTER_PLAN.md#281-m2-product-task-submission-ui-2026-11-11),
@@ -1672,8 +1674,8 @@ result. Use fake Role fixtures for workflow tests; verify real behavior through 
 
 Status: the user accepted the static M2 proposal at
 [docs/ui-review/m2-proposal/README.md](ui-review/m2-proposal/README.md) on 2026-11-10. The proposal
-uses fixture states and disabled controls. Product Task read, submission, cancellation and resume UI
-slices are implemented separately; full accessibility, responsive and integrated workflow acceptance
+uses fixture states and disabled controls. Product Task read, submission, cancellation, resume and
+artifact download UI slices are implemented separately; full accessibility, responsive and integrated workflow acceptance
 remain open.
 Depends on: existing M1 tokens/navigation; T1 API and account operation contracts must be agreed
 before their controls are implemented. May proceed in parallel with non-overlapping runtime work.
