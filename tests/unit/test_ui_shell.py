@@ -116,7 +116,8 @@ def test_product_detail_renders_task_and_run_facts_without_claiming_artifact_ver
     assert "acceptance_criteria" in detail
     assert "detail.current_run" in detail
     assert "detail.artifacts" in detail
-    assert "Artifact entries are metadata only; file bytes are not verified here." in detail
+    assert "Metadata alone does not verify artifact bytes." in detail
+    assert "The server checks recorded size and SHA-256 before sending a download." in detail
     assert (
         "Task state is read-only. Cancellation and resume receipts report request handling only"
         in detail
@@ -126,6 +127,70 @@ def test_product_detail_renders_task_and_run_facts_without_claiming_artifact_ver
         "decodeURIComponent" in script
         and "catch (error) { state.selectedSubmission = ''; }" in script
     )
+
+
+def test_product_artifact_metadata_shows_identity_and_links_to_verified_attachment_route() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    detail = script[
+        script.index("function renderProductTaskDetailBody(target)") : script.index(
+            "function renderProductCancellationPanel(detail)"
+        )
+    ]
+    assert "Metadata alone does not verify artifact bytes." in detail
+    assert "The server checks recorded size and SHA-256 before sending a download." in detail
+    assert "Artifact ID" in detail
+    assert "Recorded SHA-256" in detail
+    assert "Run reference" in detail
+    assert "text: 'Download verified bytes'" in detail
+    assert "target: '_blank'" in detail
+    assert "rel: 'noopener noreferrer'" in detail
+    assert "encodeURIComponent(task.project_id)" in detail
+    assert "encodeURIComponent(task.task_id)" in detail
+    assert "encodeURIComponent(artifact.artifact_id)" in detail
+    assert "'/api/v1/product/projects/'" in detail
+    assert "el('code', { text: artifact.sha256 })" in detail
+    assert "innerHTML" not in detail
+
+
+def test_product_artifact_metadata_fails_closed_for_invalid_ambiguous_and_oversized_entries() -> (
+    None
+):
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    validator = script[
+        script.index("function validateProductArtifactSummaries(value)") : script.index(
+            "function setNotice(text, kind)"
+        )
+    ]
+    detail = script[
+        script.index("function renderProductTaskDetailBody(target)") : script.index(
+            "function renderProductCancellationPanel(detail)"
+        )
+    ]
+    loader = script[
+        script.index("async function loadProductTaskDetail()") : script.index(
+            "function renderOverview()"
+        )
+    ]
+    assert "if (!Array.isArray(value))" in validator
+    assert "value.length > 128" in validator
+    assert "validOpaqueProductId(artifact.artifact_id)" in validator
+    assert "validOpaqueProductId(artifact.run_id)" in validator
+    assert "/^[0-9a-f]{64}$/" in validator
+    assert "['RESULT', 'VALIDATION'].includes(artifact.category)" in validator
+    assert "Number.isFinite(Date.parse(artifact.created_at))" in validator
+    assert "productArtifactDownloadLimit = 16_777_216" in script
+    assert "byteCount <= productArtifactDownloadLimit" in validator
+    assert "runsByArtifact" in validator
+    assert "This artifact ID appears in multiple Runs" in validator
+    assert "This artifact exceeds the 16 MiB download limit." in validator
+    assert "Some artifact metadata is invalid; download is unavailable." in validator
+    assert "Download unavailable" in detail
+    assert "artifactSummaries.items" in loader
+    assert "artifactSummaries.error" in loader
 
 
 def test_product_detail_leads_with_goal_and_criteria_before_secondary_ids() -> None:

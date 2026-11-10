@@ -12,6 +12,7 @@
   const productSubmissionStorageKey = 'harness-ui-product-submission-v1';
   const productCancellationStorageKey = 'harness-ui-product-cancellation-v1';
   const productResumeStorageKey = 'harness-ui-product-resume-v1';
+  const productArtifactDownloadLimit = 16_777_216;
   const state = {
     theme: root.dataset.theme,
     mode: productRequested ? 'product-loading' : 'detecting',
@@ -240,6 +241,68 @@
 
   function productArtifactLabel(value) {
     return value === 'VALIDATION' ? 'Validation artifact' : 'Result artifact';
+  }
+
+  function validateProductArtifactSummaries(value) {
+    if (!Array.isArray(value)) {
+      return {
+        items: [],
+        error: 'Artifact metadata is unavailable because the response is invalid.',
+      };
+    }
+    if (value.length > 128) {
+      return {
+        items: [{ metadata_error: 'Artifact metadata exceeds the supported limit.' }],
+        error: 'Artifact metadata exceeds the supported limit.',
+      };
+    }
+    const items = value.map(candidate => {
+      const artifact = candidate && typeof candidate === 'object' && !Array.isArray(candidate) ? candidate : {};
+      const artifactId = validOpaqueProductId(artifact.artifact_id) ? artifact.artifact_id : null;
+      const runId = validOpaqueProductId(artifact.run_id) ? artifact.run_id : null;
+      const sha256 = typeof artifact.sha256 === 'string' && /^[0-9a-f]{64}$/.test(artifact.sha256) ? artifact.sha256 : null;
+      const byteCountValid = Number.isSafeInteger(artifact.byte_count) && artifact.byte_count >= 0;
+      const byteCount = byteCountValid ? artifact.byte_count : null;
+      const mediaTypeValid = artifact.media_type === null || artifact.media_type === undefined ||
+        (typeof artifact.media_type === 'string' && /^[A-Za-z0-9!#$%&'+.^_`|~-]{1,64}\/[A-Za-z0-9!#$%&'+.^_`|~-]{1,64}$/.test(artifact.media_type));
+      const mediaType = mediaTypeValid ? (artifact.media_type || null) : null;
+      const category = ['RESULT', 'VALIDATION'].includes(artifact.category) ? artifact.category : null;
+      const createdAtValid = typeof artifact.created_at === 'string' && artifact.created_at.length <= 64 &&
+        /^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})$/.test(artifact.created_at) &&
+        Number.isFinite(Date.parse(artifact.created_at));
+      const createdAt = createdAtValid ? artifact.created_at : null;
+      const metadataValid = Boolean(artifactId && runId && sha256 && byteCountValid && mediaTypeValid && category && createdAtValid);
+      return {
+        artifact_id: artifactId,
+        run_id: runId,
+        sha256,
+        byte_count: byteCount,
+        media_type: mediaType,
+        category,
+        created_at: createdAt,
+        metadata_valid: metadataValid,
+        ambiguous: false,
+        download_allowed: metadataValid && byteCount <= productArtifactDownloadLimit,
+        metadata_error: metadataValid ? '' : 'Some artifact metadata is invalid; download is unavailable.',
+        download_error: byteCountValid && byteCount > productArtifactDownloadLimit ?
+          'This artifact exceeds the 16 MiB download limit.' : '',
+      };
+    });
+    const runsByArtifact = new Map();
+    items.forEach(item => {
+      if (!item.artifact_id || !item.run_id) return;
+      if (!runsByArtifact.has(item.artifact_id)) runsByArtifact.set(item.artifact_id, new Set());
+      runsByArtifact.get(item.artifact_id).add(item.run_id);
+    });
+    items.forEach(item => {
+      const runs = item.artifact_id ? runsByArtifact.get(item.artifact_id) : null;
+      item.ambiguous = Boolean(runs && runs.size > 1);
+      if (item.ambiguous) {
+        item.download_allowed = false;
+        item.download_error = 'This artifact ID appears in multiple Runs; the server cannot select one copy.';
+      }
+    });
+    return { items, error: '' };
   }
 
   function setNotice(text, kind) {
@@ -1211,18 +1274,45 @@
     target.append(overview);
 
     const artifacts = el('div', { className: 'fact-list' });
-    artifacts.append(el('p', { className: 'inline-message warning', role: 'note', text: 'Artifact entries are metadata only; file bytes are not verified here.' }));
+    artifacts.append(el('p', { className: 'inline-message warning', role: 'note', text: 'Metadata alone does not verify artifact bytes. The server checks recorded size and SHA-256 before sending a download.' }));
+    if (detail.artifact_metadata_error) {
+      artifacts.append(el('p', { className: 'inline-message warning', role: 'status', text: detail.artifact_metadata_error }));
+    }
     if (detail.artifacts.length) {
-      detail.artifacts.forEach(artifact => {
+      detail.artifacts.forEach((artifact, index) => {
         const item = el('article', { className: 'task-row' });
-        item.append(el('div', { className: 'task-row-summary' }, [el('strong', { text: productArtifactLabel(artifact.category) }), productStatusBadge(artifact.category)]));
-        [['Size', artifact.byte_count + ' bytes'], ['File type', artifact.media_type || 'Unspecified'], ['Added', artifact.created_at]].forEach(([label, value]) => item.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
+        const label = artifact.category ? productArtifactLabel(artifact.category) : 'Artifact metadata unavailable';
+        item.append(el('div', { className: 'task-row-summary' }, [el('strong', { text: label }), ...(artifact.category ? [productStatusBadge(artifact.category)] : [])]));
+        if (artifact.artifact_id) item.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Artifact ID' }), el('code', { text: artifact.artifact_id })]));
+        if (artifact.sha256) item.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Recorded SHA-256' }), el('code', { text: artifact.sha256 })]));
+        if (artifact.run_id) item.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Run reference' }), el('code', { text: artifact.run_id })]));
+        if (artifact.metadata_valid) {
+          [['Size', artifact.byte_count + ' bytes'], ['File type', artifact.media_type || 'Unspecified'], ['Added', artifact.created_at]].forEach(([fact, value]) => item.append(el('div', { className: 'fact-row' }, [el('strong', { text: fact }), el('span', { text: value })])));
+        }
+        if (artifact.download_allowed) {
+          const link = el('a', {
+            className: 'button',
+            href: '/api/v1/product/projects/' + encodeURIComponent(task.project_id) +
+              '/tasks/' + encodeURIComponent(task.task_id) + '/artifacts/' + encodeURIComponent(artifact.artifact_id),
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            text: 'Download verified bytes',
+          });
+          link.setAttribute('aria-label', 'Download ' + label.toLowerCase() + ' ' + artifact.artifact_id);
+          item.append(keyed(link, 'product-artifact-download:' + artifact.artifact_id + ':' + artifact.run_id));
+        } else {
+          const reason = artifact.download_error || artifact.metadata_error || 'Artifact metadata is invalid; download is unavailable.';
+          const reasonId = 'product-artifact-unavailable:' + index;
+          const disabled = button('Download unavailable', () => {}, '', true);
+          disabled.setAttribute('aria-describedby', reasonId);
+          item.append(disabled, el('p', { id: reasonId, className: 'help', text: reason }));
+        }
         artifacts.append(item);
       });
     } else {
       artifacts.append(el('p', { className: 'help', text: 'No Task-declared artifact metadata is available.' }));
     }
-    target.append(card('Declared artifact metadata', 'Not byte-verified', artifacts));
+    target.append(card('Declared artifact metadata', 'Byte check on download', artifacts));
     if (cancellationPanel) target.append(cancellationPanel);
     if (resumePanel) target.append(resumePanel);
     target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Task state is read-only. Cancellation and resume receipts report request handling only, not Task outcomes. Runtime, provider and review actions are unavailable.' }));
@@ -1896,7 +1986,12 @@
           !(result.current_run === null || typeof result.current_run === 'object')) {
         throw new Error('The Product Task detail response is invalid.');
       }
-      state.productDetail = result;
+      const artifactSummaries = validateProductArtifactSummaries(result.artifacts);
+      state.productDetail = {
+        ...result,
+        artifacts: artifactSummaries.items,
+        artifact_metadata_error: artifactSummaries.error,
+      };
       state.productDetailError = null;
     } catch (error) {
       if (!productDetailContextIs(project.project_id, taskId, request)) return;
