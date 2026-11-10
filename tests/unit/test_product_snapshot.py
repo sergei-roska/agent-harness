@@ -21,6 +21,7 @@ from agent_harness.contracts import (
     ProjectDefinition,
     RoleInstructionOverride,
 )
+from agent_harness.contracts.snapshot_digest import snapshot_sha256 as contract_snapshot_sha256
 from agent_harness.core.fixture_catalog import build_fixture_snapshot
 from agent_harness.core.product_snapshot import (
     PRODUCT_WORKSPACE_REF,
@@ -574,3 +575,5 @@ def test_existing_fixture_snapshot_digest_is_unchanged() -> None:
     digest = hashlib.sha256(snapshot.model_dump_json().encode()).hexdigest()
     assert digest == _PINNED_FIXTURE_SNAPSHOT_SHA256
     assert snapshot_sha256(snapshot) == digest
+    assert contract_snapshot_sha256(snapshot) == digest
+    assert contract_snapshot_sha256 is snapshot_sha256
