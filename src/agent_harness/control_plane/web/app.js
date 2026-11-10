@@ -9,6 +9,7 @@
   const pages = ['overview', 'configuration', 'tasks', 'task-detail', 'history'];
   const requestTimeout = 10000;
   const productRequested = new URLSearchParams(location.search).get('mode') === 'product';
+  const productSubmissionStorageKey = 'harness-ui-product-submission-v1';
   const state = {
     theme: root.dataset.theme,
     mode: productRequested ? 'product-loading' : 'detecting',
@@ -35,6 +36,13 @@
     productDetailInFlight: false,
     productDetail: null,
     productDetailError: null,
+    productSubmissionRecord: null,
+    productSubmissionRecordError: null,
+    productSubmissionStorageError: null,
+    productSubmissionDrafts: new Map(),
+    productSubmissionInFlight: false,
+    productSubmissionRequest: 0,
+    productSubmissionError: null,
     currentProject: null,
     drafts: new Map(),
     taskRows: [],
@@ -267,7 +275,8 @@
         headers,
         cache: 'no-store',
         signal: controller.signal,
-        body: options && options.body ? JSON.stringify(options.body) : undefined,
+        body: options && options.rawBody !== undefined ? options.rawBody :
+          (options && options.body ? JSON.stringify(options.body) : undefined),
       });
       let body = {};
       try { body = await response.json(); } catch (error) {}
@@ -360,7 +369,7 @@
         (state.mode === 'product' ? 'Project selection stays active across pages.' : 'Project data is unavailable.');
       document.getElementById('modeLabel').textContent = state.mode === 'product' ? 'Product data' : 'Product data unavailable';
       document.getElementById('modeNote').textContent = state.mode === 'product' ?
-        'Current Tasks and Project details are read-only. No Runtime or provider actions.' :
+        'Project details and current Tasks are read-only. Task requests can be queued; Runtime and provider actions are unavailable.' :
         'Product data could not be confirmed. Fixture data is not substituted.';
       return;
     }
@@ -488,13 +497,15 @@
       body.append(el('p', { className: 'inline-message warning', role: 'status', text: state.productProjects.length ? 'Choose a Project from the selector.' : 'No Project is available.' }));
     }
     app.append(card('Product Project', 'Existing resources', body));
-    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'This view is read-only. Task actions, Runtime controls, quota refresh and provider actions are unavailable.' }));
+    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task requests can be queued. Current Task records are read-only; Runtime, provider, resume, cancel and review actions are unavailable.' }));
   }
 
   function renderProductTasks() {
     app.replaceChildren();
     const project = selectedProductProject();
     app.append(heading('Tasks', 'Current Tasks', project ? 'Current Tasks for ' + project.name + '. Queued requests without a Task are not listed yet.' : 'Choose a Project to view its current Tasks.'));
+    const submissionPanel = renderProductSubmissionPanel(project);
+    if (submissionPanel) app.append(submissionPanel);
     if (!project) {
       app.append(el('article', { className: 'card empty-state' }, [
         el('h2', { text: 'No Project selected' }),
@@ -551,6 +562,291 @@
     body.append(rows);
     body.append(el('p', { className: 'help', text: 'Task states and Run details are read-only. Task actions are unavailable in this view.' }));
     app.append(card('Current Tasks', 'Read only', body));
+  }
+
+  function productSubmissionDraft(project) {
+    const key = project.project_id + '\u0000' + project.config_revision;
+    if (!state.productSubmissionDrafts.has(key)) {
+      state.productSubmissionDrafts.set(key, { goal: '', criteria: '', constraints: '' });
+    }
+    return state.productSubmissionDrafts.get(key);
+  }
+
+  function productProjectLabel(projectId, revision) {
+    const project = state.productProjects.find(item => item.project_id === projectId);
+    return (project ? project.name : projectId) + ' / revision ' + revision;
+  }
+
+  function renderProductSubmissionPanel(project) {
+    if (state.productSubmissionRecordError) {
+      const body = el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productSubmissionRecordError }),
+        el('p', { className: 'inline-message warning', role: 'note', text: 'The original request may still be queued. Clearing this saved retry could allow duplicate work.' }),
+        button('Discard saved retry state', discardInvalidProductSubmission),
+      ]);
+      return card('Saved request needs attention', 'Retry protection', body);
+    }
+    const record = state.productSubmissionRecord;
+    if (record && (!project || record.project_id !== project.project_id)) {
+      const body = el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message warning', role: 'status', text: 'A saved request for another Project needs attention. Request details are hidden in this Project view.' }),
+      ]);
+      const originalProjectAvailable = state.productProjects.some(item => item.project_id === record.project_id);
+      if (originalProjectAvailable) {
+        body.append(button('Return to original Project', () => {
+          selector.value = record.project_id;
+          selector.dispatchEvent(new Event('change'));
+        }));
+      } else {
+        body.append(el('p', { className: 'help', text: 'The original Project is unavailable. Retry protection remains active, and new requests are disabled.' }));
+      }
+      return card('Another Project request needs attention', 'Request details hidden', body);
+    }
+    if (record && record.status === 'PENDING') {
+      const body = el('div', { className: 'runtime-summary' });
+      body.append(el('p', { text: 'Project: ' + productProjectLabel(record.project_id, record.project_revision) }));
+      body.append(el('p', { className: 'inline-message warning', role: 'status', text: 'No receipt is confirmed yet. The original request may already be queued. Retry sends the exact saved request and ID.' }));
+      if (record.parsed_body && record.parsed_body.goal) body.append(el('p', { className: 'product-goal', text: record.parsed_body.goal }));
+      if (state.productSubmissionError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productSubmissionError }));
+      if (state.productSubmissionStorageError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productSubmissionStorageError }));
+      const controls = el('div', { className: 'actions' });
+      controls.append(keyed(button(state.productSubmissionInFlight ? 'Sending exact request...' : 'Retry exact request', retryProductSubmission, 'primary', state.productSubmissionInFlight), 'product-submit-retry'));
+      controls.append(button('Discard retry', discardPendingProductSubmission, '', state.productSubmissionInFlight));
+      body.append(controls);
+      body.append(el('p', { className: 'help', text: 'Discarding only removes the local retry record; the original request may remain queued, and a new request could duplicate work.' }));
+      return card('Submission awaiting confirmation', 'Exact retry retained', body);
+    }
+    if (record && record.status === 'CONFIRMED') {
+      const receipt = record.receipt;
+      const body = el('div', { className: 'runtime-summary' });
+      body.append(el('p', { text: 'Project: ' + productProjectLabel(record.project_id, record.project_revision) }));
+      body.append(el('div', { className: 'detail-status' }, [productStatusBadge(receipt.delivery_state)]));
+      body.append(el('p', { text: receipt.delivery_state === 'QUEUED' ?
+        'The request is queued. It may not appear in Tasks until a Task record is created.' :
+        'A Task record was created. This receipt does not report whether work is running or finished.' }));
+      body.append(el('p', { className: 'help', text: 'Task state: not reported. If Runtime is stopped or stopping, a queued request waits until a later START.' }));
+      body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Task reference' }), el('span', { text: receipt.task_id })]));
+      body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Request recorded' }), el('span', { text: receipt.recorded_at })]));
+      if (state.productSubmissionStorageError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productSubmissionStorageError }));
+      body.append(button('Start another Task request', startAnotherProductSubmission, 'primary', false));
+      return card('Queue receipt confirmed', 'Delivery is not execution', body);
+    }
+    if (state.productSubmissionStorageError) {
+      const body = el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productSubmissionStorageError }),
+        button('Retry tab storage check', () => {
+          restoreProductSubmissionRecord();
+          renderProductSubmissionState();
+        }),
+      ]);
+      return card('Task request unavailable', 'Retry protection', body);
+    }
+    if (!project) return null;
+
+    const draft = productSubmissionDraft(project);
+    const form = el('form', { className: 'product-submit-form' });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      draft.goal = goal.control.value;
+      draft.criteria = criteria.control.value;
+      draft.constraints = constraints.control.value;
+      state.productSubmissionDrafts.set(project.project_id + '\u0000' + project.config_revision, draft);
+      submitProductTask(project, goal.control, criteria.control, constraints.control);
+    });
+    form.append(el('div', { className: 'eyebrow', text: 'Project revision r' + project.config_revision }));
+    form.append(el('p', { className: 'help', text: 'Your request is queued for Runtime. It may not appear in Tasks until a Task record is created. If Runtime is stopped or stopping, delivery waits until it starts again.' }));
+    const goal = field('Task goal', 'productTaskGoal', draft.goal, true, 'Describe the work to request.', { maxlength: 5000 });
+    const criteria = field('Acceptance criteria', 'productTaskCriteria', draft.criteria, true, 'Enter at least one criterion, one per line. Blank lines are ignored.', { maxlength: 8000 });
+    const constraints = field('Constraints (optional)', 'productTaskConstraints', draft.constraints, true, 'Enter one constraint per line. Blank lines are ignored.', { maxlength: 4000 });
+    keyed(goal.control, 'product-task-goal');
+    keyed(criteria.control, 'product-task-criteria');
+    keyed(constraints.control, 'product-task-constraints');
+    const message = el('div', { className: 'form-message', id: 'productSubmitMessage', role: 'status', 'aria-live': 'polite' });
+    if (state.productSubmissionError) panelMessage(message, state.productSubmissionError, 'error');
+    const saveDraft = () => {
+      draft.goal = goal.control.value;
+      draft.criteria = criteria.control.value;
+      draft.constraints = constraints.control.value;
+      state.productSubmissionDrafts.set(project.project_id + '\u0000' + project.config_revision, draft);
+    };
+    [goal.control, criteria.control, constraints.control].forEach(control => control.addEventListener('input', saveDraft));
+    const submit = el('button', { type: 'submit', className: 'button primary', disabled: state.productSubmissionInFlight, text: state.productSubmissionInFlight ? 'Saving request...' : 'Queue Task request' });
+    keyed(submit, 'product-task-submit');
+    form.append(goal.wrapper, criteria.wrapper, constraints.wrapper, el('div', { className: 'actions' }, [submit]), message);
+    return card('New Task request', 'Queue only', form);
+  }
+
+  function productSubmissionPayload(goal, criteria, constraints) {
+    if (!goal.trim()) throw new Error('Enter a Task goal.');
+    const accepted = criteria.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+    if (!accepted.length) throw new Error('Enter at least one acceptance criterion.');
+    if (accepted.length > 500) throw new Error('Use no more than 500 acceptance criteria.');
+    const constraintItems = constraints.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+    if (constraintItems.length > 500) throw new Error('Use no more than 500 constraints.');
+    const limits = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+    if ([goal, ...accepted, ...constraintItems].some(item => limits.test(item))) {
+      throw new Error('Remove control characters from the request text.');
+    }
+    return { acceptance_criteria: accepted, constraints: constraintItems, goal };
+  }
+
+  function createProductRequestId() {
+    if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') {
+      throw new Error('Secure request ID generation is unavailable. No request was sent.');
+    }
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    return 'ui.' + Array.from(bytes, item => item.toString(16).padStart(2, '0')).join('');
+  }
+
+  function renderProductSubmissionState() {
+    if (state.mode === 'product' && activeRoute() === 'tasks') {
+      renderKeepingFocus(app, () => renderProductTasks());
+    }
+  }
+
+  async function submitProductTask(project, goalInput, criteriaInput, constraintsInput) {
+    if (state.productSubmissionInFlight || state.productSubmissionRecord ||
+        state.productSubmissionRecordError || state.productSubmissionStorageError) return;
+    let payload;
+    try {
+      payload = productSubmissionPayload(goalInput.value, criteriaInput.value, constraintsInput.value);
+    } catch (error) {
+      state.productSubmissionError = error.message;
+      renderProductSubmissionState();
+      return;
+    }
+    let requestId;
+    try {
+      requestId = createProductRequestId();
+    } catch (error) {
+      state.productSubmissionError = error.message;
+      renderProductSubmissionState();
+      return;
+    }
+    const body = {
+      expected_project_revision: project.config_revision,
+      goal: payload.goal,
+      acceptance_criteria: payload.acceptance_criteria,
+      constraints: payload.constraints,
+      client_request_id: requestId,
+    };
+    const bodyJson = JSON.stringify(body);
+    if (bodyJson.length > 20000) {
+      state.productSubmissionError = 'This request is too large. Shorten the goal, criteria or constraints before queueing it.';
+      renderProductSubmissionState();
+      return;
+    }
+    const record = {
+      version: 1,
+      status: 'PENDING',
+      project_id: project.project_id,
+      project_revision: project.config_revision,
+      client_request_id: requestId,
+      body_json: bodyJson,
+    };
+    if (!saveProductSubmissionRecord(record)) {
+      const failure = state.productSubmissionStorageError || state.productSubmissionError ||
+        'The request could not be saved.';
+      state.productSubmissionError = failure + ' The request was not sent.';
+      renderProductSubmissionState();
+      return;
+    }
+    await sendProductSubmissionRecord(state.productSubmissionRecord);
+  }
+
+  async function retryProductSubmission() {
+    if (state.productSubmissionInFlight || !state.productSubmissionRecord ||
+        state.productSubmissionRecord.status !== 'PENDING') return;
+    await sendProductSubmissionRecord(state.productSubmissionRecord);
+  }
+
+  async function sendProductSubmissionRecord(record) {
+    if (!record || record.status !== 'PENDING' || state.productSubmissionInFlight) return;
+    const request = ++state.productSubmissionRequest;
+    state.productSubmissionInFlight = true;
+    state.productSubmissionError = null;
+    renderProductSubmissionState();
+    try {
+      const response = await api('/product/projects/' + encodeURIComponent(record.project_id) + '/tasks', {
+        method: 'POST',
+        rawBody: record.body_json,
+      });
+      const receipt = validateProductReceipt(response, record);
+      const confirmed = {
+        version: 1,
+        status: 'CONFIRMED',
+        project_id: record.project_id,
+        project_revision: record.project_revision,
+        client_request_id: record.client_request_id,
+        body_json: record.body_json,
+        receipt,
+      };
+      if (!saveProductSubmissionRecord(confirmed)) {
+        state.productSubmissionError = 'A receipt arrived, but tab storage could not confirm it. The exact request and ID remain available here; retry resends the same request.';
+      } else {
+        state.productSubmissionError = null;
+        const delivery = receipt.delivery_state === 'QUEUED' ?
+          'The request is queued and may not appear in Tasks yet.' :
+          'A Task record was created; execution state is not reported.';
+        const sameView = state.mode === 'product' &&
+          state.productProjectId === receipt.project_id && activeRoute() === 'tasks';
+        setNotice(sameView ?
+          'Task request receipt confirmed for the selected Project. ' + delivery :
+          'Task request receipt confirmed. Details are hidden because the current view changed.', 'subtle');
+      }
+    } catch (error) {
+      state.productSubmissionError = describeError(error) + ' The exact request and ID remain saved. Retry it or explicitly discard the local retry; the original may still be queued.';
+    } finally {
+      if (state.productSubmissionRequest === request) {
+        state.productSubmissionInFlight = false;
+        renderProductSubmissionState();
+      }
+    }
+  }
+
+  function discardPendingProductSubmission() {
+    if (state.productSubmissionInFlight) return;
+    const accepted = window.confirm('The original request may still be queued. Discarding the local retry allows a new request that could duplicate work. Discard it?');
+    if (!accepted) return;
+    const record = state.productSubmissionRecord;
+    if (record && record.status === 'PENDING' && record.parsed_body) {
+      const key = record.project_id + '\u0000' + record.project_revision;
+      state.productSubmissionDrafts.set(key, {
+        goal: record.parsed_body.goal,
+        criteria: record.parsed_body.acceptance_criteria.join('\n'),
+        constraints: record.parsed_body.constraints.join('\n'),
+      });
+    }
+    if (!clearProductSubmissionRecord()) {
+      renderProductSubmissionState();
+      return;
+    }
+    setNotice('Local retry cleared. The original request may still be queued; a new request could duplicate it.', 'error');
+    renderProductSubmissionState();
+  }
+
+  function discardInvalidProductSubmission() {
+    if (state.productSubmissionInFlight) return;
+    const accepted = window.confirm('The saved request could not be validated. Its original may still be queued. Clearing it could allow duplicate work. Clear the local record?');
+    if (!accepted || !clearProductSubmissionRecord()) return;
+    setNotice('Local retry state cleared. The original request may still be queued; a new request could duplicate it.', 'error');
+    renderProductSubmissionState();
+  }
+
+  function startAnotherProductSubmission() {
+    if (state.productSubmissionInFlight || !state.productSubmissionRecord ||
+        state.productSubmissionRecord.status !== 'CONFIRMED') return;
+    const record = state.productSubmissionRecord;
+    if (!clearProductSubmissionRecord()) {
+      renderProductSubmissionState();
+      return;
+    }
+    state.productSubmissionDrafts.set(record.project_id + '\u0000' + record.project_revision, {
+      goal: '', criteria: '', constraints: '',
+    });
+    setNotice('The previous queue receipt is retained by the server. A new request will receive a different request ID.', 'subtle');
+    renderProductSubmissionState();
   }
 
   function productTaskRow(task, stale) {
@@ -661,6 +957,133 @@
     return projects;
   }
 
+  function validOpaqueProductId(value) {
+    return typeof value === 'string' && value.length <= 64 &&
+      /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(value);
+  }
+
+  function validateProductReceipt(response, record) {
+    const receipt = response && response.task;
+    if (!receipt || receipt.project_id !== record.project_id ||
+        receipt.client_request_id !== record.client_request_id ||
+        !validOpaqueProductId(receipt.task_id) || !validOpaqueProductId(receipt.snapshot_id) ||
+        !['QUEUED', 'RECONCILED'].includes(receipt.delivery_state) ||
+        receipt.task_state !== null || typeof receipt.recorded_at !== 'string' ||
+        !Number.isFinite(Date.parse(receipt.recorded_at))) {
+      throw new Error('The submission receipt could not be matched to this request.');
+    }
+    if (receipt.delivery_state === 'QUEUED' &&
+        (receipt.task_revision !== null || receipt.initial_run_id !== null)) {
+      throw new Error('The queued submission receipt is inconsistent.');
+    }
+    if (receipt.delivery_state === 'RECONCILED' &&
+        (!Number.isInteger(receipt.task_revision) || receipt.task_revision < 1 ||
+         !validOpaqueProductId(receipt.initial_run_id))) {
+      throw new Error('The reconciled submission receipt is inconsistent.');
+    }
+    return {
+      project_id: receipt.project_id,
+      client_request_id: receipt.client_request_id,
+      task_id: receipt.task_id,
+      snapshot_id: receipt.snapshot_id,
+      delivery_state: receipt.delivery_state,
+      task_state: null,
+      task_revision: receipt.task_revision,
+      initial_run_id: receipt.initial_run_id,
+      recorded_at: receipt.recorded_at,
+    };
+  }
+
+  function validateStoredProductSubmission(value) {
+    if (!value || value.version !== 1 || !['PENDING', 'CONFIRMED'].includes(value.status) ||
+        !validOpaqueProductId(value.project_id) || !Number.isInteger(value.project_revision) ||
+        value.project_revision < 1 || !validOpaqueProductId(value.client_request_id) ||
+        typeof value.body_json !== 'string' || value.body_json.length > 20000) {
+      throw new Error('saved submission identity is invalid');
+    }
+    const body = JSON.parse(value.body_json);
+    const bodyKeys = body && Object.keys(body).sort().join(',');
+    if (!body || bodyKeys !== 'acceptance_criteria,client_request_id,constraints,expected_project_revision,goal' ||
+        body.expected_project_revision !== value.project_revision ||
+        body.client_request_id !== value.client_request_id || typeof body.goal !== 'string' ||
+        !body.goal.trim() || body.goal.length > 5000 ||
+        !Array.isArray(body.acceptance_criteria) || body.acceptance_criteria.length < 1 ||
+        body.acceptance_criteria.length > 500 ||
+        !body.acceptance_criteria.every(item => typeof item === 'string' && item.trim() && item.length <= 8000) ||
+        body.acceptance_criteria.reduce((total, item) => total + item.length, 0) > 8000 ||
+        !Array.isArray(body.constraints) ||
+        body.constraints.length > 500 ||
+        !body.constraints.every(item => typeof item === 'string' && item.trim() && item.length <= 4000) ||
+        body.constraints.reduce((total, item) => total + item.length, 0) > 4000) {
+      throw new Error('saved submission body is invalid');
+    }
+    if (value.status === 'CONFIRMED') {
+      const receipt = validateProductReceipt({ task: value.receipt }, value);
+      return { ...value, receipt, parsed_body: body };
+    }
+    return { ...value, parsed_body: body };
+  }
+
+  function restoreProductSubmissionRecord() {
+    state.productSubmissionRecordError = null;
+    state.productSubmissionStorageError = null;
+    let serialized;
+    try {
+      serialized = sessionStorage.getItem(productSubmissionStorageKey);
+    } catch (error) {
+      state.productSubmissionStorageError = 'Tab storage is unavailable. New requests are disabled until saved retry state can be read.';
+      state.productSubmissionRecord = null;
+      return;
+    }
+    if (serialized === null) {
+      state.productSubmissionRecord = null;
+      return;
+    }
+    try {
+      state.productSubmissionRecord = validateStoredProductSubmission(JSON.parse(serialized));
+    } catch (error) {
+      state.productSubmissionRecordError = 'Saved retry data is invalid. New requests are disabled to avoid losing its identity.';
+      state.productSubmissionRecord = null;
+    }
+  }
+
+  function saveProductSubmissionRecord(record) {
+    let validated;
+    try {
+      validated = validateStoredProductSubmission(record);
+    } catch (error) {
+      state.productSubmissionError = 'The saved request failed local validation.';
+      return false;
+    }
+    try {
+      sessionStorage.setItem(productSubmissionStorageKey, JSON.stringify(record));
+      if (sessionStorage.getItem(productSubmissionStorageKey) !== JSON.stringify(record)) {
+        throw new Error('tab storage did not preserve the saved request');
+      }
+      state.productSubmissionRecord = validated;
+      state.productSubmissionRecordError = null;
+      state.productSubmissionStorageError = null;
+      return true;
+    } catch (error) {
+      state.productSubmissionStorageError = 'The saved request could not be confirmed in this tab.';
+      return false;
+    }
+  }
+
+  function clearProductSubmissionRecord() {
+    try {
+      sessionStorage.removeItem(productSubmissionStorageKey);
+      state.productSubmissionRecord = null;
+      state.productSubmissionRecordError = null;
+      state.productSubmissionStorageError = null;
+      state.productSubmissionError = null;
+      return true;
+    } catch (error) {
+      state.productSubmissionStorageError = 'Tab storage could not clear the saved request. It remains locked to prevent a duplicate.';
+      return false;
+    }
+  }
+
   async function loadProductProjects() {
     state.mode = 'product-loading';
     state.productProjectsError = null;
@@ -668,6 +1091,7 @@
     try {
       const result = await api('/product/projects');
       state.productProjects = validateProductProjects(result.projects);
+      restoreProductSubmissionRecord();
       if (!state.productProjects.some(item => item.project_id === state.productProjectId)) {
         state.productProjectId = state.productProjects[0] ? state.productProjects[0].project_id : '';
       }
@@ -1445,7 +1869,7 @@
       if (productRequested) {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. This view is read-only.', '');
+        setNotice('Connected. Task requests can be queued; other actions are unavailable.', '');
         return;
       }
       const status = await api('/status');
@@ -1462,7 +1886,7 @@
       } else {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. This view is read-only.', 'subtle');
+        setNotice('Connected. Task requests can be queued; other actions are unavailable.', 'subtle');
       }
     } catch (error) {
       if (state.mode === 'fixture') state.configured = false;

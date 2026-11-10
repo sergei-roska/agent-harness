@@ -70,7 +70,21 @@ def test_ui_exposes_product_mode_without_falling_back_to_fixture_data() -> None:
     ]
     assert "state.mode = 'product-error'" in product_load
     assert "Fixture data is not substituted." in script
-    assert "Task actions, Runtime controls" in script
+    overview = script[
+        script.index("function renderProductOverview()") : script.index(
+            "function renderProductTasks()"
+        )
+    ]
+    assert "Task requests can be queued." in overview
+    assert "Current Task records are read-only" in overview
+    assert "resume, cancel and review actions are unavailable" in overview
+    assert "Task actions, Runtime controls" not in overview
+    assert (
+        script.count(
+            "setNotice('Connected. Task requests can be queued; other actions are unavailable.'"
+        )
+        == 2
+    )
 
 
 def test_product_task_reads_are_project_scoped_bounded_and_stale_guarded() -> None:
@@ -131,7 +145,7 @@ def test_product_detail_leads_with_goal_and_criteria_before_secondary_ids() -> N
         "SHA-256 metadata",
     ):
         assert implementation_label not in detail
-    assert "Connected. This view is read-only." in script
+    assert "Connected. Task requests can be queued; other actions are unavailable." in script
 
 
 def test_product_task_page_replaces_content_on_initial_load_and_repeat_refresh() -> None:
@@ -536,9 +550,170 @@ def test_ui_shows_the_failure_cause_only_from_the_verified_detail_fields() -> No
     ):
         assert field in cause
     assert "innerHTML" not in cause
-    # Without verification the card states that the cause is unavailable instead of guessing.
     assert "The failure cause is not available" in cause
     assert "a verified closure" in cause
-    # The UI never derives a cause from the scenario name or the status text.
     assert "UNSAFE_ACTION" not in cause and "PROVIDER_AUTH_ERROR" not in cause
     assert "detail.spec.scenario" not in cause
+
+
+def test_product_task_submission_is_bound_to_selected_revision_and_queue_only() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    panel = script[
+        script.index("function renderProductSubmissionPanel(project)") : script.index(
+            "function productSubmissionPayload("
+        )
+    ]
+    assert "project.config_revision" in panel
+    assert "Task goal" in panel
+    assert "Acceptance criteria" in panel
+    assert "Constraints (optional)" in panel
+    assert "request is queued for Runtime" in panel
+    assert "may not appear in Tasks until a Task record is created" in panel
+    assert "state.mode === 'product'" in script
+    assert "if (!project) return null;" in panel
+
+
+def test_product_submission_persists_identity_before_post_and_retries_exact_body() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    submit = script[
+        script.index("async function submitProductTask(") : script.index(
+            "async function retryProductSubmission()"
+        )
+    ]
+    send = script[
+        script.index("async function sendProductSubmissionRecord(") : script.index(
+            "function discardPendingProductSubmission()"
+        )
+    ]
+    assert "window.crypto.getRandomValues(bytes)" in script
+    assert "sessionStorage.setItem(productSubmissionStorageKey, JSON.stringify(record))" in script
+    assert submit.index("saveProductSubmissionRecord(record)") < submit.index(
+        "sendProductSubmissionRecord(state.productSubmissionRecord)"
+    )
+    assert "rawBody: record.body_json" in send
+    assert "The exact request and ID remain saved" in send
+    assert "Retry sends the exact saved request and ID." in script
+    assert "The request was not sent." in submit
+    assert "A receipt arrived, but tab storage could not confirm it." in send
+    save = script[
+        script.index("function saveProductSubmissionRecord(record)") : script.index(
+            "function clearProductSubmissionRecord()"
+        )
+    ]
+    assert save.index("validateStoredProductSubmission(record)") < save.index(
+        "sessionStorage.setItem(productSubmissionStorageKey"
+    )
+    assert "sessionStorage.getItem(productSubmissionStorageKey) !== JSON.stringify(record)" in save
+    assert "The saved request could not be confirmed in this tab." in save
+    assert "was not sent" not in save
+
+
+def test_product_submission_rejects_over_limit_lists_before_persisting() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    payload = script[
+        script.index("function productSubmissionPayload(") : script.index(
+            "function createProductRequestId()"
+        )
+    ]
+    submit = script[
+        script.index("async function submitProductTask(") : script.index(
+            "async function retryProductSubmission()"
+        )
+    ]
+    save = script[
+        script.index("function saveProductSubmissionRecord(record)") : script.index(
+            "function clearProductSubmissionRecord()"
+        )
+    ]
+    assert "if (accepted.length > 500)" in payload
+    assert "if (constraintItems.length > 500)" in payload
+    assert submit.index("productSubmissionPayload(") < submit.index("createProductRequestId()")
+    assert submit.index("if (!saveProductSubmissionRecord(record))") < submit.index(
+        "sendProductSubmissionRecord(state.productSubmissionRecord)"
+    )
+    assert save.index("validateStoredProductSubmission(record)") < save.index(
+        "sessionStorage.setItem(productSubmissionStorageKey"
+    )
+    assert "The saved request failed local validation." in save
+    assert "was not sent" not in save
+
+
+def test_product_submission_validates_receipt_and_requires_explicit_warned_abandon() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    receipt = script[
+        script.index("function validateProductReceipt(") : script.index(
+            "function validateStoredProductSubmission("
+        )
+    ]
+    abandon = script[
+        script.index("function discardPendingProductSubmission()") : script.index(
+            "function discardInvalidProductSubmission()"
+        )
+    ]
+    assert "receipt.project_id !== record.project_id" in receipt
+    assert "receipt.client_request_id !== record.client_request_id" in receipt
+    assert "['QUEUED', 'RECONCILED']" in receipt
+    assert "receipt.task_state !== null" in receipt
+    assert "window.confirm(" in abandon
+    assert "original request may still be queued" in abandon
+    assert "new request that could duplicate work" in abandon
+    assert "function startAnotherProductSubmission()" in script
+
+
+def test_product_submission_details_stay_hidden_under_another_project_selection() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    hidden_context = script[
+        script.index(
+            "if (record && (!project || record.project_id !== project.project_id))"
+        ) : script.index("if (record && record.status === 'PENDING')")
+    ]
+    assert "A saved request for another Project needs attention." in hidden_context
+    assert "Request details are hidden in this Project view." in hidden_context
+    assert "record.parsed_body.goal" not in hidden_context
+    assert "receipt.task_id" not in hidden_context
+    assert "productProjectLabel(record.project_id" not in hidden_context
+    assert (
+        "state.productProjects.some(item => item.project_id === record.project_id)"
+        in hidden_context
+    )
+    assert "selector.value = record.project_id" in hidden_context
+    assert "selector.dispatchEvent(new Event('change'))" in hidden_context
+    assert "Retry protection remains active" in hidden_context
+
+
+def test_late_product_submission_receipt_notice_respects_current_view() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    send = script[
+        script.index("async function sendProductSubmissionRecord(") : script.index(
+            "function discardPendingProductSubmission()"
+        )
+    ]
+    assert "state.productProjectId === receipt.project_id" in send
+    assert "activeRoute() === 'tasks'" in send
+    assert "Task request receipt confirmed for the selected Project." in send
+    assert "Details are hidden because the current view changed." in send
+    assert "state.productProjects.find(item => item.project_id === receipt.project_id)" not in send
+    assert "Request receipt confirmed for ' + label" not in send
+
+
+def test_product_connection_notice_names_available_and_unavailable_actions() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "Connected. Task requests can be queued; other actions are unavailable." in script
+    assert (
+        "Project details and current Tasks are read-only. Task requests can be queued; "
+        "Runtime and provider actions are unavailable." in script
+    )
