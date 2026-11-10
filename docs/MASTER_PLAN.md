@@ -5024,3 +5024,25 @@ account and Task states, the separate Runtime controls, and the disabled credit 
 [accepted design](ui-review/m2-proposal/README.md). This decision accepts the visual proposal; it
 is not evidence of working product controls or of completed accessibility, responsive, or integrated
 workflow checks. M2-U2 and M2-U3, their dependencies, and M2 acceptance remain open.
+
+## 269. M2-R1 quota wait owner recovery tested offline (2026-11-10)
+
+Source commit: `1ca1041`.
+
+The installed-wheel fake-owner due-wait regression now retains its original same-generation case
+and adds a case that terminates generation 1 after the exact Task reaches `WAITING_FOR_QUOTA`,
+waits for owner death and lock release, and starts generation 2 through recovery. The Task remains
+waiting with the original Run and no Step, Attempt, or invocation before the disposable profile
+is released. After the test makes the wait due, the fixed fake AppServer requires a fresh available
+quota observation before a turn starts. The test verifies one successful Attempt, its invocation,
+the result, and clean STOP with owner lock release.
+
+Both cases passed in a source-external Python 3.13.12 installed-wheel environment: `2 passed,
+25 deselected`. Scoped Ruff lint and format checks and `git diff --check` passed. Independent review
+approved the test against this evidence. Earlier attempts timed out during initial owner START;
+diagnostic stack samples showed ongoing capsule loading and physical identity hashing, and the
+subsequent uninstrumented run passed. This is a host timing limitation of the observed runs, not a
+claim that the startup deadline is always sufficient. No live provider, credentials, account, model
+turn, or paid action was used. This covers one offline recovery case only; P3 OS containment, the
+remaining R1 failure matrix, live admission, and M2 acceptance remain open. See the
+[M2-R1 delivery card](M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch).
