@@ -1473,6 +1473,18 @@ No live provider, process, model turn, account or paid operation was used. This 
 observation-retry loop; integrated owner-driven Codex resume/profile switch and M2 exit remain
 open. See the [quota-wait reconciliation protocol](QUOTA_WAIT_RECONCILIATION_PROTOCOL.md).
 
+Offline evidence on 2026-11-10: a source-external installed-wheel Product owner regression starts a
+Task with two distinct fake Codex account buckets. The first profile reports `usageLimitExceeded`
+after writing a safe checkpoint in the Task workspace. A later Attempt uses a fresh thread on the
+second profile, includes the bounded workspace diff and prior final message, writes the result, and
+reaches `WAITING_FOR_APPROVAL`; the owner then completes STOP with exit code 0 and releases its
+lock. The private wrapper takes its workspace from the exact `thread/start` request and its fixed
+profile-switch mode is admitted only by the offline composition allowlist. The offline composition
+suite passed 11 tests, Ruff lint/format passed, and the installed-wheel owner test passed 1. This is
+one successful quota-driven account switch only. It does not close due-wait/restart/revocation and
+failure-path cases, P3 containment, R1, or M2. No live Codex, account, model, paid action, or external
+write was used. See [MASTER_PLAN section 266](MASTER_PLAN.md#266-m2-r1-installed-wheel-fake-owner-quota-profile-switch-offline-2026-11-10).
+
 ### M2-T1. Expose the Product task and result path
 
 Status: the Product Task API behavior contract is independently reviewed and user-approved on

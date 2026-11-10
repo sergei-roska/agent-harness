@@ -58,13 +58,17 @@ _SYS_PIDFD_SEND_SIGNAL = 424
 _SYS_PIDFD_OPEN = 434
 
 
-def prepare_fake_app_server(binary: Path, *, wait_for_cancel: bool = False) -> str:
-    """Write the exact code-owned fake wrapper used by offline fixtures."""
+def prepare_fake_app_server(
+    binary: Path, *, wait_for_cancel: bool = False, profile_switch_test: bool = False
+) -> str:
+    """Write one exact code-owned fake wrapper mode used by offline fixtures."""
     if not isinstance(binary, Path) or not binary.is_absolute():
         raise ValueError("fake AppServer destination must be an absolute path")
-    if type(wait_for_cancel) is not bool:
-        raise ValueError("wait_for_cancel must be a bool")
-    body = _wrapper_bytes(wait_for_cancel=wait_for_cancel)
+    if type(wait_for_cancel) is not bool or type(profile_switch_test) is not bool:
+        raise ValueError("fake AppServer mode flags must be bool values")
+    if wait_for_cancel and profile_switch_test:
+        raise ValueError("fake AppServer fixture modes cannot be combined")
+    body = _wrapper_bytes(wait_for_cancel=wait_for_cancel, profile_switch_test=profile_switch_test)
     binary.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor = os.open(binary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
     try:
@@ -669,8 +673,14 @@ class ProductOfflineComposition:
             raise RuntimeError("fake AppServer stop did not settle")
 
 
-def _wrapper_bytes(*, wait_for_cancel: bool = False) -> bytes:
-    mode_argument = " --offline-cancel-test" if wait_for_cancel else ""
+def _wrapper_bytes(*, wait_for_cancel: bool = False, profile_switch_test: bool = False) -> bytes:
+    mode_argument = (
+        " --offline-cancel-test"
+        if wait_for_cancel
+        else " --offline-profile-switch-test"
+        if profile_switch_test
+        else ""
+    )
     return (
         "#!/bin/sh\n"
         + _WRAPPER_MARKER
@@ -703,7 +713,11 @@ def _read_fake_wrapper(binary: Path) -> bytes:
     finally:
         if descriptor >= 0:
             os.close(descriptor)
-    if body not in (_wrapper_bytes(), _wrapper_bytes(wait_for_cancel=True)):
+    if body not in (
+        _wrapper_bytes(),
+        _wrapper_bytes(wait_for_cancel=True),
+        _wrapper_bytes(profile_switch_test=True),
+    ):
         raise ValueError("configured Codex executable is not the fixed fake AppServer")
     return body
 

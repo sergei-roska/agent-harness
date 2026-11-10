@@ -65,6 +65,59 @@ def test_fake_app_server_reports_effective_thread_sandbox(
     )
 
 
+def test_profile_switch_fake_app_server_mode_is_exact_and_writes_checkpoint_safely(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    primary_home = tmp_path / "profiles" / "profile.codex" / "codex"
+    secondary_home = tmp_path / "profiles" / "profile.codex.secondary" / "codex"
+    primary_home.mkdir(mode=0o700, parents=True)
+    secondary_home.mkdir(mode=0o700, parents=True)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    primary_binary = tmp_path / "codex-profile-switch"
+    digest = prepare_fake_app_server(primary_binary, profile_switch_test=True)
+    body = primary_binary.read_text(encoding="ascii")
+    assert body.endswith(' --offline-profile-switch-test "$@"\n')
+    assert digest == hashlib.sha256(primary_binary.read_bytes()).hexdigest()
+    offline.ProductOfflineComposition.validate_binary(primary_binary)
+
+    combined_binary = tmp_path / "codex-combined-modes"
+    with pytest.raises(ValueError):
+        prepare_fake_app_server(combined_binary, wait_for_cancel=True, profile_switch_test=True)
+    assert not combined_binary.exists()
+
+    monkeypatch.setattr(product_fake_app_server, "_PROFILE_SWITCH_TEST", True)
+    monkeypatch.setattr(product_fake_app_server, "_PROFILE_SWITCH_WORKSPACE", None)
+    emitted: list[dict[str, Any]] = []
+    monkeypatch.setattr(product_fake_app_server, "_emit", emitted.append)
+    monkeypatch.setenv("CODEX_HOME", str(primary_home))
+    product_fake_app_server._handle(
+        {"id": 1, "method": "thread/start", "params": {"cwd": str(workspace)}}
+    )
+    assert emitted[-1]["result"]["thread"]["cwd"] == str(workspace)
+    emitted.clear()
+    product_fake_app_server._handle({"id": 2, "method": "turn/start", "params": {}})
+    assert (workspace / "checkpoint.txt").read_text(encoding="ascii") == (
+        "checkpoint before quota switch\n"
+    )
+    assert emitted[-1]["params"]["turn"]["status"] == "failed"
+    assert emitted[-1]["params"]["turn"]["error"]["codexErrorInfo"] == "usageLimitExceeded"
+
+    emitted.clear()
+    monkeypatch.setenv("CODEX_HOME", str(secondary_home))
+    product_fake_app_server._handle(
+        {"id": 3, "method": "thread/start", "params": {"cwd": str(workspace)}}
+    )
+    assert emitted[-1]["result"]["thread"]["cwd"] == str(workspace)
+    emitted.clear()
+    product_fake_app_server._handle({"id": 4, "method": "turn/start", "params": {}})
+    assert (workspace / "result.txt").read_text(encoding="ascii") == (
+        "completed after profile switch\n"
+    )
+    assert emitted[-1]["params"]["turn"]["status"] == "completed"
+
+
 def test_fake_wrapper_validation_opens_fifo_without_blocking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

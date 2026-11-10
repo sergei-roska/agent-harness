@@ -341,12 +341,16 @@ Product startup remains `FIXED_FAKE_V1`. No real provider or systemd process, li
 action, paid operation or external write ran; the fixture simulates the provider turn locally. See
 [M2-P2b-2v](docs/M2_DELIVERY_PLAN.md#m2-p2b-2v-exercise-the-generation-derived-codex-task-adapter-offline)
 and [MASTER_PLAN section 208](docs/MASTER_PLAN.md#208-m2-p2b-2v-generation-derived-codex-task-adapter-accepted-offline-2026-11-08).
-A focused M2-R1 regression also verifies that a missing or unreadable quota-wait index causes a
-fresh quota observation; a still-exhausted profile restores the wait without dispatch. The bounded
-observer-retry slice is accepted offline. It adds a separate durable retry schedule, retry-aware
-discovery, and Product Runtime directory identity binding. The focused runner and Runtime suites
-passed 360 tests; integrated owner-driven Codex resume and profile switching remain open, as does
-M2. See [M2-R1](docs/M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch)
+Focused M2-R1 offline evidence covers both missing/unreadable wait-index retry and one
+installed-wheel Product owner profile switch. The primary fake account reports quota exhaustion;
+the owner continues from the retained Task workspace checkpoint under a distinct account/profile,
+and the secondary fake turn completes before a successful STOP. The exact wrapper mode is private
+test-only. The observer-retry slice is accepted offline; this switch case is partial R1 evidence.
+The full crash/restart, due-wait, stale/unknown observation, duplicate-bucket, no-eligible-profile,
+cancellation and owner-driven matrix remains open, as does M2. The earlier focused runner and
+Runtime suites passed 360 tests; on 2026-11-10 the offline composition module passed 11 tests and
+the installed-wheel owner regression passed 1. See [MASTER_PLAN section 266](docs/MASTER_PLAN.md#266-m2-r1-installed-wheel-fake-owner-quota-profile-switch-offline-2026-11-10),
+[M2-R1](docs/M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch),
 and the [quota-wait protocol](docs/QUOTA_WAIT_RECONCILIATION_PROTOCOL.md).
 M2-P2b-2p adds exact unit and cgroup subtree emptiness proof, retained process/session/output
 settlement, and proof-gated terminal resolution. The owner validates two exact unit observations

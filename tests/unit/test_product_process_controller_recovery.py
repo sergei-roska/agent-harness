@@ -1023,6 +1023,216 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
                 candidate.process.wait(timeout=10)
 
 
+def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_checkpoint(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed-wheel interpreter")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    try:
+        writer, reader = socket.socketpair()
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks local socketpair creation")
+    try:
+        writer.send(b"x")
+        assert reader.recv(1) == b"x"
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks the asyncio socketpair wakeup")
+    finally:
+        writer.close()
+        reader.close()
+
+    import hashlib
+
+    from agent_harness.contracts import AccountProfile, AgentDefinition, GlobalInstructionBundle
+    from agent_harness.core.product_snapshot import build_product_snapshot
+    from agent_harness.core.workspaces import workspace_ref
+    from agent_harness.state.product_catalog import CatalogAgent, CatalogProfile
+    from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
+
+    fixture_role_id = "role.codex.test-fixture"
+    root = _valid_root(tmp_path, role_id=fixture_role_id)
+    LocalOwnerLock(root).acquire().close()
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-profile-switch-codex"
+    prepare_fake_app_server(fake_codex, profile_switch_test=True)
+    provider_digest, profiles_root = _configure_codex_capsule(
+        root,
+        role_id=fixture_role_id,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+
+    primary_account = "offline-profile.codex"
+    secondary_account = "offline-profile.codex.secondary"
+    primary_hash = hashlib.sha256(primary_account.encode("ascii")).hexdigest()
+    secondary_hash = hashlib.sha256(secondary_account.encode("ascii")).hexdigest()
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite")
+    primary = catalog.get_profile("profile.codex")
+    assert primary is not None
+    catalog.put_profile(
+        primary.model_copy(update={"settings_revision": 2, "account_id_sha256": primary_hash}),
+        expected_settings_revision=1,
+    )
+    secondary_profile_id = "profile.codex.secondary"
+    secondary_root = profiles_root / secondary_profile_id
+    secondary_root.mkdir(mode=0o700)
+    (secondary_root / "codex").mkdir(mode=0o700)
+    (secondary_root / "home").mkdir(mode=0o700)
+    lock_path = secondary_root / "profile.lock"
+    lock_path.touch(mode=0o600)
+    lock_path.chmod(0o600)
+    catalog.put_profile(
+        CatalogProfile(
+            settings_revision=1,
+            profile=AccountProfile(
+                profile_id=secondary_profile_id,
+                revision=1,
+                name="Secondary Codex test profile",
+                provider_id="provider.codex",
+            ),
+            profiles_root_ref=str(profiles_root),
+            enabled=True,
+            account_id_sha256=secondary_hash,
+        ),
+        expected_settings_revision=None,
+    )
+    secondary_agent_id = "agent.codex.secondary"
+    catalog.put_agent(
+        CatalogAgent(
+            agent=AgentDefinition(
+                agent_id=secondary_agent_id,
+                revision=1,
+                name="Secondary Codex test agent",
+                role_id=fixture_role_id,
+                role_revision=1,
+                provider_id="provider.codex",
+                profile_id=secondary_profile_id,
+                priority=0,
+            ),
+            status="PRODUCT",
+        ),
+        None,
+    )
+
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=provider_digest
+    ).open_existing()
+    project_id = "project.alpha"
+    snapshot_id = "snapshot.installed-profile-switch"
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.codex", secondary_agent_id, "agent.fake"),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.installed-profile-switch",
+            revision=1,
+            text="Continue from the retained checkpoint across the two fake account buckets.",
+        ),
+        snapshot_id=snapshot_id,
+        created_at=datetime.now(UTC),
+    )
+    from agent_harness.core.product_runner import ProductRunner
+
+    runner = next(
+        binding.runner for binding in resources.bindings if binding.project_id == project_id
+    )
+    assert isinstance(runner, ProductRunner)
+    task_key = asyncio.run(
+        runner.submit(
+            task_id="task.installed-profile-switch",
+            goal="Create a result after the primary fake account reaches its quota.",
+            acceptance_criteria=("The secondary account completes from the safe checkpoint.",),
+            snapshot_id=snapshot_id,
+        )
+    )
+    controller = ProductRuntimeProcessController(
+        root,
+        RUNTIME,
+        _offline_composition=ProductOfflineComposition(),
+    )
+    try:
+        started = controller.start(
+            _runtime_command("command.installed-profile-switch.start", "START", 0)
+        )
+        assert started.wait_status == "RESOLVED"
+        assert started.command is not None and started.command.outcome == "SUCCEEDED"
+
+        deadline = time.monotonic() + 30
+        stored = None
+        while time.monotonic() < deadline:
+            stored = resources.tasks.get_task(task_key)
+            if stored is not None and stored.task.state in (
+                "WAITING_FOR_APPROVAL",
+                "COMPLETED",
+                "FAILED",
+                "CANCELLED",
+            ):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the installed owner did not finish the fake profile-switch Task")
+
+        assert stored is not None and stored.task.state == "WAITING_FOR_APPROVAL"
+        from agent_harness.contracts import RunScope
+
+        scope = RunScope(project_id=project_id, task_id=task_key.task_id, run_id="run.1")
+        run_record = resources.execution.get_run_bundle(scope)
+        assert run_record is not None
+        bundle = run_record.bundle
+        assert [(step.agent_id, step.state, step.end_reason) for step in bundle.steps] == [
+            ("agent.codex", "FAILED", "QUOTA"),
+            (secondary_agent_id, "COMPLETED", None),
+        ]
+        assert [
+            (attempt.agent_id, attempt.profile_id, attempt.outcome) for attempt in bundle.attempts
+        ] == [
+            ("agent.codex", "profile.codex", "FAILED"),
+            (secondary_agent_id, secondary_profile_id, "SUCCEEDED"),
+        ]
+        first = resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1")
+        second = resources.invocations.get_invocation_for_attempt(scope, "attempt.2.1")
+        assert first is not None and second is not None
+        assert first.plan.request.profile_id == "profile.codex"
+        assert second.plan.request.profile_id == secondary_profile_id
+        assert resources.invocations.get_provider_session_ref(scope, "attempt.1.1") == (
+            "thr-profile.codex"
+        )
+        assert resources.invocations.get_provider_session_ref(scope, "attempt.2.1") == (
+            f"thr-{secondary_profile_id}"
+        )
+        assert "Diff against the base:" in second.plan.request.instructions
+        assert "+checkpoint before quota switch" in second.plan.request.instructions
+        assert "Created a safe checkpoint before quota." in second.plan.request.instructions
+        workspace = resources.workspace_managers[0].resolve(workspace_ref(task_key.task_id))
+        assert (workspace / "checkpoint.txt").read_text(encoding="ascii") == (
+            "checkpoint before quota switch\n"
+        )
+        assert (workspace / "result.txt").read_text(encoding="ascii") == (
+            "completed after profile switch\n"
+        )
+
+        stopped = controller.stop(
+            _runtime_command("command.installed-profile-switch.stop", "STOP", 1)
+        )
+        assert stopped.wait_status == "RESOLVED"
+        assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+        assert stopped.child_exit_code == 0
+        assert stopped.inspection.lock_status == "AVAILABLE"
+    finally:
+        for candidate in controller._candidates:
+            if candidate.process.poll() is None:
+                candidate.process.terminate()
+                candidate.process.wait(timeout=10)
+
+
 def test_installed_wheel_product_owner_interrupts_and_drains_active_task_cancellation(
     tmp_path: Path,
 ) -> None:

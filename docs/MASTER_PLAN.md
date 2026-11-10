@@ -4960,3 +4960,27 @@ recovery acceptance, end-to-end Product API acceptance, Product UI, or full T1/M
 [Product cancellation protocol](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md),
 [P3 delivery card](M2_DELIVERY_PLAN.md#m2-p3-accept-installed-process-recovery-and-stopdrain),
 and [README status](../README.md).
+
+## 266. M2-R1 installed-wheel fake-owner quota profile switch offline (2026-11-10)
+
+A source-external installed-wheel test uses the private `ProductOfflineComposition` and an exact
+fake AppServer wrapper mode. The first fixed profile reports `usageLimitExceeded` after writing a
+checkpoint in the Task workspace. The same owner continues from that checkpoint with a second
+profile bound to a distinct account hash and a fresh provider thread. The second request includes
+the bounded workspace diff and prior final message, writes a fixed result file, and reaches
+`WAITING_FOR_APPROVAL`. The test then verifies a successful STOP, child exit code 0 and owner-lock
+release from the retained Runtime control result.
+
+The fixture retains the Task workspace supplied by `thread/start`; `turn/start` must use that
+retained workspace, so the checkpoint cannot be misplaced under the profile home. Wrapper bytes
+remain a fixed code-owned mode with no caller-supplied scenario path, and combined cancellation and
+profile-switch modes are rejected. The offline composition suite passed 11 tests. A source-external
+wheel build succeeded, Ruff lint/format passed, and the installed-wheel owner regression passed 1
+test. The test ran only a local fake AppServer with disposable state; it did not use live Codex,
+account or model access, paid actions, or external writes.
+
+This proves one owner-driven quota-triggered profile switch after checkpoint creation. It does not
+prove due quota-wait delivery, crash/restart continuation, revocation and changed-pin refusal, the
+full R1 matrix, production provider behavior, P3 process containment or emptiness, or M2 acceptance.
+See the [M2-R1 delivery card](M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch)
+and [README status](../README.md).

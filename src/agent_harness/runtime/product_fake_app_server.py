@@ -1,6 +1,6 @@
 """Fixed stdio AppServer fixture for the private offline Product composition.
 
-One explicit test-only wrapper mode holds a turn until the Product owner interrupts it.
+Exact test-only wrapper modes exercise active cancellation and quota profile switching.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ _WRITE_LOCK = threading.Lock()
 _INTERRUPTED = threading.Event()
 _WAITING_FOR_INTERRUPT = False
 _CANCEL_WAIT_TEST = False
+_PROFILE_SWITCH_TEST = False
+_PROFILE_SWITCH_WORKSPACE: str | None = None
 
 
 def _emit(value: dict[str, Any]) -> None:
@@ -66,6 +68,60 @@ def _effective_sandbox(requested: Any, cwd: str) -> dict[str, Any]:
     return {"type": "unsupported"}
 
 
+def _profile_id() -> str:
+    home = Path(os.environ["CODEX_HOME"])
+    return home.parent.name
+
+
+def _write_fixture_file(cwd: str, name: str, content: str) -> None:
+    root = Path(cwd)
+    if (
+        not root.is_absolute()
+        or not root.is_dir()
+        or name
+        not in (
+            "checkpoint.txt",
+            "result.txt",
+        )
+    ):
+        raise RuntimeError("offline profile-switch fixture path is invalid")
+    descriptor = os.open(
+        root / name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(content.encode("ascii"))
+
+
+def _emit_fixture_message(thread_id: str, turn_id: str, message_id: str, text: str) -> None:
+    _emit(
+        {
+            "method": "item/completed",
+            "params": {
+                "item": {"type": "agentMessage", "id": message_id, "text": text},
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "completedAtMs": 1,
+            },
+        }
+    )
+
+
+def _emit_fixture_completion(
+    thread_id: str, turn_id: str, status: str, error: dict[str, str] | None = None
+) -> None:
+    _emit(
+        {
+            "method": "turn/completed",
+            "params": {
+                "threadId": thread_id,
+                "turn": {"id": turn_id, "items": [], "status": status, "error": error},
+            },
+        }
+    )
+
+
 def _write_cancel_marker(name: str) -> None:
     home = Path(os.environ["CODEX_HOME"])
     if not home.is_absolute():
@@ -104,7 +160,7 @@ def _complete_cancel_wait_turn() -> None:
 
 
 def _handle(request: dict[str, Any]) -> None:
-    global _WAITING_FOR_INTERRUPT
+    global _WAITING_FOR_INTERRUPT, _PROFILE_SWITCH_WORKSPACE
     request_id = request.get("id")
     method = request.get("method")
     params = request.get("params") or {}
@@ -138,13 +194,17 @@ def _handle(request: dict[str, Any]) -> None:
                     "spendControlReached": False,
                 },
                 "ordinaryUsageAllowed": True,
-                "accountId": "offline-fake-account",
+                "accountId": (
+                    f"offline-{_profile_id()}" if _PROFILE_SWITCH_TEST else "offline-fake-account"
+                ),
             },
         )
     elif method == "config/read":
         _respond(request_id, {"config": {}, "origins": {}, "layers": _layers()})
     elif method == "thread/start":
         cwd = params.get("cwd") or os.getcwd()
+        if _PROFILE_SWITCH_TEST:
+            _PROFILE_SWITCH_WORKSPACE = cwd
         _respond(
             request_id,
             {
@@ -159,7 +219,7 @@ def _handle(request: dict[str, Any]) -> None:
                     "createdAt": 1,
                     "cwd": cwd,
                     "ephemeral": False,
-                    "id": _THREAD_ID,
+                    "id": (f"thr-{_profile_id()}" if _PROFILE_SWITCH_TEST else _THREAD_ID),
                     "modelProvider": "openai",
                     "preview": "",
                     "projectId": None,
@@ -172,7 +232,37 @@ def _handle(request: dict[str, Any]) -> None:
             },
         )
     elif method == "turn/start":
-        _respond(request_id, {"turn": {"id": _TURN_ID, "items": [], "status": "inProgress"}})
+        profile_id = _profile_id() if _PROFILE_SWITCH_TEST else None
+        thread_id = f"thr-{profile_id}" if profile_id is not None else _THREAD_ID
+        turn_id = f"turn-{profile_id}" if profile_id is not None else _TURN_ID
+        _respond(request_id, {"turn": {"id": turn_id, "items": [], "status": "inProgress"}})
+        if _PROFILE_SWITCH_TEST:
+            cwd = _PROFILE_SWITCH_WORKSPACE
+            if cwd is None:
+                raise RuntimeError("profile-switch fixture has no retained Task workspace")
+            if profile_id == "profile.codex":
+                _write_fixture_file(cwd, "checkpoint.txt", "checkpoint before quota switch\n")
+                _emit_fixture_message(
+                    thread_id, turn_id, "msg-primary", "Created a safe checkpoint before quota."
+                )
+                _emit_fixture_completion(
+                    thread_id,
+                    turn_id,
+                    "failed",
+                    {"message": "usage limit", "codexErrorInfo": "usageLimitExceeded"},
+                )
+            elif profile_id == "profile.codex.secondary":
+                checkpoint = Path(cwd) / "checkpoint.txt"
+                if checkpoint.read_text(encoding="ascii") != "checkpoint before quota switch\n":
+                    raise RuntimeError("secondary fake profile did not receive the checkpoint")
+                _write_fixture_file(cwd, "result.txt", "completed after profile switch\n")
+                _emit_fixture_message(
+                    thread_id, turn_id, "msg-secondary", "Completed after switching profiles."
+                )
+                _emit_fixture_completion(thread_id, turn_id, "completed")
+            else:
+                raise RuntimeError("offline profile-switch fixture selected an unknown profile")
+            return
         if _CANCEL_WAIT_TEST:
             _WAITING_FOR_INTERRUPT = True
             _INTERRUPTED.clear()
@@ -215,9 +305,12 @@ def _handle(request: dict[str, Any]) -> None:
 
 
 def main() -> None:
-    global _CANCEL_WAIT_TEST
+    global _CANCEL_WAIT_TEST, _PROFILE_SWITCH_TEST
     if sys.argv[1:2] == ["--offline-cancel-test"]:
         _CANCEL_WAIT_TEST = True
+        del sys.argv[1]
+    elif sys.argv[1:2] == ["--offline-profile-switch-test"]:
+        _PROFILE_SWITCH_TEST = True
         del sys.argv[1]
     for raw in sys.stdin.buffer:
         try:
