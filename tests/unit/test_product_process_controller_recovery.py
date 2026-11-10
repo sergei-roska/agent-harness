@@ -1233,6 +1233,211 @@ def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_check
                 candidate.process.wait(timeout=10)
 
 
+def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_dispatch(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed-wheel interpreter")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    try:
+        writer, reader = socket.socketpair()
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks local socketpair creation")
+    try:
+        writer.send(b"x")
+        assert reader.recv(1) == b"x"
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks the asyncio socketpair wakeup")
+    finally:
+        writer.close()
+        reader.close()
+
+    import hashlib
+
+    from agent_harness.contracts import GlobalInstructionBundle, RunScope
+    from agent_harness.core.product_runner import ProductRunner
+    from agent_harness.core.product_runner_waits import QuotaWait, QuotaWaitRegistry
+    from agent_harness.core.product_snapshot import build_product_snapshot
+    from agent_harness.core.workspaces import workspace_ref
+    from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
+
+    fixture_role_id = "role.codex.test-fixture"
+    root = _valid_root(tmp_path, role_id=fixture_role_id)
+    LocalOwnerLock(root).acquire().close()
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-quota-wait-codex"
+    prepare_fake_app_server(fake_codex, quota_wait_test=True)
+    provider_digest, profiles_root = _configure_codex_capsule(
+        root,
+        role_id=fixture_role_id,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+
+    account_id = "offline-profile.codex"
+    account_hash = hashlib.sha256(account_id.encode("ascii")).hexdigest()
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite")
+    primary = catalog.get_profile("profile.codex")
+    assert primary is not None
+    catalog.put_profile(
+        primary.model_copy(update={"settings_revision": 2, "account_id_sha256": account_hash}),
+        expected_settings_revision=1,
+    )
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=provider_digest
+    ).open_existing()
+    project_id = "project.alpha"
+    snapshot_id = "snapshot.installed-quota-wait"
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.codex",),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.installed-quota-wait",
+            revision=1,
+            text="Wait for a fresh quota check before continuing this Codex Task.",
+        ),
+        snapshot_id=snapshot_id,
+        created_at=datetime.now(UTC),
+    )
+    project = resources.configuration.get_latest_project(project_id)
+    assert project is not None
+    resources.configuration.save_project_revision(
+        project.model_copy(
+            update={
+                "config_revision": project.config_revision + 1,
+                "enabled_agent_ids": ("agent.fake", "agent.codex"),
+            }
+        ),
+        project.config_revision,
+    )
+    runner = next(
+        binding.runner for binding in resources.bindings if binding.project_id == project_id
+    )
+    assert isinstance(runner, ProductRunner)
+    task_key = asyncio.run(
+        runner.submit(
+            task_id="task.installed-quota-wait",
+            goal="Wait until the Codex account reports fresh availability.",
+            acceptance_criteria=("The owner dispatches only after the fresh quota observation.",),
+            snapshot_id=snapshot_id,
+        )
+    )
+    controller = ProductRuntimeProcessController(
+        root,
+        RUNTIME,
+        _offline_composition=ProductOfflineComposition(),
+    )
+    try:
+        started = controller.start(
+            _runtime_command("command.installed-quota-wait.start", "START", 0)
+        )
+        assert started.wait_status == "RESOLVED"
+        assert started.command is not None and started.command.outcome == "SUCCEEDED"
+
+        deadline = time.monotonic() + 30
+        stored = None
+        while time.monotonic() < deadline:
+            stored = resources.tasks.get_task(task_key)
+            if stored is not None and stored.task.state in (
+                "WAITING_FOR_QUOTA",
+                "WAITING_FOR_APPROVAL",
+                "COMPLETED",
+                "FAILED",
+                "CANCELLED",
+            ):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the installed owner did not record a quota wait")
+        assert stored is not None and stored.task.state == "WAITING_FOR_QUOTA"
+        scope = RunScope(project_id=project_id, task_id=task_key.task_id, run_id="run.1")
+        before = resources.execution.get_run_bundle(scope)
+        assert before is not None
+        assert before.bundle.steps == () and before.bundle.attempts == ()
+        assert resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1") is None
+
+        waits = QuotaWaitRegistry(resources.paths.runner_quota_waits)
+        wait = waits.get(project_id, task_key.task_id)
+        assert wait is not None and wait.next_check_at > datetime.now(UTC)
+        profile_home = profiles_root / "profile.codex" / "codex"
+        release = profile_home / ".agent-harness-offline-quota-released"
+        descriptor = os.open(
+            release,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(b"released\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        waits.record(
+            QuotaWait(
+                project_id=project_id,
+                task_id=task_key.task_id,
+                reset_hint=wait.reset_hint,
+                next_check_at=datetime.now(UTC) - timedelta(seconds=1),
+                observed_at=wait.observed_at,
+                unknown_count=wait.unknown_count,
+            )
+        )
+
+        deadline = time.monotonic() + 30
+        stored = None
+        while time.monotonic() < deadline:
+            stored = resources.tasks.get_task(task_key)
+            if stored is not None and stored.task.state in (
+                "WAITING_FOR_APPROVAL",
+                "COMPLETED",
+                "FAILED",
+                "CANCELLED",
+            ):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the owner did not dispatch after the due fresh quota observation")
+        assert stored is not None and stored.task.state == "WAITING_FOR_APPROVAL"
+        after = resources.execution.get_run_bundle(scope)
+        assert after is not None
+        assert [(step.agent_id, step.state, step.end_reason) for step in after.bundle.steps] == [
+            ("agent.codex", "COMPLETED", None)
+        ]
+        assert [
+            (attempt.agent_id, attempt.profile_id, attempt.outcome)
+            for attempt in after.bundle.attempts
+        ] == [("agent.codex", "profile.codex", "SUCCEEDED")]
+        invocation = resources.invocations.get_invocation_for_attempt(scope, "attempt.1.1")
+        assert invocation is not None
+        assert invocation.plan.request.profile_id == "profile.codex"
+        assert resources.invocations.get_provider_session_ref(scope, "attempt.1.1") == (
+            "thr-profile.codex"
+        )
+        observed = profile_home / ".agent-harness-offline-quota-observed"
+        assert observed.read_bytes() == b"available\n"
+        workspace = resources.workspace_managers[0].resolve(workspace_ref(task_key.task_id))
+        assert (workspace / "result.txt").read_text(encoding="ascii") == (
+            "completed after quota wait\n"
+        )
+
+        stopped = controller.stop(_runtime_command("command.installed-quota-wait.stop", "STOP", 1))
+        assert stopped.wait_status == "RESOLVED"
+        assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+        assert stopped.child_exit_code == 0
+        assert stopped.inspection.lock_status == "AVAILABLE"
+    finally:
+        for candidate in controller._candidates:
+            if candidate.process.poll() is None:
+                candidate.process.terminate()
+                candidate.process.wait(timeout=10)
+
+
 def test_installed_wheel_product_owner_interrupts_and_drains_active_task_cancellation(
     tmp_path: Path,
 ) -> None:

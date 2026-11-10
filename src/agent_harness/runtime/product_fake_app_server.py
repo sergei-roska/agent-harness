@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import threading
 import tomllib
@@ -18,12 +19,15 @@ _TURN_ID = "turn-offline-fixture"
 _DEFAULT_USER_AGENT = "codex_cli_rs/0.166.0 (Fake; x86_64) fake"
 _CANCEL_READY_FILE = ".agent-harness-offline-cancel-ready"
 _CANCEL_INTERRUPT_FILE = ".agent-harness-offline-cancel-interrupted"
+_QUOTA_WAIT_RELEASE_FILE = ".agent-harness-offline-quota-released"
+_QUOTA_WAIT_OBSERVED_FILE = ".agent-harness-offline-quota-observed"
 _WRITE_LOCK = threading.Lock()
 _INTERRUPTED = threading.Event()
 _WAITING_FOR_INTERRUPT = False
 _CANCEL_WAIT_TEST = False
 _PROFILE_SWITCH_TEST = False
-_PROFILE_SWITCH_WORKSPACE: str | None = None
+_QUOTA_WAIT_TEST = False
+_TASK_WORKSPACE: str | None = None
 
 
 def _emit(value: dict[str, Any]) -> None:
@@ -73,6 +77,45 @@ def _profile_id() -> str:
     return home.parent.name
 
 
+def _read_profile_marker(name: str, expected: bytes) -> bool:
+    home = Path(os.environ["CODEX_HOME"])
+    if not home.is_absolute():
+        raise RuntimeError("fake AppServer CODEX_HOME must be absolute")
+    try:
+        descriptor = os.open(
+            home / name,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+        )
+    except FileNotFoundError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode) or os.read(descriptor, 64) != expected:
+            raise RuntimeError("offline quota-wait fixture marker is invalid")
+        return True
+    finally:
+        os.close(descriptor)
+
+
+def _ensure_quota_wait_observed_marker() -> None:
+    if _read_profile_marker(_QUOTA_WAIT_OBSERVED_FILE, b"available\n"):
+        return
+    home = Path(os.environ["CODEX_HOME"])
+    try:
+        descriptor = os.open(
+            home / _QUOTA_WAIT_OBSERVED_FILE,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+    except FileExistsError:
+        if _read_profile_marker(_QUOTA_WAIT_OBSERVED_FILE, b"available\n"):
+            return
+        raise RuntimeError("offline quota-wait observation marker is invalid") from None
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(b"available\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def _write_fixture_file(cwd: str, name: str, content: str) -> None:
     root = Path(cwd)
     if (
@@ -84,7 +127,7 @@ def _write_fixture_file(cwd: str, name: str, content: str) -> None:
             "result.txt",
         )
     ):
-        raise RuntimeError("offline profile-switch fixture path is invalid")
+        raise RuntimeError("offline Task fixture path is invalid")
     descriptor = os.open(
         root / name,
         os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
@@ -160,7 +203,7 @@ def _complete_cancel_wait_turn() -> None:
 
 
 def _handle(request: dict[str, Any]) -> None:
-    global _WAITING_FOR_INTERRUPT, _PROFILE_SWITCH_WORKSPACE
+    global _WAITING_FOR_INTERRUPT, _TASK_WORKSPACE
     request_id = request.get("id")
     method = request.get("method")
     params = request.get("params") or {}
@@ -181,21 +224,34 @@ def _handle(request: dict[str, Any]) -> None:
             },
         )
     elif method == "account/rateLimits/read":
+        exhausted = _QUOTA_WAIT_TEST and not _read_profile_marker(
+            _QUOTA_WAIT_RELEASE_FILE, b"released\n"
+        )
+        if _QUOTA_WAIT_TEST and not exhausted:
+            _ensure_quota_wait_observed_marker()
         _respond(
             request_id,
             {
                 "rateLimits": {
                     "planType": "plus",
                     "limitId": "codex",
-                    "primary": {"usedPercent": 1, "windowDurationMins": 300},
-                    "secondary": {"usedPercent": 2, "windowDurationMins": 10080},
+                    "primary": {
+                        "usedPercent": 100 if exhausted else 1,
+                        "windowDurationMins": 300,
+                    },
+                    "secondary": {
+                        "usedPercent": 100 if exhausted else 2,
+                        "windowDurationMins": 10080,
+                    },
                     "credits": {"hasCredits": False, "unlimited": False},
-                    "rateLimitReachedType": None,
+                    "rateLimitReachedType": "rate_limit_reached" if exhausted else None,
                     "spendControlReached": False,
                 },
-                "ordinaryUsageAllowed": True,
+                "ordinaryUsageAllowed": not exhausted,
                 "accountId": (
-                    f"offline-{_profile_id()}" if _PROFILE_SWITCH_TEST else "offline-fake-account"
+                    f"offline-{_profile_id()}"
+                    if _PROFILE_SWITCH_TEST or _QUOTA_WAIT_TEST
+                    else "offline-fake-account"
                 ),
             },
         )
@@ -203,8 +259,8 @@ def _handle(request: dict[str, Any]) -> None:
         _respond(request_id, {"config": {}, "origins": {}, "layers": _layers()})
     elif method == "thread/start":
         cwd = params.get("cwd") or os.getcwd()
-        if _PROFILE_SWITCH_TEST:
-            _PROFILE_SWITCH_WORKSPACE = cwd
+        if _PROFILE_SWITCH_TEST or _QUOTA_WAIT_TEST:
+            _TASK_WORKSPACE = cwd
         _respond(
             request_id,
             {
@@ -219,7 +275,11 @@ def _handle(request: dict[str, Any]) -> None:
                     "createdAt": 1,
                     "cwd": cwd,
                     "ephemeral": False,
-                    "id": (f"thr-{_profile_id()}" if _PROFILE_SWITCH_TEST else _THREAD_ID),
+                    "id": (
+                        f"thr-{_profile_id()}"
+                        if _PROFILE_SWITCH_TEST or _QUOTA_WAIT_TEST
+                        else _THREAD_ID
+                    ),
                     "modelProvider": "openai",
                     "preview": "",
                     "projectId": None,
@@ -232,12 +292,14 @@ def _handle(request: dict[str, Any]) -> None:
             },
         )
     elif method == "turn/start":
-        profile_id = _profile_id() if _PROFILE_SWITCH_TEST else None
+        profile_id = _profile_id() if _PROFILE_SWITCH_TEST or _QUOTA_WAIT_TEST else None
         thread_id = f"thr-{profile_id}" if profile_id is not None else _THREAD_ID
         turn_id = f"turn-{profile_id}" if profile_id is not None else _TURN_ID
+        if _QUOTA_WAIT_TEST and not _read_profile_marker(_QUOTA_WAIT_OBSERVED_FILE, b"available\n"):
+            raise RuntimeError("quota-wait fake turn requires a fresh available observation")
         _respond(request_id, {"turn": {"id": turn_id, "items": [], "status": "inProgress"}})
         if _PROFILE_SWITCH_TEST:
-            cwd = _PROFILE_SWITCH_WORKSPACE
+            cwd = _TASK_WORKSPACE
             if cwd is None:
                 raise RuntimeError("profile-switch fixture has no retained Task workspace")
             if profile_id == "profile.codex":
@@ -262,6 +324,16 @@ def _handle(request: dict[str, Any]) -> None:
                 _emit_fixture_completion(thread_id, turn_id, "completed")
             else:
                 raise RuntimeError("offline profile-switch fixture selected an unknown profile")
+            return
+        if _QUOTA_WAIT_TEST:
+            cwd = _TASK_WORKSPACE
+            if cwd is None:
+                raise RuntimeError("quota-wait fixture has no retained Task workspace")
+            _write_fixture_file(cwd, "result.txt", "completed after quota wait\n")
+            _emit_fixture_message(
+                thread_id, turn_id, "msg-quota-wait", "Quota became available after a fresh check."
+            )
+            _emit_fixture_completion(thread_id, turn_id, "completed")
             return
         if _CANCEL_WAIT_TEST:
             _WAITING_FOR_INTERRUPT = True
@@ -305,12 +377,15 @@ def _handle(request: dict[str, Any]) -> None:
 
 
 def main() -> None:
-    global _CANCEL_WAIT_TEST, _PROFILE_SWITCH_TEST
+    global _CANCEL_WAIT_TEST, _PROFILE_SWITCH_TEST, _QUOTA_WAIT_TEST
     if sys.argv[1:2] == ["--offline-cancel-test"]:
         _CANCEL_WAIT_TEST = True
         del sys.argv[1]
     elif sys.argv[1:2] == ["--offline-profile-switch-test"]:
         _PROFILE_SWITCH_TEST = True
+        del sys.argv[1]
+    elif sys.argv[1:2] == ["--offline-quota-wait-test"]:
+        _QUOTA_WAIT_TEST = True
         del sys.argv[1]
     for raw in sys.stdin.buffer:
         try:

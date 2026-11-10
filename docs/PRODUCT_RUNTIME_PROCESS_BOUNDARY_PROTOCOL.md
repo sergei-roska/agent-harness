@@ -1543,8 +1543,9 @@ process path or close P3.
 The installed owner tests currently inject `ProductOfflineComposition`, which replaces manager
 capture, process inventory, exact-unit observation and provider spawn with a complete fake set. Keep
 that composition unchanged. Its exact fake AppServer wrapper may expose fixed test scenarios for
-cancellation and distinct-account quota switching; the wrapper accepts no scenario path or caller
-configuration. A second exact code-owned `ProductSystemdFakeComposition` may be added
+cancellation, distinct-account quota switching and due-quota recheck; the wrapper accepts no
+scenario path or caller configuration. A second exact code-owned
+`ProductSystemdFakeComposition` may be added
 only for installed-wheel P3 integration tests. Its separate private child entrypoint uses the
 code-owned fake AppServer executable; process-use launch, manager capture, profile-unit inventory,
 exact-unit and cgroup observation, STOP, active cleanup and abandoned-owner recovery use the real

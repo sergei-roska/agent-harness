@@ -4984,3 +4984,31 @@ prove due quota-wait delivery, crash/restart continuation, revocation and change
 full R1 matrix, production provider behavior, P3 process containment or emptiness, or M2 acceptance.
 See the [M2-R1 delivery card](M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch)
 and [README status](../README.md).
+
+## 267. M2-R1 due quota wait rechecked by installed fake owner offline (2026-11-10)
+
+A source-external installed-wheel test runs the fixed Product owner composition with a test-only
+Codex AppServer wrapper. The selected Codex profile initially reports `rate_limit_reached`; the
+owner records the Task as `WAITING_FOR_QUOTA` and retains a due-check record without creating a Run
+Step, Attempt or provider invocation. After the test writes a fixed profile-local release marker, it
+advances the durable wait record to a due timestamp. The owner performs a fresh quota observation,
+records the resulting available marker, and only then dispatches `turn/start`. The exact Task reaches
+`WAITING_FOR_APPROVAL` with one successful Attempt and a retained invocation on `profile.codex`.
+The owner then completes STOP with exit code 0 and releases its lock.
+
+The test's immutable Task snapshot contains only the Codex Agent, while the live Project definition
+retains the required offline fixture Agent so the Product resource factory can reopen the fixed
+composition. The fake fixture refuses `turn/start` unless a fresh available observation occurred.
+Its wrapper mode is an exact allowlisted code-owned body; marker names and payloads are fixed and
+opened without following symlinks. The composition test suite passed 12 tests. The installed-wheel
+profile-switch and due-wait owner tests each passed 1 test, the source-external wheel build passed,
+scoped Ruff lint/format and mypy for four changed Python/test files passed, and `git diff --check`
+passed. Independent read-only review passed with no actionable findings. The test advances the
+durable due index itself rather than waiting for a live reset hint. No live Codex, account or model
+access, paid action or external write was used.
+
+This proves one offline owner due-wait delivery path after fresh availability. It does not prove
+wall-clock reset timing, failed/stale observations, crash/restart, profile revocation or settings
+change, duplicate/no-eligible buckets, P3 containment or emptiness, the full R1 matrix, or M2
+acceptance. See the [M2-R1 delivery card](M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch)
+and [README status](../README.md).

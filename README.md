@@ -341,15 +341,17 @@ Product startup remains `FIXED_FAKE_V1`. No real provider or systemd process, li
 action, paid operation or external write ran; the fixture simulates the provider turn locally. See
 [M2-P2b-2v](docs/M2_DELIVERY_PLAN.md#m2-p2b-2v-exercise-the-generation-derived-codex-task-adapter-offline)
 and [MASTER_PLAN section 208](docs/MASTER_PLAN.md#208-m2-p2b-2v-generation-derived-codex-task-adapter-accepted-offline-2026-11-08).
-Focused M2-R1 offline evidence covers both missing/unreadable wait-index retry and one
-installed-wheel Product owner profile switch. The primary fake account reports quota exhaustion;
-the owner continues from the retained Task workspace checkpoint under a distinct account/profile,
-and the secondary fake turn completes before a successful STOP. The exact wrapper mode is private
-test-only. The observer-retry slice is accepted offline; this switch case is partial R1 evidence.
-The full crash/restart, due-wait, stale/unknown observation, duplicate-bucket, no-eligible-profile,
-cancellation and owner-driven matrix remains open, as does M2. The earlier focused runner and
-Runtime suites passed 360 tests; on 2026-11-10 the offline composition module passed 11 tests and
-the installed-wheel owner regression passed 1. See [MASTER_PLAN section 266](docs/MASTER_PLAN.md#266-m2-r1-installed-wheel-fake-owner-quota-profile-switch-offline-2026-11-10),
+Focused M2-R1 offline evidence covers missing/unreadable wait-index retry, owner-driven profile
+switch after quota exhaustion, and one installed-wheel due-quota wait. In the switch case, a distinct
+account/profile continues from the retained Task workspace checkpoint and completes before STOP. In
+the wait case, the owner records `WAITING_FOR_QUOTA` without an Attempt or invocation, then a due
+visit performs a fresh available-quota read before dispatch. The exact wrapper modes are private
+test-only. These are partial R1 cases; the full crash/restart, stale/error observation,
+duplicate-bucket, no-eligible-profile, revocation/pin-change and recovery matrix remains open, as
+does M2. The earlier focused runner and Runtime suites passed 360 tests. On 2026-11-10 the offline
+composition module passed 12 tests; the installed-wheel profile-switch and due-wait owner regressions
+passed 1 test each. See [MASTER_PLAN section 266](docs/MASTER_PLAN.md#266-m2-r1-installed-wheel-fake-owner-quota-profile-switch-offline-2026-11-10)
+and [section 267](docs/MASTER_PLAN.md#267-m2-r1-due-quota-wait-rechecked-by-installed-fake-owner-offline-2026-11-10),
 [M2-R1](docs/M2_DELIVERY_PLAN.md#m2-r1-integrate-automatic-continuation-wait-and-profile-switch),
 and the [quota-wait protocol](docs/QUOTA_WAIT_RECONCILIATION_PROTOCOL.md).
 M2-P2b-2p adds exact unit and cgroup subtree emptiness proof, retained process/session/output

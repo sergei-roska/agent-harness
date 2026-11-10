@@ -88,7 +88,7 @@ def test_profile_switch_fake_app_server_mode_is_exact_and_writes_checkpoint_safe
     assert not combined_binary.exists()
 
     monkeypatch.setattr(product_fake_app_server, "_PROFILE_SWITCH_TEST", True)
-    monkeypatch.setattr(product_fake_app_server, "_PROFILE_SWITCH_WORKSPACE", None)
+    monkeypatch.setattr(product_fake_app_server, "_TASK_WORKSPACE", None)
     emitted: list[dict[str, Any]] = []
     monkeypatch.setattr(product_fake_app_server, "_emit", emitted.append)
     monkeypatch.setenv("CODEX_HOME", str(primary_home))
@@ -114,6 +114,55 @@ def test_profile_switch_fake_app_server_mode_is_exact_and_writes_checkpoint_safe
     product_fake_app_server._handle({"id": 4, "method": "turn/start", "params": {}})
     assert (workspace / "result.txt").read_text(encoding="ascii") == (
         "completed after profile switch\n"
+    )
+    assert emitted[-1]["params"]["turn"]["status"] == "completed"
+
+
+def test_quota_wait_fake_app_server_requires_a_fresh_available_observation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile_home = tmp_path / "profiles" / "profile.codex" / "codex"
+    profile_home.mkdir(mode=0o700, parents=True)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    binary = tmp_path / "codex-quota-wait"
+    digest = prepare_fake_app_server(binary, quota_wait_test=True)
+    assert binary.read_text(encoding="ascii").endswith(' --offline-quota-wait-test "$@"\n')
+    assert digest == hashlib.sha256(binary.read_bytes()).hexdigest()
+    offline.ProductOfflineComposition.validate_binary(binary)
+
+    combined_binary = tmp_path / "codex-combined-quota-wait"
+    with pytest.raises(ValueError):
+        prepare_fake_app_server(combined_binary, wait_for_cancel=True, quota_wait_test=True)
+    assert not combined_binary.exists()
+
+    monkeypatch.setattr(product_fake_app_server, "_QUOTA_WAIT_TEST", True)
+    monkeypatch.setattr(product_fake_app_server, "_TASK_WORKSPACE", None)
+    emitted: list[dict[str, Any]] = []
+    monkeypatch.setattr(product_fake_app_server, "_emit", emitted.append)
+    monkeypatch.setenv("CODEX_HOME", str(profile_home))
+    product_fake_app_server._handle(
+        {"id": 1, "method": "thread/start", "params": {"cwd": str(workspace)}}
+    )
+    emitted.clear()
+    product_fake_app_server._handle({"id": 2, "method": "account/rateLimits/read", "params": {}})
+    assert emitted[-1]["result"]["ordinaryUsageAllowed"] is False
+    assert emitted[-1]["result"]["rateLimits"]["rateLimitReachedType"] == ("rate_limit_reached")
+    with pytest.raises(RuntimeError, match="fresh available observation"):
+        product_fake_app_server._handle({"id": 3, "method": "turn/start", "params": {}})
+    assert not (workspace / "result.txt").exists()
+
+    released = profile_home / ".agent-harness-offline-quota-released"
+    released.write_bytes(b"released\n")
+    released.chmod(0o600)
+    product_fake_app_server._handle({"id": 4, "method": "account/rateLimits/read", "params": {}})
+    assert emitted[-1]["result"]["ordinaryUsageAllowed"] is True
+    observed = profile_home / ".agent-harness-offline-quota-observed"
+    assert observed.read_bytes() == b"available\n"
+    emitted.clear()
+    product_fake_app_server._handle({"id": 5, "method": "turn/start", "params": {}})
+    assert (workspace / "result.txt").read_text(encoding="ascii") == (
+        "completed after quota wait\n"
     )
     assert emitted[-1]["params"]["turn"]["status"] == "completed"
 

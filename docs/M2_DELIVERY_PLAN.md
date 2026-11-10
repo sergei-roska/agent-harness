@@ -1485,6 +1485,25 @@ one successful quota-driven account switch only. It does not close due-wait/rest
 failure-path cases, P3 containment, R1, or M2. No live Codex, account, model, paid action, or external
 write was used. See [MASTER_PLAN section 266](MASTER_PLAN.md#266-m2-r1-installed-wheel-fake-owner-quota-profile-switch-offline-2026-11-10).
 
+
+Offline evidence on 2026-11-10: a separate source-external installed-wheel Product owner test starts
+with one Codex account whose fake AppServer reports an exhausted quota. The owner records
+`WAITING_FOR_QUOTA` without creating an Attempt or invocation. After the disposable fixture marks
+the profile available and moves the durable wait record to a due timestamp, the owner observes fresh
+availability and only then starts the Codex turn. The Task reaches `WAITING_FOR_APPROVAL` with one
+successful Attempt, then STOP exits 0 and releases the owner lock. The Task snapshot contains only
+the Codex Agent; the current Project configuration retains its required offline fixture Agent, which
+cannot be selected by that snapshot. The fake wrapper requires a fresh quota observation before its
+turn and records that proof in a fixed profile-local marker. The test advances the due index instead
+of waiting for a real reset time, and proves one delivery path only.
+
+The offline composition suite passed 12 tests. The installed-wheel profile-switch and due-wait
+owner regressions each passed 1 test. The source-external wheel build, scoped Ruff lint/format,
+targeted mypy and `git diff --check` passed. No live Codex, account or model access, paid action, or
+external write was used. Full quota-wait timing, error/stale observations, restart/revocation,
+duplicate/no-eligible bucket cases, P3 containment and R1/M2 acceptance remain open. See [MASTER_PLAN
+section 267](MASTER_PLAN.md#267-m2-r1-due-quota-wait-rechecked-by-installed-fake-owner-offline-2026-11-10).
+
 ### M2-T1. Expose the Product task and result path
 
 Status: the Product Task API behavior contract is independently reviewed and user-approved on
