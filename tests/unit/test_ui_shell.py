@@ -52,6 +52,152 @@ def test_ui_shell_connects_only_to_project_scoped_fixture_routes() -> None:
     assert "fetch('http" not in script
 
 
+def test_ui_exposes_product_mode_without_falling_back_to_fixture_data() -> None:
+    with TestClient(app) as client:
+        html = client.get("/ui/").text
+        script = client.get("/ui/app.js").text
+
+    assert 'id="modeLabel"' in html
+    assert 'id="modeNote"' in html
+    assert "new URLSearchParams(location.search).get('mode') === 'product'" in script
+    assert "if (productRequested)" in script
+    assert "await api('/status')" in script
+    assert "await api('/product/projects')" in script
+    product_load = script[
+        script.index("async function loadProductProjects()") : script.index(
+            "function selectedProductProject()"
+        )
+    ]
+    assert "state.mode = 'product-error'" in product_load
+    assert "Fixture data is not substituted." in script
+    assert "Task actions, Runtime controls" in script
+
+
+def test_product_task_reads_are_project_scoped_bounded_and_stale_guarded() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert (
+        "'/product/projects/' + encodeURIComponent(project.project_id) + '/tasks' + query" in script
+    )
+    assert "'?limit=32'" in script
+    assert "'&cursor=' + encodeURIComponent(cursor)" in script
+    assert "function productTasksContextIs(projectId, request)" in script
+    assert "function productDetailContextIs(projectId, taskId, request)" in script
+    assert "state.productListRequest === request" in script
+    assert "state.productDetailRequest === request" in script
+    assert "No Tasks on this page" in script
+    assert "Queued requests without a Task are not listed yet." in script
+
+
+def test_product_detail_renders_task_and_run_facts_without_claiming_artifact_verification() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    detail = script[
+        script.index("function renderProductTaskDetailBody(target)") : script.index(
+            "async function loadProductProjects()"
+        )
+    ]
+    assert "acceptance_criteria" in detail
+    assert "detail.current_run" in detail
+    assert "detail.artifacts" in detail
+    assert "Artifact entries are metadata only; file bytes are not verified here." in detail
+    assert "Read-only: Task, Runtime and provider actions are unavailable." in detail
+    assert "innerHTML" not in detail
+    assert (
+        "decodeURIComponent" in script
+        and "catch (error) { state.selectedSubmission = ''; }" in script
+    )
+
+
+def test_product_detail_leads_with_goal_and_criteria_before_secondary_ids() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    detail = script[
+        script.index("function renderProductTaskDetailBody(target)") : script.index(
+            "async function loadProductProjects()"
+        )
+    ]
+    assert detail.index("card('Goal'") < detail.index("card('Acceptance criteria'")
+    assert detail.index("card('Acceptance criteria'") < detail.index("taskFacts")
+    assert "productStatusBadge(task.state)" in detail
+    assert "productStatusBadge(run.state)" in detail
+    for implementation_label in (
+        "Journal revision",
+        "Snapshot ID",
+        "Storage revision",
+        "SHA-256 metadata",
+    ):
+        assert implementation_label not in detail
+    assert "Connected. This view is read-only." in script
+
+
+def test_product_task_page_replaces_content_on_initial_load_and_repeat_refresh() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    render = script[
+        script.index("function renderProductTasks()") : script.index(
+            "function productTaskRow(task, stale)"
+        )
+    ]
+    load = script[
+        script.index("async function loadProductTasks()") : script.index(
+            "function productDetailMatchesSelection()"
+        )
+    ]
+    assert render.startswith("function renderProductTasks() {\n    app.replaceChildren();")
+    assert "renderKeepingFocus(app, () => renderProductTasks());" in load
+    assert load.count("renderKeepingFocus(app, () => renderProductTasks());") == 2
+    assert "state.productListInFlight === flightKey" in load
+
+
+def test_product_pagination_invalidates_cursors_and_retries_the_current_page() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    page = script[
+        script.index("function renderProductTasks()") : script.index(
+            "function productTaskRow(task, stale)"
+        )
+    ]
+    load = script[
+        script.index("async function loadProductTasks()") : script.index(
+            "function renderProductTasksAfterRead()"
+        )
+    ]
+    next_page = page[page.index("const next =") : page.index("actions.append(previous, next")]
+    previous_page = page[page.index("const previous =") : page.index("const next =")]
+    assert "state.productTaskNextCursor = null;" in next_page
+    assert "state.productTaskNextCursor = null;" in previous_page
+    assert load.index("state.productTaskNextCursor = null;") < load.index("try {")
+    assert "const cursor = state.productTaskPageStarts[state.productTaskPageIndex] || null;" in load
+    assert "state.productTaskNextCursor = result.next_cursor;" in load
+    failure = load[load.index("} catch (error) {") : load.index("} finally {")]
+    assert "productTaskNextCursor =" not in failure
+    assert "state.productPageFocusKey = 'product-next-page';" in next_page
+    assert "state.productPageFocusKey = 'product-previous-page';" in previous_page
+
+
+def test_product_pagination_preserves_focus_without_focusing_disabled_buttons() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "'product-previous-page'" in script
+    assert "'product-next-page'" in script
+    assert (
+        "document.activeElement.getAttribute('data-focus-key') === 'product-refresh-tasks'"
+        in script
+    )
+    assert "preferred && !preferred.disabled" in script
+    assert "alternate && !alternate.disabled" in script
+    assert "if (target && !target.disabled) target.focus({ preventScroll: true });" in script
+    assert "filter(node => !node.disabled)" in script
+    assert "state.productPageFocusKey = null;" in script
+
+
 def test_ui_uses_saved_preview_revision_and_distinguishes_report_claims() -> None:
     with TestClient(app) as client:
         script = client.get("/ui/app.js").text

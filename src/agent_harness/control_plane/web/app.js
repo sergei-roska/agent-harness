@@ -8,14 +8,33 @@
   const selector = document.getElementById('projectSelector');
   const pages = ['overview', 'configuration', 'tasks', 'task-detail', 'history'];
   const requestTimeout = 10000;
+  const productRequested = new URLSearchParams(location.search).get('mode') === 'product';
   const state = {
     theme: root.dataset.theme,
+    mode: productRequested ? 'product-loading' : 'detecting',
     configured: false,
     scenarios: ['SUCCESS'],
     runtime: null,
     runtimeError: null,
     projects: [],
     projectId: localStorageValue('harness-ui-project'),
+    productProjects: [],
+    productProjectId: localStorageValue('harness-ui-product-project'),
+    productProjectsError: null,
+    productTasks: null,
+    productTasksError: null,
+    productTasksStale: false,
+    productTasksLoading: false,
+    productTaskPageStarts: [null],
+    productTaskPageIndex: 0,
+    productTaskNextCursor: null,
+    productPageFocusKey: null,
+    productListRequest: 0,
+    productDetailRequest: 0,
+    productListInFlight: false,
+    productDetailInFlight: false,
+    productDetail: null,
+    productDetailError: null,
     currentProject: null,
     drafts: new Map(),
     taskRows: [],
@@ -177,6 +196,30 @@
     return badge;
   }
 
+  function productStatusBadge(value) {
+    const labels = {
+      PENDING: 'Queued',
+      RUNNING: 'In progress',
+      WAITING_FOR_QUOTA: 'Waiting for quota',
+      WAITING_FOR_APPROVAL: 'Waiting for approval',
+      RECOVERING: 'Recovering',
+      COMPLETED: 'Completed',
+      FAILED: 'Failed',
+      CANCELLED: 'Canceled',
+      RESULT: 'Result',
+      VALIDATION: 'Validation',
+    };
+    const raw = String(value || 'UNKNOWN');
+    const readable = labels[raw] || raw.toLowerCase().replaceAll('_', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
+    const badge = statusBadge(raw);
+    badge.textContent = readable;
+    return badge;
+  }
+
+  function productArtifactLabel(value) {
+    return value === 'VALIDATION' ? 'Validation artifact' : 'Result artifact';
+  }
+
   function setNotice(text, kind) {
     document.getElementById('globalNoticeText').textContent = text;
     document.getElementById('globalNotice').className = 'notice' + (kind ? ' ' + kind : '');
@@ -284,19 +327,43 @@
 
   function renderRoute() {
     const route = activeRoute();
-    state.selectedSubmission = route === 'task-detail' ? decodeURIComponent((location.hash.split('/')[1] || '').split('?')[0]) : state.selectedSubmission;
+    if (route === 'task-detail') {
+      try { state.selectedSubmission = decodeURIComponent((location.hash.split('/')[1] || '').split('?')[0]); }
+      catch (error) { state.selectedSubmission = ''; }
+    }
     document.querySelectorAll('[data-route]').forEach(link => {
-      if (link.dataset.route === route) link.setAttribute('aria-current', 'page');
+      if (link.dataset.route === (route === 'task-detail' ? 'tasks' : route)) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     });
     document.getElementById('breadcrumb').textContent = 'Workspace / ' + route.replaceAll('-', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
     renderPage(route);
-    if (route === 'tasks' && state.projectId) loadTasks();
-    if (route === 'task-detail' && state.projectId && state.selectedSubmission) loadDetail();
+    if (state.mode === 'fixture') {
+      if (route === 'tasks' && state.projectId) loadTasks();
+      if (route === 'task-detail' && state.projectId && state.selectedSubmission) loadDetail();
+    } else if (state.mode === 'product') {
+      if (route === 'tasks' && state.productProjectId) loadProductTasks();
+      if (route === 'task-detail' && state.productProjectId && state.selectedSubmission) loadProductTaskDetail();
+    }
   }
 
   function updateSelector() {
     selector.replaceChildren();
+    if (state.mode === 'product' || state.mode === 'product-loading' || state.mode === 'product-error') {
+      selector.append(el('option', { value: '', text: state.productProjects.length ? 'Choose a Product Project' : 'No Product Project available' }));
+      state.productProjects.forEach(project => selector.append(el('option', {
+        value: project.project_id,
+        selected: project.project_id === state.productProjectId,
+        text: project.name + ' (r' + project.config_revision + ')',
+      })));
+      selector.disabled = state.mode !== 'product' || !state.productProjects.length;
+      document.getElementById('projectUnavailable').textContent = state.productProjectsError ||
+        (state.mode === 'product' ? 'Project selection stays active across pages.' : 'Project data is unavailable.');
+      document.getElementById('modeLabel').textContent = state.mode === 'product' ? 'Product data' : 'Product data unavailable';
+      document.getElementById('modeNote').textContent = state.mode === 'product' ?
+        'Current Tasks and Project details are read-only. No Runtime or provider actions.' :
+        'Product data could not be confirmed. Fixture data is not substituted.';
+      return;
+    }
     selector.append(el('option', { value: '', text: state.projects.length ? 'Choose a project' : 'No project available' }));
     state.projects.forEach(project => selector.append(el('option', {
       value: project.project_id,
@@ -307,6 +374,8 @@
     document.getElementById('projectUnavailable').textContent = state.configured ?
       (state.projects.length ? 'Selection stays active across pages.' : 'Create a project to begin.') :
       'The fixture Runtime is not configured. Start the local server with an explicit fixture root.';
+    document.getElementById('modeLabel').textContent = 'Fixture data';
+    document.getElementById('modeNote').textContent = 'Offline fixture Runtime only. Provider quota is unknown.';
   }
 
   function draftFor(project) {
@@ -344,6 +413,19 @@
 
   function renderPage(route) {
     app.replaceChildren();
+    if (state.mode === 'detecting' || state.mode === 'product-loading') {
+      app.append(heading('Local workspace', 'Connecting', 'Checking the explicitly selected local data source.'));
+      app.append(el('article', { className: 'card empty-state' }, [el('h2', { text: 'Loading local records' }), el('p', { text: 'No Task or Runtime state is inferred while the connection is pending.' })]));
+      return;
+    }
+    if (state.mode === 'product-error') {
+      renderProductUnavailable();
+      return;
+    }
+    if (state.mode === 'product') {
+      renderProductPage(route);
+      return;
+    }
     if (!state.configured) {
       renderUnavailable(route);
       return;
@@ -370,6 +452,355 @@
     const panel = el('article', { className: 'card empty-state' });
     panel.append(el('h2', { text: 'Fixture Runtime is not configured' }), el('p', { text: 'No projects, tasks or Runtime state can be read. Configure a fixture root when starting the local server, then retry.' }));
     app.append(panel);
+  }
+
+  function renderProductUnavailable() {
+    app.append(heading('Product data', 'Projects unavailable', state.productProjectsError || 'The Product API could not be confirmed.', button('Retry connection', boot, '', state.busy)));
+    app.append(el('article', { className: 'card empty-state' }, [
+      el('h2', { text: 'Project records are unavailable' }),
+      el('p', { text: 'The Project list could not be read. Fixture data is not substituted.' }),
+      el('p', { className: 'help', text: 'This view is read-only and does not start Runtime or invoke a provider.' }),
+    ]));
+  }
+
+  function renderProductPage(route) {
+    if (route === 'overview') { renderProductOverview(); return; }
+    if (route === 'tasks') { renderProductTasks(); return; }
+    if (route === 'task-detail') { renderProductTaskDetail(); return; }
+    const title = route === 'configuration' ? 'Project configuration' : 'Configuration history';
+    app.append(heading('Project', title, 'This view is read-only and does not expose configuration changes.'));
+    app.append(el('article', { className: 'card empty-state' }, [
+      el('h2', { text: 'Unavailable in this read-only view' }),
+      el('p', { text: 'Project configuration editing and history are unavailable here.' }),
+      button('Open Tasks', () => navigate('tasks'), '', !state.productProjectId),
+    ]));
+  }
+
+  function renderProductOverview() {
+    const project = selectedProductProject();
+    app.append(heading('Projects', 'Project overview', project ? 'Read-only Task records for ' + project.name + '.' : 'Select an existing Project to inspect its Task records.'));
+    const body = el('div', { className: 'runtime-summary' });
+    if (project) {
+      body.append(el('div', { className: 'revision-line' }, [statusBadge('PRODUCT'), el('span', { text: project.project_id + ' / revision ' + project.config_revision })]));
+      body.append(el('p', { text: 'This Project is available to the local read-only view. Runtime and provider actions are not available here.' }));
+      body.append(keyed(button('Open Tasks', () => navigate('tasks'), 'primary', false), 'product-open-tasks'));
+    } else {
+      body.append(el('p', { className: 'inline-message warning', role: 'status', text: state.productProjects.length ? 'Choose a Project from the selector.' : 'No Project is available.' }));
+    }
+    app.append(card('Product Project', 'Existing resources', body));
+    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'This view is read-only. Task actions, Runtime controls, quota refresh and provider actions are unavailable.' }));
+  }
+
+  function renderProductTasks() {
+    app.replaceChildren();
+    const project = selectedProductProject();
+    app.append(heading('Tasks', 'Current Tasks', project ? 'Current Tasks for ' + project.name + '. Queued requests without a Task are not listed yet.' : 'Choose a Project to view its current Tasks.'));
+    if (!project) {
+      app.append(el('article', { className: 'card empty-state' }, [
+        el('h2', { text: 'No Project selected' }),
+        el('p', { text: state.productProjects.length ? 'Select a Project above.' : 'No Project is available.' }),
+      ]));
+      return;
+    }
+    const body = el('div', { className: 'task-list-wrap' });
+    const actions = el('div', { className: 'actions' });
+    actions.append(keyed(button(state.productTasksLoading ? 'Loading page...' : state.productTasksError ? 'Retry page' : 'Refresh Tasks', () => {
+      state.productPageFocusKey = 'product-refresh-tasks';
+      loadProductTasks();
+    }, '', false), 'product-refresh-tasks'));
+    const previous = keyed(button('Previous page', () => {
+      if (state.productTaskPageIndex <= 0 || state.productTasksLoading) return;
+      state.productPageFocusKey = 'product-previous-page';
+      state.productTaskPageIndex -= 1;
+      state.productTasks = null;
+      state.productTasksError = null;
+      state.productTaskNextCursor = null;
+      loadProductTasks();
+    }, '', state.productTaskPageIndex <= 0 || state.productTasksLoading), 'product-previous-page');
+    const next = keyed(button('Next page', () => {
+      if (!state.productTaskNextCursor || state.productTasksLoading) return;
+      state.productPageFocusKey = 'product-next-page';
+      state.productTaskPageStarts = state.productTaskPageStarts.slice(0, state.productTaskPageIndex + 1);
+      state.productTaskPageStarts.push(state.productTaskNextCursor);
+      state.productTaskPageIndex += 1;
+      state.productTasks = null;
+      state.productTasksError = null;
+      state.productTaskNextCursor = null;
+      loadProductTasks();
+    }, '', !state.productTaskNextCursor || state.productTasksLoading), 'product-next-page');
+    actions.append(previous, next, el('span', { className: 'help', text: 'Page ' + (state.productTaskPageIndex + 1) + ' / up to 32 Tasks' }));
+    body.append(actions);
+    if (state.productTasksLoading) {
+      body.append(el('p', { className: 'inline-message pending', role: 'status', text: state.productTasks === null ? 'Loading this bounded Product Task page...' : 'Refreshing this bounded page. Visible rows are from the last successful read.' }));
+    } else if (state.productTasksError && state.productTasks === null) {
+      body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productTasksError }));
+    } else if (state.productTasksError && state.productTasksStale) {
+      body.append(el('p', { className: 'inline-message warning', role: 'status', text: 'The latest page read failed. The visible Task page is stale and must not be treated as current: ' + state.productTasksError }));
+    }
+    const rows = el('div', { className: 'task-list' });
+    if (Array.isArray(state.productTasks)) {
+      if (!state.productTasks.length) {
+        rows.append(el('article', { className: 'task-row' }, [
+          el('strong', { text: 'No Tasks on this page' }),
+          el('p', { className: 'help', text: 'Queued requests without a Task are not listed yet.' }),
+        ]));
+      } else {
+        state.productTasks.forEach(task => rows.append(productTaskRow(task, state.productTasksStale)));
+      }
+    }
+    body.append(rows);
+    body.append(el('p', { className: 'help', text: 'Task states and Run details are read-only. Task actions are unavailable in this view.' }));
+    app.append(card('Current Tasks', 'Read only', body));
+  }
+
+  function productTaskRow(task, stale) {
+    const row = el('article', { className: 'task-row' });
+    const summary = el('div', { className: 'task-row-summary' });
+    summary.append(el('strong', { text: task.task_id }), productStatusBadge(task.task_state));
+    row.append(summary);
+    row.append(el('div', { className: 'help', text: 'Created ' + task.created_at + ' / Updated ' + task.updated_at }));
+    row.append(el('div', { className: 'help', text: 'Current Run: ' + (task.current_run_id || 'none') }));
+    if (stale) row.append(el('p', { className: 'inline-message warning', role: 'status', text: 'This Task row is from the last successful read and may be out of date.' }));
+    row.append(keyed(button('Open Task details', () => navigate('task-detail/' + encodeURIComponent(task.task_id)), '', stale), 'product-open:' + task.task_id));
+    return row;
+  }
+
+  function renderProductTaskDetail() {
+    const project = selectedProductProject();
+    const taskId = state.selectedSubmission;
+    app.append(heading('Tasks / Details', 'Task details', project && taskId ? 'Read-only details for the selected Task.' : 'Choose a Task from the current Project page.', keyed(button('Back to Tasks', () => navigate('tasks'), '', !project), 'product-back-tasks')));
+    if (!project || !taskId) {
+      app.append(el('article', { className: 'card empty-state' }, [
+        el('h2', { text: 'No Task selected' }),
+        el('p', { text: 'Open details from a Task row in the selected Project.' }),
+        button('Back to Tasks', () => navigate('tasks'), '', !project),
+      ]));
+      return;
+    }
+    const body = el('div', { id: 'productDetailBody' });
+    app.append(body);
+    renderProductTaskDetailBody(body);
+  }
+
+  function renderProductTaskDetailBody(target) {
+    target.replaceChildren();
+    const detail = productDetailMatchesSelection() ? state.productDetail : null;
+    if (!detail) {
+      if (state.productDetailError) {
+        target.append(el('article', { className: 'card empty-state' }, [
+          el('h2', { text: 'Task details unavailable' }),
+          el('p', { className: 'inline-message error', role: 'alert', text: state.productDetailError }),
+          keyed(button('Retry Task detail', loadProductTaskDetail, '', state.productDetailInFlight), 'product-retry-detail'),
+        ]));
+      } else {
+        target.append(el('article', { className: 'card' }, [el('p', { className: 'inline-message pending', role: 'status', text: 'Loading Task details...' })]));
+      }
+      return;
+    }
+    const task = detail.task;
+    const goal = el('div', { className: 'product-detail-copy' }, [el('p', { className: 'product-goal', text: task.goal })]);
+    if (task.constraints.length) {
+      goal.append(el('h3', { text: 'Constraints' }));
+      task.constraints.forEach(item => goal.append(el('p', { text: item })));
+    }
+    const criteria = el('div', { className: 'criteria-list' });
+    task.acceptance_criteria.forEach((criterion, index) => criteria.append(el('div', { className: 'criterion' }, [el('strong', { text: 'Criterion ' + (index + 1) }), el('span', { text: criterion })])));
+    target.append(el('div', { className: 'grid detail-grid product-detail-primary' }, [
+      card('Goal', 'Task request', goal),
+      card('Acceptance criteria', task.acceptance_criteria.length + ' criteria', criteria),
+    ]));
+
+    const taskFacts = el('div', { className: 'fact-list' });
+    taskFacts.append(el('div', { className: 'detail-status' }, [el('strong', { text: 'State' }), productStatusBadge(task.state)]));
+    [['Created', task.created_at], ['Updated', task.updated_at], ['Finished', task.finished_at || 'Not finished']].forEach(([label, value]) => taskFacts.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
+    const taskIdentity = el('div', { className: 'fact-list' });
+    [['Task reference', task.task_id], ['Project', selectedProductProject().name]].forEach(([label, value]) => taskIdentity.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
+
+    const run = detail.current_run;
+    const runBody = el('div', { className: 'fact-list' });
+    if (run) {
+      runBody.append(el('div', { className: 'detail-status' }, [el('strong', { text: 'State' }), productStatusBadge(run.state)]));
+      [['Run reference', run.run_id], ['Created', run.created_at], ['Updated', run.updated_at], ['Finished', run.finished_at || 'Not finished']].forEach(([label, value]) => runBody.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
+    } else {
+      runBody.append(el('p', { className: 'help', text: 'No current Run is retained for this Task.' }));
+    }
+    const overview = el('div', { className: 'grid detail-grid' }, [
+      card('Task status', 'Current state', taskFacts),
+      card('Task reference', 'Project identity', taskIdentity),
+      card('Current Run', 'Run summary', runBody),
+    ]);
+    target.append(overview);
+
+    const artifacts = el('div', { className: 'fact-list' });
+    artifacts.append(el('p', { className: 'inline-message warning', role: 'note', text: 'Artifact entries are metadata only; file bytes are not verified here.' }));
+    if (detail.artifacts.length) {
+      detail.artifacts.forEach(artifact => {
+        const item = el('article', { className: 'task-row' });
+        item.append(el('div', { className: 'task-row-summary' }, [el('strong', { text: productArtifactLabel(artifact.category) }), productStatusBadge(artifact.category)]));
+        [['Size', artifact.byte_count + ' bytes'], ['File type', artifact.media_type || 'Unspecified'], ['Added', artifact.created_at]].forEach(([label, value]) => item.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
+        artifacts.append(item);
+      });
+    } else {
+      artifacts.append(el('p', { className: 'help', text: 'No Task-declared artifact metadata is available.' }));
+    }
+    target.append(card('Declared artifact metadata', 'Not byte-verified', artifacts));
+    target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Read-only: Task, Runtime and provider actions are unavailable.' }));
+  }
+
+  function validateProductProjects(projects) {
+    if (!Array.isArray(projects) || projects.length > 16) throw new Error('The Product Project response is invalid.');
+    const ids = new Set();
+    projects.forEach(project => {
+      if (!project || typeof project.project_id !== 'string' || !project.project_id ||
+          typeof project.name !== 'string' || !Number.isInteger(project.config_revision) ||
+          project.config_revision < 1 || ids.has(project.project_id)) {
+        throw new Error('The Product Project response is invalid.');
+      }
+      ids.add(project.project_id);
+    });
+    return projects;
+  }
+
+  async function loadProductProjects() {
+    state.mode = 'product-loading';
+    state.productProjectsError = null;
+    updateSelector();
+    try {
+      const result = await api('/product/projects');
+      state.productProjects = validateProductProjects(result.projects);
+      if (!state.productProjects.some(item => item.project_id === state.productProjectId)) {
+        state.productProjectId = state.productProjects[0] ? state.productProjects[0].project_id : '';
+      }
+      try { if (state.productProjectId) localStorage.setItem('harness-ui-product-project', state.productProjectId); } catch (error) {}
+      state.mode = 'product';
+      updateSelector();
+      return true;
+    } catch (error) {
+      state.mode = 'product-error';
+      state.productProjects = [];
+      state.productProjectId = '';
+      state.productProjectsError = describeError(error);
+      updateSelector();
+      return false;
+    }
+  }
+
+  function selectedProductProject() {
+    return state.productProjects.find(item => item.project_id === state.productProjectId) || null;
+  }
+
+  function productTasksContextIs(projectId, request) {
+    return state.mode === 'product' && state.productProjectId === projectId &&
+      state.productListRequest === request && activeRoute() === 'tasks';
+  }
+
+  async function loadProductTasks() {
+    const project = selectedProductProject();
+    if (state.mode !== 'product' || !project || activeRoute() !== 'tasks') return;
+    const cursor = state.productTaskPageStarts[state.productTaskPageIndex] || null;
+    const flightKey = project.project_id + '|' + state.productTaskPageIndex + '|' + (cursor || 'first');
+    if (state.productListInFlight === flightKey) return;
+    const request = ++state.productListRequest;
+    state.productListInFlight = flightKey;
+    state.productTasksLoading = true;
+    state.productTasksError = null;
+    state.productTaskNextCursor = null;
+    renderKeepingFocus(app, () => renderProductTasks());
+    const query = '?limit=32' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+    try {
+      const result = await api('/product/projects/' + encodeURIComponent(project.project_id) + '/tasks' + query);
+      if (!productTasksContextIs(project.project_id, request)) return;
+      if (!result || !Array.isArray(result.tasks) || result.tasks.length > 32 ||
+          !(result.next_cursor === null || typeof result.next_cursor === 'string')) {
+        throw new Error('The Product Task page response is invalid.');
+      }
+      if (result.tasks.some(task => !task || task.project_id !== project.project_id ||
+          typeof task.task_id !== 'string' || typeof task.task_state !== 'string')) {
+        throw new Error('The Product Task page response is invalid.');
+      }
+      state.productTasks = result.tasks;
+      state.productTaskNextCursor = result.next_cursor;
+      state.productTasksStale = false;
+      state.productTasksError = null;
+    } catch (error) {
+      if (!productTasksContextIs(project.project_id, request)) return;
+      state.productTasksError = describeError(error);
+      state.productTasksStale = state.productTasks !== null;
+    } finally {
+      if (state.productListRequest === request) {
+        state.productTasksLoading = false;
+        state.productListInFlight = null;
+        if (state.mode === 'product' && state.productProjectId === project.project_id && activeRoute() === 'tasks') {
+          renderProductTasksAfterRead();
+        }
+      }
+    }
+  }
+
+  function renderProductTasksAfterRead() {
+    const focusWasRefresh = app.contains(document.activeElement) &&
+      document.activeElement.getAttribute('data-focus-key') === 'product-refresh-tasks';
+    const preferredKey = state.productPageFocusKey;
+    renderKeepingFocus(app, () => renderProductTasks());
+    if (focusWasRefresh && preferredKey) {
+      const alternateKey = preferredKey === 'product-next-page' ? 'product-previous-page' :
+        preferredKey === 'product-previous-page' ? 'product-next-page' : 'product-refresh-tasks';
+      const preferred = app.querySelector('[data-focus-key="' + preferredKey + '"]');
+      const alternate = app.querySelector('[data-focus-key="' + alternateKey + '"]');
+      const refresh = app.querySelector('[data-focus-key="product-refresh-tasks"]');
+      const target = preferred && !preferred.disabled ? preferred :
+        alternate && !alternate.disabled ? alternate : refresh;
+      if (target && !target.disabled) target.focus({ preventScroll: true });
+    }
+    state.productPageFocusKey = null;
+  }
+
+  function productDetailMatchesSelection() {
+    return Boolean(state.productDetail && state.productDetail.task &&
+      state.productDetail.task.project_id === state.productProjectId &&
+      state.productDetail.task.task_id === state.selectedSubmission);
+  }
+
+  function productDetailContextIs(projectId, taskId, request) {
+    return state.mode === 'product' && state.productProjectId === projectId &&
+      state.selectedSubmission === taskId && state.productDetailRequest === request &&
+      activeRoute() === 'task-detail';
+  }
+
+  async function loadProductTaskDetail() {
+    const project = selectedProductProject();
+    const taskId = state.selectedSubmission;
+    if (state.mode !== 'product' || !project || !taskId || activeRoute() !== 'task-detail') return;
+    const flightKey = project.project_id + '|' + taskId;
+    if (state.productDetailInFlight === flightKey) return;
+    const request = ++state.productDetailRequest;
+    state.productDetailInFlight = flightKey;
+    state.productDetailError = null;
+    const detailTarget = document.getElementById('productDetailBody');
+    if (detailTarget) renderKeepingFocus(detailTarget, () => renderProductTaskDetailBody(detailTarget));
+    try {
+      const result = await api('/product/projects/' + encodeURIComponent(project.project_id) +
+        '/tasks/' + encodeURIComponent(taskId));
+      if (!productDetailContextIs(project.project_id, taskId, request)) return;
+      if (!result || !result.task || result.task.project_id !== project.project_id ||
+          result.task.task_id !== taskId || !Array.isArray(result.task.acceptance_criteria) ||
+          !Array.isArray(result.task.constraints) || !Array.isArray(result.artifacts) ||
+          !(result.current_run === null || typeof result.current_run === 'object')) {
+        throw new Error('The Product Task detail response is invalid.');
+      }
+      state.productDetail = result;
+      state.productDetailError = null;
+    } catch (error) {
+      if (!productDetailContextIs(project.project_id, taskId, request)) return;
+      state.productDetail = null;
+      state.productDetailError = describeError(error);
+    } finally {
+      if (state.productDetailRequest === request) {
+        state.productDetailInFlight = null;
+        const target = document.getElementById('productDetailBody');
+        if (target) renderKeepingFocus(target, () => renderProductTaskDetailBody(target));
+      }
+    }
   }
 
   function renderOverview() {
@@ -950,6 +1381,9 @@
   }
 
   function selectedProject() {
+    if (state.mode === 'product' || state.mode === 'product-loading' || state.mode === 'product-error') {
+      return selectedProductProject();
+    }
     return state.projects.find(item => item.project_id === state.projectId) || null;
   }
 
@@ -1006,20 +1440,39 @@
     if (state.busy) return;
     state.busy = true;
     state.commandNotice = null;
-    setNotice('Connecting to the local fixture API...', '');
+    setNotice(productRequested ? 'Connecting to the Product API...' : 'Connecting to the local workspace...', '');
     try {
+      if (productRequested) {
+        const connected = await loadProductProjects();
+        if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
+        setNotice('Connected. This view is read-only.', '');
+        return;
+      }
       const status = await api('/status');
       if (status.status !== 'ok' || status.service !== 'agent-harness-control-plane') throw new Error('The API status response did not match the Control Plane contract.');
-      state.configured = status.fixture_runtime_configured === true;
-      state.scenarios = Array.isArray(status.enabled_scenarios) ? status.enabled_scenarios : [];
-      state.runtimeRequest += 1;
-      state.runtime = status.runtime || null;
-      state.runtimeError = status.runtime_error ? status.runtime_error.message : null;
-      if (!state.configured) throw new Error('The fixture Runtime is not configured. Start the local server with an explicit fixture root.');
-      await loadProjects(false);
-      setNotice('Connected to the local fixture API. Project, Task and Runtime data are fixture-only.', '');
+      if (status.fixture_runtime_configured === true) {
+        state.mode = 'fixture';
+        state.configured = true;
+        state.scenarios = Array.isArray(status.enabled_scenarios) ? status.enabled_scenarios : [];
+        state.runtimeRequest += 1;
+        state.runtime = status.runtime || null;
+        state.runtimeError = status.runtime_error ? status.runtime_error.message : null;
+        await loadProjects(false);
+        setNotice('Connected to the local fixture API. Project, Task and Runtime data are fixture-only.', '');
+      } else {
+        const connected = await loadProductProjects();
+        if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
+        setNotice('Connected. This view is read-only.', 'subtle');
+      }
     } catch (error) {
-      state.configured = false;
+      if (state.mode === 'fixture') state.configured = false;
+      else {
+        state.mode = 'product-error';
+        state.productProjects = [];
+        state.productProjectId = '';
+        state.productProjectsError = describeError(error);
+        updateSelector();
+      }
       setNotice(describeError(error), 'error');
     } finally {
       state.busy = false;
@@ -1029,7 +1482,7 @@
   }
 
   function schedulePoll() {
-    if (!state.timer) state.timer = window.setTimeout(poll, 5000);
+    if (state.mode === 'fixture' && !state.timer) state.timer = window.setTimeout(poll, 5000);
   }
 
   // Self-scheduling poll: the next tick is armed only after this one finishes, so at most one poll is in flight.
@@ -1038,10 +1491,13 @@
     if (state.pollInFlight) return;
     state.pollInFlight = true;
     try {
-      if (state.busy || state.polling || !state.configured) return;
-      if (activeRoute() === 'overview') await readRuntime();
-      else if (activeRoute() === 'tasks') await loadTasks();
-      else if (activeRoute() === 'task-detail' && state.selectedSubmission) await loadDetail();
+      if (state.busy || state.polling) return;
+      if (state.mode === 'fixture') {
+        if (!state.configured) return;
+        if (activeRoute() === 'overview') await readRuntime();
+        else if (activeRoute() === 'tasks') await loadTasks();
+        else if (activeRoute() === 'task-detail' && state.selectedSubmission) await loadDetail();
+      }
     } finally {
       state.pollInFlight = false;
       schedulePoll();
@@ -1056,6 +1512,28 @@
   });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && sidebar.classList.contains('open')) closeMenu(true); });
   selector.addEventListener('change', async () => {
+    if (state.mode === 'product') {
+      state.productProjectId = state.productProjects.some(item => item.project_id === selector.value) ? selector.value : '';
+      state.productListRequest += 1;
+      state.productDetailRequest += 1;
+      state.productListInFlight = null;
+      state.productDetailInFlight = null;
+      state.productTasks = null;
+      state.productTasksError = null;
+      state.productTasksStale = false;
+      state.productTasksLoading = false;
+      state.productTaskPageStarts = [null];
+      state.productTaskPageIndex = 0;
+      state.productTaskNextCursor = null;
+      state.productPageFocusKey = null;
+      state.productDetail = null;
+      state.productDetailError = null;
+      state.selectedSubmission = null;
+      try { if (state.productProjectId) localStorage.setItem('harness-ui-product-project', state.productProjectId); } catch (error) {}
+      if (activeRoute() === 'task-detail') navigate('tasks');
+      else renderRoute();
+      return;
+    }
     state.projectId = selector.value;
     state.selectedSubmission = null;
     state.taskRows = [];
