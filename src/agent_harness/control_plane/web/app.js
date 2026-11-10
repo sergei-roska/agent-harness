@@ -11,6 +11,7 @@
   const productRequested = new URLSearchParams(location.search).get('mode') === 'product';
   const productSubmissionStorageKey = 'harness-ui-product-submission-v1';
   const productCancellationStorageKey = 'harness-ui-product-cancellation-v1';
+  const productResumeStorageKey = 'harness-ui-product-resume-v1';
   const state = {
     theme: root.dataset.theme,
     mode: productRequested ? 'product-loading' : 'detecting',
@@ -50,6 +51,12 @@
     productCancellationInFlight: false,
     productCancellationRequest: 0,
     productCancellationError: null,
+    productResumeRecord: null,
+    productResumeRecordError: null,
+    productResumeStorageError: null,
+    productResumeInFlight: false,
+    productResumeRequest: 0,
+    productResumeError: null,
     currentProject: null,
     drafts: new Map(),
     taskRows: [],
@@ -376,7 +383,7 @@
         (state.mode === 'product' ? 'Project selection stays active across pages.' : 'Project data is unavailable.');
       document.getElementById('modeLabel').textContent = state.mode === 'product' ? 'Product data' : 'Product data unavailable';
       document.getElementById('modeNote').textContent = state.mode === 'product' ?
-        'Project details and current Tasks are read-only. Task and cancellation requests can be queued; Runtime, provider, resume and review actions are unavailable.' :
+        'Project details and current Tasks are read-only. Task, cancellation and resume requests can be queued; Runtime, provider and review actions are unavailable.' :
         'Product data could not be confirmed. Fixture data is not substituted.';
       return;
     }
@@ -498,13 +505,13 @@
     const body = el('div', { className: 'runtime-summary' });
     if (project) {
       body.append(el('div', { className: 'revision-line' }, [statusBadge('PRODUCT'), el('span', { text: project.project_id + ' / revision ' + project.config_revision })]));
-      body.append(el('p', { text: 'Project details and current Task records are read-only. Task and cancellation requests can be queued from Tasks; Runtime, provider, resume and review actions are unavailable.' }));
+      body.append(el('p', { text: 'Project details and current Task records are read-only. Task, cancellation and resume requests can be queued from Tasks; Runtime, provider and review actions are unavailable.' }));
       body.append(keyed(button('Open Tasks', () => navigate('tasks'), 'primary', false), 'product-open-tasks'));
     } else {
       body.append(el('p', { className: 'inline-message warning', role: 'status', text: state.productProjects.length ? 'Choose a Project from the selector.' : 'No Project is available.' }));
     }
     app.append(card('Product Project', 'Existing resources', body));
-    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task and cancellation requests can be queued. Current Task records are read-only; Runtime, provider, resume and review actions are unavailable.' }));
+    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task, cancellation and resume requests can be queued. Current Task records are read-only; Runtime, provider and review actions are unavailable.' }));
   }
 
   function renderProductTasks() {
@@ -567,7 +574,7 @@
       }
     }
     body.append(rows);
-    body.append(el('p', { className: 'help', text: 'Task states and Run details are read-only. Cancellation intent can be queued from Task details; its receipt does not confirm cancellation.' }));
+    body.append(el('p', { className: 'help', text: 'Task states and Run details are read-only. Cancellation and resume requests can be queued from Task details; their receipts do not confirm a Task outcome.' }));
     app.append(card('Current Tasks', 'Read only', body));
   }
 
@@ -982,6 +989,141 @@
     renderProductCancellationState();
   }
 
+  function productResumeMatchesSelection(record) {
+    return Boolean(record && state.mode === 'product' && activeRoute() === 'task-detail' &&
+      record.project_id === state.productProjectId && record.task_id === state.selectedSubmission);
+  }
+
+  function returnToProductResumeTask(projectId, taskId) {
+    if (state.mode !== 'product' ||
+        !state.productProjects.some(item => item.project_id === projectId) ||
+        !validOpaqueProductId(taskId)) return;
+    if (state.productProjectId !== projectId) {
+      selector.value = projectId;
+      selector.dispatchEvent(new Event('change'));
+    }
+    navigate('task-detail/' + encodeURIComponent(taskId));
+  }
+
+  function renderProductResumeState() {
+    if (state.mode === 'product' && activeRoute() === 'task-detail') {
+      const target = document.getElementById('productDetailBody');
+      if (target) renderKeepingFocus(target, () => renderProductTaskDetailBody(target));
+    }
+  }
+
+  async function requestProductResume(detail) {
+    if (state.productResumeInFlight || state.productResumeRecord || state.productResumeRecordError ||
+        state.productResumeStorageError || !productDetailMatchesSelection() ||
+        state.productDetail !== detail || state.productDetailInFlight || state.productDetailError ||
+        !['PENDING', 'RUNNING', 'WAITING_FOR_QUOTA', 'RECOVERING'].includes(detail.task.state)) return;
+    let requestId;
+    try {
+      requestId = createProductRequestId();
+    } catch (error) {
+      state.productResumeError = error.message;
+      renderProductResumeState();
+      return;
+    }
+    const bodyJson = JSON.stringify({ client_request_id: requestId });
+    const record = {
+      version: 1,
+      status: 'PENDING',
+      project_id: detail.task.project_id,
+      task_id: detail.task.task_id,
+      client_request_id: requestId,
+      body_json: bodyJson,
+    };
+    if (!saveProductResumeRecord(record)) {
+      const failure = state.productResumeStorageError || state.productResumeError ||
+        'The resume request could not be saved.';
+      state.productResumeError = failure + ' The request was not sent.';
+      renderProductResumeState();
+      return;
+    }
+    await sendProductResumeRecord(state.productResumeRecord);
+  }
+
+  async function retryProductResume() {
+    const record = state.productResumeRecord;
+    if (state.productResumeInFlight || !record ||
+        !(record.status === 'PENDING' ||
+          (record.status === 'CONFIRMED' && record.receipt.delivery_state === 'QUEUED'))) return;
+    await sendProductResumeRecord(record);
+  }
+
+  async function sendProductResumeRecord(record) {
+    if (!record || state.productResumeInFlight ||
+        !(record.status === 'PENDING' ||
+          (record.status === 'CONFIRMED' && record.receipt.delivery_state === 'QUEUED'))) return;
+    const request = ++state.productResumeRequest;
+    state.productResumeInFlight = true;
+    state.productResumeError = null;
+    renderProductResumeState();
+    try {
+      const response = await api('/product/projects/' + encodeURIComponent(record.project_id) +
+        '/tasks/' + encodeURIComponent(record.task_id) + '/resume', {
+          method: 'POST',
+          rawBody: record.body_json,
+        });
+      const receipt = validateProductResumeReceipt(response, record);
+      const confirmed = {
+        version: 1,
+        status: 'CONFIRMED',
+        project_id: record.project_id,
+        task_id: record.task_id,
+        client_request_id: record.client_request_id,
+        body_json: record.body_json,
+        receipt,
+      };
+      if (!saveProductResumeRecord(confirmed)) {
+        // Keep the validated receipt authoritative for this page even if storage failed.
+        // A reload can still replay only the already-saved request ID.
+        state.productResumeRecord = confirmed;
+        state.productResumeError = 'A resume receipt arrived, but tab storage could not confirm it. The exact request and ID remain available for recovery.';
+      } else {
+        state.productResumeError = null;
+        const sameContext = productResumeMatchesSelection(receipt);
+        setNotice(sameContext ?
+          'Resume request receipt confirmed for the selected Task. Task state remains separate.' :
+          'A resume request receipt was recorded. Details are hidden because the current view changed.', 'subtle');
+        if (sameContext) await loadProductTaskDetail();
+      }
+    } catch (error) {
+      state.productResumeError = describeError(error) +
+        ' The exact request and ID remain saved. Only a pending request or a confirmed queued request can be replayed.';
+    } finally {
+      if (state.productResumeRequest === request) {
+        state.productResumeInFlight = false;
+        renderProductResumeState();
+      }
+    }
+  }
+
+  function discardPendingProductResume() {
+    if (state.productResumeInFlight) return;
+    const accepted = window.confirm('The original resume request may already be queued or delivered. Discarding removes only this tab retry record; it does not withdraw the original request. A new request could repeat work. Continue?');
+    if (!accepted || !clearProductResumeRecord()) return;
+    setNotice('Local resume retry cleared. The original request may still be retained.', 'error');
+    renderProductResumeState();
+  }
+
+  function discardInvalidProductResume() {
+    if (state.productResumeInFlight) return;
+    const accepted = window.confirm('The saved resume request could not be validated. Its original may still be retained. Clearing local data does not withdraw it and another request could repeat work. Clear the local record?');
+    if (!accepted || !clearProductResumeRecord()) return;
+    renderProductResumeState();
+  }
+
+  function closeProductResumeReceipt() {
+    const record = state.productResumeRecord;
+    if (state.productResumeInFlight || !record || record.status !== 'CONFIRMED' ||
+        record.receipt.delivery_state !== 'DELIVERED') return;
+    const accepted = window.confirm('The server retains this delivered resume request. Closing the local receipt does not change it. A later explicit request gets a new ID and may repeat work. Continue?');
+    if (!accepted || !clearProductResumeRecord()) return;
+    renderProductResumeState();
+  }
+
   function productTaskRow(task, stale) {
     const row = el('article', { className: 'task-row' });
     const summary = el('div', { className: 'task-row-summary' });
@@ -997,10 +1139,12 @@
   function renderProductTaskDetail() {
     const project = selectedProductProject();
     const taskId = state.selectedSubmission;
-    app.append(heading('Tasks / Details', 'Task details', project && taskId ? 'Review the selected Task. Cancellation requests record intent only.' : 'Choose a Task from the current Project page.', keyed(button('Back to Tasks', () => navigate('tasks'), '', !project), 'product-back-tasks')));
+    app.append(heading('Tasks / Details', 'Task details', project && taskId ? 'Review the selected Task. Cancellation and resume requests record intent only.' : 'Choose a Task from the current Project page.', keyed(button('Back to Tasks', () => navigate('tasks'), '', !project), 'product-back-tasks')));
     if (!project || !taskId) {
       const cancellationPanel = renderProductCancellationPanel(null);
       if (cancellationPanel) app.append(cancellationPanel);
+      const resumePanel = renderProductResumePanel(null);
+      if (resumePanel) app.append(resumePanel);
       app.append(el('article', { className: 'card empty-state' }, [
         el('h2', { text: 'No Task selected' }),
         el('p', { text: 'Open details from a Task row in the selected Project.' }),
@@ -1017,8 +1161,10 @@
     target.replaceChildren();
     const detail = productDetailMatchesSelection() ? state.productDetail : null;
     const cancellationPanel = renderProductCancellationPanel(detail);
+    const resumePanel = renderProductResumePanel(detail);
     if (!detail) {
       if (cancellationPanel) target.append(cancellationPanel);
+      if (resumePanel) target.append(resumePanel);
       if (state.productDetailError) {
         target.append(el('article', { className: 'card empty-state' }, [
           el('h2', { text: 'Task details unavailable' }),
@@ -1078,7 +1224,8 @@
     }
     target.append(card('Declared artifact metadata', 'Not byte-verified', artifacts));
     if (cancellationPanel) target.append(cancellationPanel);
-    target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Task state is read-only. A cancellation request records intent only and does not confirm cancellation. Runtime, provider, resume and review actions are unavailable.' }));
+    if (resumePanel) target.append(resumePanel);
+    target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Task state is read-only. Cancellation and resume receipts report request handling only, not Task outcomes. Runtime, provider and review actions are unavailable.' }));
   }
 
   function renderProductCancellationPanel(detail) {
@@ -1159,6 +1306,116 @@
     }
     body.append(keyed(button('Request cancellation', () => requestProductCancellation(detail), '', unavailable), 'product-request-cancel'));
     return card('Request Task cancellation', 'Cancellation request', body);
+  }
+
+  function renderProductResumePanel(detail) {
+    if (state.productResumeRecordError) {
+      return card('Resume request needs attention', 'Retry protection', el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeRecordError }),
+        el('p', { className: 'inline-message warning', role: 'note', text: 'The original request may still be retained. Clearing local data does not withdraw it.' }),
+        keyed(button('Discard invalid local record', discardInvalidProductResume), 'product-resume-discard-invalid'),
+      ]));
+    }
+    const record = state.productResumeRecord;
+    if (record && !productResumeMatchesSelection(record)) {
+      const body = el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message warning', role: 'status', text: 'A resume request for another Task needs attention. Its details are hidden here.' }),
+      ]);
+      if (state.productProjects.some(item => item.project_id === record.project_id)) {
+        body.append(keyed(button('Return to original Task', () => returnToProductResumeTask(record.project_id, record.task_id)), 'product-resume-return'));
+      } else {
+        body.append(el('p', { className: 'help', text: 'The original Project is unavailable. Retry protection remains active.' }));
+      }
+      return card('Another Task resume needs attention', 'Request details hidden', body);
+    }
+    if (record && record.status === 'PENDING') {
+      const body = el('div', { className: 'runtime-summary' });
+      body.append(el('p', { className: 'inline-message warning', role: 'status', text: 'No receipt is confirmed. The request may already be retained. Retry sends the exact saved request and ID.' }));
+      body.append(el('p', { className: 'help', text: 'A resume request asks the owner to recover or continue the Task. It does not confirm that work started. If Runtime is stopped or stopping, it waits until a later START.' }));
+      if (state.productResumeError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeError }));
+      if (state.productResumeStorageError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeStorageError }));
+      const controls = el('div', { className: 'actions' });
+      controls.append(keyed(button(state.productResumeInFlight ? 'Sending exact request...' : 'Retry exact request', retryProductResume, 'primary', state.productResumeInFlight), 'product-resume-retry'));
+      controls.append(keyed(button('Refresh Task details', loadProductTaskDetail, '', state.productDetailInFlight), 'product-resume-refresh'));
+      controls.append(keyed(button('Discard local retry', discardPendingProductResume, '', state.productResumeInFlight), 'product-resume-discard'));
+      body.append(controls);
+      body.append(el('p', { className: 'help', text: 'Discarding removes only this tab retry record; it does not withdraw the original request.' }));
+      return card('Resume request awaiting confirmation', 'Exact retry retained', body);
+    }
+    if (record && record.status === 'CONFIRMED' && record.receipt.delivery_state === 'UNRESOLVED') {
+      const body = el('div', { className: 'runtime-summary' }, [
+        el('div', { className: 'detail-status' }, [statusBadge('UNRESOLVED')]),
+        el('p', { className: 'inline-message warning', role: 'status', text: 'The owner could not safely determine whether this resume request was delivered. Do not retry it or create another resume request until the Task has been reconciled.' }),
+        el('p', { className: 'help', text: 'This receipt is not Task state. The state below comes only from the current Task detail read.' }),
+        el('div', { className: 'fact-row' }, [el('strong', { text: 'Request recorded' }), el('span', { text: record.receipt.recorded_at })]),
+        keyed(button('Refresh Task details', loadProductTaskDetail, '', state.productDetailInFlight), 'product-resume-refresh'),
+      ]);
+      if (state.productResumeStorageError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeStorageError }));
+      if (state.productResumeError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeError }));
+      return card('Resume request unresolved', 'No safe retry', body);
+    }
+    if (record && record.status === 'CONFIRMED' && record.receipt.delivery_state === 'QUEUED') {
+      const body = el('div', { className: 'runtime-summary' });
+      body.append(el('div', { className: 'detail-status' }, [statusBadge('QUEUED')]));
+      body.append(el('p', { text: 'The request is queued for the owner. This does not mean that the Task is running.' }));
+      body.append(el('p', { className: 'help', text: 'If Runtime is stopped or stopping, the request waits until a later START. Check status by replaying the exact saved request and ID.' }));
+      body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Request recorded' }), el('span', { text: record.receipt.recorded_at })]));
+      if (state.productResumeError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeError }));
+      if (state.productResumeStorageError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeStorageError }));
+      const controls = el('div', { className: 'actions' });
+      controls.append(keyed(button(state.productResumeInFlight ? 'Checking request status...' : 'Check request status', retryProductResume, '', state.productResumeInFlight), 'product-resume-status'));
+      controls.append(keyed(button('Refresh Task details', loadProductTaskDetail, '', state.productDetailInFlight), 'product-resume-refresh'));
+      body.append(controls);
+      return card('Resume request queued', 'Delivery is not Task state', body);
+    }
+    if (record && record.status === 'CONFIRMED' && record.receipt.delivery_state === 'DELIVERED') {
+      const body = el('div', { className: 'runtime-summary' }, [
+        el('div', { className: 'detail-status' }, [statusBadge('DELIVERED')]),
+        el('p', { text: 'The owner delivered this resume request. This receipt does not report whether the Task is running or finished.' }),
+        el('p', { className: 'help', text: 'Task state below comes only from the current detail read.' }),
+        el('div', { className: 'fact-row' }, [el('strong', { text: 'Request recorded' }), el('span', { text: record.receipt.recorded_at })]),
+        keyed(button('Refresh Task details', loadProductTaskDetail, '', state.productDetailInFlight), 'product-resume-refresh'),
+        keyed(button('Close receipt and continue', closeProductResumeReceipt), 'product-resume-close'),
+      ]);
+      if (state.productResumeStorageError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeStorageError }));
+      if (state.productResumeError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeError }));
+      return card('Resume request delivered', 'Delivery is not Task outcome', body);
+    }
+    if (state.productResumeStorageError) {
+      const body = el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeStorageError }),
+      ]);
+      if (state.productResumeError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeError }));
+      body.append(keyed(button('Retry tab storage check', () => {
+        restoreProductResumeRecord();
+        renderProductResumeState();
+      }), 'product-resume-storage-retry'));
+      return card('Resume request unavailable', 'Retry protection', body);
+    }
+    if (!detail) return null;
+    const task = detail.task;
+    const eligibleStates = ['PENDING', 'RUNNING', 'WAITING_FOR_QUOTA', 'RECOVERING'];
+    const terminal = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(task.state);
+    const eligible = eligibleStates.includes(task.state);
+    const unavailable = !eligible || terminal || state.productDetailInFlight || state.productDetailError ||
+      !productDetailMatchesSelection();
+    const body = el('div', { className: 'runtime-summary' }, [
+      el('p', { className: 'help', text: 'This asks the Product owner to recover or continue this exact Task. It does not start Runtime or guarantee that work begins.' }),
+    ]);
+    if (state.productResumeError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productResumeError }));
+    if (terminal) {
+      body.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'This Task is already in a terminal state. A resume request is unavailable.' }));
+    } else if (task.state === 'WAITING_FOR_APPROVAL') {
+      body.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Resume requests are unavailable while this Task is waiting for approval.' }));
+    } else if (!eligible || state.productDetailError) {
+      body.append(el('p', { className: 'inline-message warning', role: 'status', text: 'The current Task state could not be verified. Refresh details before requesting resume.' }));
+    } else if (state.productDetailInFlight) {
+      body.append(el('p', { className: 'inline-message pending', role: 'status', text: 'Refreshing Task details. Resume is disabled until that read finishes.' }));
+    } else {
+      body.append(el('p', { className: 'help', text: 'If Runtime is stopped or stopping, the request remains queued until a later START. This view does not infer Runtime state.' }));
+    }
+    body.append(keyed(button('Request resume', () => requestProductResume(detail), '', unavailable), 'product-request-resume'));
+    return card('Request Task resume', 'Queue intent only', body);
   }
 
   function validateProductProjects(projects) {
@@ -1405,6 +1662,109 @@
     }
   }
 
+  function validateProductResumeReceipt(response, record) {
+    const receipt = response && response.resume;
+    if (!receipt || receipt.project_id !== record.project_id || receipt.task_id !== record.task_id ||
+        receipt.client_request_id !== record.client_request_id ||
+        !Number.isInteger(receipt.sequence) || receipt.sequence < 1 ||
+        !['QUEUED', 'DELIVERED', 'UNRESOLVED'].includes(receipt.delivery_state) ||
+        typeof receipt.recorded_at !== 'string' || !Number.isFinite(Date.parse(receipt.recorded_at))) {
+      throw new Error('The resume receipt could not be matched to this request.');
+    }
+    return {
+      project_id: receipt.project_id,
+      task_id: receipt.task_id,
+      client_request_id: receipt.client_request_id,
+      sequence: receipt.sequence,
+      delivery_state: receipt.delivery_state,
+      recorded_at: receipt.recorded_at,
+    };
+  }
+
+  function validateStoredProductResume(value) {
+    const expectedKeys = value && value.status === 'CONFIRMED' ?
+      'body_json,client_request_id,project_id,receipt,status,task_id,version' :
+      'body_json,client_request_id,project_id,status,task_id,version';
+    if (!value || Object.keys(value).sort().join(',') !== expectedKeys || value.version !== 1 ||
+        !['PENDING', 'CONFIRMED'].includes(value.status) ||
+        !validOpaqueProductId(value.project_id) || !validOpaqueProductId(value.task_id) ||
+        !validOpaqueProductId(value.client_request_id) || typeof value.body_json !== 'string' ||
+        value.body_json.length > 256) {
+      throw new Error('saved resume identity is invalid');
+    }
+    const body = JSON.parse(value.body_json);
+    if (!body || Object.keys(body).sort().join(',') !== 'client_request_id' ||
+        body.client_request_id !== value.client_request_id) {
+      throw new Error('saved resume body is invalid');
+    }
+    if (value.status === 'CONFIRMED') {
+      return { ...value, receipt: validateProductResumeReceipt({ resume: value.receipt }, value) };
+    }
+    return value;
+  }
+
+  function restoreProductResumeRecord() {
+    state.productResumeRecordError = null;
+    state.productResumeStorageError = null;
+    state.productResumeError = null;
+    let serialized;
+    try {
+      serialized = sessionStorage.getItem(productResumeStorageKey);
+    } catch (error) {
+      state.productResumeStorageError = 'Tab storage is unavailable. Resume retry is disabled until saved state can be read.';
+      state.productResumeRecord = null;
+      return;
+    }
+    if (serialized === null) {
+      state.productResumeRecord = null;
+      return;
+    }
+    try {
+      state.productResumeRecord = validateStoredProductResume(JSON.parse(serialized));
+    } catch (error) {
+      state.productResumeRecordError = 'Saved resume data is invalid. New resume requests are disabled to protect its identity.';
+      state.productResumeRecord = null;
+    }
+  }
+
+  function saveProductResumeRecord(record) {
+    let validated;
+    try {
+      validated = validateStoredProductResume(record);
+    } catch (error) {
+      state.productResumeError = 'The saved resume request failed local validation.';
+      return false;
+    }
+    try {
+      const serialized = JSON.stringify(record);
+      sessionStorage.setItem(productResumeStorageKey, serialized);
+      if (sessionStorage.getItem(productResumeStorageKey) !== serialized) {
+        throw new Error('tab storage did not preserve the resume request');
+      }
+      state.productResumeRecord = validated;
+      state.productResumeRecordError = null;
+      state.productResumeStorageError = null;
+      return true;
+    } catch (error) {
+      state.productResumeStorageError = 'The saved resume request could not be confirmed in this tab.';
+      return false;
+    }
+  }
+
+  function clearProductResumeRecord() {
+    try {
+      sessionStorage.removeItem(productResumeStorageKey);
+      state.productResumeRecord = null;
+      state.productResumeRecordError = null;
+      state.productResumeStorageError = null;
+      state.productResumeError = null;
+      return true;
+    } catch (error) {
+      state.productResumeStorageError = 'Tab storage could not clear the local resume record.';
+      return false;
+    }
+  }
+
   async function loadProductProjects() {
     state.mode = 'product-loading';
     state.productProjectsError = null;
@@ -1414,6 +1774,7 @@
       state.productProjects = validateProductProjects(result.projects);
       restoreProductSubmissionRecord();
       restoreProductCancellationRecord();
+      restoreProductResumeRecord();
       if (!state.productProjects.some(item => item.project_id === state.productProjectId)) {
         state.productProjectId = state.productProjects[0] ? state.productProjects[0].project_id : '';
       }
@@ -2192,7 +2553,7 @@
       if (productRequested) {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. Task and cancellation requests can be queued; Runtime, provider, resume and review actions are unavailable.', '');
+        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime, provider and review actions are unavailable.', '');
         return;
       }
       const status = await api('/status');
@@ -2209,7 +2570,7 @@
       } else {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. Task and cancellation requests can be queued; Runtime, provider, resume and review actions are unavailable.', 'subtle');
+        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime, provider and review actions are unavailable.', 'subtle');
       }
     } catch (error) {
       if (state.mode === 'fixture') state.configured = false;
