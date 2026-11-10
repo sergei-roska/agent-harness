@@ -102,20 +102,25 @@ The pure `ProductTaskResumeRequest` identity envelope and standalone SQLite requ
 implemented and independently accepted offline. Its existing-only database is pinned by Product
 fixed-resource digest v3. The queue-only HTTP request/response schemas and route are implemented and
 covered by a direct SQLite-through-HTTP test; Product and fixture stores, responses and provenance
-remain distinct. Owner delivery remains open.
+remain distinct.
 The separate resume-store and crash-delivery design is independently reviewed and accepted as an
 offline implementation protocol in [Task resume storage](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md).
 Its standalone SQLite store and v3 fixed-resource binding are implemented and independently
 reviewed. The route stores requests received while Runtime is STOPPED or STOPPING for the next
 START; it does not make them dispatchable in the stopping generation. A standalone
 `ProductRunner.deliver_resume_request` facade now performs recovery-first delivery under the Task
-lock and one process-use lease, with exact baseline evidence and bounded claim IDs. It is not wired
-into the Runtime owner loop. `ProductRunner.reconcile_resume_claim` reconciles only the exact latest
+lock and one process-use lease, with exact baseline evidence and bounded claim IDs.
+`ProductRunner.reconcile_resume_claim` reconciles only the exact latest
 `ADMITTED` claim from an earlier generation of the same Runtime. After recovery it compares
 historical Task/Run revisions, Attempt lineage, invocation receipts and action facts, and records
 only evidence-backed `NO_DISPATCH`, `DELIVERED`, or `UNRESOLVED` events. It never calls the forward
-path; only a later owner turn may form a distinct claim after `NO_DISPATCH`. Owner-loop integration
-and end-to-end delivery remain open.
+path; only a later owner turn may form a distinct claim after `NO_DISPATCH`. Both operations are now
+integrated into the Runtime owner loop, which alternates submission/resume queue priority, rotates
+Project order and processes at most one queue record per turn. A source-external installed-wheel
+fake Codex owner test verified queued delivery, exact `ADMITTED`/`DELIVERED` claim history,
+`WAITING_FOR_APPROVAL`, STOP/drain and interrupted-owner recovery. This closes the offline owner
+integration slice only; full T1 and M2 acceptance remain open. See
+[MASTER_PLAN section 262](MASTER_PLAN.md#262-m2-t1-resume-request-owner-loop-delivery-integrated-offline-2026-11-10).
 
 The resume POST body contains only `client_request_id`; Project and Task IDs come from the path.
 Before registration the API resolves the exact Project-scoped Task and refuses missing or fixture
@@ -231,16 +236,16 @@ the accepted Task, Run, artifact, owner and loopback API contracts.
 | Review identity and replay | Derive the actor from the Harness-owned `operator.local` identity, never the request body. Bind the first decision to the exact artifact ID, digest and workspace head. Exact replay after commit resumes fixed-point closure; a changed decision or artifact conflicts. | The offline route passes the expected artifact ID and digest into `ProductRunner.record_review`, which checks them under the Task lock. The stored review pins the head commit from the verified change report. The route returns only after Task, Run and closure evidence verify. The single trusted loopback operator boundary adds no multi-user authentication or ACLs. |
 | Result bytes | Return only Task-declared, digest-verified bytes with media type, content length and SHA-256 metadata. Apply the artifact store's 16 MiB hard ceiling and do not produce range responses. | The route uses the shared byte-verification function, validates media types before header construction, and never exposes its storage path. A missing media type defaults to `application/octet-stream`. |
 | Project authorization | Preserve the current trusted local loopback model and HTTP write guards. Scope every route by Project and return the same not-found result for foreign Task identifiers. Do not accept caller-selected Role, profile, model or workspace values. | Approved scope is one trusted local operator. It adds no multi-user authentication or per-Project ACLs. |
-| Resume while stopped | Durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. The separate resume store, queue-only route, recovery-first facade, and isolated prior-claim reconciler are implemented offline. Runtime owner-loop delivery remains open. |
+| Resume while stopped | Durably queue the Task-scoped resume request until the next START. A request accepted during STOPPING cannot dispatch in that generation; delivery is through the next generation's admission and Task lock. | User decision on 2026-11-09. The separate resume store, queue-only route, recovery-first facade, prior-claim reconciler, and Runtime owner-loop delivery are implemented offline. One installed-wheel fake-owner regression covers queued delivery and recovery; broader T1 acceptance remains open. |
 
 All defaults in this table are user-approved. Standalone submission, resume, and cancellation storage, bounded
-owner reconciliation, tracked submission delivery, the fixed-resource resume binding, and the
-explicitly composed Product submission POST, Task list GET, Task detail GET, verified artifact-byte
-GET, queue-only Task resume and cancellation POST routes, and exact-result Task review POST are
-implemented offline. The launcher can explicitly
-compose existing Product resources with fixed Project-revision snapshot bindings; the default and
-fixture modes do not enable these routes. Resume and cancellation owner delivery and Product UI
-actions remain unimplemented.
+owner reconciliation, tracked submission delivery, the fixed-resource resume binding, recovery-first
+resume delivery through the Runtime owner loop, and the explicitly composed Product submission
+POST, Task list GET, Task detail GET, verified artifact-byte GET, queue-only Task resume and
+cancellation POST routes, and exact-result Task review POST are implemented offline. The launcher
+can explicitly compose existing Product resources with fixed Project-revision snapshot bindings; the default and
+fixture modes do not enable these routes. Cancellation owner delivery and Product UI actions remain
+unimplemented.
 
 ## Acceptance gates
 
@@ -249,15 +254,18 @@ submission, request replay/conflict handling, exact-revision snapshot validation
 Project-scoped TaskStore paging, loopback protection, owner/fixture separation, and explicit
 existing-resource launcher composition. The resume slice establishes a strict body and receipt
 schema, exact Product Task lookup before persistence, idempotent Task-scoped SQLite registration,
-sanitized storage failure, and no Task/Run creation or dispatch by the HTTP process. It does not
-establish owner delivery or START/STOPPING integration. The detail slice establishes exact Task identity and
+sanitized storage failure, and no Task/Run creation or dispatch by the HTTP process. Offline owner
+delivery is integrated and has one installed-wheel fake-owner regression, but complete T1 delivery
+and START/STOPPING failure-matrix acceptance remain open. The detail slice establishes exact Task
+identity and
 immutable Run binding, bounded Task-declared artifact metadata lookup, and fail-closed history
 handling. The artifact-byte slice verifies only exact declared references, refuses ambiguity, unsafe
 headers, missing/corrupt content and over-bound records, and returns bytes only after digest
 verification. Undeclared and ambiguous references trigger no additional route-level
 artifact-history/content lookup after the exact Task head is returned; TaskStore may perform its own
-transitive validation reads while producing that head. Neither slice establishes end-to-end Task
-delivery through the SQLite store and owner.
+transitive validation reads while producing that head. The installed-wheel fake-owner regression
+establishes SQLite queue-to-owner resume delivery, but HTTP submission through complete Task
+delivery and the broader T1 failure matrix remain unverified.
 
 The review slice verifies the exact submitted artifact ID and digest under the ProductRunner Task
 lock, derives the actor from `operator.local`, and binds the stored decision to the change report's

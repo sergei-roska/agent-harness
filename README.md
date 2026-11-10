@@ -121,14 +121,15 @@ ninth fixed Product Runtime resource pinned by digest v3. A queue-only Task resu
 records an exact Project/Task/request identity and returns its durable receipt. A ProductRunner core
 facade now performs recovery-first delivery under one Task lock and process-use lease, records
 bounded claims, and defers requests with claims that still require reconciliation. After a
-`NO_DISPATCH` result, a later turn may form a distinct claim. It is not wired into the Runtime owner
-loop; its recovery-only claim reconciler verifies exact earlier-generation `ADMITTED` claims against
-historical Task/Run revisions, Attempt lineage, invocation records and action facts. It records only
+`NO_DISPATCH` result, a later turn may form a distinct claim. Its recovery-only claim reconciler
+verifies exact earlier-generation `ADMITTED` claims against historical Task/Run revisions, Attempt
+lineage, invocation records and action facts. It records only
 `NO_DISPATCH`, `DELIVERED`, or `UNRESOLVED`; it never re-enters the forward path, and a later owner
-turn may create a distinct claim only after `NO_DISPATCH`. The facade and reconciler are not wired
-into the Runtime owner loop, so owner delivery remains open. See the accepted
+turn may create a distinct claim only after `NO_DISPATCH`. Both the facade and reconciler are wired
+into the Runtime owner loop, which fairly alternates submission/resume queue priority and processes
+at most one queue record per turn. See the accepted
 [resume-store protocol](docs/PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md) and
-[MASTER_PLAN section 255](docs/MASTER_PLAN.md#255-m2-t1-product-task-prior-claim-reconciliation-implemented-offline-2026-11-10).
+[MASTER_PLAN section 262](docs/MASTER_PLAN.md#262-m2-t1-resume-request-owner-loop-delivery-integrated-offline-2026-11-10).
 The pure submission request envelope and a separate SQLite Product submission queue are implemented
 and independently accepted offline. The queue pins canonical request data, snapshot and Task ID,
 supports bounded Project pages, and records caller-verified `QUEUED` to `RECONCILED` evidence. It
