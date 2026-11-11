@@ -1028,10 +1028,12 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
                 candidate.process.wait(timeout=10)
 
 
-@pytest.mark.parametrize("failure_mode", ("exception", "exit", "preappend_exit", "final_exit"))
+@pytest.mark.parametrize(
+    "failure_mode", ("exception", "exit", "preappend_exit", "txn_exit", "final_exit")
+)
 def test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement(
     tmp_path: Path,
-    failure_mode: Literal["exception", "exit", "preappend_exit", "final_exit"],
+    failure_mode: Literal["exception", "exit", "preappend_exit", "txn_exit", "final_exit"],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1105,12 +1107,38 @@ def test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement(
     recovery_children: list[subprocess.Popen[Any]] = []
     bootstrap = r"""import sys
 from pathlib import Path
+from contextlib import contextmanager
 import agent_harness
 from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
 assert Path(agent_harness.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 marker = Path(sys.argv[1])
 failure_mode = sys.argv[2]
 original_append = SQLiteProviderInvocationStore.append_process_use_event
+original_transaction = SQLiteProviderInvocationStore._transaction
+@contextmanager
+def crash_before_proof_transaction_commit(self):
+    with original_transaction(self) as connection:
+        before = connection.execute(
+            "SELECT COUNT(*) FROM provider_process_use_events WHERE event_kind = 'PROVEN_EMPTY'"
+        ).fetchone()[0]
+        yield connection
+        after = connection.execute(
+            "SELECT COUNT(*) FROM provider_process_use_events WHERE event_kind = 'PROVEN_EMPTY'"
+        ).fetchone()[0]
+        if failure_mode == "txn_exit" and after > before and not marker.exists():
+            row = connection.execute(
+                "SELECT process_use_id, sequence, event_kind FROM provider_process_use_events "
+                "ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+            if row is None or row[2] != "PROVEN_EMPTY" or not connection.in_transaction:
+                raise AssertionError("proof row was not visible inside its transaction")
+            marker.write_text(
+                f"uncommitted:{row[2]}:{row[1]}:{int(connection.in_transaction)}\n",
+                encoding="ascii",
+            )
+            import os
+            os._exit(76)
+SQLiteProviderInvocationStore._transaction = crash_before_proof_transaction_commit
 def lose_first_proof_ack(self, event):
     if event.event_kind == "PROVEN_EMPTY" and failure_mode == "final_exit":
         stored = original_append(self, event)
@@ -1253,6 +1281,8 @@ raise SystemExit(main())
         marker_state = (
             "final-proof-committed\n"
             if failure_mode == "final_exit"
+            else "uncommitted:PROVEN_EMPTY:2:1\n"
+            if failure_mode == "txn_exit"
             else f"entered:{failure_mode}\n"
             if failure_mode == "preappend_exit"
             else f"committed:{failure_mode}\n"
@@ -1260,11 +1290,12 @@ raise SystemExit(main())
         assert marker.read_text(encoding="ascii") == marker_state, launch_marker.read_text(
             encoding="ascii"
         )
-        if failure_mode in ("exit", "preappend_exit", "final_exit"):
+        if failure_mode in ("exit", "preappend_exit", "txn_exit", "final_exit"):
             assert len(recovery_children) == 1
             expected_exit_code = {
                 "exit": 73,
                 "preappend_exit": 72,
+                "txn_exit": 76,
                 "final_exit": 75,
             }[failure_mode]
             assert recovery_children[0].wait(timeout=10) == expected_exit_code
@@ -1275,7 +1306,7 @@ raise SystemExit(main())
         assert pending.head.owner.identity.generation == 2
         assert pending.process is not None and pending.process.status == "ABSENT"
         assert pending.lock_status == "AVAILABLE"
-        if failure_mode == "final_exit":
+        if failure_mode in ("final_exit", "txn_exit"):
             assert resources.tasks.get_task(second_task) == before_task
             assert resources.execution.get_run_bundle(before_scope) == before_run
             assert (
@@ -1294,7 +1325,7 @@ raise SystemExit(main())
             for record in partial.records
             if [event.event_kind for event in record.events] == ["OBSERVED"]
         ]
-        if failure_mode == "preappend_exit":
+        if failure_mode in ("preappend_exit", "txn_exit"):
             assert len(proof_records) == 0
             assert len(observed_records) == 2
         elif failure_mode == "final_exit":
@@ -1324,6 +1355,7 @@ raise SystemExit(main())
         )
         if failure_mode == "final_exit":
             assert complete.records == partial.records
+        if failure_mode in ("final_exit", "txn_exit"):
             assert resources.tasks.get_task(second_task) == before_task
             assert resources.execution.get_run_bundle(before_scope) == before_run
             assert (
