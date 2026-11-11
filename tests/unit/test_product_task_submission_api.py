@@ -11,6 +11,7 @@ from typing import Any, Literal, cast
 
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from agent_harness.contracts import (
     AccountProfile,
@@ -2479,6 +2480,91 @@ def test_product_review_report_returns_exact_canonical_current_target() -> None:
     assert len(resources.artifacts.read_calls) == 1
     assert resources.review_runner.calls == []
     assert resources.submissions.register_calls == 0
+
+
+def test_product_review_report_to_closure_api_sequence_and_exact_retry() -> None:
+    service, resources, _ = make_service()
+    stored, record, content = _review_report_case(resources)
+    assert stored.current_run is not None
+    app = make_app(service)
+    task_path = f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+    report_path = _review_report_path(stored.task.task_id, record)
+    review_path = f"{task_path}/review"
+
+    with TestClient(
+        app,
+        base_url=f"http://127.0.0.1:{PORT}",
+        headers={"X-Agent-Harness": "1"},
+    ) as client:
+        report_response = client.get(report_path)
+        assert report_response.status_code == 200
+        report_body = report_response.json()
+        assert report_body["target"] == {
+            "run_id": record.scope.run_id,
+            "artifact_id": record.artifact_id,
+            "sha256": record.content_sha256,
+            "byte_count": len(content),
+            "media_type": "application/json",
+        }
+        assert report_body["report"]["project_id"] == PROJECT_ID
+        assert report_body["report"]["task_id"] == stored.task.task_id
+        assert report_body["report"]["final_message"] == "Published change summary"
+        review_body = {
+            "decision": "APPROVED",
+            "result_artifact_id": report_body["target"]["artifact_id"],
+            "result_artifact_sha256": report_body["target"]["sha256"],
+        }
+
+        accepted = client.post(review_path, json=review_body)
+        assert accepted.status_code == 200
+        accepted_body = accepted.json()
+        assert accepted_body["review"]["decision"] == "APPROVED"
+        assert accepted_body["review"]["task_state"] == "COMPLETED"
+        assert accepted_body["review"]["result_artifact_id"] == record.artifact_id
+        assert accepted_body["review"]["result_artifact_sha256"] == record.content_sha256
+
+        closed_detail_response = client.get(task_path)
+        assert closed_detail_response.status_code == 200
+        closed_detail = closed_detail_response.json()
+        assert closed_detail["task"]["state"] == "COMPLETED"
+        assert closed_detail["current_run"]["run_id"] == stored.current_run.run_id
+        assert closed_detail["current_run"]["state"] == "COMPLETED"
+        assert closed_detail["review_target"] is None
+        assert closed_detail["evidence"]["current_run_storage_revision"] is not None
+
+        closed = resources.tasks.records[(PROJECT_ID, stored.task.task_id)]
+        closed_bundle = resources.execution.get_run_bundle(stored.current_run)
+        assert closed.review is not None
+        assert closed.review.decision == "APPROVED"
+        assert closed.review.result_artifact == ArtifactReference(
+            artifact_id=record.artifact_id, scope=record.scope
+        )
+        assert closed.review.result_artifact_sha256 == record.content_sha256
+        assert closed.closure is not None
+        assert closed.closure.run_state == "COMPLETED"
+        assert closed_bundle is not None
+        assert closed.closure.run_storage_revision == closed_bundle.storage_revision
+        assert closed_bundle.bundle.run.state == "COMPLETED"
+        assert closed_bundle.bundle.task.state == "COMPLETED"
+        assert closed_bundle.bundle.task.snapshot_id == stored.task.snapshot_id
+
+        exact_retry = client.post(review_path, json=review_body)
+        assert exact_retry.status_code == 200
+        assert exact_retry.json() == accepted_body
+        assert resources.tasks.records[(PROJECT_ID, stored.task.task_id)] == closed
+        assert resources.execution.get_run_bundle(stored.current_run) == closed_bundle
+
+        altered = {**review_body, "result_artifact_id": "artifact.changed"}
+        refused = client.post(review_path, json=altered)
+        assert refused.status_code == 409
+        assert refused.json()["error"]["code"] == "review_conflict"
+        retained = resources.tasks.records[(PROJECT_ID, stored.task.task_id)]
+        assert retained.review is not None
+        assert retained.review.decision == "APPROVED"
+        assert retained.review.result_artifact.artifact_id == record.artifact_id
+        assert retained.review.result_artifact_sha256 == record.content_sha256
+        assert retained == closed
+        assert resources.execution.get_run_bundle(stored.current_run) == closed_bundle
 
 
 @pytest.mark.parametrize(
