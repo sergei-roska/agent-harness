@@ -21,12 +21,14 @@ _CANCEL_READY_FILE = ".agent-harness-offline-cancel-ready"
 _CANCEL_INTERRUPT_FILE = ".agent-harness-offline-cancel-interrupted"
 _QUOTA_WAIT_RELEASE_FILE = ".agent-harness-offline-quota-released"
 _QUOTA_WAIT_OBSERVED_FILE = ".agent-harness-offline-quota-observed"
+_TURN_START_RECEIVED_FILE = ".agent-harness-offline-turn-start-received"
 _WRITE_LOCK = threading.Lock()
 _INTERRUPTED = threading.Event()
 _WAITING_FOR_INTERRUPT = False
 _CANCEL_WAIT_TEST = False
 _PROFILE_SWITCH_TEST = False
 _QUOTA_WAIT_TEST = False
+_TURN_START_ACK_LOSS_TEST = False
 _TASK_WORKSPACE: str | None = None
 
 
@@ -114,6 +116,67 @@ def _ensure_quota_wait_observed_marker() -> None:
         stream.write(b"available\n")
         stream.flush()
         os.fsync(stream.fileno())
+
+
+def _record_turn_start_request(request: dict[str, Any]) -> bool:
+    """Persist the first turn/start request and return whether one was already recorded."""
+    home = Path(os.environ["CODEX_HOME"])
+    if not home.is_absolute():
+        raise RuntimeError("fake AppServer CODEX_HOME must be absolute")
+    marker_value = {"pid": os.getpid(), "request": request}
+    payload = (
+        json.dumps(marker_value, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+    )
+    try:
+        descriptor = os.open(
+            home / _TURN_START_RECEIVED_FILE,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+    except FileExistsError:
+        marker = home / _TURN_START_RECEIVED_FILE
+        marker_fd = os.open(marker, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            info = os.fstat(marker_fd)
+            retained = os.read(marker_fd, 65537)
+            stored = json.loads(retained)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or len(retained) > 65536
+                or not retained.endswith(b"\n")
+                or not isinstance(stored, dict)
+                or type(stored.get("pid")) is not int
+                or stored["pid"] <= 0
+                or not isinstance(stored.get("request"), dict)
+                or stored["request"].get("method") != "turn/start"
+            ):
+                raise RuntimeError("offline turn-start marker is invalid")
+            if stored["pid"] == os.getpid():
+                raise RuntimeError(
+                    "offline turn-start acknowledgement loss requires a fresh process"
+                )
+        finally:
+            os.close(marker_fd)
+        return True
+    if len(payload) > 65536:
+        os.close(descriptor)
+        os.unlink(home / _TURN_START_RECEIVED_FILE)
+        raise RuntimeError("offline turn-start request exceeds fixture bound")
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+    directory_fd = os.open(home, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+    return False
+
+
+def _hold_unacknowledged_turn_start() -> None:
+    """Keep the fake AppServer alive until recovery stops its exact process-use unit."""
+    threading.Event().wait()
 
 
 def _write_fixture_file(cwd: str, name: str, content: str) -> None:
@@ -292,6 +355,9 @@ def _handle(request: dict[str, Any]) -> None:
             },
         )
     elif method == "turn/start":
+        if _TURN_START_ACK_LOSS_TEST and not _record_turn_start_request(request):
+            _hold_unacknowledged_turn_start()
+            return
         profile_id = _profile_id() if _PROFILE_SWITCH_TEST or _QUOTA_WAIT_TEST else None
         thread_id = f"thr-{profile_id}" if profile_id is not None else _THREAD_ID
         turn_id = f"turn-{profile_id}" if profile_id is not None else _TURN_ID
@@ -377,7 +443,7 @@ def _handle(request: dict[str, Any]) -> None:
 
 
 def main() -> None:
-    global _CANCEL_WAIT_TEST, _PROFILE_SWITCH_TEST, _QUOTA_WAIT_TEST
+    global _CANCEL_WAIT_TEST, _PROFILE_SWITCH_TEST, _QUOTA_WAIT_TEST, _TURN_START_ACK_LOSS_TEST
     if sys.argv[1:2] == ["--offline-cancel-test"]:
         _CANCEL_WAIT_TEST = True
         del sys.argv[1]
@@ -386,6 +452,9 @@ def main() -> None:
         del sys.argv[1]
     elif sys.argv[1:2] == ["--offline-quota-wait-test"]:
         _QUOTA_WAIT_TEST = True
+        del sys.argv[1]
+    elif sys.argv[1:2] == ["--offline-turn-start-ack-loss-test"]:
+        _TURN_START_ACK_LOSS_TEST = True
         del sys.argv[1]
     for raw in sys.stdin.buffer:
         try:

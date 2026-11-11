@@ -31,6 +31,7 @@ from test_product_runtime_resource_factory import (
 )
 
 import agent_harness
+import agent_harness.runtime.product_offline_composition as offline_composition
 import agent_harness.runtime.product_process_controller as process_controller_module
 import agent_harness.runtime.product_recovery as product_recovery
 import agent_harness.runtime.product_startup as product_startup
@@ -1022,6 +1023,393 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
         assert stopped.child_exit_code == 0
         assert stopped.inspection.lock_status == "AVAILABLE"
     finally:
+        for candidate in controller._candidates:
+            if candidate.process.poll() is None:
+                candidate.process.terminate()
+                candidate.process.wait(timeout=10)
+
+
+def test_installed_wheel_turn_start_ack_loss_recovers_without_replaying_invocation(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed-wheel interpreter")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    try:
+        writer, reader = socket.socketpair()
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks local socketpair creation")
+    try:
+        writer.send(b"x")
+        assert reader.recv(1) == b"x"
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks the asyncio socketpair wakeup")
+    finally:
+        writer.close()
+        reader.close()
+
+    fixture_role_id = "role.codex.test-fixture"
+    root = _valid_root(tmp_path, role_id=fixture_role_id)
+    LocalOwnerLock(root).acquire().close()
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-fake-codex"
+    prepare_fake_app_server(fake_codex, turn_start_ack_loss_test=True)
+    provider_digest, profiles_root = _configure_codex_capsule(
+        root,
+        role_id=fixture_role_id,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+
+    from agent_harness.contracts import GlobalInstructionBundle, ProductTaskResumeRequest
+    from agent_harness.core.product_runner import ProductRunner
+    from agent_harness.core.product_snapshot import build_product_snapshot
+
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=provider_digest
+    ).open_existing()
+    project_id = "project.alpha"
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.codex", "agent.fake"),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.turn-start-ack-loss",
+            revision=1,
+            text="Run only the local fixed fake AppServer fixture.",
+        ),
+        snapshot_id="snapshot.turn-start-ack-loss",
+        created_at=datetime.now(UTC),
+    )
+    runner = next(
+        binding.runner for binding in resources.bindings if binding.project_id == project_id
+    )
+    assert isinstance(runner, ProductRunner)
+    task_key = asyncio.run(
+        runner.submit(
+            task_id="task.turn-start-ack-loss",
+            goal="Complete one local fake Codex Task.",
+            acceptance_criteria=("The offline fake Task reaches its normal review state.",),
+            snapshot_id="snapshot.turn-start-ack-loss",
+        )
+    )
+    resume_request = ProductTaskResumeRequest(
+        project_id=project_id,
+        task_id=task_key.task_id,
+        client_request_id="request.turn-start-ack-loss",
+    )
+    resources.task_resumes.register(resume_request.canonical_request_json.encode("ascii"))
+
+    controller = ProductRuntimeProcessController(
+        root,
+        RUNTIME,
+        _offline_composition=ProductOfflineComposition(),
+    )
+    ordered_identity_bootstrap = r"""import sys
+from agent_harness.providers.codex import process_use_launch
+from agent_harness.providers.codex.launch import unit_name
+from agent_harness.providers.codex.process_use import ProcessUseUnitIdentity
+original_identity = process_use_launch.new_process_use_unit_identity
+prefixes = iter(("f", "0"))
+def ordered_identity(profile_id):
+    original = original_identity(profile_id)
+    token = "p" + next(prefixes) + original.launch_token[2:]
+    return ProcessUseUnitIdentity(
+        process_use_id="codex.process-use." + token,
+        launch_token=token,
+        unit_name=unit_name(profile_id, token) + ".scope",
+    )
+process_use_launch.new_process_use_unit_identity = ordered_identity
+sys.argv = ["product_offline_owner_process", *sys.argv[2:]]
+from agent_harness.runtime.product_offline_owner_process import main
+raise SystemExit(main())
+"""
+    original_popen = subprocess.Popen
+    injection = {"order_identities": False}
+
+    def ordered_popen(args: Any, *pargs: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        if (
+            injection["order_identities"]
+            and isinstance(args, (list, tuple))
+            and len(args) > 3
+            and list(args[1:4])
+            == ["-I", "-m", "agent_harness.runtime.product_offline_owner_process"]
+        ):
+            args = [
+                sys.executable,
+                "-I",
+                "-c",
+                ordered_identity_bootstrap,
+                str(profiles_root),
+                *args[4:],
+            ]
+        return original_popen(args, *pargs, **kwargs)
+
+    frozen_process: tuple[int, int] | None = None
+    marker = (
+        profiles_root / "profile.codex" / "codex" / (".agent-harness-offline-turn-start-received")
+    )
+    try:
+        subprocess.Popen = ordered_popen
+        injection["order_identities"] = True
+        started = controller.start(
+            _runtime_command("command.turn-start-ack-loss.start", "START", 0)
+        )
+        injection["order_identities"] = False
+        assert started.wait_status == "RESOLVED"
+        assert started.command is not None and started.command.outcome == "SUCCEEDED"
+        first_owner = started.inspection.head.owner if started.inspection.head is not None else None
+        assert first_owner is not None and first_owner.state == "RUNNING"
+        assert first_owner.identity.generation == 1
+        assert first_owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+
+        retained_marker = None
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and retained_marker is None:
+            try:
+                marker_bytes = marker.read_bytes()
+                if marker_bytes.endswith(b"\n"):
+                    candidate_marker = json.loads(marker_bytes)
+                    if (
+                        isinstance(candidate_marker, dict)
+                        and isinstance(candidate_marker.get("request"), dict)
+                        and candidate_marker["request"].get("method") == "turn/start"
+                        and type(candidate_marker.get("pid")) is int
+                        and candidate_marker["pid"] > 0
+                    ):
+                        retained_marker = candidate_marker
+            except (FileNotFoundError, json.JSONDecodeError):
+                pass
+            if retained_marker is None:
+                time.sleep(0.05)
+        assert retained_marker is not None, "fake AppServer did not durably retain turn/start"
+        assert retained_marker["request"]["method"] == "turn/start"
+        assert retained_marker["pid"] > 0
+        inventory_directory = profiles_root / "profile.codex" / ".offline-process-use"
+        inventory_deadline = time.monotonic() + 10
+        while time.monotonic() < inventory_deadline and frozen_process is None:
+            for candidate_entry in inventory_directory.glob("*.json"):
+                try:
+                    candidate_row = json.loads(candidate_entry.read_bytes())
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if (
+                    isinstance(candidate_row, dict)
+                    and candidate_row.get("pid") == retained_marker["pid"]
+                    and type(candidate_row.get("start_time_ticks")) is int
+                ):
+                    frozen_process = (
+                        candidate_row["pid"],
+                        candidate_row["start_time_ticks"],
+                    )
+                    break
+            if frozen_process is None:
+                time.sleep(0.05)
+        assert frozen_process is not None, "turn-start PID has no retained exact process identity"
+        assert offline_composition._process_status(*frozen_process) == "LIVE"
+
+        before_task = resources.tasks.get_task(task_key)
+        assert before_task is not None and before_task.task.state == "RUNNING"
+        scope = before_task.current_run
+        assert scope is not None
+        before_run = resources.execution.get_run_bundle(scope)
+        assert before_run is not None and len(before_run.bundle.attempts) == 1
+        original_attempt = before_run.bundle.attempts[0]
+        assert original_attempt.outcome == "PENDING"
+        original_invocation = resources.invocations.get_invocation_for_attempt(
+            scope, original_attempt.attempt_id
+        )
+        assert original_invocation is not None
+        assert original_invocation.phase == "DISPATCHED"
+        assert original_invocation.receipt is None
+        original_key = original_invocation.key
+        original_plan = original_invocation.plan
+
+        generation_one = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+        assert generation_one.next_cursor is None
+        before_process_use_records = generation_one.records
+        assert [
+            json.loads(record.intent.intent_payload)["purpose"]
+            for record in before_process_use_records
+        ] == ["TASK_ATTEMPT", "QUOTA_OBSERVATION"]
+        task_uses = [
+            record
+            for record in generation_one.records
+            if json.loads(record.intent.intent_payload)["purpose"] == "TASK_ATTEMPT"
+        ]
+        assert len(task_uses) == 1
+        old_task_use = task_uses[0]
+        assert old_task_use.events[-1].event_kind == "OBSERVED"
+        inventory_entry = (
+            profiles_root
+            / "profile.codex"
+            / ".offline-process-use"
+            / f"{old_task_use.intent.unit_name}.json"
+        )
+        assert inventory_entry.is_file()
+        inventory_row = json.loads(inventory_entry.read_bytes())
+        assert inventory_row["process_use_id"] == old_task_use.intent.process_use_id
+        assert inventory_row["unit_name"] == old_task_use.intent.unit_name
+        assert inventory_row["pid"] == retained_marker["pid"]
+        old_process_start_time = inventory_row["start_time_ticks"]
+        assert frozen_process == (retained_marker["pid"], old_process_start_time)
+        assert (
+            offline_composition._process_status(retained_marker["pid"], old_process_start_time)
+            == "LIVE"
+        )
+
+        old_process = controller._candidates[-1].process
+        old_process.kill()
+        old_process.wait(timeout=10)
+        abandoned = controller.inspect(started.command.command.command_id)
+        assert abandoned.process is not None and abandoned.process.status == "ABSENT"
+        assert abandoned.lock_status == "AVAILABLE"
+        recovered_lock_probe = LocalOwnerLock(root).acquire()
+        recovered_lock_probe.close()
+        assert (
+            offline_composition._process_status(retained_marker["pid"], old_process_start_time)
+            == "LIVE"
+        )
+        assert inventory_entry.is_file(), "old Task unit inventory vanished before recovery"
+        assert resources.tasks.get_task(task_key) == before_task
+        assert resources.execution.get_run_bundle(scope) == before_run
+        assert (
+            resources.invocations.get_invocation_for_attempt(scope, original_attempt.attempt_id)
+            == original_invocation
+        )
+
+        retry = _runtime_command("command.turn-start-ack-loss.recover", "START", 1, seconds=60)
+        recovered = controller.start(retry)
+        assert recovered.wait_status == "RESOLVED", (
+            recovered.wait_status,
+            recovered.command,
+            recovered.inspection.head,
+            recovered.child_exit_code,
+            tuple(
+                (candidate.process.pid, candidate.process.poll())
+                for candidate in controller._candidates
+            ),
+        )
+        assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
+        recovered_owner = recovered.inspection.head.owner if recovered.inspection.head else None
+        assert recovered_owner is not None
+        assert recovered_owner.identity.generation == 2
+        assert recovered_owner.state == "RUNNING"
+
+        proved = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+        assert proved.next_cursor is None
+        old_task_after = next(
+            record
+            for record in proved.records
+            if record.intent.process_use_id == old_task_use.intent.process_use_id
+        )
+        assert [event.event_kind for event in old_task_after.events] == ["OBSERVED", "PROVEN_EMPTY"]
+        assert {record.intent.process_use_id for record in proved.records} == {
+            record.intent.process_use_id for record in before_process_use_records
+        }
+        assert all(
+            [event.event_kind for event in record.events] == ["OBSERVED", "PROVEN_EMPTY"]
+            for record in proved.records
+        )
+        for record in proved.records:
+            proof = json.loads(record.events[-1].event_payload)
+            assert proof["process_use_id"] == record.intent.process_use_id
+            assert proof["unit_name"] == record.intent.unit_name
+        task_proof = json.loads(old_task_after.events[-1].event_payload)
+        assert task_proof["process_use_id"] == old_task_use.intent.process_use_id
+        assert task_proof["unit_name"] == old_task_use.intent.unit_name
+        assert task_proof["unit_observation_after"]["unit_name"] == old_task_use.intent.unit_name
+        assert (
+            offline_composition._process_status(retained_marker["pid"], old_process_start_time)
+            == "ABSENT"
+        )
+        proof_time = old_task_after.events[-1].recorded_at
+
+        recovered_run = resources.execution.get_run_bundle(scope)
+        assert recovered_run is not None
+        unknown_revision_times = []
+        for revision in range(1, recovered_run.storage_revision + 1):
+            receipt = resources.execution.get_run_revision(scope, revision)
+            assert receipt is not None
+            historical = next(
+                (
+                    item
+                    for item in receipt.stored.bundle.attempts
+                    if item.attempt_id == original_attempt.attempt_id
+                ),
+                None,
+            )
+            if historical is not None and historical.outcome == "UNKNOWN":
+                unknown_revision_times.append(receipt.committed_at)
+        assert unknown_revision_times
+        assert min(unknown_revision_times) >= proof_time
+
+        final_task = resources.tasks.get_task(task_key)
+        assert final_task is not None and final_task.task.state == "RUNNING"
+        assert final_task.closure is None
+        assert final_task.review is None
+        final_run = resources.execution.get_run_bundle(scope)
+        assert final_run is not None
+        reconciled_original = next(
+            item
+            for item in final_run.bundle.attempts
+            if item.attempt_id == original_attempt.attempt_id
+        )
+        assert reconciled_original.outcome == "FAILED"
+        assert reconciled_original.reconciliation is not None
+        assert reconciled_original.reconciliation.actor_kind == "RUNNER"
+        assert reconciled_original.reconciliation.effects == "UNKNOWN"
+        retained_original = resources.invocations.get_invocation_for_attempt(
+            scope, original_attempt.attempt_id
+        )
+        assert retained_original is not None
+        assert retained_original.key == original_key
+        assert retained_original.plan == original_plan
+        assert retained_original.phase == "DISPATCHED"
+        assert retained_original.receipt is None
+
+        stopped = controller.stop(_runtime_command("command.turn-start-ack-loss.stop", "STOP", 2))
+        assert stopped.wait_status == "RESOLVED"
+        assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+        assert stopped.child_exit_code == 0
+        assert stopped.inspection.lock_status == "AVAILABLE"
+    finally:
+        injection["order_identities"] = False
+        subprocess.Popen = original_popen
+        if frozen_process is not None:
+            process_pid, process_start_time = frozen_process
+            if offline_composition._process_status(process_pid, process_start_time) == "LIVE":
+                offline_composition._signal_exact_process(
+                    process_pid, process_start_time, signal.SIGTERM
+                )
+                cleanup_deadline = time.monotonic() + 2
+                while (
+                    offline_composition._process_status(process_pid, process_start_time) == "LIVE"
+                    and time.monotonic() < cleanup_deadline
+                ):
+                    time.sleep(0.01)
+                if offline_composition._process_status(process_pid, process_start_time) == "LIVE":
+                    offline_composition._signal_exact_process(
+                        process_pid, process_start_time, signal.SIGKILL
+                    )
+                    cleanup_deadline = time.monotonic() + 2
+                    while (
+                        offline_composition._process_status(process_pid, process_start_time)
+                        == "LIVE"
+                        and time.monotonic() < cleanup_deadline
+                    ):
+                        time.sleep(0.01)
+                if offline_composition._process_status(process_pid, process_start_time) == "LIVE":
+                    raise RuntimeError(
+                        "turn-start fake AppServer identity remained live after cleanup"
+                    )
         for candidate in controller._candidates:
             if candidate.process.poll() is None:
                 candidate.process.terminate()

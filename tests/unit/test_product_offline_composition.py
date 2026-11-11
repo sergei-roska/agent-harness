@@ -167,6 +167,64 @@ def test_quota_wait_fake_app_server_requires_a_fresh_available_observation(
     assert emitted[-1]["params"]["turn"]["status"] == "completed"
 
 
+def test_turn_start_ack_loss_fake_mode_records_first_request_and_replays_normally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile_home = tmp_path / "profiles" / "profile.codex" / "codex"
+    profile_home.mkdir(mode=0o700, parents=True)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    binary = tmp_path / "codex-turn-start-ack-loss"
+    digest = prepare_fake_app_server(binary, turn_start_ack_loss_test=True)
+    assert binary.read_text(encoding="ascii").endswith(' --offline-turn-start-ack-loss-test "$@"\n')
+    assert digest == hashlib.sha256(binary.read_bytes()).hexdigest()
+    offline.ProductOfflineComposition.validate_binary(binary)
+
+    combined_binary = tmp_path / "codex-combined-turn-start"
+    with pytest.raises(ValueError):
+        prepare_fake_app_server(
+            combined_binary, wait_for_cancel=True, turn_start_ack_loss_test=True
+        )
+    assert not combined_binary.exists()
+
+    monkeypatch.setattr(product_fake_app_server, "_TURN_START_ACK_LOSS_TEST", True)
+    monkeypatch.setattr(product_fake_app_server, "_PROFILE_SWITCH_TEST", False)
+    monkeypatch.setattr(product_fake_app_server, "_QUOTA_WAIT_TEST", False)
+    monkeypatch.setattr(product_fake_app_server, "_CANCEL_WAIT_TEST", False)
+    monkeypatch.setattr(product_fake_app_server, "_hold_unacknowledged_turn_start", lambda: None)
+    emitted: list[dict[str, Any]] = []
+    monkeypatch.setattr(product_fake_app_server, "_emit", emitted.append)
+    monkeypatch.setenv("CODEX_HOME", str(profile_home))
+    first_request = {
+        "id": 1,
+        "method": "turn/start",
+        "params": {"threadId": "thr-offline-fixture", "model": "fake-model"},
+    }
+    product_fake_app_server._handle(first_request)
+    marker = profile_home / ".agent-harness-offline-turn-start-received"
+    retained = json.loads(marker.read_bytes())
+    assert retained == {"pid": os.getpid(), "request": first_request}
+    assert not emitted
+
+    second_request = {
+        "id": 2,
+        "method": "turn/start",
+        "params": {"threadId": "thr-offline-fixture", "model": "fake-model"},
+    }
+    original_getpid = os.getpid
+    with pytest.raises(RuntimeError, match="requires a fresh process"):
+        product_fake_app_server._handle(second_request)
+    assert not emitted
+    assert json.loads(marker.read_bytes()) == {"pid": original_getpid(), "request": first_request}
+
+    monkeypatch.setattr(product_fake_app_server.os, "getpid", lambda: original_getpid() + 1)
+    product_fake_app_server._handle(second_request)
+    assert emitted[0]["id"] == 2
+    assert emitted[0]["result"]["turn"]["status"] == "inProgress"
+    assert emitted[-1]["params"]["turn"]["status"] == "completed"
+    assert json.loads(marker.read_bytes()) == {"pid": original_getpid(), "request": first_request}
+
+
 def test_fake_wrapper_validation_opens_fifo_without_blocking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
