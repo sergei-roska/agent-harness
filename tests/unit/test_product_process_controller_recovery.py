@@ -1381,9 +1381,30 @@ def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
     ready_marker = profile_home / ".agent-harness-offline-cancel-ready"
     marker = tmp_path / "failed-exact-task-stop.marker"
     original_popen = subprocess.Popen
-    injection = {"armed": False}
+    injection = {"armed": False, "order_identities": False}
     frozen_process: tuple[int, int] | None = None
     recovery_children: list[subprocess.Popen[Any]] = []
+    # The fake subtree observer considers every live unit in the profile. Visit the
+    # live Task before the stopped quota unit so recovery reaches the injected stop.
+    ordered_identity_bootstrap = r"""import sys
+from agent_harness.providers.codex import process_use_launch
+from agent_harness.providers.codex.launch import unit_name
+from agent_harness.providers.codex.process_use import ProcessUseUnitIdentity
+original_identity = process_use_launch.new_process_use_unit_identity
+prefixes = iter(("f", "0"))
+def ordered_identity(profile_id):
+    original = original_identity(profile_id)
+    token = "p" + next(prefixes) + original.launch_token[2:]
+    return ProcessUseUnitIdentity(
+        process_use_id="codex.process-use." + token,
+        launch_token=token,
+        unit_name=unit_name(profile_id, token) + ".scope",
+    )
+process_use_launch.new_process_use_unit_identity = ordered_identity
+sys.argv = ["product_offline_owner_process", *sys.argv[1:]]
+from agent_harness.runtime.product_offline_owner_process import main
+raise SystemExit(main())
+"""
     bootstrap = r"""import json, signal, sys
 from pathlib import Path
 import agent_harness
@@ -1452,7 +1473,7 @@ async def fail_first_task_stop(self, intent, parent, capsule, anchor, guard, pre
         current["delegate_completed"] = True
         marker.write_text(json.dumps(current), encoding="ascii")
         return result
-    return original_stop(self, intent, parent, capsule, anchor, guard, previous)
+    return await original_stop(self, intent, parent, capsule, anchor, guard, previous)
 ProductOfflineComposition.stop_exact_unit = fail_first_task_stop
 sys.argv = ["product_offline_owner_process", *sys.argv[2:]]
 from agent_harness.runtime.product_offline_owner_process import main
@@ -1462,13 +1483,16 @@ raise SystemExit(main())
 
     def wrapped_popen(args: Any, *pargs: Any, **kwargs: Any) -> subprocess.Popen[Any]:
         if (
-            injection["armed"]
+            (injection["armed"] or injection["order_identities"])
             and isinstance(args, (list, tuple))
             and len(args) > 3
             and list(args[1:4])
             == ["-I", "-m", "agent_harness.runtime.product_offline_owner_process"]
         ):
-            args = [sys.executable, "-I", "-c", bootstrap, str(marker), *args[4:]]
+            if injection["order_identities"]:
+                args = [sys.executable, "-I", "-c", ordered_identity_bootstrap, *args[4:]]
+            else:
+                args = [sys.executable, "-I", "-c", bootstrap, str(marker), *args[4:]]
         child = original_popen(args, *pargs, **kwargs)
         if injection["armed"] and args[2:3] == ["-c"]:
             recovery_children.append(child)
@@ -1502,9 +1526,12 @@ raise SystemExit(main())
         ready_marker.unlink(missing_ok=True)
         assert not ready_marker.exists()
 
+        subprocess.Popen = wrapped_popen
+        injection["order_identities"] = True
         second = controller.start(
             _runtime_command("command.installed-exact-stop-failure.start-two", "START", 1)
         )
+        injection["order_identities"] = False
         assert second.command is not None and second.command.outcome == "SUCCEEDED"
         second_owner = second.inspection.head.owner if second.inspection.head is not None else None
         assert second_owner is not None and second_owner.identity.generation == 2
@@ -1531,6 +1558,9 @@ raise SystemExit(main())
         assert before_invocation is not None
         before_page = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
         assert before_page.next_cursor is None
+        assert [
+            json.loads(record.intent.intent_payload)["purpose"] for record in before_page.records
+        ] == ["TASK_ATTEMPT", "QUOTA_OBSERVATION"]
         task_uses = [
             record
             for record in before_page.records
@@ -1558,11 +1588,13 @@ raise SystemExit(main())
         assert _process_status(*frozen_process) == "LIVE"
 
         retry = _runtime_command("command.installed-exact-stop-failure.recover", "START", 2)
-        subprocess.Popen = wrapped_popen
         injection["armed"] = True
         failed = controller.start(retry)
         assert failed.command is not None and failed.command.outcome == "PENDING"
         assert failed.wait_status != "RESOLVED"
+        assert len(recovery_children) == 1
+        recovery_child = recovery_children[0]
+        recovery_child_exit_code = recovery_child.wait(timeout=10)
         assert marker.exists()
         marker_value = json.loads(marker.read_text(encoding="ascii"))
         assert marker_value["intent_id"] == task_use.intent.process_use_id
@@ -1570,8 +1602,7 @@ raise SystemExit(main())
         assert marker_value["pid"] == frozen_process[0]
         assert marker_value["start_time_ticks"] == frozen_process[1]
         if failure_mode == "exit_after_delegate":
-            assert len(recovery_children) == 1
-            assert recovery_children[0].poll() == 74
+            assert recovery_child_exit_code == 74
             assert marker_value["stop_calls"] == 1
             assert marker_value["delegate_completed"] is True
         else:
