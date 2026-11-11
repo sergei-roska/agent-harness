@@ -1386,6 +1386,7 @@ raise SystemExit(main())
         "unknown_write_exit",
         "unknown_project_exit",
         "completion_before_claim_exit",
+        "intent_only_exit",
     ),
 )
 def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
@@ -1396,6 +1397,7 @@ def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
         "unknown_write_exit",
         "unknown_project_exit",
         "completion_before_claim_exit",
+        "intent_only_exit",
     ],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
@@ -1471,6 +1473,7 @@ def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
     profile_home = profiles_root / "profile.codex" / "codex"
     ready_marker = profile_home / ".agent-harness-offline-cancel-ready"
     marker = tmp_path / "failed-exact-task-stop.marker"
+    intent_only_marker = tmp_path / "intent-only-unit-created.marker"
     unknown_write_marker = tmp_path / "unknown-attempt-write-not-started.marker"
     unknown_project_marker = tmp_path / "unknown-attempt-projection-not-started.marker"
     claim_marker = tmp_path / "completed-recovery-before-claim.marker"
@@ -1480,11 +1483,17 @@ def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
     recovery_children: list[subprocess.Popen[Any]] = []
     # The fake subtree observer considers every live unit in the profile. Visit the
     # live Task before the stopped quota unit so recovery reaches the injected stop.
-    ordered_identity_bootstrap = r"""import sys
+    ordered_identity_bootstrap = r"""import json, sys
+from pathlib import Path
 from agent_harness.providers.codex import process_use_launch
 from agent_harness.providers.codex.launch import unit_name
 from agent_harness.providers.codex.process_use import ProcessUseUnitIdentity
+from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
+intent_marker = Path(sys.argv[1])
+profiles_root = Path(sys.argv[2])
+failure_mode = sys.argv[3]
 original_identity = process_use_launch.new_process_use_unit_identity
+original_append = SQLiteProviderInvocationStore.append_process_use_event
 prefixes = iter(("f", "0"))
 def ordered_identity(profile_id):
     original = original_identity(profile_id)
@@ -1495,7 +1504,33 @@ def ordered_identity(profile_id):
         unit_name=unit_name(profile_id, token) + ".scope",
     )
 process_use_launch.new_process_use_unit_identity = ordered_identity
-sys.argv = ["product_offline_owner_process", *sys.argv[1:]]
+def exit_before_observed_ack(self, event):
+    retained = self.get_process_use(event.process_use_id)
+    if (
+        failure_mode == "intent_only_exit"
+        and event.event_kind == "OBSERVED"
+        and retained is not None
+        and json.loads(retained.intent.intent_payload).get("purpose") == "TASK_ATTEMPT"
+        and not intent_marker.exists()
+    ):
+        intent = json.loads(retained.intent.intent_payload)
+        state_path = (
+            profiles_root / intent["profile_id"] / ".offline-process-use"
+            / f"{intent['unit_name']}.json"
+        )
+        state = json.loads(state_path.read_text(encoding="ascii"))
+        if (
+            state["process_use_id"] != event.process_use_id
+            or state["unit_name"] != intent["unit_name"]
+            or state["status"] != "RUNNING"
+        ):
+            raise AssertionError("fake unit state differs from the retained intent")
+        intent_marker.write_text(json.dumps({"intent": intent, "state": state}), encoding="ascii")
+        import os
+        os._exit(80)
+    return original_append(self, event)
+SQLiteProviderInvocationStore.append_process_use_event = exit_before_observed_ack
+sys.argv = ["product_offline_owner_process", *sys.argv[4:]]
 from agent_harness.runtime.product_offline_owner_process import main
 raise SystemExit(main())
 """
@@ -1681,7 +1716,7 @@ def validate_held_owner_lock(self, expected_root, expected_identity):
     return result
 LocalOwnerLock.validate_for_root = validate_held_owner_lock
 def gate_completed_recovery_claim(*args, **kwargs):
-    if failure_mode != "completion_before_claim_exit":
+    if failure_mode not in ("completion_before_claim_exit", "intent_only_exit"):
         return original_apply_claim(*args, **kwargs)
     resources, owner_lock, owner_identity, process_identity, command_id = args[:5]
     head = resources.control.get_head()
@@ -1757,7 +1792,16 @@ raise SystemExit(main())
             == ["-I", "-m", "agent_harness.runtime.product_offline_owner_process"]
         ):
             if injection["order_identities"]:
-                args = [sys.executable, "-I", "-c", ordered_identity_bootstrap, *args[4:]]
+                args = [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    ordered_identity_bootstrap,
+                    str(intent_only_marker),
+                    str(profiles_root),
+                    failure_mode,
+                    *args[4:],
+                ]
             else:
                 args = [
                     sys.executable,
@@ -1819,14 +1863,21 @@ raise SystemExit(main())
         assert second_owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
 
         deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            try:
-                if ready_marker.read_bytes() == b"ready\n":
-                    break
-            except FileNotFoundError:
-                pass
-            time.sleep(0.05)
-        assert ready_marker.read_bytes() == b"ready\n"
+        if failure_mode == "intent_only_exit":
+            while time.monotonic() < deadline and not intent_only_marker.exists():
+                time.sleep(0.05)
+            assert intent_only_marker.exists()
+            second_process = controller._candidates[-1].process
+            assert second_process.wait(timeout=10) == 80
+        else:
+            while time.monotonic() < deadline:
+                try:
+                    if ready_marker.read_bytes() == b"ready\n":
+                        break
+                except FileNotFoundError:
+                    pass
+                time.sleep(0.05)
+            assert ready_marker.read_bytes() == b"ready\n"
         before_task = resources.tasks.get_task(task_key)
         assert before_task is not None and before_task.task.state == "RUNNING"
         scope = before_task.current_run
@@ -1851,7 +1902,16 @@ raise SystemExit(main())
         ]
         assert len(task_uses) == 1
         task_use = task_uses[0]
-        assert [event.event_kind for event in task_use.events] == ["OBSERVED"]
+        if failure_mode == "intent_only_exit":
+            assert task_use.events == ()
+            crash_marker = json.loads(intent_only_marker.read_text(encoding="ascii"))
+            assert crash_marker["intent"]["process_use_id"] == task_use.intent.process_use_id
+            assert crash_marker["intent"]["unit_name"] == task_use.intent.unit_name
+            assert crash_marker["state"]["process_use_id"] == task_use.intent.process_use_id
+            assert crash_marker["state"]["unit_name"] == task_use.intent.unit_name
+            assert crash_marker["state"]["status"] == "RUNNING"
+        else:
+            assert [event.event_kind for event in task_use.events] == ["OBSERVED"]
         use_state = (
             profiles_root
             / "profile.codex"
@@ -1862,15 +1922,34 @@ raise SystemExit(main())
         assert active_state["status"] == "RUNNING"
         frozen_process = (active_state["pid"], active_state["start_time_ticks"])
         assert _process_status(*frozen_process) == "LIVE"
+        if failure_mode == "intent_only_exit":
+            assert crash_marker["state"]["pid"] == frozen_process[0]
+            assert crash_marker["state"]["start_time_ticks"] == frozen_process[1]
+            assert crash_marker["state"]["capsule_digest"] == task_use.intent.capsule_digest
+            known_units = {record.intent.unit_name for record in before_page.records}
+            inventoried_units = {
+                path.name.removesuffix(".json")
+                for path in (profiles_root / "profile.codex" / ".offline-process-use").glob(
+                    "*.json"
+                )
+            }
+            assert inventoried_units == known_units
         _signal_exact_process(*frozen_process, signal.SIGSTOP)
         assert _process_status(*frozen_process) == "LIVE"
 
         second_process = controller._candidates[-1].process
-        second_process.kill()
-        assert second_process.wait(timeout=10) is not None
+        if failure_mode != "intent_only_exit":
+            second_process.kill()
+            assert second_process.wait(timeout=10) is not None
         assert _process_status(*frozen_process) == "LIVE"
 
         retry = _runtime_command("command.installed-exact-stop-failure.recover", "START", 2)
+        crash_task = resources.tasks.get_task(task_key)
+        crash_run = resources.execution.get_run_bundle(scope)
+        crash_invocation = resources.invocations.get_invocation_for_attempt(scope, attempt_id)
+        assert crash_task == before_task
+        assert crash_run == before_run
+        assert crash_invocation == before_invocation
         injection["armed"] = True
         failed = controller.start(retry)
         assert failed.command is not None and failed.command.outcome == "PENDING"
@@ -1884,7 +1963,16 @@ raise SystemExit(main())
         assert marker_value["unit_name"] == task_use.intent.unit_name
         assert marker_value["pid"] == frozen_process[0]
         assert marker_value["start_time_ticks"] == frozen_process[1]
-        if failure_mode == "exit_after_delegate":
+        if failure_mode == "intent_only_exit":
+            assert recovery_child_exit_code == 79
+            assert marker_value["stop_calls"] == 1
+            assert marker_value["delegate_completed"] is True
+            claim_state_value = json.loads(claim_marker.read_text(encoding="ascii"))
+            assert claim_state_value["command_id"] == retry.command_id
+            assert claim_state_value["command_outcome"] == "PENDING"
+            assert claim_state_value["old_generation"] == 2
+            assert claim_state_value["recovery_only"] is True
+        elif failure_mode == "exit_after_delegate":
             assert recovery_child_exit_code == 74
             assert marker_value["stop_calls"] == 1
             assert marker_value["delegate_completed"] is True
@@ -1906,7 +1994,7 @@ raise SystemExit(main())
             assert project_value["run_id"] == scope.run_id
             assert project_value["attempt_id"] == attempt_id
             assert project_value["outcome"] == "UNKNOWN"
-        elif failure_mode == "completion_before_claim_exit":
+        elif failure_mode in ("completion_before_claim_exit", "intent_only_exit"):
             assert recovery_child_exit_code == 79
             assert marker_value["stop_calls"] == 1
             assert marker_value["delegate_completed"] is True
@@ -1923,7 +2011,9 @@ raise SystemExit(main())
         assert pending.command is not None and pending.command.outcome == "PENDING"
         assert pending.head is not None and pending.head.owner is not None
         assert pending.head.owner.state == (
-            "FAILED" if failure_mode == "completion_before_claim_exit" else "RECOVERY_REQUIRED"
+            "FAILED"
+            if failure_mode in ("completion_before_claim_exit", "intent_only_exit")
+            else "RECOVERY_REQUIRED"
         )
         assert pending.head.owner.identity.generation == 2
         assert pending.head.recovery_only is True
@@ -1935,12 +2025,14 @@ raise SystemExit(main())
             "unknown_write_exit",
             "unknown_project_exit",
             "completion_before_claim_exit",
+            "intent_only_exit",
         ):
             assert failed_page.next_cursor is None
             assert len(failed_page.records) == 2
             assert all(
                 [event.event_kind for event in record.events] == ["OBSERVED", "PROVEN_EMPTY"]
                 for record in failed_page.records
+                if record.intent.process_use_id != task_use.intent.process_use_id
             )
         else:
             assert all(
@@ -1953,11 +2045,19 @@ raise SystemExit(main())
             if record.intent.process_use_id == task_use.intent.process_use_id
         )
         assert [event.event_kind for event in failed_task_use.events] == (
-            ["OBSERVED", "PROVEN_EMPTY"]
+            ["PROVEN_EMPTY"]
+            if failure_mode == "intent_only_exit"
+            else ["OBSERVED", "PROVEN_EMPTY"]
             if failure_mode
             in ("unknown_write_exit", "unknown_project_exit", "completion_before_claim_exit")
             else ["OBSERVED"]
         )
+        if failure_mode == "intent_only_exit":
+            proof_payload = json.loads(failed_task_use.events[0].event_payload)
+            assert proof_payload["transition"] == "INTENT_TO_PROVEN_EMPTY"
+            assert proof_payload["process_use_id"] == task_use.intent.process_use_id
+            assert proof_payload["unit_name"] == task_use.intent.unit_name
+            assert marker_value["stopped_observations"] >= 1
         assert _process_status(*frozen_process) == (
             "ABSENT"
             if failure_mode
@@ -1966,6 +2066,7 @@ raise SystemExit(main())
                 "unknown_write_exit",
                 "unknown_project_exit",
                 "completion_before_claim_exit",
+                "intent_only_exit",
             )
             else "LIVE"
         )
@@ -1981,7 +2082,7 @@ raise SystemExit(main())
             )
             assert failed_attempt.outcome == "UNKNOWN"
             assert failed_attempt.reconciliation is None
-        elif failure_mode == "completion_before_claim_exit":
+        elif failure_mode in ("completion_before_claim_exit", "intent_only_exit"):
             assert failed_run is not None
             failed_attempt = next(
                 attempt
@@ -1989,22 +2090,41 @@ raise SystemExit(main())
                 if attempt.attempt_id == attempt_id
             )
             assert failed_attempt.outcome == "FAILED"
-            assert failed_attempt.reconciliation is not None
-            assert failed_attempt.reconciliation.actor_kind == "RUNNER"
-            assert failed_attempt.reconciliation.effects == "UNKNOWN"
-            assert failed_attempt.reconciliation.workspace_commit_id
-            completed_reconciliation = failed_attempt.reconciliation
-        else:
+            if failure_mode == "intent_only_exit":
+                assert failed_attempt.reconciliation is None
+            else:
+                assert failed_attempt.reconciliation is not None
+                assert failed_attempt.reconciliation.actor_kind == "RUNNER"
+                assert failed_attempt.reconciliation.effects == "UNKNOWN"
+                assert failed_attempt.reconciliation.workspace_commit_id
+                completed_reconciliation = failed_attempt.reconciliation
+        elif failure_mode != "intent_only_exit":
             assert failed_run == before_run
-        if failure_mode != "completion_before_claim_exit":
+        if failure_mode == "intent_only_exit":
+            failed_invocation = resources.invocations.get_invocation_for_attempt(scope, attempt_id)
+            assert failed_invocation is not None
+            assert failed_invocation.key == before_invocation.key
+            assert failed_invocation.plan == before_invocation.plan
+        elif failure_mode != "completion_before_claim_exit":
             assert (
                 resources.invocations.get_invocation_for_attempt(scope, attempt_id)
                 == before_invocation
             )
 
+        before_final_task = resources.tasks.get_task(task_key)
+        before_final_invocation = resources.invocations.get_invocation_for_attempt(
+            scope, attempt_id
+        )
         recovered = controller.start(retry)
         assert recovered.wait_status == "RESOLVED"
         assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
+        if failure_mode == "intent_only_exit":
+            assert resources.tasks.get_task(task_key) == before_final_task
+            assert resources.execution.get_run_bundle(scope) == failed_run
+            assert (
+                resources.invocations.get_invocation_for_attempt(scope, attempt_id)
+                == before_final_invocation
+            )
         assert marker.exists()
         recovered_marker = json.loads(marker.read_text(encoding="ascii"))
         if failure_mode == "exit_after_delegate":
@@ -2017,7 +2137,7 @@ raise SystemExit(main())
         elif failure_mode == "unknown_project_exit":
             assert recovered_marker["stop_calls"] == 1
             assert recovered_marker["delegate_completed"] is True
-        elif failure_mode == "completion_before_claim_exit":
+        elif failure_mode in ("completion_before_claim_exit", "intent_only_exit"):
             assert recovered_marker["stop_calls"] == 1
             assert recovered_marker["delegate_completed"] is True
             claim_state_value = json.loads(claim_marker.read_text(encoding="ascii"))
@@ -2048,19 +2168,31 @@ raise SystemExit(main())
         assert third_owner.identity.generation == 3
         complete = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
         assert complete.next_cursor is None
-        assert all(
-            [event.event_kind for event in record.events] == ["OBSERVED", "PROVEN_EMPTY"]
-            for record in complete.records
-        )
+        if failure_mode == "intent_only_exit":
+            complete_event_kinds = sorted(
+                [event.event_kind for event in record.events] for record in complete.records
+            )
+            assert complete_event_kinds == [
+                ["OBSERVED", "PROVEN_EMPTY"],
+                ["PROVEN_EMPTY"],
+            ]
+            assert complete.records == failed_page.records
+            assert {record.intent.process_use_id for record in complete.records} == {
+                record.intent.process_use_id for record in before_page.records
+            }
+        else:
+            assert all(
+                [event.event_kind for event in record.events] == ["OBSERVED", "PROVEN_EMPTY"]
+                for record in complete.records
+            )
         recovered_task_use = next(
             record
             for record in complete.records
             if record.intent.process_use_id == task_use.intent.process_use_id
         )
-        assert [event.event_kind for event in recovered_task_use.events] == [
-            "OBSERVED",
-            "PROVEN_EMPTY",
-        ]
+        assert [event.event_kind for event in recovered_task_use.events] == (
+            ["PROVEN_EMPTY"] if failure_mode == "intent_only_exit" else ["OBSERVED", "PROVEN_EMPTY"]
+        )
         assert _process_status(*frozen_process) == "ABSENT"
         if failure_mode in (
             "unknown_write_exit",
