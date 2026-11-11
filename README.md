@@ -277,13 +277,17 @@ submission-store transition. Resume and cancellation owner-loop delivery are imp
 new offline Product API/owner integration test covers a lost post-commit submission response, exact
 replay, fixed-fake owner reconciliation, and API-visible Task/Run identity. It does not verify an
 owner quota-gate visit or complete review delivery; full T1 remains open. The review POST and
-decision UI are implemented offline. A separate fake-backed API sequence reads the canonical report,
-submits its exact result identity, verifies approval replay, and refuses a changed artifact ID; it
-does not prove real ProductRunner persistence or moved workspace-head rejection. See the [T1a
+decision UI are implemented offline. One route-only sequence uses in-memory `FakeReviewRunner`
+stores to check canonical-report read, exact approval replay and changed artifact-ID refusal. A
+second offline sequence uses the actual ProductRunner, SQLite-backed stores, FakeProviderAdapter and
+a Git workspace to verify persisted closure, moved-head refusal and replay; it does not exercise the
+owner process or restart after partial closure. See the [T1a
 delivery card](docs/M2_DELIVERY_PLAN.md#m2-t1a-exercise-product-api-submission-through-installed-owner-reconciliation),
 [T1b delivery card](docs/M2_DELIVERY_PLAN.md#m2-t1b-exercise-product-report-to-review-api-sequence),
+[T1c delivery card](docs/M2_DELIVERY_PLAN.md#m2-t1c-exercise-real-productrunner-review-api-closure),
 [MASTER_PLAN section 307](docs/MASTER_PLAN.md#307-m2-t1-product-api-submission-replay-through-fixed-fake-owner-reconciled-offline-2026-11-11),
-and [section 308](docs/MASTER_PLAN.md#308-m2-t1-product-report-to-review-api-sequence-tested-offline-2026-11-11).
+[section 308](docs/MASTER_PLAN.md#308-m2-t1-product-report-to-review-api-sequence-tested-offline-2026-11-11),
+and [section 309](docs/MASTER_PLAN.md#309-m2-t1-real-productrunner-review-api-closure-and-moved-head-refusal-tested-offline-2026-11-11).
 The standalone cancellation intent store is
 separate from fixture storage and does not claim cancellation completion. The pure resume request envelope,
 standalone SQLite resume store, v3 fixed-resource

@@ -5851,3 +5851,24 @@ workspace-head refusal. Focused pytest passed (1 test), scoped Ruff lint/format 
 passed, and an independent critic reran and approved the test. This is partial API-level offline
 evidence only; full T1 and P3 remain open. No live provider, account, credential, model, or paid
 action was used.
+
+## 309. M2-T1 real ProductRunner review API closure and moved-head refusal tested offline (2026-11-11)
+
+Source test commit: `631a285` (`test: exercise real Product review API closure`). The new integration
+test uses `product_runner_support.make_env` to provision SQLite-backed configuration, Task,
+ExecutionStore, invocation, and artifact stores with a real Git-backed WorkspaceManager. A
+deterministic AVAILABLE observer and the actual ProductRunner use only `FakeProviderAdapter` to
+produce a persisted ProductChangeReport result.
+
+The Product API reads the canonical current report. An empty Git commit moves the Task workspace head;
+approval with the report's exact artifact ID and digest is refused with 409 and no Review is stored.
+The test restores the published head, submits the same exact approval, and verifies persisted
+COMPLETED Task/Run state, Review identity/digest/head, and closure Run revision. Exact replay returns
+the same receipt without changing Task or Run. A changed artifact ID is rejected with 409 without
+mutation.
+
+Focused pytest passed (1 test), scoped Ruff lint/format and `git diff --check` passed, and an
+independent critic reran and approved the test. The API uses a test-only resource wrapper and does
+not exercise the full Runtime resource factory or owner process, artifact-byte tampering, or restart
+after partial closure. This is offline evidence only; full T1 and P3 remain open. No live provider,
+account, credential, model, or paid action was used.
