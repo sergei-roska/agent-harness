@@ -498,11 +498,13 @@ available owner lock at the crash point. This isolated case creates no Task or R
 its disposable child after the RUNNING assertion; it does not prove STOP/drain or Task preservation.
 The focused smoke passed 1 test and the full touched module passed 18 tests on 2026-11-09. See
 [P3k evidence](docs/MASTER_PLAN.md#211-m2-p3k-parent-crash-before-start-intent-and-same-command-retry-implemented-offline-2026-11-09).
-P3 now has an installed-wheel recovery regression for failures on the first and second
-`SQLiteTaskStore.list_project_tasks` calls. The second-page case reads 128 Task rows and receives a
-non-null cursor before failure. Both cases leave the owner `RECOVERY_REQUIRED`, the process absent
-and lock available, with a pending START and unchanged Task/Run and SQLite databases. This does not
-cover a populated invocation history or failure after partial recovery proof. See [section 296](docs/MASTER_PLAN.md#296-m2-p3-installed-child-second-task-page-failure-fences-recovery-2026-11-11).
+P3 now has installed-wheel recovery regressions for failures on the first and second
+`SQLiteTaskStore.list_project_tasks` calls. The second-page case first reads all 128 rows and a
+non-null cursor; it covers both empty history and a settled fake Attempt/Invocation on page one.
+Recovery preserves the populated history but takes its no-open-Attempt fast path without reading the
+Invocation. The cases leave the owner `RECOVERY_REQUIRED`, process absent and lock available, with a
+pending START and unchanged Task/Run and SQLite databases. They do not cover failure after partial
+recovery proof. See [section 297](docs/MASTER_PLAN.md#297-m2-p3-task-page-failure-preserves-populated-history-2026-11-11).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

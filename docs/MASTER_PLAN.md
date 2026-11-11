@@ -5571,3 +5571,25 @@ passed with 2 cases. Ruff lint, formatting, and `git diff --check` passed. This 
 installed-wheel evidence only; populated invocation history, failure after partial recovery proof,
 live provider behavior and full P3 host process containment remain open. No provider, account,
 credential, model or paid action was used.
+
+## 297. M2-P3 Task-page failure preserves populated history (2026-11-11)
+
+The installed-wheel Task-page failure regression adds a second-page variant with a populated
+current Run on the first page. The test uses ExecutionStore and InvocationStore contracts to append
+a Step and running Attempt, register and settle a fake provider response, and then settle the
+Attempt as `SUCCEEDED`. It verifies the Task is in the successfully read first page before the child
+fails on page two. No provider adapter or live account is invoked.
+
+The recovery child remains fenced with `RECOVERY_REQUIRED`, process ABSENT, owner lock AVAILABLE,
+and START PENDING. The settled Attempt, received Invocation, Task and Run remain equal to their
+pre-recovery values; Task, Execution and Invocation database bytes are unchanged. This establishes
+preservation of populated history during the failed scan. It does not establish InvocationStore
+read traversal: `ProductRunner._recover_only_locked` returns READY for a Task with no open Attempts
+before looking up a settled Attempt's Invocation. Failure after partial recovery proof remains
+outside this test.
+
+The focused first-page, empty-history second-page, and populated-history second-page cases passed:
+`uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py::test_installed_wheel_task_page_failure_fences_recovery_without_data_changes`
+(3 passed). Ruff lint, formatting and `git diff --check` passed. This is offline fake
+installed-wheel evidence only; full P3 crash, refusal, cancellation and host containment acceptance
+remain open. No provider, account, credential, model or paid action was used.

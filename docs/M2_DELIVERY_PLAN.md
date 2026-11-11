@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `0f9bc7b`, 2026-11-11. M2 is open. This is the
+Planning baseline: `develop` at `91abd01`, 2026-11-11. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1331,14 +1331,16 @@ and the [accepted P3 test-composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_P
 
 Offline partial evidence on 2026-11-11: an installed-wheel test stages an abandoned generation in
 `RECOVERY_REQUIRED`, then starts a fixed-fake recovery child with a test-only wrapper. It injects
-`SQLiteTaskStore.list_project_tasks` failures on the first and second calls. In the second-page case,
-the child first reads all 128 rows from page one and receives a non-null cursor before the injected
-failure. Both cases preserve the isolated installed interpreter, exact launch arguments, and the
-controller's `env={}`. Failed recovery leaves the START PENDING, owner `RECOVERY_REQUIRED`, process
-ABSENT and owner lock AVAILABLE. A real Task and initial Run remain unchanged, with no Attempts and
-byte-identical Task/Execution/Invocation databases. Both focused cases pass. This remains partial:
-it does not cover a populated invocation history or a failure after partial recovery proof. See
-[MASTER_PLAN section 296](MASTER_PLAN.md#296-m2-p3-installed-child-second-task-page-failure-fences-recovery-2026-11-11).
+`SQLiteTaskStore.list_project_tasks` failures on the first and second calls. The second-page case
+has both empty-history and populated-history variants; each first reads all 128 rows from page one
+and receives a non-null cursor before the injected failure. The populated variant contains a
+settled fake Attempt and Invocation, and confirms they remain unchanged. It does not prove recovery
+reads that settled Invocation: `ProductRunner` returns READY without invocation lookup for a Task
+with no open Attempts. All cases preserve the isolated installed interpreter, exact launch
+arguments, and controller `env={}`. Failed recovery leaves START PENDING, owner
+`RECOVERY_REQUIRED`, process ABSENT and owner lock AVAILABLE, with byte-identical
+Task/Execution/Invocation databases. The focused cases pass. Failure after partial recovery proof
+remains a separate gap. See [MASTER_PLAN section 297](MASTER_PLAN.md#297-m2-p3-task-page-failure-preserves-populated-history-2026-11-11).
 
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
