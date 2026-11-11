@@ -79,12 +79,13 @@ def test_ui_exposes_product_mode_without_falling_back_to_fixture_data() -> None:
     assert "Current Task records are read-only" in overview
     assert "Task, cancellation and resume requests can be queued from Tasks" in overview
     assert "Runtime and provider controls are unavailable" in overview
-    assert "review decisions cannot be recorded here" in overview
+    assert "Eligible Tasks can be reviewed after opening the current report" in overview
+    assert "rejection closes the Task as failed" in overview
     assert "Task actions, Runtime controls" not in overview
     product_notice = (
         "setNotice('Connected. Task, cancellation and resume requests can be queued; "
-        "Runtime and provider controls are unavailable, and "
-        "review decisions cannot be recorded here.'"
+        "Runtime and provider controls are unavailable. Eligible Tasks can be reviewed "
+        "after opening the current report; rejection closes the Task as failed.'"
     )
     assert script.count(product_notice) == 2
 
@@ -170,7 +171,7 @@ def test_product_review_report_request_is_explicit_scoped_get_with_exact_selecto
     ]
     request = script[
         script.index("async function loadProductReviewReport(detail)") : script.index(
-            "function renderProductCancellationPanel(detail)"
+            "const productReviewDecisionReceiptKeys"
         )
     ]
     assert "() => loadProductReviewReport(detail)" in panel
@@ -311,6 +312,213 @@ def test_product_review_report_errors_distinguish_stale_target_from_unavailable_
     assert "You can retry this exact read." in request
 
 
+def test_product_review_decision_requires_the_opened_report_and_exact_fresh_context() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    ready = script[
+        script.index("function reviewDecisionReadyContext(detail)") : script.index(
+            "function renderProductReviewDecisionPanel(detail)"
+        )
+    ]
+    request = script[
+        script.index(
+            "async function requestProductReviewDecision(detail, decision)"
+        ) : script.index("async function retryProductReviewDecision()")
+    ]
+    panel = script[
+        script.index("function renderProductReviewDecisionPanel(detail)") : script.index(
+            "function retryProductReviewDecisionStorageCheck()"
+        )
+    ]
+    assert "productDetailMatchesSelection()" in ready
+    assert "state.productDetail !== detail" in ready
+    assert "state.productDetailInFlight" in ready
+    assert "state.productDetailError" in ready
+    assert "state.productReviewReportInFlight !== null" in ready
+    assert "productReviewReportContextIsCurrent(reportContext, reportRequest)" in ready
+    assert "state.productReviewDecisionRecord" in ready
+    assert "detail.task.revision" in ready
+    assert "targetState.target.run_id" in ready
+    assert "result.report.head_commit_id" in ready
+    assert "Review decisions require opening the current report" in script
+    assert "Rejection closes the Task as FAILED; it does not request rework." in panel
+    assert "Approve published change" in panel
+    assert "Reject and close Task as failed" in panel
+    assert "state.productReviewDecisionStorageError" in request
+    assert "saveProductReviewDecisionRecord(record)" in request
+    assert "await sendProductReviewDecisionRecord(state.productReviewDecisionRecord);" in request
+
+
+def test_product_review_decision_record_has_separate_storage_and_exact_body_roundtrip() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    validate = script[
+        script.index("function validateStoredProductReviewDecision(value)") : script.index(
+            "function restoreProductReviewDecisionRecord()"
+        )
+    ]
+    save = script[
+        script.index("function saveProductReviewDecisionRecord(record)") : script.index(
+            "function clearProductReviewDecisionRecord()"
+        )
+    ]
+    create = script[
+        script.index("function createProductReviewDecisionRecord(") : script.index(
+            "async function requestProductReviewDecision"
+        )
+    ]
+    assert "harness-ui-product-review-decision-v1" in script
+    assert "harness-ui-product-submission-v1" != "harness-ui-product-review-decision-v1"
+    assert "status: 'PENDING'" in create
+    assert "run_id: ready.run_id" in create
+    assert "head_commit_id: ready.head_commit_id" in create
+    assert "target: ready.target" in create
+    assert "decision," in create
+    assert "body_json: bodyJson" in create
+    assert "client_request_id" not in create
+    assert "confirmedKeys" in validate
+    assert (
+        "hasExactProductKeys(body, ['decision', 'result_artifact_id', 'result_artifact_sha256'])"
+        in validate
+    )
+    assert "body.decision !== value.decision" in validate
+    assert "sessionStorage.setItem(productReviewDecisionStorageKey, serialized)" in save
+    assert "sessionStorage.getItem(productReviewDecisionStorageKey) !== serialized" in save
+    assert "validateStoredProductReviewDecision(record)" in save
+
+
+def test_product_review_decision_retry_is_explicit_exact_and_independent_of_detail_state() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    retry = script[
+        script.index("async function retryProductReviewDecision()") : script.index(
+            "async function sendProductReviewDecisionRecord(record)"
+        )
+    ]
+    send = script[
+        script.index("async function sendProductReviewDecisionRecord(record)") : script.index(
+            "function discardPendingProductReviewDecision()"
+        )
+    ]
+    restore = script[
+        script.index("function restoreProductReviewDecisionRecord()") : script.index(
+            "function saveProductReviewDecisionRecord(record)"
+        )
+    ]
+    panel = script[
+        script.index("function renderProductReviewDecisionPanel(detail)") : script.index(
+            "function retryProductReviewDecisionStorageCheck()"
+        )
+    ]
+    assert "record.status !== 'PENDING'" in retry
+    assert "verifyProductReviewDecisionStorage(record)" in retry
+    assert "await sendProductReviewDecisionRecord(record);" in retry
+    assert "productDetailMatchesSelection" not in retry
+    assert "state.productDetail" not in retry
+    assert "method: 'POST'" in send
+    assert "rawBody: record.body_json" in send
+    assert "productReviewDecisionRequest === request" in send
+    assert "loadProductTaskDetail" not in send
+    assert "sendProductReviewDecisionRecord" not in restore
+    assert "Retry exact decision" in panel
+    assert "record.status === 'CONFIRMED'" in panel
+    assert "state.productReviewDecisionInFlight !== null" in panel
+    assert "The original decision may already be stored" in panel
+
+
+def test_product_review_decision_receipt_is_exact_and_saved_even_after_navigation() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    validate = script[
+        script.index(
+            "function validateProductReviewDecisionReceipt(response, record)"
+        ) : script.index("function validateStoredProductReviewDecision")
+    ]
+    send = script[
+        script.index("async function sendProductReviewDecisionRecord(record)") : script.index(
+            "function discardPendingProductReviewDecision()"
+        )
+    ]
+    decision_panel = script[
+        script.index("function renderProductReviewDecisionPanel(detail)") : script.index(
+            "function retryProductReviewDecisionStorageCheck()"
+        )
+    ]
+    assert "hasExactProductKeys(response, ['review'])" in validate
+    for field in (
+        "project_id",
+        "task_id",
+        "run_id",
+        "decision",
+        "result_artifact_id",
+        "result_artifact_sha256",
+        "head_commit_id",
+        "actor_id",
+        "task_state",
+        "task_revision",
+        "decided_at",
+    ):
+        assert "receipt." + field in validate
+    assert "receipt.actor_id !== 'operator.local'" in validate
+    assert "record.decision === 'APPROVED' ? 'COMPLETED' : 'FAILED'" in validate
+    assert "Number.isSafeInteger(receipt.task_revision)" in validate
+    assert "validateProductReviewDecisionReceipt(response, record)" in send
+    assert "saveProductReviewDecisionRecord(confirmed)" in send
+    assert "state.productReviewDecisionRecord = confirmed" in send
+    assert "productReviewDecisionRequest === request" in send
+    assert "productReviewDecisionMatchesSelection(confirmed)" in send
+    assert "Its details are hidden because the current view changed." in send
+    assert "loadProductTaskDetail" not in send
+    assert "verified this review decision and closed the Task" in decision_panel
+    assert "does not refresh the Task detail" in decision_panel
+    assert "Retry receipt storage check" in decision_panel
+    assert "Close verified receipt" in decision_panel
+
+
+def test_product_review_decision_errors_conflicts_privacy_and_close_warning() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    send = script[
+        script.index("async function sendProductReviewDecisionRecord(record)") : script.index(
+            "function discardPendingProductReviewDecision()"
+        )
+    ]
+    panel = script[
+        script.index("function renderProductReviewDecisionPanel(detail)") : script.index(
+            "function retryProductReviewDecisionStorageCheck()"
+        )
+    ]
+    discard = script[
+        script.index("function discardPendingProductReviewDecision()") : script.index(
+            "function discardInvalidProductReviewDecision()"
+        )
+    ]
+    close = script[
+        script.index("function closeProductReviewDecisionReceipt()") : script.index(
+            "function renderProductCancellationPanel(detail)"
+        )
+    ]
+    assert "error.code === 'review_busy'" in send
+    assert "The Task is busy. Retry the exact saved decision" in send
+    assert "error.status === 409" in send
+    assert "The original decision remains saved" in send
+    assert "review_conflict" not in send or "review_busy" in send
+    assert "productReviewDecisionMatchesSelection(record)" in panel
+    assert "Its details are hidden here." in panel
+    assert "Return to original Task" in panel
+    assert "The original decision may already be stored" in discard
+    assert "does not reverse it" in discard
+    assert "state.productReviewDecisionInFlight !== null" in discard
+    assert "The server retains this verified review decision" in close
+    assert "Closing the local receipt allows a later explicit decision attempt" in close
+    assert "loadProductTaskDetail();" in close
+
+
 def test_product_artifact_metadata_shows_identity_and_links_to_verified_attachment_route() -> None:
     with TestClient(app) as client:
         script = client.get("/ui/app.js").text
@@ -396,9 +604,9 @@ def test_product_detail_leads_with_goal_and_criteria_before_secondary_ids() -> N
     ):
         assert implementation_label not in detail
     assert (
-        "Connected. Task, cancellation and resume requests can be queued; "
-        "Runtime and provider controls are unavailable, and "
-        "review decisions cannot be recorded here." in script
+        "Connected. Task, cancellation and resume requests can be queued; Runtime and "
+        "provider controls are unavailable. Eligible Tasks can be reviewed after opening the "
+        "current report; rejection closes the Task as failed." in script
     )
 
 
@@ -967,14 +1175,14 @@ def test_product_connection_notice_names_available_and_unavailable_actions() -> 
         script = client.get("/ui/app.js").text
 
     assert (
-        "Connected. Task, cancellation and resume requests can be queued; "
-        "Runtime and provider controls are unavailable, and "
-        "review decisions cannot be recorded here." in script
+        "Connected. Task, cancellation and resume requests can be queued; Runtime and "
+        "provider controls are unavailable. Eligible Tasks can be reviewed after opening the "
+        "current report; rejection closes the Task as failed." in script
     )
     assert (
-        "Project details and current Tasks are read-only. Task, cancellation and resume "
-        "requests can be queued; Runtime and provider controls are unavailable, and "
-        "review decisions cannot be recorded here." in script
+        "Project details and current Tasks are read-only. Task, cancellation and resume requests "
+        "can be queued; Runtime and provider controls are unavailable. Eligible Tasks can be "
+        "reviewed after opening the current report; rejection closes the Task as failed." in script
     )
     assert (
         "Task states and Run details are read-only. Cancellation and resume requests can be "
