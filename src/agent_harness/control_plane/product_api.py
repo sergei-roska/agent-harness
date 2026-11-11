@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from agent_harness.contracts.common import (
     PositiveRevision,
 )
 from agent_harness.contracts.configuration import ConfigurationSnapshot, ProjectDefinition
+from agent_harness.contracts.evaluation import ProductChangeReport, decode_change_report
 from agent_harness.contracts.execution import (
     ArtifactRecord,
     ArtifactReference,
@@ -92,6 +94,7 @@ _CURSOR_TOKEN = re.compile(r"^[A-Za-z0-9_-]{1,512}$")
 _MIME_TYPE = re.compile(r"^[A-Za-z0-9!#$%&'+.^_`|~-]{1,64}/[A-Za-z0-9!#$%&'+.^_`|~-]{1,64}$")
 _MAX_TASK_PAGE_SIZE = 128
 _MAX_TASK_ARTIFACTS = 128
+_MAX_CHANGE_REPORT_BYTES = 1_048_576
 _DEFAULT_TASK_PAGE_SIZE = 50
 _LOCAL_OPERATOR_ID = "operator.local"
 
@@ -1173,6 +1176,86 @@ class ProductTaskSubmissionService:
         except Exception as error:
             raise _artifact_unavailable() from error
 
+    def get_review_report(
+        self,
+        project_id: str,
+        task_id: str,
+        run_id: str,
+        artifact_id: str,
+        sha256: str,
+    ) -> dict[str, Any]:
+        """Return a canonical report only for the caller's unchanged exact review target."""
+        try:
+            valid_project_id = _ID.validate_python(project_id, strict=True)
+            valid_task_id = _ID.validate_python(task_id, strict=True)
+            valid_run_id = _ID.validate_python(run_id, strict=True)
+            valid_artifact_id = _ID.validate_python(artifact_id, strict=True)
+            valid_sha256 = TypeAdapter(Sha256Digest).validate_python(sha256, strict=True)
+        except (ValidationError, TypeError, ValueError) as error:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Product review report selectors are invalid"
+            ) from error
+
+        try:
+            captured = self.get_task(valid_project_id, valid_task_id)
+            target = captured["review_target"]
+            if not isinstance(target, dict) or (
+                target.get("run_id") != valid_run_id
+                or target.get("artifact_id") != valid_artifact_id
+                or target.get("sha256") != valid_sha256
+            ):
+                raise _review_report_stale()
+            captured_revision = captured["task"]["revision"]
+            if (
+                type(target.get("byte_count")) is not int
+                or not 0 <= target["byte_count"] <= _MAX_CHANGE_REPORT_BYTES
+                or target.get("media_type") != "application/json"
+            ):
+                raise _review_report_unavailable()
+
+            reference = ArtifactReference(
+                artifact_id=valid_artifact_id,
+                scope=RunScope(
+                    project_id=valid_project_id,
+                    task_id=valid_task_id,
+                    run_id=valid_run_id,
+                ),
+            )
+            record = self._resources.execution.get_artifact(reference)
+            if not _review_record_matches(record, target, reference):
+                raise _review_report_unavailable()
+            content = read_verified_artifact(
+                reference,
+                self._resources.execution,
+                cast(ArtifactContentStore, self._resources.artifacts),
+            )
+            if (
+                len(content) != target["byte_count"]
+                or hashlib.sha256(content).hexdigest() != valid_sha256
+                or len(content) > _MAX_CHANGE_REPORT_BYTES
+            ):
+                raise _review_report_unavailable()
+            report: ProductChangeReport = decode_change_report(content)
+            if report.project_id != valid_project_id or report.task_id != valid_task_id:
+                raise _review_report_unavailable()
+            if self._resources.execution.get_artifact(reference) != record:
+                raise _review_report_unavailable()
+
+            current = self.get_task(valid_project_id, valid_task_id)
+            if (
+                current["task"]["revision"] != captured_revision
+                or current["review_target"] != target
+            ):
+                raise _review_report_stale()
+            self._resources.validate()
+            return {"target": target, "report": report.model_dump(mode="json")}
+        except ProductTaskApiError as error:
+            if error.status in {404, 422} or error.code == "product_review_target_changed":
+                raise
+            raise _review_report_unavailable() from error
+        except Exception as error:
+            raise _review_report_unavailable() from error
+
     def _validate_snapshot(
         self,
         snapshot: ConfigurationSnapshot | None,
@@ -1292,6 +1375,36 @@ def _review_unavailable() -> ProductTaskApiError:
     )
 
 
+def _review_report_unavailable() -> ProductTaskApiError:
+    return ProductTaskApiError(
+        503,
+        "product_review_report_unavailable",
+        "the current Product review report is unavailable",
+    )
+
+
+def _review_report_stale() -> ProductTaskApiError:
+    return ProductTaskApiError(
+        409,
+        "product_review_target_changed",
+        "the Product review target changed; reload the current report",
+    )
+
+
+def _review_record_matches(
+    record: object, target: dict[str, Any], reference: ArtifactReference
+) -> bool:
+    return (
+        isinstance(record, ArtifactRecord)
+        and record.artifact_id == reference.artifact_id
+        and record.scope == reference.scope
+        and record.content_sha256 == target.get("sha256")
+        and type(record.byte_count) is int
+        and record.byte_count == target.get("byte_count")
+        and record.media_type == target.get("media_type")
+    )
+
+
 def _safe_media_type(value: str | None) -> str:
     if value is None:
         return "application/octet-stream"
@@ -1379,6 +1492,29 @@ def _parse_task_list_query(request: Request) -> tuple[int, str | None]:
     if cursor is not None and (not cursor or not _CURSOR_TOKEN.fullmatch(cursor)):
         raise ProductTaskApiError(400, "invalid_cursor", "the Task cursor is invalid")
     return page_size, cursor
+
+
+def _parse_review_report_query(request: Request) -> tuple[str, str, str]:
+    raw_query = request.scope.get("query_string", b"")
+    if not isinstance(raw_query, bytes) or len(raw_query) > 1024:
+        raise ProductTaskApiError(
+            422, "invalid_request", "the Product review report selectors are invalid"
+        )
+    parameters = request.query_params
+    keys = {"run_id", "artifact_id", "sha256"}
+    if set(parameters.keys()) != keys:
+        raise ProductTaskApiError(
+            422, "invalid_request", "the Product review report selectors are invalid"
+        )
+    selected: list[str] = []
+    for key in ("run_id", "artifact_id", "sha256"):
+        values = parameters.getlist(key)
+        if len(values) != 1:
+            raise ProductTaskApiError(
+                422, "invalid_request", "the Product review report selectors are invalid"
+            )
+        selected.append(values[0])
+    return selected[0], selected[1], selected[2]
 
 
 def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | None) -> None:
@@ -1514,6 +1650,47 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
     async def get_product_task(request: Request, project_id: str, task_id: str) -> JSONResponse:
         detail = await run_in_threadpool(_service(request).get_task, project_id, task_id)
         return JSONResponse(detail, headers={"Cache-Control": "no-store"})
+
+    @router.get(
+        "/projects/{project_id}/tasks/{task_id}/review-report",
+        summary="Read the exact current Product review report",
+        description=(
+            "Returns a canonical published ProductChangeReport only when all supplied selectors "
+            "match the Task's unchanged current review target. The report's head commit is a "
+            "published commit identity; this read does not inspect current workspace state or "
+            "assert correctness or continued review eligibility."
+        ),
+        openapi_extra={
+            "parameters": [
+                {"name": "run_id", "in": "query", "required": True, "schema": {"type": "string"}},
+                {
+                    "name": "artifact_id",
+                    "in": "query",
+                    "required": True,
+                    "schema": {"type": "string"},
+                },
+                {
+                    "name": "sha256",
+                    "in": "query",
+                    "required": True,
+                    "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                },
+            ]
+        },
+    )
+    async def get_product_review_report(
+        request: Request, project_id: str, task_id: str
+    ) -> JSONResponse:
+        run_id, artifact_id, sha256 = _parse_review_report_query(request)
+        body = await run_in_threadpool(
+            _service(request).get_review_report,
+            project_id,
+            task_id,
+            run_id,
+            artifact_id,
+            sha256,
+        )
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
     @router.get(
         "/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}",

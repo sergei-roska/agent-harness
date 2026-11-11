@@ -27,6 +27,7 @@ from agent_harness.contracts import (
     TaskRecord,
     TaskState,
 )
+from agent_harness.contracts.evaluation import ProductChangeReport, encode_change_report
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
 from agent_harness.contracts.product_task_resume import ProductTaskResumeRequest
 from agent_harness.control_plane import product_api
@@ -1546,6 +1547,44 @@ def _review_target_case(
     return stored
 
 
+def _review_report_case(
+    resources: FakeResources,
+    *,
+    task_id: str = "task.product-api.report",
+    content: bytes | None = None,
+) -> tuple[StoredTaskRecord, ArtifactRecord, bytes]:
+    stored = _detail_task(task_id=task_id)
+    report_content = content or encode_change_report(
+        ProductChangeReport(
+            project_id=PROJECT_ID,
+            task_id=task_id,
+            branch_name="feature/report",
+            base_commit_id="a" * 40,
+            head_commit_id="b" * 40,
+            diff_stat="1 file changed",
+            final_message="Published change summary",
+        )
+    )
+    record = _detail_artifact(
+        stored,
+        "artifact.product-api.report",
+        run_id=stored.current_run.run_id if stored.current_run else None,
+        digest=hashlib.sha256(report_content).hexdigest(),
+        byte_count=len(report_content),
+        media_type="application/json",
+    )
+    reference = ArtifactReference(artifact_id=record.artifact_id, scope=record.scope)
+    stored = _review_target_case(
+        resources,
+        task_id,
+        result_references=(reference,),
+        artifact_records=(record,),
+    )
+    key = (PROJECT_ID, task_id, record.scope.run_id, record.artifact_id)
+    resources.artifacts.contents[key] = report_content
+    return stored, record, report_content
+
+
 def test_product_task_detail_returns_exact_task_run_and_declared_artifact_metadata() -> None:
     service, resources, _ = make_service()
     stored = _detail_task()
@@ -2126,6 +2165,411 @@ def test_product_task_detail_openapi_documents_read_only_route() -> None:
 
     assert operation["summary"] == "Read one Product Task"
     assert {item["name"] for item in operation["parameters"]} == {"project_id", "task_id"}
+
+
+def _review_report_path(task_id: str, record: ArtifactRecord, *, query: str | None = None) -> str:
+    selectors = (
+        f"run_id={record.scope.run_id}&artifact_id={record.artifact_id}"
+        f"&sha256={record.content_sha256}"
+        if query is None
+        else query
+    )
+    return f"/api/v1/product/projects/{PROJECT_ID}/tasks/{task_id}/review-report?{selectors}"
+
+
+def test_product_review_report_returns_exact_canonical_current_target() -> None:
+    service, resources, _ = make_service()
+    stored, record, content = _review_report_case(resources)
+
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, record),
+    )
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "target": {
+            "run_id": record.scope.run_id,
+            "artifact_id": record.artifact_id,
+            "sha256": record.content_sha256,
+            "byte_count": len(content),
+            "media_type": "application/json",
+        },
+        "report": {
+            "schema_version": 1,
+            "report_kind": "PRODUCT_CHANGE_REPORT",
+            "project_id": PROJECT_ID,
+            "task_id": stored.task.task_id,
+            "branch_name": "feature/report",
+            "base_commit_id": "a" * 40,
+            "head_commit_id": "b" * 40,
+            "diff_stat": "1 file changed",
+            "final_message": "Published change summary",
+        },
+    }
+    assert len(resources.artifacts.read_calls) == 1
+    assert resources.review_runner.calls == []
+    assert resources.submissions.register_calls == 0
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "",
+        "run_id=run.product-api.detail&artifact_id=artifact.product-api.report",
+        "run_id=run.product-api.detail&artifact_id=artifact.product-api.report&sha256="
+        + "a" * 64
+        + "&extra=unexpected",
+        "run_id=run.product-api.detail&run_id=run.product-api.detail&"
+        "artifact_id=artifact.product-api.report&sha256=" + "a" * 64,
+        "run_id=run.product-api.detail&artifact_id=artifact.product-api.report&sha256=" + "A" * 64,
+        "x=" + "a" * 1024,
+    ],
+)
+def test_product_review_report_rejects_malformed_selectors_without_reading_bytes(
+    query: str,
+) -> None:
+    service, resources, _ = make_service()
+    stored, record, _ = _review_report_case(resources)
+
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, record, query=query),
+    )
+
+    assert response.status_code == 422
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert resources.artifacts.read_calls == []
+
+
+def test_product_review_report_rejects_mismatched_target_before_content_read() -> None:
+    service, resources, _ = make_service()
+    stored, record, _ = _review_report_case(resources)
+    query = f"run_id={record.scope.run_id}&artifact_id={record.artifact_id}&sha256={'c' * 64}"
+
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, record, query=query),
+    )
+
+    assert response.status_code == 409
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_review_target_changed"
+    assert resources.artifacts.read_calls == []
+
+
+def test_product_review_report_without_current_target_does_not_read_content() -> None:
+    service, resources, _ = make_service()
+    stored = _detail_task(task_id="task.product-api.no-report-target")
+    resources.tasks.records[(PROJECT_ID, stored.task.task_id)] = stored
+    assert stored.current_run is not None
+    resources.execution.runs[stored.current_run] = _detail_run(stored)
+
+    response = request(
+        make_app(service),
+        "GET",
+        f"/api/v1/product/projects/{PROJECT_ID}/tasks/{stored.task.task_id}"
+        "/review-report?run_id=run.product-api.detail&artifact_id=artifact.product-api.report&sha256="
+        + "a"
+        * 64,
+    )
+
+    assert response.status_code == 409
+    assert response.headers["cache-control"] == "no-store"
+    assert resources.artifacts.read_calls == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'{"report_kind":"PRODUCT_CHANGE_REPORT","report_kind":"PRODUCT_CHANGE_REPORT"}',
+        b'{ "report_kind": "PRODUCT_CHANGE_REPORT" }',
+        b"not json",
+    ],
+)
+def test_product_review_report_rejects_noncanonical_or_invalid_bytes_safely(
+    content: bytes,
+) -> None:
+    service, resources, _ = make_service()
+    stored, record, _ = _review_report_case(resources, content=content)
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, record),
+    )
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_review_report_unavailable"
+    assert content.decode(errors="ignore") not in response.content.decode()
+
+
+def test_product_review_report_missing_bytes_is_sanitized() -> None:
+    service, resources, _ = make_service()
+    stored, record, _ = _review_report_case(resources)
+    resources.artifacts.contents.clear()
+
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, record),
+    )
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_review_report_unavailable"
+    assert "locator" not in response.content.decode()
+
+
+def test_product_review_report_rejects_foreign_report_identity_safely() -> None:
+    service, resources, _ = make_service()
+    foreign = ProductChangeReport(
+        project_id=PROJECT_ID,
+        task_id="task.product-api.foreign",
+        branch_name="feature/report",
+        base_commit_id="a" * 40,
+        head_commit_id="b" * 40,
+        diff_stat="1 file changed",
+        final_message="Foreign report",
+    )
+    stored, record, _ = _review_report_case(resources, content=encode_change_report(foreign))
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, record),
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "product_review_report_unavailable"
+    assert "Foreign report" not in response.content.decode()
+
+
+def test_product_review_report_refuses_oversized_metadata_before_content_read() -> None:
+    service, resources, _ = make_service()
+    stored, record, _ = _review_report_case(resources)
+    oversized = record.model_copy(update={"byte_count": 1_048_577})
+    reference = ArtifactReference(artifact_id=record.artifact_id, scope=record.scope)
+    resources.execution.artifacts[
+        (PROJECT_ID, stored.task.task_id, record.scope.run_id, record.artifact_id)
+    ] = oversized
+    stored = _review_target_case(
+        resources,
+        stored.task.task_id,
+        result_references=(reference,),
+        artifact_records=(oversized,),
+    )
+
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, oversized),
+    )
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert resources.artifacts.read_calls == []
+
+
+def test_product_review_report_refuses_wrong_media_type_before_content_read() -> None:
+    service, resources, _ = make_service()
+    stored, record, _ = _review_report_case(resources)
+    wrong_media = record.model_copy(update={"media_type": "text/plain"})
+    reference = ArtifactReference(artifact_id=record.artifact_id, scope=record.scope)
+    stored = _review_target_case(
+        resources,
+        stored.task.task_id,
+        result_references=(reference,),
+        artifact_records=(wrong_media,),
+    )
+
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, wrong_media),
+    )
+
+    assert response.status_code == 503
+    assert resources.artifacts.read_calls == []
+
+
+def test_product_review_report_rechecks_task_revision_after_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, resources, _ = make_service()
+    stored, record, _ = _review_report_case(resources)
+    original_read = resources.artifacts.read_artifact
+
+    def read_then_advance(record_value: ArtifactRecord) -> bytes | None:
+        content = original_read(record_value)
+        current = resources.tasks.records[(PROJECT_ID, stored.task.task_id)]
+        resources.tasks.records[(PROJECT_ID, stored.task.task_id)] = current.model_copy(
+            update={"storage_revision": current.storage_revision + 1}
+        )
+        return content
+
+    monkeypatch.setattr(resources.artifacts, "read_artifact", read_then_advance)
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, record),
+    )
+
+    assert response.status_code == 409
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_review_target_changed"
+
+
+def test_product_review_report_binds_content_digest_across_history_aba(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, resources, _ = make_service()
+    stored, record_a, content_a = _review_report_case(resources)
+    report_b = ProductChangeReport(
+        project_id=PROJECT_ID,
+        task_id=stored.task.task_id,
+        branch_name="feature/reporx",
+        base_commit_id="a" * 40,
+        head_commit_id="c" * 40,
+        diff_stat="2 file changed",
+        final_message="Published change summarv",
+    )
+    content_b = encode_change_report(report_b)
+    assert len(content_b) == len(content_a)
+    record_b = _detail_artifact(
+        stored,
+        record_a.artifact_id,
+        run_id=record_a.scope.run_id,
+        digest=hashlib.sha256(content_b).hexdigest(),
+        byte_count=len(content_b),
+        media_type="application/json",
+    )
+    key = (PROJECT_ID, stored.task.task_id, record_a.scope.run_id, record_a.artifact_id)
+    original_history_read = resources.execution.get_artifact
+    original_content_read = resources.artifacts.read_artifact
+    history_reads = 0
+
+    def history_with_transient_b(reference: ArtifactReference) -> ArtifactRecord | None:
+        nonlocal history_reads
+        history_reads += 1
+        if history_reads == 3:
+            resources.execution.artifacts[key] = record_b
+            resources.artifacts.contents[key] = content_b
+            return record_b
+        return original_history_read(reference)
+
+    def content_read_then_restore_a(record_value: ArtifactRecord) -> bytes | None:
+        content = original_content_read(record_value)
+        resources.execution.artifacts[key] = record_a
+        resources.artifacts.contents[key] = content_a
+        return content
+
+    monkeypatch.setattr(resources.execution, "get_artifact", history_with_transient_b)
+    monkeypatch.setattr(resources.artifacts, "read_artifact", content_read_then_restore_a)
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, record_a),
+    )
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_review_report_unavailable"
+    assert history_reads == 3
+    assert resources.execution.artifacts[key] == record_a
+    assert resources.artifacts.contents[key] == content_a
+    assert len(resources.artifacts.read_calls) == 1
+
+
+def test_product_review_report_rejects_changed_candidate_after_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, resources, _ = make_service()
+    stored, record, _ = _review_report_case(resources)
+    new_report = ProductChangeReport(
+        project_id=PROJECT_ID,
+        task_id=stored.task.task_id,
+        branch_name="feature/newer",
+        base_commit_id="a" * 40,
+        head_commit_id="c" * 40,
+        diff_stat="2 files changed",
+        final_message="New candidate",
+    )
+    new_content = encode_change_report(new_report)
+    new_digest = hashlib.sha256(new_content).hexdigest()
+    new_record = _detail_artifact(
+        stored,
+        "artifact.product-api.new-report",
+        run_id=record.scope.run_id,
+        digest=new_digest,
+        byte_count=len(new_content),
+        media_type="application/json",
+    )
+    new_reference = ArtifactReference(artifact_id=new_record.artifact_id, scope=new_record.scope)
+    original_read = resources.artifacts.read_artifact
+
+    def read_then_replace_target(record_value: ArtifactRecord) -> bytes | None:
+        content = original_read(record_value)
+        current = resources.tasks.records[(PROJECT_ID, stored.task.task_id)]
+        resources.execution.artifacts[
+            (PROJECT_ID, stored.task.task_id, new_record.scope.run_id, new_record.artifact_id)
+        ] = new_record
+        resources.tasks.records[(PROJECT_ID, stored.task.task_id)] = current.model_copy(
+            update={
+                "task": current.task.model_copy(update={"result_artifact_refs": (new_reference,)})
+            }
+        )
+        return content
+
+    monkeypatch.setattr(resources.artifacts, "read_artifact", read_then_replace_target)
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, record),
+    )
+
+    assert response.status_code == 409
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_review_target_changed"
+
+
+def test_product_review_report_refuses_final_resource_validation_failure() -> None:
+    service, resources, _ = make_service()
+    stored, record, content = _review_report_case(resources)
+    resources.validate_errors[3] = RuntimeError("private resource path")
+
+    response = request(
+        make_app(service),
+        "GET",
+        _review_report_path(stored.task.task_id, record),
+    )
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "product_review_report_unavailable"
+    assert content.decode() not in response.content.decode()
+    assert "private resource path" not in response.content.decode()
+    assert len(resources.artifacts.read_calls) == 1
+
+
+def test_product_review_report_route_documents_exact_selectors() -> None:
+    service, _, _ = make_service()
+    operation = make_app(service).openapi()["paths"][
+        "/api/v1/product/projects/{project_id}/tasks/{task_id}/review-report"
+    ]["get"]
+
+    assert operation["summary"] == "Read the exact current Product review report"
+    assert {parameter["name"] for parameter in operation["parameters"]} == {
+        "project_id",
+        "task_id",
+        "run_id",
+        "artifact_id",
+        "sha256",
+    }
 
 
 def _task_with_artifact(
