@@ -13,7 +13,7 @@ import hashlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal, Protocol, cast
@@ -76,6 +76,7 @@ from agent_harness.state.product_task_resumes import (
     ProductTaskResumeStoreFull,
     StoredProductTaskResumeRequest,
 )
+from agent_harness.state.runtime_control import RuntimeControlHead
 from agent_harness.state.tasks import (
     StoredTaskRecord,
     TaskKey,
@@ -107,6 +108,12 @@ class ProductTaskApiError(Exception):
         self.code = code
         self.message = message
         super().__init__(message)
+
+
+class _ProductRuntimeHeadReader(Protocol):
+    """Read-only access to the existing Product Runtime control head."""
+
+    def get_head(self) -> RuntimeControlHead: ...
 
 
 class ProductTaskSnapshotSelector(Protocol):
@@ -395,13 +402,77 @@ class ProductTaskSubmissionService:
         resources: _ProductTaskApiResources,
         *,
         snapshot_selector: ProductTaskSnapshotSelector,
+        runtime_head_reader: _ProductRuntimeHeadReader | None = None,
+        expected_runtime_id: str | None = None,
     ) -> None:
         if not callable(getattr(resources, "validate", None)):
             raise ValueError("existing Product Runtime resources are required")
         if not callable(getattr(snapshot_selector, "select_snapshot", None)):
             raise ValueError("a server-owned Product snapshot selector is required")
+        if (runtime_head_reader is None) != (expected_runtime_id is None):
+            raise ValueError("Product Runtime journal binding is incomplete")
+        if runtime_head_reader is not None and not callable(
+            getattr(runtime_head_reader, "get_head", None)
+        ):
+            raise ValueError("a read-only Product Runtime head reader is required")
+        if expected_runtime_id is not None:
+            try:
+                _ID.validate_python(expected_runtime_id, strict=True)
+            except (ValidationError, TypeError, ValueError) as error:
+                raise ValueError("Product Runtime identity is invalid") from error
         self._resources = resources
         self._snapshot_selector = snapshot_selector
+        self._runtime_head_reader = runtime_head_reader
+        self._expected_runtime_id = expected_runtime_id
+
+    def runtime_status(self) -> dict[str, Any]:
+        """Return validated journal facts without observing or claiming process liveness."""
+        reader = self._runtime_head_reader
+        expected_runtime_id = self._expected_runtime_id
+        if reader is None or expected_runtime_id is None:
+            raise _runtime_status_unavailable()
+        try:
+            self._resources.validate()
+            try:
+                head = reader.get_head()
+            finally:
+                self._resources.validate()
+            if not isinstance(head, RuntimeControlHead):
+                raise ValueError("Runtime control head is invalid or mismatched")
+            head = RuntimeControlHead.model_validate(head.model_dump(warnings=False), strict=True)
+            if head.runtime_id != expected_runtime_id:
+                raise ValueError("Runtime control head is invalid or mismatched")
+            owner = head.owner
+            if owner is not None and (
+                owner.identity.runtime_id != expected_runtime_id
+                or owner.identity.generation != head.last_generation
+            ):
+                raise ValueError("Runtime control owner does not match the bound Runtime")
+            observed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+            return {
+                "runtime_id": head.runtime_id,
+                "observed_at": observed_at,
+                "journal_revision": head.revision,
+                "last_generation": head.last_generation,
+                "recovery_only": head.recovery_only,
+                "recorded_owner": (
+                    None
+                    if owner is None
+                    else {
+                        "state": owner.state,
+                        "generation": owner.identity.generation,
+                        "created_at": owner.created_at.isoformat().replace("+00:00", "Z"),
+                        "updated_at": owner.updated_at.isoformat().replace("+00:00", "Z"),
+                        "finished_at": (
+                            None
+                            if owner.finished_at is None
+                            else owner.finished_at.isoformat().replace("+00:00", "Z")
+                        ),
+                    }
+                ),
+            }
+        except Exception as error:
+            raise _runtime_status_unavailable() from error
 
     def list_projects(self) -> tuple[ProductProjectSummaryBody, ...]:
         """Read current metadata for the unique Projects bound to existing resources."""
@@ -1320,7 +1391,12 @@ def open_existing_product_task_submission_service(
         project_ids = {binding.project_id for binding in resources.bindings}
         if not snapshot_selector.project_ids.issubset(project_ids):
             raise ValueError("a snapshot binding names a Project outside the Product Runtime")
-        return ProductTaskSubmissionService(resources, snapshot_selector=snapshot_selector)
+        return ProductTaskSubmissionService(
+            resources,
+            snapshot_selector=snapshot_selector,
+            runtime_head_reader=commands,
+            expected_runtime_id=runtime_id,
+        )
     except Exception as error:
         raise ProductTaskApiCompositionError(
             "existing Product API resources are unavailable or changed"
@@ -1336,6 +1412,14 @@ def _unavailable() -> ProductTaskApiError:
 def _projects_unavailable() -> ProductTaskApiError:
     return ProductTaskApiError(
         503, "product_projects_unavailable", "the Product Projects are unavailable"
+    )
+
+
+def _runtime_status_unavailable() -> ProductTaskApiError:
+    return ProductTaskApiError(
+        503,
+        "product_runtime_status_unavailable",
+        "the Product Runtime journal status is unavailable",
     )
 
 
@@ -1547,6 +1631,19 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
             {"projects": [item.model_dump(mode="json") for item in projects]},
             headers={"Cache-Control": "no-store"},
         )
+
+    @router.get(
+        "/runtime/status",
+        summary="Read recorded Product Runtime lifecycle status",
+        description=(
+            "Returns the existing Product Runtime control journal head. Owner state is the last "
+            "recorded lifecycle fact and may be stale with respect to operating system processes; "
+            "this endpoint does not inspect process liveness."
+        ),
+    )
+    async def get_product_runtime_status(request: Request) -> JSONResponse:
+        status = await run_in_threadpool(_service(request).runtime_status)
+        return JSONResponse(status, headers={"Cache-Control": "no-store"})
 
     @router.post("/projects/{project_id}/tasks")
     async def submit_product_task(

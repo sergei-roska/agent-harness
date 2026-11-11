@@ -30,6 +30,12 @@ from agent_harness.contracts import (
 from agent_harness.contracts.evaluation import ProductChangeReport, encode_change_report
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
 from agent_harness.contracts.product_task_resume import ProductTaskResumeRequest
+from agent_harness.contracts.runtime import (
+    LocalProcessIdentity,
+    RuntimeOwnerIdentity,
+    RuntimeOwnerRecord,
+    RuntimeState,
+)
 from agent_harness.control_plane import product_api
 from agent_harness.control_plane.app import create_app
 from agent_harness.control_plane.product_api import ProductTaskSubmissionService
@@ -48,6 +54,7 @@ from agent_harness.state.product_submissions import (
     ProductSubmissionReceipt,
     StoredProductSubmission,
 )
+from agent_harness.state.runtime_control import RuntimeControlHead
 from agent_harness.state.sqlite_product_task_cancellations import (
     SQLiteProductTaskCancellationStore,
 )
@@ -524,15 +531,76 @@ def make_service(
     selected_project: ProjectDefinition | None = None,
     selected_snapshot: ConfigurationSnapshot | None = None,
     selector: FixedSnapshotSelector | None = None,
+    *,
+    runtime_head_reader: Any = None,
+    expected_runtime_id: str | None = None,
 ) -> tuple[ProductTaskSubmissionService, FakeResources, FixedSnapshotSelector]:
     selected_project = selected_project or project()
     selected_snapshot = selected_snapshot or snapshot(selected_project)
     resources = FakeResources(selected_project, selected_snapshot)
     selected_selector = selector or FixedSnapshotSelector()
     return (
-        ProductTaskSubmissionService(cast(Any, resources), snapshot_selector=selected_selector),
+        ProductTaskSubmissionService(
+            cast(Any, resources),
+            snapshot_selector=selected_selector,
+            runtime_head_reader=runtime_head_reader,
+            expected_runtime_id=expected_runtime_id,
+        ),
         resources,
         selected_selector,
+    )
+
+
+class FakeRuntimeHeadReader:
+    def __init__(self, head: object | None = None, error: Exception | None = None) -> None:
+        self.head = head
+        self.error = error
+        self.calls = 0
+
+    def get_head(self) -> object:
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return self.head
+
+
+def _runtime_control_head(
+    owner_state: RuntimeState | None = None,
+    *,
+    runtime_id: str = "runtime.product-api",
+    owner_runtime_id: str | None = None,
+    owner_generation: int = 3,
+    revision: int = 17,
+    recovery_only: bool = False,
+) -> RuntimeControlHead:
+    owner = None
+    if owner_state is not None:
+        terminal = owner_state in ("STOPPED", "FAILED")
+        owner = RuntimeOwnerRecord(
+            identity=RuntimeOwnerIdentity(
+                runtime_id=runtime_id if owner_runtime_id is None else owner_runtime_id,
+                generation=owner_generation,
+                owner_token="a" * 64,
+            ),
+            process=LocalProcessIdentity(
+                boot_id="01234567-89ab-cdef-0123-456789abcdef",
+                pid=123,
+                start_time_ticks=456,
+            ),
+            state=owner_state,
+            created_at=NOW - timedelta(minutes=2),
+            updated_at=NOW - timedelta(minutes=1),
+            finished_at=NOW - timedelta(minutes=1) if terminal else None,
+            reason=(
+                "private owner reason" if owner_state in ("RECOVERY_REQUIRED", "FAILED") else None
+            ),
+        )
+    return RuntimeControlHead(
+        runtime_id=runtime_id,
+        revision=revision,
+        last_generation=owner_generation if owner is not None else 0,
+        owner=owner,
+        recovery_only=recovery_only,
     )
 
 
@@ -793,6 +861,205 @@ def test_product_project_list_requires_product_composition_and_loopback_host() -
     service, _, _ = make_service()
     response = request(
         make_app(service), "GET", "/api/v1/product/projects", host="example.invalid:8766"
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "forbidden_host"
+
+
+def test_product_runtime_status_reports_only_the_existing_journal_head() -> None:
+    head = _runtime_control_head("RUNNING", recovery_only=True)
+    reader = FakeRuntimeHeadReader(head)
+    service, resources, _ = make_service(
+        runtime_head_reader=reader,
+        expected_runtime_id="runtime.product-api",
+    )
+
+    response = request(make_app(service), "GET", "/api/v1/product/runtime/status")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert set(body) == {
+        "runtime_id",
+        "observed_at",
+        "journal_revision",
+        "last_generation",
+        "recovery_only",
+        "recorded_owner",
+    }
+    assert body["runtime_id"] == "runtime.product-api"
+    assert body["journal_revision"] == 17
+    assert body["last_generation"] == 3
+    assert body["recovery_only"] is True
+    assert datetime.fromisoformat(body["observed_at"].replace("Z", "+00:00")).tzinfo is not None
+    assert body["recorded_owner"] == {
+        "state": "RUNNING",
+        "generation": 3,
+        "created_at": (NOW - timedelta(minutes=2)).isoformat().replace("+00:00", "Z"),
+        "updated_at": (NOW - timedelta(minutes=1)).isoformat().replace("+00:00", "Z"),
+        "finished_at": None,
+    }
+    serialized = response.content.decode("utf-8")
+    for secret_or_process_fact in (
+        "owner_token",
+        "aaaaaaaaaaaaaaaa",
+        "boot_id",
+        "01234567-89ab-cdef-0123-456789abcdef",
+        '"pid"',
+        '"process"',
+        '"lock"',
+        '"reason"',
+        "private owner reason",
+    ):
+        assert secret_or_process_fact not in serialized
+    assert reader.calls == 1
+    assert resources.validate_calls == 2
+
+
+def test_product_runtime_status_keeps_no_owner_distinct_from_a_recorded_state() -> None:
+    reader = FakeRuntimeHeadReader(
+        RuntimeControlHead(
+            runtime_id="runtime.product-api",
+            revision=0,
+            last_generation=0,
+            recovery_only=False,
+        )
+    )
+    service, resources, _ = make_service(
+        runtime_head_reader=reader,
+        expected_runtime_id="runtime.product-api",
+    )
+
+    response = request(make_app(service), "GET", "/api/v1/product/runtime/status")
+
+    assert response.status_code == 200
+    assert response.json()["recorded_owner"] is None
+    assert "state" not in response.json()
+    assert response.json()["last_generation"] == 0
+    assert resources.validate_calls == 2
+
+
+@pytest.mark.parametrize(
+    "owner_state",
+    ["STARTING", "RUNNING", "STOPPING", "RECOVERY_REQUIRED", "STOPPED", "FAILED"],
+)
+def test_product_runtime_status_projects_each_recorded_owner_lifecycle_state(
+    owner_state: RuntimeState,
+) -> None:
+    reader = FakeRuntimeHeadReader(_runtime_control_head(owner_state))
+    service, _, _ = make_service(
+        runtime_head_reader=reader,
+        expected_runtime_id="runtime.product-api",
+    )
+
+    response = request(make_app(service), "GET", "/api/v1/product/runtime/status")
+
+    assert response.status_code == 200
+    assert response.json()["recorded_owner"]["state"] == owner_state
+    assert response.json()["recorded_owner"]["generation"] == 3
+
+
+@pytest.mark.parametrize("failure", ["reader", "before_validation", "after_validation"])
+def test_product_runtime_status_fails_closed_without_leaking_reader_or_resource_errors(
+    failure: str,
+) -> None:
+    reader = FakeRuntimeHeadReader(
+        _runtime_control_head("RUNNING"),
+        error=RuntimeError("/private/runtime-control.sqlite owner token secret"),
+    )
+    service, resources, _ = make_service(
+        runtime_head_reader=reader,
+        expected_runtime_id="runtime.product-api",
+    )
+    if failure == "before_validation":
+        resources.validate_errors[1] = RuntimeError("private first validation detail")
+    elif failure == "after_validation":
+        reader.error = None
+        resources.validate_errors[2] = RuntimeError("private final validation detail")
+
+    response = request(make_app(service), "GET", "/api/v1/product/runtime/status")
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "error": {
+            "code": "product_runtime_status_unavailable",
+            "message": "the Product Runtime journal status is unavailable",
+        }
+    }
+    assert "/private/runtime-control.sqlite" not in response.content.decode("utf-8")
+    assert "secret" not in response.content.decode("utf-8")
+    assert resources.validate_calls == (1 if failure == "before_validation" else 2)
+    assert reader.calls == (0 if failure == "before_validation" else 1)
+
+
+@pytest.mark.parametrize("bad_head", [object(), "invalid", None])
+def test_product_runtime_status_rejects_wrong_missing_and_malformed_heads(
+    bad_head: object,
+) -> None:
+    if bad_head == "invalid":
+        bad_head = RuntimeControlHead.model_construct(
+            runtime_id="runtime.product-api",
+            revision=-1,
+            last_generation=0,
+            owner=None,
+            recovery_only=False,
+        )
+    reader = FakeRuntimeHeadReader(bad_head)
+    service, resources, _ = make_service(
+        runtime_head_reader=reader,
+        expected_runtime_id="runtime.product-api",
+    )
+
+    response = request(make_app(service), "GET", "/api/v1/product/runtime/status")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "product_runtime_status_unavailable"
+    assert resources.validate_calls == 2
+
+
+@pytest.mark.parametrize("wrong_runtime_id", ["runtime.foreign", "runtime.product-api"])
+def test_product_runtime_status_rejects_wrong_runtime_and_nested_owner_binding(
+    wrong_runtime_id: str,
+) -> None:
+    head = (
+        RuntimeControlHead(
+            runtime_id="runtime.foreign",
+            revision=1,
+            last_generation=0,
+            recovery_only=False,
+        )
+        if wrong_runtime_id == "runtime.foreign"
+        else _runtime_control_head("RUNNING", owner_runtime_id="runtime.foreign")
+    )
+    reader = FakeRuntimeHeadReader(head)
+    service, resources, _ = make_service(
+        runtime_head_reader=reader,
+        expected_runtime_id="runtime.product-api",
+    )
+
+    response = request(make_app(service), "GET", "/api/v1/product/runtime/status")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "product_runtime_status_unavailable"
+    assert resources.validate_calls == 2
+
+
+def test_product_runtime_status_requires_composed_reader_and_protected_route() -> None:
+    service, _, _ = make_service()
+    response = request(make_app(service), "GET", "/api/v1/product/runtime/status")
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "product_runtime_status_unavailable"
+
+    service, _, _ = make_service(
+        runtime_head_reader=FakeRuntimeHeadReader(_runtime_control_head()),
+        expected_runtime_id="runtime.product-api",
+    )
+    response = request(
+        make_app(service),
+        "GET",
+        "/api/v1/product/runtime/status",
+        host="example.invalid:8766",
     )
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "forbidden_host"
