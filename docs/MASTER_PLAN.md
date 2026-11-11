@@ -5872,3 +5872,24 @@ independent critic reran and approved the test. The API uses a test-only resourc
 not exercise the full Runtime resource factory or owner process, artifact-byte tampering, or restart
 after partial closure. This is offline evidence only; full T1 and P3 remain open. No live provider,
 account, credential, model, or paid action was used.
+
+## 310. M2-P3 proof append transaction-interior crash recovered offline (2026-11-11)
+
+Source test commit: `0150c99` (`test: cover proof append transaction crash recovery`). The installed-
+wheel recovery matrix adds `txn_exit`. In the child, a test-only wrapper around the real invocation
+store transaction waits until `append_process_use_event` has inserted and reread a `PROVEN_EMPTY`
+row, verifies sequence 2 and `connection.in_transaction`, writes a marker, and calls `os._exit(76)`
+before the original transaction context can commit.
+
+After child death, parent readback verifies both generation-2 process-use histories still contain
+only `OBSERVED`; the uncommitted proof is absent, the exact START is PENDING with
+`RECOVERY_REQUIRED`, the child is absent, the owner lock is available, and Task/Run/Invocation facts
+are unchanged. Retrying the same START takes fresh observations, appends exactly one
+`PROVEN_EMPTY` per process use, reaches generation 3, and STOPs cleanly.
+
+The source-external Python 3.13.12 selector
+`/tmp/m2-p3-txn-selector.70GXGz/venv/bin/python -m pytest -q 'tests/unit/test_product_process_controller_recovery.py::test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement[txn_exit]'`
+passed (1 test); scoped Ruff lint/format and `git diff --check` passed. An independent critic reran
+the selector and approved the change. This proves process death before SQLite commit, not power-loss
+durability, death during `COMMIT`, or real systemd/cgroup containment. Full P3 and M2 remain open; no
+live provider or account action was used.

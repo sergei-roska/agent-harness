@@ -533,6 +533,11 @@ The same test now also exits recovery with code 72 after proof construction and 
 append wrapper, but before the SQLite append is called. Both process-use records remain
 `OBSERVED`-only at that point; the same START retry writes one proof per record and stops cleanly.
 This covers a crash before append starts, not death inside a transaction. See [section 301](docs/MASTER_PLAN.md#301-m2-p3-installed-owner-retries-before-proof-append-child-exit-2026-11-11).
+The new `txn_exit` mode kills the installed child after the real `PROVEN_EMPTY` insert and reread,
+while the SQLite transaction is open and before commit. Parent readback confirms the proof rolled
+back; exact START retry writes one proof per process use, preserves Task/Run/Invocation facts, reaches
+generation 3 and STOPs cleanly. This is not power-loss or real systemd/cgroup evidence; full P3
+remains open. See [section 310](docs/MASTER_PLAN.md#310-m2-p3-proof-append-transaction-interior-crash-recovered-offline-2026-11-11).
 
 An additional installed-wheel exact-stop regression injects one failure before the exact-unit stopper
 delegates. The failed recovery preserves generation 2 as `RECOVERY_REQUIRED`, the same pending START,

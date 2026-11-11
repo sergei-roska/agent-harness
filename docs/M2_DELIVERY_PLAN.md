@@ -1285,10 +1285,16 @@ The host-independent recovery-helper suite covers a durable `PROVEN_EMPTY` appen
 acknowledgement is lost, followed by recovery re-entry with fresh observations and no duplicate
 proof. An installed-wheel `CODEX_PROCESS_BOUND_V1` owner test now also commits one proof, loses its
 acknowledgement, and retries the exact pending START through generation 3 before a successful STOP.
-The injected error occurs after the SQLite commit returns; it does not simulate abrupt process death
-inside the append or establish actual systemd/cgroup behavior. Full P3 acceptance remains open. See
+The existing acknowledgement cases occur after the SQLite commit returns. A new installed-wheel
+`txn_exit` mode instead exits after the actual `PROVEN_EMPTY` insert and validated reread while the
+SQLite transaction remains open, before commit. Parent readback confirms rollback to the two
+`OBSERVED`-only records; retrying the exact START appends one proof per use, preserves Task/Run/
+Invocation facts, reaches generation 3, and STOPs cleanly. This closes the transaction-interior
+process-death point only; it does not simulate power loss or establish actual systemd/cgroup
+behavior. Full P3 acceptance remains open. See
 [MASTER_PLAN section 258](MASTER_PLAN.md#258-m2-p3-lost-acknowledgement-proof-append-retry-tested-offline-2026-11-10)
-and [section 298](MASTER_PLAN.md#298-m2-p3-installed-owner-retries-lost-proof-ack-2026-11-11).
+and [section 298](MASTER_PLAN.md#298-m2-p3-installed-owner-retries-lost-proof-ack-2026-11-11),
+[section 310](MASTER_PLAN.md#310-m2-p3-proof-append-transaction-interior-crash-recovered-offline-2026-11-11).
 
 Partial current-host scope evidence: all 11 `requires_user_manager` tests in
 `tests/unit/test_codex_scope_launch.py` passed across three explicit locked-uv runs using the fake
