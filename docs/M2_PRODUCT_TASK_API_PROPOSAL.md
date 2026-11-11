@@ -9,8 +9,8 @@ Neither submission nor resume may dispatch in the stopping generation. The stand
 Product submission queue and one-record owner reconciler are implemented and independently accepted
 offline; the existing-only queue is pinned as a fixed Product Runtime resource, and tracked owner-loop
 submission delivery is implemented offline. The protected submission POST, bounded Task list GET,
-read-only Task detail GET, verified artifact-byte GET, and queue-only Task resume and cancellation
-POSTs are implemented.
+read-only Task detail GET, verified artifact-byte GET, verified review-report GET, and queue-only
+Task resume and cancellation POSTs are implemented.
 `POST /api/v1/product/projects/{project_id}/tasks`
 queues a request; `GET /api/v1/product/projects/{project_id}/tasks` reads current TaskStore heads;
 `GET /api/v1/product/projects/{project_id}/tasks/{task_id}` reads one exact Product Task;
@@ -101,7 +101,11 @@ result of the exact current Run while an unreviewed Task waits for approval; oth
 The field contains Run ID, artifact ID, digest, size and media type from declared metadata. It is
 not proof of content, current workspace HEAD, continued eligibility or review authorization. The
 POST revalidates under the Task lock, and exact retry of a stored decision remains available even
-when the field is null. The UI does not review or start Runtime. See
+when the field is null. The review-report GET requires exact Run, artifact ID and digest selectors;
+it verifies and decodes canonical bytes and rechecks the target, journal revision and resources.
+The returned report describes a published commit, not current workspace HEAD. The UI does not yet
+show this report, review or start Runtime. See
+[MASTER_PLAN section 286](MASTER_PLAN.md#286-m2-product-review-report-read-api-2026-11-11),
 [MASTER_PLAN section 285](MASTER_PLAN.md#285-m2-product-review-target-metadata-2026-11-11),
 [MASTER_PLAN section 284](MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11),
 [MASTER_PLAN section 283](MASTER_PLAN.md#283-m2-product-task-resume-ui-2026-11-11),
@@ -116,6 +120,7 @@ when the field is null. The UI does not review or start Runtime. See
 | `GET /projects/{project_id}/tasks` | Return a bounded, cursor-paged Project-scoped Task list. |
 | `GET /projects/{project_id}/tasks/{task_id}` | Return one Task's authoritative journal state, linked Run summary, available results and evidence provenance. |
 | `GET /projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}` | Return bytes for one Task-declared, digest-verified result artifact. |
+| `GET /projects/{project_id}/tasks/{task_id}/review-report` | Read a verified canonical report for the exact current review target. |
 | `POST /projects/{project_id}/tasks/{task_id}/cancel` | Persist a cancellation request and report request status separately from Task outcome. |
 | `POST /projects/{project_id}/tasks/{task_id}/review` | Record the user's decision over the exact published result, then allow existing Product closure to finish. |
 | `POST /projects/{project_id}/tasks/{task_id}/resume` | Ask the existing owner path to recover or continue this Task; never retry an unresolved provider invocation. |
