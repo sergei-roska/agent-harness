@@ -5341,3 +5341,25 @@ is added. The 78 focused API tests passed, including selection, ambiguous and re
 target refusal and exact replay. Independent review reran the tests and approved. Scoped Ruff/format,
 mypy and diff checks passed. M2, complete T1, P3, R1 and live admission remain open. No live provider,
 account, credential, model or paid action was used.
+
+## 286. M2 Product review report read API (2026-11-11)
+
+Source commit: `b6be8f1`.
+
+A protected `GET /api/v1/product/projects/{project_id}/tasks/{task_id}/review-report` now reads the
+canonical published change report for the exact current review target. Required Run, artifact and
+SHA-256 selectors must match the candidate before content is read. The route rejects unknown or
+duplicate selectors, verifies recorded bytes and directly compares their size and digest with the
+captured target, then decodes the existing canonical report format and checks Project/Task scope.
+It rechecks the target, Task journal revision and resources before returning no-store structured
+metadata and report fields. Stale targets conflict; missing, corrupt or inconsistent evidence fails
+closed without returning content. Report size is bounded to 1 MiB.
+
+The report describes a published commit and diff statistics, not current workspace HEAD, complete
+file diffs, correctness or continued review eligibility. Review POST remains authoritative under the
+Task lock. The 99 focused API tests passed; a strengthened same-length substitution regression also
+passed separately. Scoped Ruff/format, mypy and diff checks passed. Independent review identified an
+inconsistent-history substitution gap; direct byte binding closed it, and review approved after
+rerunning the suite. This is an offline API slice, not a UI viewer or review action. M2, complete T1,
+P3, R1 and live admission remain open. No live provider, account, credential, model or paid action was
+used.

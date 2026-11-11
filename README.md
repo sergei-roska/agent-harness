@@ -12,8 +12,9 @@ otherwise attempts Product discovery. The Product view can queue Task, cancellat
 requests. Receipts describe request handling, not Task outcomes. Artifact metadata can link to a
 server-verified download; metadata alone does not verify bytes. Runtime and review actions are not
 exposed. See [MASTER_PLAN section 284](docs/MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11).
-Task detail also exposes a metadata-only review candidate when the selected result is unambiguous;
-the server rechecks any review decision. See [MASTER_PLAN section 285](docs/MASTER_PLAN.md#285-m2-product-review-target-metadata-2026-11-11).
+Task detail exposes a metadata-only review candidate when the selected result is unambiguous. A
+separate API reads its verified canonical report; the server rechecks any review decision. See
+[MASTER_PLAN section 286](docs/MASTER_PLAN.md#286-m2-product-review-report-read-api-2026-11-11).
 
 An offline owner probe exposed an unresolved M2-R1 safety gap: after a verified quota failure, an
 error observing another candidate can leave the Task RUNNING without an observation-retry delay.
@@ -202,12 +203,13 @@ projects cancellation from retained journals, and defers requests across STOP. P
 actions and full end-to-end API acceptance remain open. See the
 [Product cancellation storage protocol](docs/PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md) and
 [MASTER_PLAN section 264](docs/MASTER_PLAN.md#264-m2-t1-product-task-cancellation-owner-delivery-implemented-offline-2026-11-10).
-Seven protected Product Task routes are implemented in
+Eight protected Product Task routes are implemented in
 [control_plane/product_api.py](src/agent_harness/control_plane/product_api.py):
 `POST /api/v1/product/projects/{project_id}/tasks` and
 `GET /api/v1/product/projects/{project_id}/tasks`,
 `GET /api/v1/product/projects/{project_id}/tasks/{task_id}`,
-`GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}`, and
+`GET /api/v1/product/projects/{project_id}/tasks/{task_id}/artifacts/{artifact_id}`,
+`GET /api/v1/product/projects/{project_id}/tasks/{task_id}/review-report`, and
 `POST /api/v1/product/projects/{project_id}/tasks/{task_id}/review`, plus
 `POST /api/v1/product/projects/{project_id}/tasks/{task_id}/resume` and
 `POST /api/v1/product/projects/{project_id}/tasks/{task_id}/cancel`. Submission, resume, and
