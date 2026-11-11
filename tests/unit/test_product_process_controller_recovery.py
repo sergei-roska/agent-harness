@@ -1028,10 +1028,10 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
                 candidate.process.wait(timeout=10)
 
 
-@pytest.mark.parametrize("failure_mode", ("exception", "exit"))
+@pytest.mark.parametrize("failure_mode", ("exception", "exit", "preappend_exit"))
 def test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement(
     tmp_path: Path,
-    failure_mode: Literal["exception", "exit"],
+    failure_mode: Literal["exception", "exit", "preappend_exit"],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1112,6 +1112,14 @@ marker = Path(sys.argv[1])
 failure_mode = sys.argv[2]
 original_append = SQLiteProviderInvocationStore.append_process_use_event
 def lose_first_proof_ack(self, event):
+    if (
+        event.event_kind == "PROVEN_EMPTY"
+        and not marker.exists()
+        and failure_mode == "preappend_exit"
+    ):
+        marker.write_text(f"entered:{failure_mode}\n", encoding="ascii")
+        import os
+        os._exit(72)
     stored = original_append(self, event)
     if event.event_kind == "PROVEN_EMPTY" and not marker.exists():
         marker.write_text(f"committed:{failure_mode}\n", encoding="ascii")
@@ -1222,12 +1230,18 @@ raise SystemExit(main())
         interrupted = controller.start(retry)
         assert interrupted.command is not None and interrupted.command.outcome == "PENDING"
         assert interrupted.wait_status == "TIMED_OUT"
-        assert marker.read_text(encoding="ascii") == f"committed:{failure_mode}\n", (
-            launch_marker.read_text(encoding="ascii")
+        marker_state = (
+            f"entered:{failure_mode}\n"
+            if failure_mode == "preappend_exit"
+            else f"committed:{failure_mode}\n"
         )
-        if failure_mode == "exit":
+        assert marker.read_text(encoding="ascii") == marker_state, launch_marker.read_text(
+            encoding="ascii"
+        )
+        if failure_mode in ("exit", "preappend_exit"):
             assert len(recovery_children) == 1
-            assert recovery_children[0].poll() == 73
+            expected_exit_code = 72 if failure_mode == "preappend_exit" else 73
+            assert recovery_children[0].poll() == expected_exit_code
         pending = controller.inspect(retry.command_id)
         assert pending.command is not None and pending.command.outcome == "PENDING"
         assert pending.head is not None and pending.head.owner is not None
@@ -1247,8 +1261,12 @@ raise SystemExit(main())
             for record in partial.records
             if [event.event_kind for event in record.events] == ["OBSERVED"]
         ]
-        assert len(proof_records) == 1
-        assert len(observed_records) == 1
+        if failure_mode == "preappend_exit":
+            assert len(proof_records) == 0
+            assert len(observed_records) == 2
+        else:
+            assert len(proof_records) == 1
+            assert len(observed_records) == 1
 
         recovered = controller.start(retry)
         assert recovered.wait_status == "RESOLVED"
@@ -1256,7 +1274,7 @@ raise SystemExit(main())
         retried_launch = launch_marker.read_text(encoding="ascii")
         assert "product_offline_owner_process" in retried_launch
         assert retry.command_id in retried_launch
-        assert marker.read_text(encoding="ascii") == f"committed:{failure_mode}\n"
+        assert marker.read_text(encoding="ascii") == marker_state
         third_owner = (
             recovered.inspection.head.owner if recovered.inspection.head is not None else None
         )
