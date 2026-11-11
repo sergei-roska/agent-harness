@@ -540,6 +540,13 @@ START remains pending; retry reuses both proofs without duplicates, reaches gene
 cleanly, while Task/Run/Invocation facts remain unchanged. This is offline fake evidence and does not
 simulate death inside a SQLite transaction or real systemd/cgroup behavior. Full P3 remains open. See
 [section 303](docs/MASTER_PLAN.md#303-m2-p3-installed-owner-recovers-after-final-proof-child-exit-2026-11-11).
+The active-Task recovery test now also exits with code 76 after the exact process proof is accepted
+and before the original interrupted Attempt is written as `UNKNOWN`. The proof records are durable,
+while Task/Run/Invocation remain unchanged at the crash point. Retrying the same START reconciles the
+original Attempt as `FAILED` with `RUNNER` authority and `UNKNOWN` effects, retaining its invocation
+identity and checkpoint evidence. This action-free fake case does not assert a total Attempt or turn
+count and does not establish real systemd/cgroup behavior. Full P3 remains open. See [section
+304](docs/MASTER_PLAN.md#304-m2-p3-installed-owner-recovers-before-unknown-attempt-write-2026-11-11).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

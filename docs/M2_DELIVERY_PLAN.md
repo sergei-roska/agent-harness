@@ -1404,6 +1404,21 @@ Ruff lint/format and `git diff --check` passed. This is offline fake installed-w
 real systemd/cgroup or provider behavior, and does not simulate death inside an open SQLite
 transaction. Full P3 remains open. See [MASTER_PLAN section 303](MASTER_PLAN.md#303-m2-p3-installed-owner-recovers-after-final-proof-child-exit-2026-11-11).
 
+The installed-wheel active-Task recovery regression now also exits after exact process-boundary
+proof is accepted and immediately before `ProductRunner._write_bundle` persists the original
+interrupted Attempt as `UNKNOWN`. A test-only child wrapper matches the exact Task and Attempt,
+writes an external marker, then exits with code 76 without calling the original Run write. The fake
+fixture has no planned or live actions, so retry can use the protocol's automatic Runner
+reconciliation. At the crash point both process-use records are already `OBSERVED, PROVEN_EMPTY`,
+while the same START is PENDING, generation 2 is `RECOVERY_REQUIRED`, process is ABSENT, owner lock
+is AVAILABLE, and the original Task/Run/Invocation are unchanged. Retrying the same START records
+the original Attempt as `FAILED` with `RUNNER` reconciliation, `UNKNOWN` effects, and checkpoint
+evidence. Its invocation identity is retained and no proof duplicates appear. The test does not
+assert a total Attempt or turn count after recovery. The focused three-mode selector passed (3
+passed); the independent critic passed the new mode. Ruff lint/format and `git diff --check` passed.
+Evidence is offline fake only; it does not establish live-provider or real systemd/cgroup behavior.
+Full P3 remains open. See [MASTER_PLAN section 304](MASTER_PLAN.md#304-m2-p3-installed-owner-recovers-before-unknown-attempt-write-2026-11-11).
+
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps
