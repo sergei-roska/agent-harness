@@ -46,7 +46,10 @@ fence, durable migration baseline, and runtime changes remain open. See
 The [ExecutionStore v2 migration direction](docs/M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) is
 independently reviewed; its maintenance fence, durable baseline and migration are not implemented.
 The independently reviewed [maintenance direction](docs/M2_MAINTENANCE_AUTHORITY_PROTOCOL.md)
-defines required admission and process fences; no authority or OS enforcement is implemented.
+defines required admission and process fences; no authority or OS enforcement is implemented. A
+read-only check of the local systemd manager found lifecycle controls but no nonce-bound lease API;
+local AppArmor evidence did not verify a same-UID database fence. The manager-only option remains
+unverified and migration stays disabled. See [MASTER_PLAN section 295](docs/MASTER_PLAN.md#295-m2-maintenance-manager-feasibility-assessment-2026-11-11).
 ExecutionStore v1 writes now recheck format identity and metadata after taking the SQLite write
 lock, preventing a checked writer from writing after an intervening format change. See
 [MASTER_PLAN section 276](docs/MASTER_PLAN.md#276-m2-executionstore-post-lock-format-check-2026-11-10).

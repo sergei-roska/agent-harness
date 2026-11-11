@@ -5539,3 +5539,19 @@ baseline, migration, bounded store APIs, AccountBinding persistence, provider id
 and RUNNING retry implementation are not complete. No runtime behavior changed. Documentation
 diff, local link target, whitespace, and ASCII checks passed; no application test was required or
 run. No live provider, account, credential, model or paid action was used. R1 and M2 remain open.
+
+## 295. M2 maintenance manager feasibility assessment (2026-11-11)
+
+A read-only assessment of the local systemd 259.9 manager found unit/job lifecycle methods but no
+native nonce-bound maintenance lease or authenticated status method. Both user and system managers
+reported `degraded`; this did not establish service readiness or containment. AppArmor was enabled
+in the kernel, but the inspected process was `unconfined` and the loaded profile set could not be
+verified. The available evidence therefore does not establish a same-UID SQLite fence. See the
+[maintenance authority protocol](M2_MAINTENANCE_AUTHORITY_PROTOCOL.md#local-system-manager-assessment-2026-11-11)
+and its references to the official systemd Manager D-Bus API and execution documentation.
+
+No host or service configuration changed. This does not rule out a separately implemented helper,
+but the existing-manager option remains unverified. A privileged broker remains a separate
+product/platform decision. No maintenance authority, MAC/cgroup fence, baseline, or migration was
+implemented or exercised; v2 migration stays disabled. No provider, account, credential, model, or
+paid action was used.

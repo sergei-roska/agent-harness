@@ -73,6 +73,30 @@ Two deployment choices remain open:
    them. This adds an always-on privileged service and needs a separate platform/product decision;
    this protocol does not assume it is approved.
 
+## Local system manager assessment (2026-11-11)
+
+A read-only check of this development host found systemd `259.9-0ubuntu0.1` for both the user and
+system managers. D-Bus introspection exposed unit/job lifecycle operations, but no manager method
+for nonce-bound maintenance leases or authenticated maintenance status. This is a finding about
+the inspected manager API, not proof that a separately installed helper could not implement that
+contract. The official [systemd Manager D-Bus API](https://freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
+documents service-manager operations; the project still needs an explicit authority for its signed,
+fresh, caller-bound lease protocol.
+
+Both managers reported `degraded`; lifecycle methods were present, but this check did not establish
+reliable production service readiness, enrolled unit coverage, cgroup emptiness, or process
+containment. AppArmor was enabled at the kernel level, while the inspected process reported
+`unconfined`; the host did not permit verification of its loaded profile set. Therefore this host
+does not provide evidence that a MAC policy denies database access to untrusted same-UID processes.
+The [systemd execution documentation](https://freedesktop.org/software/systemd/man/latest/systemd.exec.html)
+states that `AppArmorProfile=` is available for system services and unsupported for user services;
+this does not establish a configured or suitable policy on this host.
+
+No service, policy, account, or host configuration was changed. This assessment does not select a
+maintenance-authority implementation. The existing-manager option remains unverified, the broker
+option remains a separate product/platform decision, and the v2 baseline and migration remain
+disabled until a complete authority and OS/MAC fence is designed and verified.
+
 In either option, durable events and baselines belong in an administrator-controlled authority
 store outside the Runtime root, for example
 `/var/lib/agent-harness/maintenance/authority.sqlite` and
