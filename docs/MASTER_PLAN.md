@@ -5409,3 +5409,22 @@ retry across reload with failed detail, verified closure, keyboard rejection, FA
 decision suppression and a dark 390-pixel viewport without horizontal overflow. These mocks do not
 establish backend or live-owner behavior. Complete T1, P3, R1, live admission and M2 remain open. No
 live provider, account, credential, model or paid action was used.
+
+## 289. M2 Product Runtime journal status API (2026-11-11)
+
+Source commit: `3bf9dc7`.
+
+The protected `GET /api/v1/product/runtime/status` reads the existing Product Runtime control
+journal through the same command service already opened by Product API composition. It returns
+only the bound Runtime ID, server read time, journal revision, last generation, recovery-only flag,
+and nullable recorded owner state, generation and lifecycle timestamps. A null owner remains null;
+no STOPPED state is inferred. Existing resources are revalidated around the read, and invalid,
+missing, mismatched or unavailable state fails closed with a sanitized no-store response.
+
+The read time is not a heartbeat. Recorded lifecycle state can be stale relative to the OS process;
+the route does not inspect process liveness, locks, containment, readiness or dispatch safety, and it
+does not register commands or create resources. It omits process identity, tokens, paths, digests and
+raw reasons. The Product UI does not yet display this status. The 126 focused API and composition
+tests passed; scoped Ruff/format, mypy and diff checks passed. Independent production review approved
+and separately ran the same focused tests. M2, P3, R1 and live admission remain open. No live
+provider, account, credential, model or paid action was used.
