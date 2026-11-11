@@ -3789,9 +3789,16 @@ print(json.dumps({
     assert before_spawn_report["final_owner_lock"] == "AVAILABLE"
 
 
-@pytest.mark.parametrize("failure_call", (1, 2), ids=("first-page", "second-page"))
+@pytest.mark.parametrize(
+    ("failure_call", "populated_history"),
+    ((1, False), (2, False), (2, True)),
+    ids=("first-page", "second-page-empty-history", "second-page-populated-history"),
+)
 def test_installed_wheel_task_page_failure_fences_recovery_without_data_changes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_call: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_call: int,
+    populated_history: bool,
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     root, first = _startup_root(tmp_path, command_id="command.p3.task-page-first")
@@ -3822,7 +3829,143 @@ def test_installed_wheel_task_page_failure_fences_recovery_without_data_changes(
             snapshot_id="snapshot.p3-task-page-failure",
         )
     )
+    seeded_attempt = None
+    seeded_invocation = None
     if failure_call == 2:
+        if populated_history:
+            from agent_harness.contracts import (
+                AttemptRecord,
+                ProviderEventBatch,
+                ProviderExecutionRequest,
+                ProviderExecutionResult,
+                StepRecord,
+            )
+            from agent_harness.providers import FakeProviderAdapter, ProviderAdapterResult
+            from agent_harness.state import ExecutionWriteRequest, ProviderInvocationPlan
+
+            scope = RunScope(project_id="project.alpha", task_id=task_key.task_id, run_id="run.1")
+            seeded_run = resources.execution.get_run_bundle(scope)
+            assert seeded_run is not None
+            snapshot = seeded_run.bundle.snapshot
+            agent = next(item for item in snapshot.agents if item.agent_id == "agent.fake")
+            profile = next(
+                item for item in snapshot.profiles if item.profile_id == agent.profile_id
+            )
+            started_at = seeded_run.bundle.run.created_at
+            finished_at = seeded_run.bundle.task.updated_at
+            step = StepRecord(
+                step_id="step.p3-populated-history",
+                scope=scope,
+                description="Retained fake provider execution history",
+                agent_id=agent.agent_id,
+                state="RUNNING",
+                created_at=started_at,
+                updated_at=started_at,
+            )
+            step_bundle = seeded_run.bundle.model_copy(update={"steps": (step,)})
+            step_receipt = resources.execution.write_run_bundle(
+                ExecutionWriteRequest(
+                    write_id="write.p3-populated-history-step",
+                    bundle=step_bundle,
+                    expected_revision=seeded_run.storage_revision,
+                )
+            )
+            seeded_attempt = AttemptRecord(
+                attempt_id="attempt.p3-populated-history",
+                scope=scope,
+                step_id=step.step_id,
+                agent_id=agent.agent_id,
+                provider_id=agent.provider_id,
+                profile_id=profile.profile_id,
+                attempt_number=1,
+                outcome="RUNNING",
+                created_at=started_at,
+                updated_at=started_at,
+                started_at=started_at,
+            )
+            running_bundle = step_receipt.stored.bundle.model_copy(
+                update={"attempts": (seeded_attempt,)}
+            )
+            running_receipt = resources.execution.write_run_bundle(
+                ExecutionWriteRequest(
+                    write_id="write.p3-populated-history-running",
+                    bundle=running_bundle,
+                    expected_revision=step_receipt.stored.storage_revision,
+                )
+            )
+            plan = ProviderInvocationPlan(
+                request=ProviderExecutionRequest(
+                    request_id="request.p3-populated-history",
+                    snapshot_id=snapshot.snapshot_id,
+                    scope=scope,
+                    step_id=step.step_id,
+                    attempt_id=seeded_attempt.attempt_id,
+                    agent_id=agent.agent_id,
+                    profile_id=profile.profile_id,
+                    provider=FakeProviderAdapter.identity,
+                    instructions="Explicit local fake fixture request.",
+                    workspace_ref=snapshot.project.workspace_ref,
+                    timeout_seconds=30,
+                )
+            )
+            resources.invocations.register_invocation(plan)
+            resources.invocations.mark_dispatched(plan.key)
+            resources.invocations.record_response(
+                plan.key,
+                ProviderAdapterResult(
+                    exchange=ProviderEventBatch(
+                        request=plan.request,
+                        result=ProviderExecutionResult(
+                            request_id=plan.request.request_id,
+                            scope=scope,
+                            attempt_id=seeded_attempt.attempt_id,
+                            outcome="SUCCEEDED",
+                            started_at=started_at,
+                            finished_at=finished_at,
+                            observed_at=finished_at,
+                            process_terminated=True,
+                            effects="COMPLETE",
+                        ),
+                    )
+                ),
+            )
+            seeded_invocation = resources.invocations.get_invocation_for_attempt(
+                scope, seeded_attempt.attempt_id
+            )
+            assert seeded_invocation is not None and seeded_invocation.phase == "RECEIVED"
+            assert seeded_invocation.receipt is not None
+            retained_result = seeded_invocation.receipt.response.exchange.result
+            assert retained_result is not None and retained_result.outcome == "SUCCEEDED"
+            step = step.model_copy(
+                update={
+                    "state": "COMPLETED",
+                    "updated_at": finished_at,
+                    "finished_at": finished_at,
+                }
+            )
+            seeded_attempt = seeded_attempt.model_copy(
+                update={
+                    "outcome": "SUCCEEDED",
+                    "updated_at": finished_at,
+                    "finished_at": finished_at,
+                }
+            )
+            completed_bundle = running_receipt.stored.bundle.model_copy(
+                update={
+                    "steps": (step,),
+                    "attempts": (seeded_attempt,),
+                    "run": running_receipt.stored.bundle.run.model_copy(
+                        update={"updated_at": finished_at}
+                    ),
+                }
+            )
+            resources.execution.write_run_bundle(
+                ExecutionWriteRequest(
+                    write_id="write.p3-populated-history-completed",
+                    bundle=completed_bundle,
+                    expected_revision=running_receipt.stored.storage_revision,
+                )
+            )
 
         async def seed_remaining_tasks() -> None:
             for index in range(128):
@@ -3838,10 +3981,20 @@ def test_installed_wheel_task_page_failure_fences_recovery_without_data_changes(
     before_task = resources.tasks.get_task(task_key)
     before_run = resources.execution.get_run_bundle(scope)
     assert before_task is not None and before_run is not None
-    assert before_run.bundle.attempts == ()
+    if populated_history:
+        assert seeded_attempt is not None and before_run.bundle.attempts == (seeded_attempt,)
+        before_invocation = resources.invocations.get_invocation_for_attempt(
+            scope, seeded_attempt.attempt_id
+        )
+        assert before_invocation == seeded_invocation
+    else:
+        assert before_run.bundle.attempts == ()
+        before_invocation = None
     before_tasks = resources.tasks.list_project_tasks(
         "project.alpha", after=None, page_size=128
     ).items
+    if failure_call == 2:
+        assert task_key.task_id in {record.task.task_id for record in before_tasks}
     data_store_paths = tuple(
         root / name for name in ("tasks.sqlite", "execution.sqlite", "invocations.sqlite")
     )
@@ -4070,5 +4223,13 @@ print(
     assert resources.tasks.get_task(task_key) == before_task
     after_run = resources.execution.get_run_bundle(scope)
     assert after_run == before_run
-    assert after_run is not None and after_run.bundle.attempts == ()
+    assert after_run is not None
+    if populated_history:
+        assert seeded_attempt is not None and after_run.bundle.attempts == (seeded_attempt,)
+        assert (
+            resources.invocations.get_invocation_for_attempt(scope, seeded_attempt.attempt_id)
+            == before_invocation
+        )
+    else:
+        assert after_run.bundle.attempts == ()
     assert tuple(path.read_bytes() for path in data_store_paths) == before_data_stores
