@@ -115,6 +115,24 @@ whose `trigger_attempt_id` does not resolve to that exact failed Attempt and mat
 classification has no exclusion authority. If the current Task/Run has advanced past the trigger,
 the round is stale and cannot delay recovery of a newer open Attempt.
 
+### Attempt history authority gap
+
+Independent source review and a disposable model/preservation probe on 2026-11-11 found that
+`ExecutionBundle` does not enforce Attempt tuple order or retention across Run revisions. The
+SQLite ExecutionStore preservation validator checks other retained facts but permits a previously
+recorded Attempt to be removed or reordered. Runner append order is therefore not an authoritative
+latest-Attempt guarantee for every currently valid history. `failure_class()` also maps a missing or
+unsettled invocation to PROVIDER; that fallback is not evidence of a settled provider failure.
+
+Do not implement a tail-only quota containment guard as if those invariants existed. Scanning only
+the current head cannot detect a removed Attempt, and treating every retained older quota failure as
+active would incorrectly block some supported wait-resume and provider-retry flows. The existing
+exact-revision history API reloads the full Run history for each lookup; an unbounded per-revision
+scan is not a safe scheduler design. Define and independently review bounded history authority,
+identity, transition and invocation-settlement checks before using history for automatic failover
+or claiming a durable latest failure. This finding does not authorize a migration or establish an
+authenticated historical baseline. Current live-use restrictions remain in force.
+
 ## Retry round state
 
 Store failover round state in a versioned `QuotaObservationRound` field in the per-Run

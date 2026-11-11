@@ -23,7 +23,10 @@ does not check process liveness or readiness.
 An offline owner probe exposed an unresolved M2-R1 safety gap: after a verified quota failure, an
 error observing another candidate can leave the Task RUNNING without an observation-retry delay.
 A later owner visit loses the in-memory exclusion of the failed profile and may plan another
-Attempt after a fresh availability reading. This path is not accepted for live use. See
+Attempt after a fresh availability reading. Run bundle contracts do not currently guarantee Attempt
+ordering or preservation, so a simple latest-Attempt guard cannot establish the missing history.
+This path is not accepted for live use. See
+[MASTER_PLAN section 291](docs/MASTER_PLAN.md#291-m2-r1-attempt-history-authority-gap-2026-11-11) and
 [MASTER_PLAN section 271](docs/MASTER_PLAN.md#271-m2-r1-running-observation-retry-gap-2026-11-10).
 An independently reviewed [protocol direction](docs/M2_RUNNING_QUOTA_OBSERVATION_PROTOCOL.md)
 describes the intended durable retry and identity boundary; detailed contracts and implementation

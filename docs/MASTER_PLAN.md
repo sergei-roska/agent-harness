@@ -5449,3 +5449,23 @@ covered Runtime read, unavailable and null-owner states, Project changes, keyboa
 menu close/focus and a dark 390-pixel viewport without horizontal overflow. Browser mocks do not
 establish OS process or live-owner behavior. M2, P3, R1 and live admission remain open. No live
 provider, account, credential, model or paid action was used.
+
+## 291. M2-R1 Attempt history authority gap (2026-11-11)
+
+Independent source review and a disposable model/preservation probe found that an
+`ExecutionBundle` can satisfy current validation with Attempt tuples reordered, and that the SQLite
+ExecutionStore preservation validator does not reject removal of a prior Attempt. Runner helpers
+normally append Attempts, but that convention is not a durable contract for every valid history.
+A missing or unsettled invocation also falls through `failure_class()` to PROVIDER and cannot
+establish a settled failure.
+
+The proposed no-migration tail-based quota containment was not implemented: it could miss a newer
+quota failure, while a blanket scan of retained older failures could block legitimate quota-wait
+resume and provider-retry flows. The exact-revision history interface currently reloads the full Run
+history for each lookup; a naive unbounded scan would also burden owner visits and STOP. A bounded,
+independently reviewed history-authority and invocation-settlement contract is required before
+relying on these facts for automatic failover. This does not establish an authenticated historical
+baseline, migration or a fix for the R1 defect. The live-use restriction remains.
+
+This was a read-only source review and disposable local probe, not an application acceptance test.
+No provider, account, credential, model or paid action was used.
