@@ -3789,8 +3789,9 @@ print(json.dumps({
     assert before_spawn_report["final_owner_lock"] == "AVAILABLE"
 
 
+@pytest.mark.parametrize("failure_call", (1, 2), ids=("first-page", "second-page"))
 def test_installed_wheel_task_page_failure_fences_recovery_without_data_changes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_call: int
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     root, first = _startup_root(tmp_path, command_id="command.p3.task-page-first")
@@ -3821,6 +3822,18 @@ def test_installed_wheel_task_page_failure_fences_recovery_without_data_changes(
             snapshot_id="snapshot.p3-task-page-failure",
         )
     )
+    if failure_call == 2:
+
+        async def seed_remaining_tasks() -> None:
+            for index in range(128):
+                await cast(ProductRunner, binding.runner).submit(
+                    task_id=f"task.p3-task-page-seed-{index:03d}",
+                    goal="Keep this seeded Task unchanged during recovery.",
+                    acceptance_criteria=("The seeded Task remains unchanged.",),
+                    snapshot_id="snapshot.p3-task-page-failure",
+                )
+
+        asyncio.run(seed_remaining_tasks())
     scope = RunScope(project_id="project.alpha", task_id=task_key.task_id, run_id="run.1")
     before_task = resources.tasks.get_task(task_key)
     before_run = resources.execution.get_run_bundle(scope)
@@ -3923,6 +3936,7 @@ root = Path(sys.argv[1])
 runtime_id = "runtime.local"
 marker = Path(sys.argv[2])
 checkout = Path(sys.argv[3])
+failure_call = int(sys.argv[4])
 original_popen = subprocess.Popen
 bootstrap = r'''import json, os, sys
 from pathlib import Path
@@ -3931,20 +3945,37 @@ from agent_harness.state.sqlite_tasks import SQLiteTaskStore
 assert Path(agent_harness.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 assert not Path(agent_harness.__file__).resolve().is_relative_to(Path(sys.argv[2]).resolve())
 marker = Path(sys.argv[1])
-def fail(self, *args, **kwargs):
-    marker.write_text(
-        json.dumps(
-            {
-                "injected": True,
-                "pid": os.getpid(),
-                "isolated": sys.flags.isolated == 1,
-            }
-        ),
-        encoding="utf-8",
-    )
-    raise RuntimeError("injected Task-page scan failure")
-SQLiteTaskStore.list_project_tasks = fail
-sys.argv = ["product_owner_process", *sys.argv[3:]]
+original_list_project_tasks = SQLiteTaskStore.list_project_tasks
+failure_call = int(sys.argv[3])
+page_calls = 0
+first_page = None
+def fail_on_selected_page(self, project_id, *, after, page_size):
+    global page_calls, first_page
+    page_calls += 1
+    if page_calls == failure_call:
+        marker.write_text(
+            json.dumps(
+                {
+                    "injected": True,
+                    "pid": os.getpid(),
+                    "isolated": sys.flags.isolated == 1,
+                    "page_calls": page_calls,
+                    "cursor_non_null": after is not None,
+                    "first_page_count": None if first_page is None else len(first_page.items),
+                    "first_page_has_cursor": (
+                        None if first_page is None else first_page.next_cursor is not None
+                    ),
+                }
+            ),
+            encoding="utf-8",
+        )
+        raise RuntimeError("injected Task-page scan failure")
+    result = original_list_project_tasks(self, project_id, after=after, page_size=page_size)
+    if page_calls == 1:
+        first_page = result
+    return result
+SQLiteTaskStore.list_project_tasks = fail_on_selected_page
+sys.argv = ["product_owner_process", *sys.argv[4:]]
 from agent_harness.runtime.product_owner_process import main
 raise SystemExit(main())
 '''
@@ -3959,7 +3990,16 @@ def wrapped_popen(args, *pargs, **kwargs):
         and len(args) > 3
         and list(args[1:4]) == ["-I", "-m", owner_module]
     ):
-        args = [sys.executable, "-I", "-c", bootstrap, str(marker), str(checkout), *args[4:]]
+        args = [
+            sys.executable,
+            "-I",
+            "-c",
+            bootstrap,
+            str(marker),
+            str(checkout),
+            str(failure_call),
+            *args[4:],
+        ]
     return original_popen(args, *pargs, **kwargs)
 subprocess.Popen = wrapped_popen
 command = RuntimeCommand(
@@ -3987,7 +4027,16 @@ print(
 )
 """
     result = subprocess.run(
-        [str(external_python), "-I", "-c", script, str(root), str(marker), str(checkout)],
+        [
+            str(external_python),
+            "-I",
+            "-c",
+            script,
+            str(root),
+            str(marker),
+            str(checkout),
+            str(failure_call),
+        ],
         cwd=tmp_path,
         env={},
         check=False,
@@ -4000,6 +4049,11 @@ print(
     assert marker.exists(), (report, result.stderr)
     injection = json.loads(marker.read_text(encoding="utf-8"))
     assert injection["injected"] is True
+    assert injection["page_calls"] == failure_call
+    assert injection["cursor_non_null"] is (failure_call == 2)
+    if failure_call == 2:
+        assert injection["first_page_count"] == 128
+        assert injection["first_page_has_cursor"] is True
     launch = json.loads(marker.with_suffix(".launch").read_text(encoding="utf-8"))
     assert launch["empty_env"] is True
     assert injection["isolated"] is True
