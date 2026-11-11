@@ -1302,8 +1302,10 @@ raise SystemExit(main())
                 candidate.process.wait(timeout=10)
 
 
+@pytest.mark.parametrize("failure_mode", ("exception", "exit_after_delegate"))
 def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
     tmp_path: Path,
+    failure_mode: Literal["exception", "exit_after_delegate"],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1381,6 +1383,7 @@ def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
     original_popen = subprocess.Popen
     injection = {"armed": False}
     frozen_process: tuple[int, int] | None = None
+    recovery_children: list[subprocess.Popen[Any]] = []
     bootstrap = r"""import json, signal, sys
 from pathlib import Path
 import agent_harness
@@ -1392,29 +1395,70 @@ from agent_harness.runtime.product_offline_composition import (
 )
 assert Path(agent_harness.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 marker = Path(sys.argv[1])
+failure_mode = __FAILURE_MODE__
 original_stop = ProductOfflineComposition.stop_exact_unit
-def fail_first_task_stop(self, intent, parent, capsule, anchor, guard, previous):
-    if type(intent) is TaskAttemptProcessUseIntentV2:
-        if not marker.exists():
-            marker.write_text(
-                json.dumps({"intent_id": intent.process_use_id, "unit_name": intent.unit_name}),
-                encoding="ascii",
-            )
-            raise RuntimeError("injected exact TaskAttempt process-use stop failure")
+original_observe = ProductOfflineComposition.observe_exact_unit
+async def record_stopped_observation(self, intent, parent, capsule, anchor):
+    result = await original_observe(self, intent, parent, capsule, anchor)
+    if (
+        type(intent) is TaskAttemptProcessUseIntentV2
+        and result.status == "PRESENT_STOPPED"
+        and marker.exists()
+    ):
         retained = json.loads(marker.read_text(encoding="ascii"))
-        if retained != {"intent_id": intent.process_use_id, "unit_name": intent.unit_name}:
-            raise RuntimeError("retry selected a different TaskAttempt process-use intent")
+        retained["stopped_observations"] = retained.get("stopped_observations", 0) + 1
+        marker.write_text(json.dumps(retained), encoding="ascii")
+    return result
+ProductOfflineComposition.observe_exact_unit = record_stopped_observation
+async def fail_first_task_stop(self, intent, parent, capsule, anchor, guard, previous):
+    if type(intent) is TaskAttemptProcessUseIntentV2:
         record = self._read_record(intent, capsule)
         if record is None:
             raise RuntimeError("fake TaskAttempt process-use identity disappeared")
+        current = {
+            "intent_id": intent.process_use_id,
+            "unit_name": intent.unit_name,
+            "pid": record["pid"],
+            "start_time_ticks": record["start_time_ticks"],
+            "stop_calls": 0,
+            "delegate_completed": False,
+            "stopped_observations": 0,
+        }
+        if marker.exists():
+            current.update(json.loads(marker.read_text(encoding="ascii")))
+            if (
+                current["intent_id"] != intent.process_use_id
+                or current["unit_name"] != intent.unit_name
+                or current["pid"] != record["pid"]
+                or current["start_time_ticks"] != record["start_time_ticks"]
+            ):
+                raise RuntimeError("retry selected a different TaskAttempt process-use identity")
+        current["stop_calls"] += 1
+        marker.write_text(json.dumps(current), encoding="ascii")
+        if failure_mode == "exception" and current["stop_calls"] == 1:
+            raise RuntimeError("injected exact TaskAttempt process-use stop failure")
         if _process_status(record["pid"], record["start_time_ticks"]) == "LIVE":
             _signal_exact_process(record["pid"], record["start_time_ticks"], signal.SIGCONT)
+        result = await original_stop(self, intent, parent, capsule, anchor, guard, previous)
+        if _process_status(record["pid"], record["start_time_ticks"]) != "ABSENT":
+            raise RuntimeError(
+                "delegated TaskAttempt unit stop did not make the exact process absent"
+            )
+        if failure_mode == "exit_after_delegate" and not current["delegate_completed"]:
+            current["delegate_completed"] = True
+            marker.write_text(json.dumps(current), encoding="ascii")
+            import os
+            os._exit(74)
+        current["delegate_completed"] = True
+        marker.write_text(json.dumps(current), encoding="ascii")
+        return result
     return original_stop(self, intent, parent, capsule, anchor, guard, previous)
 ProductOfflineComposition.stop_exact_unit = fail_first_task_stop
 sys.argv = ["product_offline_owner_process", *sys.argv[2:]]
 from agent_harness.runtime.product_offline_owner_process import main
 raise SystemExit(main())
 """
+    bootstrap = bootstrap.replace("__FAILURE_MODE__", repr(failure_mode))
 
     def wrapped_popen(args: Any, *pargs: Any, **kwargs: Any) -> subprocess.Popen[Any]:
         if (
@@ -1425,7 +1469,10 @@ raise SystemExit(main())
             == ["-I", "-m", "agent_harness.runtime.product_offline_owner_process"]
         ):
             args = [sys.executable, "-I", "-c", bootstrap, str(marker), *args[4:]]
-        return original_popen(args, *pargs, **kwargs)
+        child = original_popen(args, *pargs, **kwargs)
+        if injection["armed"] and args[2:3] == ["-c"]:
+            recovery_children.append(child)
+        return child
 
     try:
         first = controller.start(
@@ -1518,10 +1565,18 @@ raise SystemExit(main())
         assert failed.wait_status != "RESOLVED"
         assert marker.exists()
         marker_value = json.loads(marker.read_text(encoding="ascii"))
-        assert marker_value == {
-            "intent_id": task_use.intent.process_use_id,
-            "unit_name": task_use.intent.unit_name,
-        }
+        assert marker_value["intent_id"] == task_use.intent.process_use_id
+        assert marker_value["unit_name"] == task_use.intent.unit_name
+        assert marker_value["pid"] == frozen_process[0]
+        assert marker_value["start_time_ticks"] == frozen_process[1]
+        if failure_mode == "exit_after_delegate":
+            assert len(recovery_children) == 1
+            assert recovery_children[0].poll() == 74
+            assert marker_value["stop_calls"] == 1
+            assert marker_value["delegate_completed"] is True
+        else:
+            assert marker_value["stop_calls"] == 1
+            assert marker_value["delegate_completed"] is False
         pending = controller.inspect(retry.command_id)
         assert pending.command is not None and pending.command.outcome == "PENDING"
         assert pending.head is not None and pending.head.owner is not None
@@ -1540,7 +1595,9 @@ raise SystemExit(main())
             if record.intent.process_use_id == task_use.intent.process_use_id
         )
         assert [event.event_kind for event in failed_task_use.events] == ["OBSERVED"]
-        assert _process_status(*frozen_process) == "LIVE"
+        assert _process_status(*frozen_process) == (
+            "ABSENT" if failure_mode == "exit_after_delegate" else "LIVE"
+        )
         assert resources.tasks.get_task(task_key) == before_task
         assert resources.execution.get_run_bundle(scope) == before_run
         assert (
@@ -1551,7 +1608,14 @@ raise SystemExit(main())
         assert recovered.wait_status == "RESOLVED"
         assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
         assert marker.exists()
-        assert json.loads(marker.read_text(encoding="ascii")) == marker_value
+        recovered_marker = json.loads(marker.read_text(encoding="ascii"))
+        if failure_mode == "exit_after_delegate":
+            assert recovered_marker["stop_calls"] == 1
+            assert recovered_marker["delegate_completed"] is True
+            assert recovered_marker["stopped_observations"] >= 1
+        else:
+            assert recovered_marker["stop_calls"] == 2
+            assert recovered_marker["delegate_completed"] is True
         third_owner = (
             recovered.inspection.head.owner if recovered.inspection.head is not None else None
         )
