@@ -526,6 +526,14 @@ available owner lock and `OBSERVED`-only process-use records. Retrying that STAR
 process-use/unit identity, proves the exact TaskAttempt unit empty once, reaches generation 3 and
 stops cleanly. This is offline fake evidence, not real systemd/cgroup evidence; full P3 remains open.
 See [section 299](docs/MASTER_PLAN.md#299-m2-p3-installed-owner-retries-failed-exact-unit-stop-2026-11-11).
+The exact-stop regression now also exits the recovery child with code 74 after the fake exact stopper
+returns and the retained TaskAttempt PID/start identity is absent, but before recovery receives the
+stop acknowledgement. The same START remains PENDING with generation 2 `RECOVERY_REQUIRED` and
+`OBSERVED`-only process-use records. Retry recognizes the stopped unit without a second stop call,
+records one proof per process use, reaches generation 3, and STOPs cleanly. The fixture orders the
+TaskAttempt before the quota observation because its fake subtree check is profile-wide. Focused and
+independent checks passed; this remains offline fake evidence, not real systemd/cgroup behavior.
+Full P3 remains open. See [section 302](docs/MASTER_PLAN.md#302-m2-p3-installed-owner-recovers-after-task-stop-child-exit-2026-11-11).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

@@ -1378,6 +1378,20 @@ exception and post-commit exit modes. This crash occurs before the append begins
 SQLite transaction. Evidence remains offline fake only, not real systemd/cgroup or provider
 behavior. Full P3 remains open. See [MASTER_PLAN section 301](MASTER_PLAN.md#301-m2-p3-installed-owner-retries-before-proof-append-child-exit-2026-11-11).
 
+The installed-wheel exact-unit stop recovery regression now also covers abrupt child exit after the
+exact TaskAttempt stopper returns and the retained PID/start identity is absent, but before the
+coordinator receives the acknowledgement. A test-only recovery wrapper exits with code 74 at that
+boundary. The same START remains PENDING with generation 2 `RECOVERY_REQUIRED`, process ABSENT,
+owner lock AVAILABLE, unchanged Task/Run/invocation facts, and `OBSERVED`-only process-use records.
+Retry observes the stopped TaskAttempt without calling the stopper again, appends one
+`PROVEN_EMPTY` per record, reaches generation 3, and STOPs cleanly. The test assigns deterministic
+process-use ID prefixes so TaskAttempt sorts before quota observation; the fake subtree observer
+checks all live units in the profile and would otherwise refuse before reaching this injected stop.
+The focused installed-wheel selector passed both exception and exit modes (2 passed in 49.38
+seconds); an independent critic also passed the exit mode. Ruff lint/format and `git diff --check`
+passed. Evidence is offline fake only, not real systemd/cgroup or provider behavior; full P3 remains
+open. See [MASTER_PLAN section 302](MASTER_PLAN.md#302-m2-p3-installed-owner-recovers-after-task-stop-child-exit-2026-11-11).
+
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps

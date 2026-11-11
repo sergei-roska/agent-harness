@@ -5688,3 +5688,30 @@ prior accepted results for the unchanged exception and post-commit exit cases. R
 transaction. The evidence is limited to the offline fake AppServer and installed-wheel owner
 composition, not real systemd/cgroup or live-provider behavior. Full P3 recovery, crash/refusal,
 cancellation and host process-containment acceptance remain open.
+
+## 302. M2-P3 installed owner recovers after Task stop child exit (2026-11-11)
+
+Source test commits: `faf07b0` (`test: cover post-stop acknowledgement loss`) and `c928f1b`
+(`test: stabilize exact-stop recovery ordering`). The installed-wheel exact-stop test adds an
+abrupt-exit mode after the fake exact-unit stopper returns and the retained TaskAttempt PID/start
+identity is absent, but before recovery receives the `UnitStopResult`. The recovery child writes an
+external marker and calls `os._exit(74)` at that boundary. The prior exception mode, which fails
+before delegation, remains covered.
+
+After exit 74, the same START remains PENDING with generation 2 `RECOVERY_REQUIRED`, process ABSENT,
+owner lock AVAILABLE, and both process-use records `OBSERVED`-only. Task, Run and Invocation facts
+remain equal to their pre-recovery values. The exact START retry observes the retained unit as
+stopped without calling the stopper again, appends exactly one `PROVEN_EMPTY` event per process use,
+reaches generation 3, and STOPs cleanly.
+
+The test controls the two random process-use prefixes so the live TaskAttempt record sorts before the
+stopped quota-observation record. This is necessary to exercise the intended stop boundary because
+the fake subtree observer reports any live process in the profile; processing quota first correctly
+refuses while the TaskAttempt process is still live. The test asserts the retained purpose order.
+
+The source-external Python 3.13.12 selector
+`/tmp/m2-p3-proof-ack-venv/bin/python -I -m pytest -q tests/unit/test_product_process_controller_recovery.py::test_installed_wheel_recovery_retries_failed_exact_task_unit_stop`
+passed both modes (2 passed in 49.38 seconds). The independent critic also ran the exit mode (1
+passed in 24.67 seconds). Ruff lint, formatting and `git diff --check` passed. This is offline fake
+installed-wheel evidence only; it does not establish real systemd/cgroup or live-provider behavior.
+Full P3 recovery, crash/refusal, cancellation and host process-containment acceptance remain open.
