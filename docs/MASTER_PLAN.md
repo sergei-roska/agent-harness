@@ -5428,3 +5428,24 @@ raw reasons. The Product UI does not yet display this status. The 126 focused AP
 tests passed; scoped Ruff/format, mypy and diff checks passed. Independent production review approved
 and separately ran the same focused tests. M2, P3, R1 and live admission remain open. No live
 provider, account, credential, model or paid action was used.
+
+## 290. M2 Product Runtime journal status UI (2026-11-11)
+
+Source commit: `c901d8f`.
+
+The Product view now has a separate Runtime page showing the existing journal status on entry or
+manual refresh. It displays the recorded owner state and lifecycle times, Runtime ID, journal read
+time and revision, generation and recovery-only flag. A missing owner is shown as no recorded owner;
+a failed read does not infer STOPPED. The page explains that read time is not a heartbeat and the
+recorded state may differ from the current process. Start and Stop remain disabled. Fixture mode
+never substitutes its observations, and Product status is global rather than Project-scoped. Late
+responses after navigation are discarded. A mobile sidebar close control now returns focus to its
+menu trigger.
+
+The 68 focused UI tests passed; JavaScript syntax, scoped Ruff/format and diff checks passed.
+Independent review exercised rapid navigation with late success/error, same-page Project selection,
+fixture separation and mobile close-control semantics. Headless browser tests with disposable mocks
+covered Runtime read, unavailable and null-owner states, Project changes, keyboard refresh, mobile
+menu close/focus and a dark 390-pixel viewport without horizontal overflow. Browser mocks do not
+establish OS process or live-owner behavior. M2, P3, R1 and live admission remain open. No live
+provider, account, credential, model or paid action was used.
