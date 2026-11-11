@@ -16,6 +16,7 @@ from agent_harness.control_plane.product_api import (
     ProductTaskSnapshotBinding,
     ProductTaskSubmissionService,
 )
+from agent_harness.state.runtime_control import RuntimeControlHead
 
 
 @dataclass(frozen=True)
@@ -75,10 +76,20 @@ def test_existing_composition_uses_pinned_resources_without_migration_or_start(
     class FakeCommandService:
         def __init__(self, state_root: Path, runtime_id: str) -> None:
             calls["command"] = (state_root, runtime_id)
+            calls["command_service"] = self
 
         def pin_launch_binding(self) -> FakeLaunchBinding:
             calls["pin_count"] = calls.get("pin_count", 0) + 1
             return binding
+
+        def get_head(self) -> RuntimeControlHead:
+            calls["head_reads"] = calls.get("head_reads", 0) + 1
+            return RuntimeControlHead(
+                runtime_id="runtime.local",
+                revision=0,
+                last_generation=0,
+                recovery_only=False,
+            )
 
     class FakeResourceFactory:
         def __init__(
@@ -97,6 +108,7 @@ def test_existing_composition_uses_pinned_resources_without_migration_or_start(
             )
 
         def open_existing(self) -> FakeResources:
+            calls["open_count"] = calls.get("open_count", 0) + 1
             return resources
 
     monkeypatch.setattr(
@@ -116,10 +128,20 @@ def test_existing_composition_uses_pinned_resources_without_migration_or_start(
     )
 
     assert isinstance(service, ProductTaskSubmissionService)
+    assert service._runtime_head_reader is calls["command_service"]
+    assert service._expected_runtime_id == "runtime.local"
     assert calls["command"] == (tmp_path, "runtime.local")
     assert calls["factory"] == (tmp_path, "runtime.local", "a" * 64, False)
     assert calls["pin_count"] == 2
+    assert calls["open_count"] == 1
+    assert calls.get("head_reads", 0) == 0
     assert resources.validate_calls == 1
+    status = service.runtime_status()
+    assert status["runtime_id"] == "runtime.local"
+    assert calls["head_reads"] == 1
+    assert calls["pin_count"] == 2
+    assert calls["open_count"] == 1
+    assert resources.validate_calls == 3
 
 
 def test_existing_composition_refuses_snapshot_binding_outside_runtime(
@@ -131,6 +153,14 @@ def test_existing_composition_refuses_snapshot_binding_outside_runtime(
 
         def pin_launch_binding(self) -> FakeLaunchBinding:
             return FakeLaunchBinding("b" * 64)
+
+        def get_head(self) -> RuntimeControlHead:
+            return RuntimeControlHead(
+                runtime_id="runtime.local",
+                revision=0,
+                last_generation=0,
+                recovery_only=False,
+            )
 
     class FakeResourceFactory:
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
