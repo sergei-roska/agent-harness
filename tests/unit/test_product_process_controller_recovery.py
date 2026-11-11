@@ -1346,10 +1346,10 @@ raise SystemExit(main())
                 candidate.process.wait(timeout=10)
 
 
-@pytest.mark.parametrize("failure_mode", ("exception", "exit_after_delegate"))
+@pytest.mark.parametrize("failure_mode", ("exception", "exit_after_delegate", "unknown_write_exit"))
 def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
     tmp_path: Path,
-    failure_mode: Literal["exception", "exit_after_delegate"],
+    failure_mode: Literal["exception", "exit_after_delegate", "unknown_write_exit"],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1424,6 +1424,7 @@ def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
     profile_home = profiles_root / "profile.codex" / "codex"
     ready_marker = profile_home / ".agent-harness-offline-cancel-ready"
     marker = tmp_path / "failed-exact-task-stop.marker"
+    unknown_write_marker = tmp_path / "unknown-attempt-write-not-started.marker"
     original_popen = subprocess.Popen
     injection = {"armed": False, "order_identities": False}
     frozen_process: tuple[int, int] | None = None
@@ -1452,6 +1453,7 @@ raise SystemExit(main())
     bootstrap = r"""import json, signal, sys
 from pathlib import Path
 import agent_harness
+from agent_harness.core.product_runner import ProductRunner
 from agent_harness.providers.codex.process_use import TaskAttemptProcessUseIntentV2
 from agent_harness.runtime.product_offline_composition import (
     ProductOfflineComposition,
@@ -1460,7 +1462,10 @@ from agent_harness.runtime.product_offline_composition import (
 )
 assert Path(agent_harness.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 marker = Path(sys.argv[1])
-failure_mode = __FAILURE_MODE__
+unknown_write_marker = Path(sys.argv[2])
+target_task_id = sys.argv[3]
+target_attempt_id = sys.argv[4]
+failure_mode = sys.argv[5]
 original_stop = ProductOfflineComposition.stop_exact_unit
 original_observe = ProductOfflineComposition.observe_exact_unit
 async def record_stopped_observation(self, intent, parent, capsule, anchor):
@@ -1519,7 +1524,33 @@ async def fail_first_task_stop(self, intent, parent, capsule, anchor, guard, pre
         return result
     return await original_stop(self, intent, parent, capsule, anchor, guard, previous)
 ProductOfflineComposition.stop_exact_unit = fail_first_task_stop
-sys.argv = ["product_offline_owner_process", *sys.argv[2:]]
+original_write_bundle = ProductRunner._write_bundle
+async def exit_before_unknown_attempt_write(self, scope, expected_revision, target):
+    matching = [
+        attempt for attempt in target.attempts if attempt.attempt_id == target_attempt_id
+    ]
+    if (
+        failure_mode == "unknown_write_exit"
+        and scope.task_id == target_task_id
+        and len(matching) == 1
+        and matching[0].outcome == "UNKNOWN"
+        and not unknown_write_marker.exists()
+    ):
+        unknown_write_marker.write_text(
+            json.dumps({
+                "task_id": scope.task_id,
+                "run_id": scope.run_id,
+                "attempt_id": matching[0].attempt_id,
+                "outcome": matching[0].outcome,
+                "expected_revision": expected_revision,
+            }),
+            encoding="ascii",
+        )
+        import os
+        os._exit(76)
+    return await original_write_bundle(self, scope, expected_revision, target)
+ProductRunner._write_bundle = exit_before_unknown_attempt_write
+sys.argv = ["product_offline_owner_process", *sys.argv[6:]]
 from agent_harness.runtime.product_offline_owner_process import main
 raise SystemExit(main())
 """
@@ -1536,7 +1567,18 @@ raise SystemExit(main())
             if injection["order_identities"]:
                 args = [sys.executable, "-I", "-c", ordered_identity_bootstrap, *args[4:]]
             else:
-                args = [sys.executable, "-I", "-c", bootstrap, str(marker), *args[4:]]
+                args = [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    bootstrap,
+                    str(marker),
+                    str(unknown_write_marker),
+                    task_key.task_id,
+                    attempt_id,
+                    failure_mode,
+                    *args[4:],
+                ]
         child = original_popen(args, *pargs, **kwargs)
         if injection["armed"] and args[2:3] == ["-c"]:
             recovery_children.append(child)
@@ -1600,6 +1642,8 @@ raise SystemExit(main())
         attempt_id = before_run.bundle.attempts[0].attempt_id
         before_invocation = resources.invocations.get_invocation_for_attempt(scope, attempt_id)
         assert before_invocation is not None
+        assert before_invocation.plan.actions == ()
+        assert resources.invocations.get_live_actions_for_attempt(scope, attempt_id) == ()
         before_page = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
         assert before_page.next_cursor is None
         assert [
@@ -1649,6 +1693,15 @@ raise SystemExit(main())
             assert recovery_child_exit_code == 74
             assert marker_value["stop_calls"] == 1
             assert marker_value["delegate_completed"] is True
+        elif failure_mode == "unknown_write_exit":
+            assert recovery_child_exit_code == 76
+            assert marker_value["stop_calls"] == 1
+            assert marker_value["delegate_completed"] is True
+            write_value = json.loads(unknown_write_marker.read_text(encoding="ascii"))
+            assert write_value["task_id"] == task_key.task_id
+            assert write_value["run_id"] == scope.run_id
+            assert write_value["attempt_id"] == attempt_id
+            assert write_value["outcome"] == "UNKNOWN"
         else:
             assert marker_value["stop_calls"] == 1
             assert marker_value["delegate_completed"] is False
@@ -1660,18 +1713,28 @@ raise SystemExit(main())
         assert pending.process is not None and pending.process.status == "ABSENT"
         assert pending.lock_status == "AVAILABLE"
         failed_page = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
-        assert all(
-            [event.event_kind for event in record.events] == ["OBSERVED"]
-            for record in failed_page.records
-        )
+        if failure_mode == "unknown_write_exit":
+            assert failed_page.next_cursor is None
+            assert len(failed_page.records) == 2
+            assert all(
+                [event.event_kind for event in record.events] == ["OBSERVED", "PROVEN_EMPTY"]
+                for record in failed_page.records
+            )
+        else:
+            assert all(
+                [event.event_kind for event in record.events] == ["OBSERVED"]
+                for record in failed_page.records
+            )
         failed_task_use = next(
             record
             for record in failed_page.records
             if record.intent.process_use_id == task_use.intent.process_use_id
         )
-        assert [event.event_kind for event in failed_task_use.events] == ["OBSERVED"]
+        assert [event.event_kind for event in failed_task_use.events] == (
+            ["OBSERVED", "PROVEN_EMPTY"] if failure_mode == "unknown_write_exit" else ["OBSERVED"]
+        )
         assert _process_status(*frozen_process) == (
-            "ABSENT" if failure_mode == "exit_after_delegate" else "LIVE"
+            "ABSENT" if failure_mode in ("exit_after_delegate", "unknown_write_exit") else "LIVE"
         )
         assert resources.tasks.get_task(task_key) == before_task
         assert resources.execution.get_run_bundle(scope) == before_run
@@ -1688,6 +1751,9 @@ raise SystemExit(main())
             assert recovered_marker["stop_calls"] == 1
             assert recovered_marker["delegate_completed"] is True
             assert recovered_marker["stopped_observations"] >= 1
+        elif failure_mode == "unknown_write_exit":
+            assert recovered_marker["stop_calls"] == 1
+            assert recovered_marker["delegate_completed"] is True
         else:
             assert recovered_marker["stop_calls"] == 2
             assert recovered_marker["delegate_completed"] is True
@@ -1712,6 +1778,23 @@ raise SystemExit(main())
             "PROVEN_EMPTY",
         ]
         assert _process_status(*frozen_process) == "ABSENT"
+        if failure_mode == "unknown_write_exit":
+            assert complete.records == failed_page.records
+            final_bundle = resources.execution.get_run_bundle(scope)
+            assert final_bundle is not None
+            original_attempt = next(
+                attempt
+                for attempt in final_bundle.bundle.attempts
+                if attempt.attempt_id == attempt_id
+            )
+            assert original_attempt.outcome == "FAILED"
+            assert original_attempt.reconciliation is not None
+            assert original_attempt.reconciliation.actor_kind == "RUNNER"
+            assert original_attempt.reconciliation.effects == "UNKNOWN"
+            assert original_attempt.reconciliation.workspace_commit_id
+            final_invocation = resources.invocations.get_invocation_for_attempt(scope, attempt_id)
+            assert final_invocation is not None
+            assert final_invocation.key == before_invocation.key
 
         final_stop = controller.stop(
             _runtime_command("command.installed-exact-stop-failure.final-stop", "STOP", 3)
