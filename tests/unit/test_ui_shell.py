@@ -78,11 +78,13 @@ def test_ui_exposes_product_mode_without_falling_back_to_fixture_data() -> None:
     assert "Task, cancellation and resume requests can be queued." in overview
     assert "Current Task records are read-only" in overview
     assert "Task, cancellation and resume requests can be queued from Tasks" in overview
-    assert "Runtime, provider and review actions are unavailable" in overview
+    assert "Runtime and provider controls are unavailable" in overview
+    assert "review decisions cannot be recorded here" in overview
     assert "Task actions, Runtime controls" not in overview
     product_notice = (
         "setNotice('Connected. Task, cancellation and resume requests can be queued; "
-        "Runtime, provider and review actions are unavailable.'"
+        "Runtime and provider controls are unavailable, and "
+        "review decisions cannot be recorded here.'"
     )
     assert script.count(product_notice) == 2
 
@@ -127,6 +129,186 @@ def test_product_detail_renders_task_and_run_facts_without_claiming_artifact_ver
         "decodeURIComponent" in script
         and "catch (error) { state.selectedSubmission = ''; }" in script
     )
+
+
+def test_product_review_report_requires_a_fresh_exact_waiting_target() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    target = script[
+        script.index("function productReviewTargetState(detail)") : script.index(
+            "function sameProductReviewTarget"
+        )
+    ]
+    panel = script[
+        script.index("function renderProductReviewReportPanel(detail)") : script.index(
+            "async function loadProductReviewReport(detail)"
+        )
+    ]
+    assert "detail.task.state !== 'WAITING_FOR_APPROVAL'" in target
+    assert "detail.review_target === null" in target
+    assert "hasExactProductKeys(target, productReviewTargetKeys)" in target
+    assert "target.run_id !== run.run_id" in target
+    assert "Number.isSafeInteger(detail.task.revision)" in target
+    assert "Number.isSafeInteger(target.byte_count)" in target
+    assert "target.byte_count > 1_048_576" in target
+    assert "target.media_type !== 'application/json'" in target
+    assert "state.productDetailInFlight" in panel
+    assert "state.productDetailError" in panel
+    assert "No current published report is available" in panel
+    assert "current review target details are invalid" in panel
+
+
+def test_product_review_report_request_is_explicit_scoped_get_with_exact_selectors() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    panel = script[
+        script.index("function renderProductReviewReportPanel(detail)") : script.index(
+            "async function loadProductReviewReport(detail)"
+        )
+    ]
+    request = script[
+        script.index("async function loadProductReviewReport(detail)") : script.index(
+            "function renderProductCancellationPanel(detail)"
+        )
+    ]
+    assert "() => loadProductReviewReport(detail)" in panel
+    assert "new URLSearchParams({" in request
+    assert "run_id: capture.target.run_id" in request
+    assert "artifact_id: capture.target.artifact_id" in request
+    assert "sha256: capture.target.sha256" in request
+    assert "encodeURIComponent(capture.projectId)" in request
+    assert "encodeURIComponent(capture.taskId)" in request
+    assert "+ '/review-report?' + query" in request
+    assert "const response = await api(path);" in request
+    assert "method: 'POST'" not in request
+    assert script.count("loadProductReviewReport(detail)") == 2
+    assert "'product-review-report-view'" in panel
+    report_render = script[
+        script.index("function renderProductReviewReportState()") : script.index(
+            "function renderProductReviewReportPanel(detail)"
+        )
+    ]
+    assert "renderKeepingFocus(target" in report_render
+
+
+def test_product_review_report_response_is_strict_and_rendered_as_plain_text() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    validator = script[
+        script.index("function validateProductReviewReportResponse(value, capture)") : script.index(
+            "function invalidateProductReviewReport()"
+        )
+    ]
+    panel = script[
+        script.index("function renderProductReviewReportPanel(detail)") : script.index(
+            "async function loadProductReviewReport(detail)"
+        )
+    ]
+    plain_object = script[
+        script.index("function isPlainProductObject(value)") : script.index(
+            "function hasExactProductKeys"
+        )
+    ]
+    assert "!Array.isArray(value)" in plain_object
+    assert "hasExactProductKeys(value, ['report', 'target'])" in validator
+    assert "sameProductReviewTarget(value.target, capture.target)" in validator
+    assert "hasExactProductKeys(value.report, productReviewReportKeys)" in validator
+    assert "report.schema_version !== 1" in validator
+    assert "report.report_kind !== 'PRODUCT_CHANGE_REPORT'" in validator
+    assert "report.project_id !== capture.projectId" in validator
+    assert "report.task_id !== capture.taskId" in validator
+    assert "report.branch_name.length > 256" in validator
+    assert "report.diff_stat.length > 65_536" in validator
+    assert "report.final_message.length > 262_144" in validator
+    assert "Published result commit" in panel
+    assert (
+        "role: 'status', text: 'Published report loaded for this current review target.'" in panel
+    )
+    assert "The server verified these report bytes against recorded size and SHA-256." in panel
+    assert "This does not establish correctness or the current workspace HEAD." in panel
+    assert "Diff statistics are not a full file diff." in panel
+    assert "el('pre', { className: 'result-text', text: result.report.final_message })" in panel
+    assert "innerHTML" not in panel
+
+
+def test_product_review_report_rejects_late_responses_and_invalidates_on_navigation_refresh() -> (
+    None
+):
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    context = script[
+        script.index(
+            "function productReviewReportContextIsCurrent(capture, request)"
+        ) : script.index("function validateProductReviewReportResponse")
+    ]
+    request = script[
+        script.index("async function loadProductReviewReport(detail)") : script.index(
+            "function renderProductCancellationPanel(detail)"
+        )
+    ]
+    navigate = script[
+        script.index("function navigate(route)") : script.index("function renderRoute()")
+    ]
+    detail_refresh = script[
+        script.index("async function loadProductTaskDetail()") : script.index(
+            "function renderOverview()"
+        )
+    ]
+    project_switch = script[
+        script.index("selector.addEventListener('change'") : script.index(
+            "window.addEventListener('hashchange'"
+        )
+    ]
+    assert "state.productReviewReportRequest !== request" in context
+    assert "state.productReviewReportContext !== capture" in context
+    assert "state.productProjectId !== capture.projectId" in context
+    assert "state.selectedSubmission !== capture.taskId" in context
+    assert "activeRoute() !== 'task-detail'" in context
+    assert "state.productDetailInFlight" in context
+    assert "detail.task.revision === capture.revision" in context
+    assert "sameProductReviewTarget(targetState.target, capture.target)" in context
+    assert request.count("if (!productReviewReportContextIsCurrent(capture, request)) return;") >= 2
+    assert "invalidateProductReviewReport();" in navigate
+    assert "invalidateProductReviewReport();" in detail_refresh
+    assert "invalidateProductReviewReport();" in project_switch
+    assert "window.addEventListener('hashchange'" in script
+    hashchange = script[script.index("window.addEventListener('hashchange'") :]
+    assert "invalidateProductReviewReport();" in hashchange
+
+
+def test_product_review_report_errors_distinguish_stale_target_from_unavailable_or_invalid() -> (
+    None
+):
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    request = script[
+        script.index("async function loadProductReviewReport(detail)") : script.index(
+            "function renderProductCancellationPanel(detail)"
+        )
+    ]
+    panel = script[
+        script.index("function renderProductReviewReportPanel(detail)") : script.index(
+            "async function loadProductReviewReport(detail)"
+        )
+    ]
+    assert "if (error.status === 409)" in request
+    assert "kind: 'target_changed'" in request
+    assert "The review target changed on the server." in request
+    assert "if (error.status === 503)" in request
+    assert "kind: 'unavailable'" in request
+    assert "kind: 'invalid_response'" in request
+    assert "Refresh Task details" in panel
+    assert (
+        "['target_changed', 'invalid_response'].includes(state.productReviewReportError.kind)"
+        in panel
+    )
+    assert "View report again" in panel
+    assert "You can retry this exact read." in request
 
 
 def test_product_artifact_metadata_shows_identity_and_links_to_verified_attachment_route() -> None:
@@ -215,7 +397,8 @@ def test_product_detail_leads_with_goal_and_criteria_before_secondary_ids() -> N
         assert implementation_label not in detail
     assert (
         "Connected. Task, cancellation and resume requests can be queued; "
-        "Runtime, provider and review actions are unavailable." in script
+        "Runtime and provider controls are unavailable, and "
+        "review decisions cannot be recorded here." in script
     )
 
 
@@ -437,8 +620,8 @@ def test_ui_poll_rerender_keeps_the_mobile_navigation_state() -> None:
     assert "closeMenu" not in render_route
     assert "function navigate(route) {\n    closeMenu(false);" in script
     assert (
-        "window.addEventListener('hashchange', () => { closeMenu(false); renderRoute(); });"
-        in script
+        "window.addEventListener('hashchange', () => {" in script
+        and "closeMenu(false);\n    invalidateProductReviewReport();\n    renderRoute();" in script
     )
 
 
@@ -785,11 +968,13 @@ def test_product_connection_notice_names_available_and_unavailable_actions() -> 
 
     assert (
         "Connected. Task, cancellation and resume requests can be queued; "
-        "Runtime, provider and review actions are unavailable." in script
+        "Runtime and provider controls are unavailable, and "
+        "review decisions cannot be recorded here." in script
     )
     assert (
         "Project details and current Tasks are read-only. Task, cancellation and resume "
-        "requests can be queued; Runtime, provider and review actions are unavailable." in script
+        "requests can be queued; Runtime and provider controls are unavailable, and "
+        "review decisions cannot be recorded here." in script
     )
     assert (
         "Task states and Run details are read-only. Cancellation and resume requests can be "

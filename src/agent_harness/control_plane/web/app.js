@@ -39,6 +39,11 @@
     productDetailInFlight: false,
     productDetail: null,
     productDetailError: null,
+    productReviewReportRequest: 0,
+    productReviewReportInFlight: null,
+    productReviewReportContext: null,
+    productReviewReportResult: null,
+    productReviewReportError: null,
     productSubmissionRecord: null,
     productSubmissionRecordError: null,
     productSubmissionStorageError: null,
@@ -407,6 +412,7 @@
 
   function navigate(route) {
     closeMenu(false);
+    invalidateProductReviewReport();
     if (location.hash !== '#' + route) location.hash = route;
     else renderRoute();
   }
@@ -446,7 +452,7 @@
         (state.mode === 'product' ? 'Project selection stays active across pages.' : 'Project data is unavailable.');
       document.getElementById('modeLabel').textContent = state.mode === 'product' ? 'Product data' : 'Product data unavailable';
       document.getElementById('modeNote').textContent = state.mode === 'product' ?
-        'Project details and current Tasks are read-only. Task, cancellation and resume requests can be queued; Runtime, provider and review actions are unavailable.' :
+        'Project details and current Tasks are read-only. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable, and review decisions cannot be recorded here.' :
         'Product data could not be confirmed. Fixture data is not substituted.';
       return;
     }
@@ -568,13 +574,13 @@
     const body = el('div', { className: 'runtime-summary' });
     if (project) {
       body.append(el('div', { className: 'revision-line' }, [statusBadge('PRODUCT'), el('span', { text: project.project_id + ' / revision ' + project.config_revision })]));
-      body.append(el('p', { text: 'Project details and current Task records are read-only. Task, cancellation and resume requests can be queued from Tasks; Runtime, provider and review actions are unavailable.' }));
+      body.append(el('p', { text: 'Project details and current Task records are read-only. Task, cancellation and resume requests can be queued from Tasks; Runtime and provider controls are unavailable, and review decisions cannot be recorded here.' }));
       body.append(keyed(button('Open Tasks', () => navigate('tasks'), 'primary', false), 'product-open-tasks'));
     } else {
       body.append(el('p', { className: 'inline-message warning', role: 'status', text: state.productProjects.length ? 'Choose a Project from the selector.' : 'No Project is available.' }));
     }
     app.append(card('Product Project', 'Existing resources', body));
-    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task, cancellation and resume requests can be queued. Current Task records are read-only; Runtime, provider and review actions are unavailable.' }));
+    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task, cancellation and resume requests can be queued. Current Task records are read-only; Runtime and provider controls are unavailable, and review decisions cannot be recorded here.' }));
   }
 
   function renderProductTasks() {
@@ -1225,9 +1231,11 @@
     const detail = productDetailMatchesSelection() ? state.productDetail : null;
     const cancellationPanel = renderProductCancellationPanel(detail);
     const resumePanel = renderProductResumePanel(detail);
+    const reportPanel = renderProductReviewReportPanel(detail);
     if (!detail) {
       if (cancellationPanel) target.append(cancellationPanel);
       if (resumePanel) target.append(resumePanel);
+      if (reportPanel) target.append(reportPanel);
       if (state.productDetailError) {
         target.append(el('article', { className: 'card empty-state' }, [
           el('h2', { text: 'Task details unavailable' }),
@@ -1313,9 +1321,253 @@
       artifacts.append(el('p', { className: 'help', text: 'No Task-declared artifact metadata is available.' }));
     }
     target.append(card('Declared artifact metadata', 'Byte check on download', artifacts));
+    if (reportPanel) target.append(reportPanel);
     if (cancellationPanel) target.append(cancellationPanel);
     if (resumePanel) target.append(resumePanel);
-    target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Task state is read-only. Cancellation and resume receipts report request handling only, not Task outcomes. Runtime, provider and review actions are unavailable.' }));
+    target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Task state is read-only. Cancellation and resume receipts report request handling only, not Task outcomes. Runtime and provider actions are unavailable; this view does not offer review decisions.' }));
+  }
+
+  const productReviewTargetKeys = ['artifact_id', 'byte_count', 'media_type', 'run_id', 'sha256'];
+  const productReviewReportKeys = [
+    'base_commit_id', 'branch_name', 'diff_stat', 'final_message', 'head_commit_id',
+    'project_id', 'report_kind', 'schema_version', 'task_id',
+  ];
+
+  function isPlainProductObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function hasExactProductKeys(value, keys) {
+    return isPlainProductObject(value) &&
+      Object.keys(value).sort().join('|') === keys.slice().sort().join('|');
+  }
+
+  function productReviewTargetState(detail) {
+    if (!detail || !detail.task || detail.task.state !== 'WAITING_FOR_APPROVAL') {
+      return { kind: 'not_waiting' };
+    }
+    if (detail.review_target === null) return { kind: 'none' };
+    const target = detail.review_target;
+    const run = detail.current_run;
+    if (!hasExactProductKeys(target, productReviewTargetKeys) || !isPlainProductObject(run) ||
+        !validOpaqueProductId(detail.task.project_id) || !validOpaqueProductId(detail.task.task_id) ||
+        !Number.isSafeInteger(detail.task.revision) || detail.task.revision < 1 ||
+        !validOpaqueProductId(run.run_id) || target.run_id !== run.run_id ||
+        !validOpaqueProductId(target.artifact_id) ||
+        typeof target.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(target.sha256) ||
+        !Number.isSafeInteger(target.byte_count) || target.byte_count < 0 ||
+        target.byte_count > 1_048_576 || target.media_type !== 'application/json') {
+      return { kind: 'invalid' };
+    }
+    return {
+      kind: 'valid',
+      target: {
+        run_id: target.run_id,
+        artifact_id: target.artifact_id,
+        sha256: target.sha256,
+        byte_count: target.byte_count,
+        media_type: target.media_type,
+      },
+    };
+  }
+
+  function sameProductReviewTarget(left, right) {
+    return hasExactProductKeys(left, productReviewTargetKeys) &&
+      hasExactProductKeys(right, productReviewTargetKeys) &&
+      productReviewTargetKeys.every(key => left[key] === right[key]);
+  }
+
+  function captureProductReviewReportContext(detail, target) {
+    return {
+      projectId: detail.task.project_id,
+      taskId: detail.task.task_id,
+      revision: detail.task.revision,
+      target: { ...target },
+    };
+  }
+
+  function productReviewReportContextIsCurrent(capture, request) {
+    if (!capture || state.productReviewReportRequest !== request ||
+        state.productReviewReportContext !== capture || state.mode !== 'product' ||
+        activeRoute() !== 'task-detail' || state.productProjectId !== capture.projectId ||
+        state.selectedSubmission !== capture.taskId || state.productDetailInFlight ||
+        state.productDetailError || !productDetailMatchesSelection()) return false;
+    const detail = state.productDetail;
+    const targetState = productReviewTargetState(detail);
+    return targetState.kind === 'valid' && detail.task.revision === capture.revision &&
+      sameProductReviewTarget(targetState.target, capture.target);
+  }
+
+  function validateProductReviewReportResponse(value, capture) {
+    if (!hasExactProductKeys(value, ['report', 'target']) ||
+        !sameProductReviewTarget(value.target, capture.target) ||
+        !hasExactProductKeys(value.report, productReviewReportKeys)) {
+      throw new Error('The published report response is invalid.');
+    }
+    const report = value.report;
+    if (report.schema_version !== 1 || report.report_kind !== 'PRODUCT_CHANGE_REPORT' ||
+        report.project_id !== capture.projectId || report.task_id !== capture.taskId ||
+        typeof report.branch_name !== 'string' || report.branch_name.length < 1 ||
+        report.branch_name.length > 256 ||
+        typeof report.base_commit_id !== 'string' ||
+        !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(report.base_commit_id) ||
+        typeof report.head_commit_id !== 'string' ||
+        !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(report.head_commit_id) ||
+        typeof report.diff_stat !== 'string' || report.diff_stat.length > 65_536 ||
+        typeof report.final_message !== 'string' || report.final_message.length > 262_144) {
+      throw new Error('The published report response is invalid.');
+    }
+    return {
+      target: { ...value.target },
+      report: {
+        schema_version: report.schema_version,
+        report_kind: report.report_kind,
+        project_id: report.project_id,
+        task_id: report.task_id,
+        branch_name: report.branch_name,
+        base_commit_id: report.base_commit_id,
+        head_commit_id: report.head_commit_id,
+        diff_stat: report.diff_stat,
+        final_message: report.final_message,
+      },
+    };
+  }
+
+  function invalidateProductReviewReport() {
+    state.productReviewReportRequest += 1;
+    state.productReviewReportInFlight = null;
+    state.productReviewReportContext = null;
+    state.productReviewReportResult = null;
+    state.productReviewReportError = null;
+  }
+
+  function renderProductReviewReportState() {
+    if (state.mode !== 'product' || activeRoute() !== 'task-detail') return;
+    const target = document.getElementById('productDetailBody');
+    if (target) renderKeepingFocus(target, () => renderProductTaskDetailBody(target));
+  }
+
+  function renderProductReviewReportPanel(detail) {
+    if (!detail || detail.task.state !== 'WAITING_FOR_APPROVAL' ||
+        state.productDetailInFlight || state.productDetailError || !productDetailMatchesSelection()) return null;
+    const targetState = productReviewTargetState(detail);
+    const body = el('div', { className: 'runtime-summary' });
+    if (targetState.kind === 'none') {
+      body.append(el('p', { className: 'inline-message warning', role: 'status', text: 'No current published report is available for review.' }));
+      return card('Published change report', 'No current report', body);
+    }
+    if (targetState.kind !== 'valid') {
+      body.append(el('p', { className: 'inline-message error', role: 'alert', text: 'The current review target details are invalid. Refresh Task details before viewing a report.' }));
+      body.append(keyed(button('Refresh Task details', loadProductTaskDetail, '', Boolean(state.productDetailInFlight)), 'product-review-report-refresh'));
+      return card('Published change report', 'Target unavailable', body);
+    }
+    const capture = captureProductReviewReportContext(detail, targetState.target);
+    const matchingContext = state.productReviewReportContext &&
+      state.productReviewReportContext.projectId === capture.projectId &&
+      state.productReviewReportContext.taskId === capture.taskId &&
+      state.productReviewReportContext.revision === capture.revision &&
+      sameProductReviewTarget(state.productReviewReportContext.target, capture.target);
+    if (matchingContext && state.productReviewReportInFlight !== null) {
+      body.append(el('p', { className: 'inline-message pending', role: 'status', text: 'Loading the published report for this exact review target...' }));
+    }
+    if (matchingContext && state.productReviewReportError) {
+      body.append(el('p', {
+        className: 'inline-message ' + (state.productReviewReportError.kind === 'unavailable' ? 'warning' : 'error'),
+        role: 'alert',
+        text: state.productReviewReportError.message,
+      }));
+      if (['target_changed', 'invalid_response'].includes(state.productReviewReportError.kind)) {
+        body.append(keyed(button('Refresh Task details', loadProductTaskDetail, '', Boolean(state.productDetailInFlight)), 'product-review-report-refresh'));
+      }
+    }
+    const result = matchingContext ? state.productReviewReportResult : null;
+    if (result) {
+      const facts = el('div', { className: 'fact-list' });
+      [
+        ['Branch', result.report.branch_name],
+        ['Base commit', result.report.base_commit_id],
+        ['Published result commit', result.report.head_commit_id],
+      ].forEach(([label, value]) => facts.append(el('div', { className: 'fact-row' }, [
+        el('strong', { text: label }), el('code', { text: value }),
+      ])));
+      body.append(el('p', { className: 'inline-message success', role: 'status', text: 'Published report loaded for this current review target.' }));
+      facts.append(el('h3', { text: 'Diff statistics' }));
+      facts.append(el('pre', { className: 'result-text', text: result.report.diff_stat }));
+      facts.append(el('h3', { text: 'Final message' }));
+      facts.append(el('pre', { className: 'result-text', text: result.report.final_message }));
+      body.append(facts);
+      body.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'The server verified these report bytes against recorded size and SHA-256. This does not establish correctness or the current workspace HEAD. Diff statistics are not a full file diff.' }));
+    }
+    const inFlight = matchingContext && state.productReviewReportInFlight !== null;
+    const targetChanged = matchingContext && state.productReviewReportError &&
+      state.productReviewReportError.kind === 'target_changed';
+    if (!targetChanged) {
+      const viewButton = keyed(button(
+        inFlight ? 'Loading published report...' : (result ? 'View report again' : 'View published report'),
+        () => loadProductReviewReport(detail),
+        result ? '' : 'primary',
+        false,
+      ), 'product-review-report-view');
+      if (inFlight) viewButton.setAttribute('aria-disabled', 'true');
+      body.append(viewButton);
+    }
+    return card('Published change report', 'Exact current review target', body);
+  }
+
+  async function loadProductReviewReport(detail) {
+    if (state.productReviewReportInFlight !== null || !productDetailMatchesSelection() ||
+        state.productDetail !== detail || state.productDetailInFlight || state.productDetailError) return;
+    const targetState = productReviewTargetState(detail);
+    if (targetState.kind !== 'valid') return;
+    const capture = captureProductReviewReportContext(detail, targetState.target);
+    const request = ++state.productReviewReportRequest;
+    state.productReviewReportContext = capture;
+    state.productReviewReportInFlight = request;
+    state.productReviewReportResult = null;
+    state.productReviewReportError = null;
+    renderProductReviewReportState();
+    const query = new URLSearchParams({
+      run_id: capture.target.run_id,
+      artifact_id: capture.target.artifact_id,
+      sha256: capture.target.sha256,
+    }).toString();
+    const path = '/product/projects/' + encodeURIComponent(capture.projectId) +
+      '/tasks/' + encodeURIComponent(capture.taskId) + '/review-report?' + query;
+    try {
+      const response = await api(path);
+      if (!productReviewReportContextIsCurrent(capture, request)) return;
+      try {
+        state.productReviewReportResult = validateProductReviewReportResponse(response, capture);
+      } catch (error) {
+        state.productReviewReportError = {
+          kind: 'invalid_response',
+          message: 'The report response did not match the current Task target. Refresh Task details before trying again.',
+        };
+      }
+    } catch (error) {
+      if (!productReviewReportContextIsCurrent(capture, request)) return;
+      if (error.status === 409) {
+        state.productReviewReportError = {
+          kind: 'target_changed',
+          message: 'The review target changed on the server. Refresh Task details before viewing a report.',
+        };
+      } else if (error.status === 503) {
+        state.productReviewReportError = {
+          kind: 'unavailable',
+          message: 'The published report is unavailable. You can retry this exact read.',
+        };
+      } else {
+        state.productReviewReportError = {
+          kind: 'request_failed',
+          message: describeError(error),
+        };
+      }
+    } finally {
+      if (productReviewReportContextIsCurrent(capture, request)) {
+        state.productReviewReportInFlight = null;
+        renderProductReviewReportState();
+      }
+    }
   }
 
   function renderProductCancellationPanel(detail) {
@@ -1971,6 +2223,7 @@
     const flightKey = project.project_id + '|' + taskId;
     if (state.productDetailInFlight === flightKey) return;
     const request = ++state.productDetailRequest;
+    invalidateProductReviewReport();
     state.productDetailInFlight = flightKey;
     state.productDetailError = null;
     const detailTarget = document.getElementById('productDetailBody');
@@ -2648,7 +2901,7 @@
       if (productRequested) {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime, provider and review actions are unavailable.', '');
+        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable, and review decisions cannot be recorded here.', '');
         return;
       }
       const status = await api('/status');
@@ -2665,7 +2918,7 @@
       } else {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime, provider and review actions are unavailable.', 'subtle');
+        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable, and review decisions cannot be recorded here.', 'subtle');
       }
     } catch (error) {
       if (state.mode === 'fixture') state.configured = false;
@@ -2716,6 +2969,7 @@
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && sidebar.classList.contains('open')) closeMenu(true); });
   selector.addEventListener('change', async () => {
     if (state.mode === 'product') {
+      invalidateProductReviewReport();
       state.productProjectId = state.productProjects.some(item => item.project_id === selector.value) ? selector.value : '';
       state.productListRequest += 1;
       state.productDetailRequest += 1;
@@ -2751,7 +3005,11 @@
   });
   document.querySelectorAll('[data-route]').forEach(link => link.addEventListener('click', () => closeMenu(false)));
   if (!location.hash) history.replaceState(null, '', '#overview');
-  window.addEventListener('hashchange', () => { closeMenu(false); renderRoute(); });
+  window.addEventListener('hashchange', () => {
+    closeMenu(false);
+    invalidateProductReviewReport();
+    renderRoute();
+  });
   setTheme(state.theme);
   renderRoute();
   boot();
