@@ -90,29 +90,38 @@ def test_product_submission_survives_response_loss_and_reconciles_through_fixed_
             self.lost = False
 
         async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-            async def drop_first_submission_response(message: Any) -> None:
+            dropping = (
+                not self.lost
+                and scope.get("method") == "POST"
+                and scope.get("path") == f"/api/v1/product/projects/{project_id}/tasks"
+            )
+            buffered_response: list[Any] = []
+
+            async def buffer_first_submission_response(message: Any) -> None:
                 if (
-                    not self.lost
-                    and scope.get("method") == "POST"
-                    and scope.get("path") == f"/api/v1/product/projects/{project_id}/tasks"
+                    dropping
                     and message.get("type") == "http.response.start"
                     and message.get("status") == 202
                 ):
                     self.lost = True
-                    raise OSError("simulated lost HTTP response after API commit")
+                if self.lost and dropping:
+                    buffered_response.append(message)
+                    return
                 await send(message)
 
-            await self.application(scope, receive, drop_first_submission_response)
+            await self.application(scope, receive, buffer_first_submission_response)
+            if buffered_response:
+                raise OSError("simulated lost HTTP response after API commit")
 
     response_loss = ResponseLoss(app)
     with TestClient(
         response_loss,
         base_url="http://127.0.0.1:8766",
         headers={"X-Agent-Harness": "1"},
-        raise_server_exceptions=False,
+        raise_server_exceptions=True,
     ) as client:
-        lost = client.post(f"/api/v1/product/projects/{project_id}/tasks", json=request_body)
-        assert lost.status_code == 500
+        with pytest.raises(OSError, match="lost HTTP response"):
+            client.post(f"/api/v1/product/projects/{project_id}/tasks", json=request_body)
         assert response_loss.lost
         delivery = resources.submissions.get_by_request(project_id, "request.m2-t1a")
         assert delivery is not None
