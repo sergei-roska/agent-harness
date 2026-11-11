@@ -1028,8 +1028,10 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
                 candidate.process.wait(timeout=10)
 
 
+@pytest.mark.parametrize("failure_mode", ("exception", "exit"))
 def test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement(
     tmp_path: Path,
+    failure_mode: Literal["exception", "exit"],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1100,21 +1102,26 @@ def test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement(
     launch_marker = tmp_path / "committed-proof-ack-lost.launch"
     original_popen = subprocess.Popen
     injection = {"armed": False}
+    recovery_children: list[subprocess.Popen[Any]] = []
     bootstrap = r"""import sys
 from pathlib import Path
 import agent_harness
 from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
 assert Path(agent_harness.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 marker = Path(sys.argv[1])
+failure_mode = sys.argv[2]
 original_append = SQLiteProviderInvocationStore.append_process_use_event
 def lose_first_proof_ack(self, event):
     stored = original_append(self, event)
     if event.event_kind == "PROVEN_EMPTY" and not marker.exists():
-        marker.write_text("committed\n", encoding="ascii")
+        marker.write_text(f"committed:{failure_mode}\n", encoding="ascii")
+        if failure_mode == "exit":
+            import os
+            os._exit(73)
         raise RuntimeError("injected lost PROVEN_EMPTY acknowledgement")
     return stored
 SQLiteProviderInvocationStore.append_process_use_event = lose_first_proof_ack
-sys.argv = ["product_offline_owner_process", *sys.argv[2:]]
+sys.argv = ["product_offline_owner_process", *sys.argv[3:]]
 from agent_harness.runtime.product_offline_owner_process import main
 raise SystemExit(main())
 """
@@ -1128,8 +1135,19 @@ raise SystemExit(main())
             and list(args[1:4])
             == ["-I", "-m", "agent_harness.runtime.product_offline_owner_process"]
         ):
-            args = [sys.executable, "-I", "-c", bootstrap, str(marker), *args[4:]]
-        return original_popen(args, *pargs, **kwargs)
+            args = [
+                sys.executable,
+                "-I",
+                "-c",
+                bootstrap,
+                str(marker),
+                failure_mode,
+                *args[4:],
+            ]
+        child = original_popen(args, *pargs, **kwargs)
+        if injection["armed"] and args[2:3] == ["-c"]:
+            recovery_children.append(child)
+        return child
 
     task_key = asyncio.run(
         runner.submit(
@@ -1204,9 +1222,12 @@ raise SystemExit(main())
         interrupted = controller.start(retry)
         assert interrupted.command is not None and interrupted.command.outcome == "PENDING"
         assert interrupted.wait_status == "TIMED_OUT"
-        assert marker.read_text(encoding="ascii") == "committed\n", launch_marker.read_text(
-            encoding="ascii"
+        assert marker.read_text(encoding="ascii") == f"committed:{failure_mode}\n", (
+            launch_marker.read_text(encoding="ascii")
         )
+        if failure_mode == "exit":
+            assert len(recovery_children) == 1
+            assert recovery_children[0].poll() == 73
         pending = controller.inspect(retry.command_id)
         assert pending.command is not None and pending.command.outcome == "PENDING"
         assert pending.head is not None and pending.head.owner is not None
@@ -1235,7 +1256,7 @@ raise SystemExit(main())
         retried_launch = launch_marker.read_text(encoding="ascii")
         assert "product_offline_owner_process" in retried_launch
         assert retry.command_id in retried_launch
-        assert marker.read_text(encoding="ascii") == "committed\n"
+        assert marker.read_text(encoding="ascii") == f"committed:{failure_mode}\n"
         third_owner = (
             recovered.inspection.head.owner if recovered.inspection.head is not None else None
         )
