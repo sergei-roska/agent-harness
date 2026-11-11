@@ -10,14 +10,14 @@ the UI can now read Product Projects, paged Tasks and exact Task details. Use `/
 to select Product explicitly; without that parameter the shell uses a configured fixture first and
 otherwise attempts Product discovery. The Product view can queue Task, cancellation and resume
 requests. Receipts describe request handling, not Task outcomes. Artifact metadata can link to a
-server-verified download; metadata alone does not verify bytes. A Product Runtime status API reports
-recorded journal facts only; Runtime controls are not exposed in the UI. See [MASTER_PLAN section 284](docs/MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11).
+server-verified download; metadata alone does not verify bytes. The Product Runtime page reports
+recorded journal facts only; its Start and Stop controls remain unavailable. See [MASTER_PLAN section 284](docs/MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11).
 Task detail exposes a metadata-only review candidate when the selected result is unambiguous. A
 separate API reads its verified canonical report. The UI can show that report and explicitly approve
 or reject it; a rejected review closes the Task as FAILED. Exact decision retries retain their original
 identity, and verified closure remains distinct from the Task detail read. See
 [MASTER_PLAN section 288](docs/MASTER_PLAN.md#288-m2-product-review-decision-ui-2026-11-11).
-The [Runtime status API](docs/MASTER_PLAN.md#289-m2-product-runtime-journal-status-api-2026-11-11)
+The [Runtime status page](docs/MASTER_PLAN.md#290-m2-product-runtime-journal-status-ui-2026-11-11)
 does not check process liveness or readiness.
 
 An offline owner probe exposed an unresolved M2-R1 safety gap: after a verified quota failure, an

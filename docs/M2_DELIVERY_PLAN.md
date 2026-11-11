@@ -17,7 +17,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [Task-resume store](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), [cancellation store](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-265 | Standalone submission, resume, and cancellation stores and one-record submission reconciliation are independently accepted; tracked submission delivery with pristine partial-submission recovery is implemented offline. The current ten fixed Product Runtime resources are pinned under digest v4. Queue-only submission POST, bounded Task list GET, read-only Task detail GET, verified artifact-byte GET, Task resume POST, Task cancellation POST, and exact-result Task review POST are implemented. Resume delivery uses the recovery-first ProductRunner facade. Project cursors traverse bounded pages across terminal rows, incomplete scans block scheduler discovery, and STOP drains settled delivery results; prior `ADMITTED` claims still require `NO_DISPATCH` before a new delivery claim. Cancellation owner delivery interrupts and drains scheduler/resume visits, projects outcomes from retained journals, completes Project sweeps fairly, and waits through STOPPED/STOPPING until the next START. Independent implementation review approved the cancellation delivery slice. Complete end-to-end API Task delivery remains open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
-| UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence. A Product API now exposes recorded Runtime journal facts without a process observation; the Product UI does not yet display them |
+| UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence. The Product Runtime page displays recorded journal facts without a process observation; its controls remain unavailable |
 
 ## Execution rules
 
@@ -1681,7 +1681,8 @@ result. Use fake Role fixtures for workflow tests; verify real behavior through 
 Status: the user accepted the static M2 proposal at
 [docs/ui-review/m2-proposal/README.md](ui-review/m2-proposal/README.md) on 2026-11-10. The proposal
 uses fixture states and disabled controls. Product Task read, submission, cancellation, resume and
-artifact download UI slices are implemented separately; full accessibility, responsive and integrated workflow acceptance
+artifact download UI slices and the recorded Runtime status page are implemented separately; full accessibility, responsive
+and integrated workflow acceptance
 remain open.
 Depends on: existing M1 tokens/navigation; T1 API and account operation contracts must be agreed
 before their controls are implemented. May proceed in parallel with non-overlapping runtime work.
