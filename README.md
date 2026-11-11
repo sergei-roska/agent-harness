@@ -515,6 +515,10 @@ SQLite append returns but before the recovery coordinator receives its acknowled
 finds one committed proof and one `OBSERVED`-only record; retrying the exact START writes the second
 proof once and stops cleanly. This does not simulate termination inside an open SQLite transaction
 or establish real systemd/cgroup behavior. See [section 300](docs/MASTER_PLAN.md#300-m2-p3-installed-owner-recovers-after-proof-commit-child-exit-2026-11-11).
+The same test now also exits recovery with code 72 after proof construction and entry into the
+append wrapper, but before the SQLite append is called. Both process-use records remain
+`OBSERVED`-only at that point; the same START retry writes one proof per record and stops cleanly.
+This covers a crash before append starts, not death inside a transaction. See [section 301](docs/MASTER_PLAN.md#301-m2-p3-installed-owner-retries-before-proof-append-child-exit-2026-11-11).
 
 An additional installed-wheel exact-stop regression injects one failure before the exact-unit stopper
 delegates. The failed recovery preserves generation 2 as `RECOVERY_REQUIRED`, the same pending START,

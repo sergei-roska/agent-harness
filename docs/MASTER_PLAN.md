@@ -5665,3 +5665,26 @@ append method has returned; this does not simulate death during an open SQLite t
 is limited to the offline fake AppServer and installed-wheel owner composition, not real
 systemd/cgroup or live-provider behavior. Full P3 recovery, crash/refusal, cancellation and host
 process-containment acceptance remain open.
+
+## 301. M2-P3 installed owner retries before proof append child exit (2026-11-11)
+
+Source test commit: `26dc031` (`test: cover preappend recovery child exit`). The installed-wheel
+lost-proof-ack test now has three modes: commit followed by an exception, commit followed by
+recovery-child exit 73, and recovery-child exit 72 before the proof append. In the new mode, the
+coordinator has constructed a `PROVEN_EMPTY` event and called the test wrapper, which writes an
+external marker and exits before delegating to `SQLiteProviderInvocationStore.append_process_use_event`.
+
+After exit 72, the same START remains PENDING with generation 2 `RECOVERY_REQUIRED`, owner process
+ABSENT and owner lock AVAILABLE. Readback confirms both process-use records still contain only
+`OBSERVED`; no `PROVEN_EMPTY` was appended. Retrying the exact START bypasses the marker-gated
+injection, re-observes the retained generation, writes exactly one `PROVEN_EMPTY` per record, and
+reaches generation 3. STOP exits generation 3 with code 0 and releases the lock.
+
+The source-external Python 3.13.12 selector
+`/tmp/m2-p3-proof-ack-venv/bin/python -I -m pytest -q tests/unit/test_product_process_controller_recovery.py::test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement`
+passed 3 cases. The independent critic ran the new case (1 passed in 33.38 seconds) and reused its
+prior accepted results for the unchanged exception and post-commit exit cases. Ruff lint/format and
+`git diff --check` passed. This proves exit before append starts, not death inside an open SQLite
+transaction. The evidence is limited to the offline fake AppServer and installed-wheel owner
+composition, not real systemd/cgroup or live-provider behavior. Full P3 recovery, crash/refusal,
+cancellation and host process-containment acceptance remain open.

@@ -1368,6 +1368,16 @@ independent critic run (2 cases). The crash occurs after the completed append, n
 SQLite transaction; it remains offline fake evidence without real systemd/cgroup or provider
 behavior. Full P3 remains open. See [MASTER_PLAN section 300](MASTER_PLAN.md#300-m2-p3-installed-owner-recovers-after-proof-commit-child-exit-2026-11-11).
 
+A third parameterized mode exits the recovery child with code 72 after the coordinator constructs a
+`PROVEN_EMPTY` event and enters the append wrapper, but before the real SQLite append is called. The
+same START remains PENDING with generation 2 `RECOVERY_REQUIRED`, process ABSENT, owner lock
+AVAILABLE, and both process-use records `OBSERVED`-only. Retrying the exact START writes exactly one
+proof per record, reaches generation 3, and STOPs cleanly. The focused selector passed 3 cases; the
+independent critic passed the new pre-append case and reused its accepted result for the unchanged
+exception and post-commit exit modes. This crash occurs before the append begins, not inside a
+SQLite transaction. Evidence remains offline fake only, not real systemd/cgroup or provider
+behavior. Full P3 remains open. See [MASTER_PLAN section 301](MASTER_PLAN.md#301-m2-p3-installed-owner-retries-before-proof-append-child-exit-2026-11-11).
+
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps
