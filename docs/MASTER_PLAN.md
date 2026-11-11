@@ -5764,3 +5764,27 @@ passed all three modes. The independent critic ran the new mode (1 passed in 26.
 lint, formatting and `git diff --check` passed. Evidence is limited to the offline fake installed-
 wheel composition; it does not establish live-provider or real systemd/cgroup behavior. Full P3
 recovery, crash/refusal, cancellation and host process-containment acceptance remain open.
+
+## 305. M2-P3 installed owner recovers after UNKNOWN projection child exit (2026-11-11)
+
+Source test commit: `f21b369` (`test: cover crash before unknown attempt projection`). The installed-
+wheel active-Task recovery test adds an `unknown_project_exit` mode. In the isolated recovery child,
+a test-only `ProductRunner._project` wrapper rereads the exact Run and Attempt and requires that the
+original Attempt is already durably `UNKNOWN`. It writes an external marker and exits with code 78
+before delegating to the Step/Task projection.
+
+After exit 78, the same START remains PENDING with generation 2 `RECOVERY_REQUIRED`, owner process
+ABSENT and owner lock AVAILABLE. Both process-use histories are exactly `OBSERVED, PROVEN_EMPTY`.
+The Task and Invocation are unchanged; the original Run Attempt is `UNKNOWN` with no reconciliation.
+Retrying the same START completes projection and reconciliation for that original Attempt as
+`FAILED` under `RUNNER` authority with `effects=UNKNOWN` and workspace checkpoint evidence. The
+original invocation identity is retained and no proof events are added. The fixture confirms that
+planned and live action lists are empty. Assertions inspect the original Attempt lineage and do not
+bound the total number of later Attempts or turns.
+
+The source-external Python 3.13.12 selector
+`/tmp/m2-p3-proof-ack-venv/bin/python -I -m pytest -q tests/unit/test_product_process_controller_recovery.py::test_installed_wheel_recovery_retries_failed_exact_task_unit_stop`
+passed all four modes. The new mode passed a separate focused run and an independent critic run (1
+passed in 24.23 seconds). Ruff lint, formatting and `git diff --check` passed. This is offline fake
+installed-wheel evidence only; it does not establish real systemd/cgroup or live-provider behavior.
+Full P3 recovery, crash/refusal, cancellation and host process-containment acceptance remain open.

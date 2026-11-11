@@ -547,6 +547,13 @@ original Attempt as `FAILED` with `RUNNER` authority and `UNKNOWN` effects, reta
 identity and checkpoint evidence. This action-free fake case does not assert a total Attempt or turn
 count and does not establish real systemd/cgroup behavior. Full P3 remains open. See [section
 304](docs/MASTER_PLAN.md#304-m2-p3-installed-owner-recovers-before-unknown-attempt-write-2026-11-11).
+An integrated owner test now also exits with code 78 after the original `UNKNOWN` Attempt is durably
+stored in Run but before Step/Task projection. Task and Invocation remain unchanged at that crash
+point; retry completes the original Attempt's `RUNNER` reconciliation with `UNKNOWN` effects and
+checkpoint evidence, without duplicating process proofs. It inspects the original Attempt lineage
+and makes no claim about total later Attempts or turns. This is offline fake evidence; full P3 and
+real systemd/cgroup behavior remain open. See [section
+305](docs/MASTER_PLAN.md#305-m2-p3-installed-owner-recovers-after-unknown-projection-child-exit-2026-11-11).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

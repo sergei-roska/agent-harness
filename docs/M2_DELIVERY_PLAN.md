@@ -1419,6 +1419,20 @@ passed); the independent critic passed the new mode. Ruff lint/format and `git d
 Evidence is offline fake only; it does not establish live-provider or real systemd/cgroup behavior.
 Full P3 remains open. See [MASTER_PLAN section 304](MASTER_PLAN.md#304-m2-p3-installed-owner-recovers-before-unknown-attempt-write-2026-11-11).
 
+The installed-wheel active-Task recovery test now also covers child exit after the original Attempt
+has been durably written as `UNKNOWN` but before Step/Task projection. A test-only `_project` wrapper
+rereads the exact Run and Attempt, records the `UNKNOWN` outcome outside the Runtime root, and exits
+with code 78 before delegating. At the crash point, both process-use histories are already
+`OBSERVED, PROVEN_EMPTY`; START remains PENDING with generation 2 `RECOVERY_REQUIRED`, process
+ABSENT and owner lock AVAILABLE. Task and Invocation remain unchanged, and the original Attempt is
+`UNKNOWN` without reconciliation in Run. Retrying the same START projects and reconciles that same
+Attempt as `FAILED` under `RUNNER` authority with `UNKNOWN` effects and checkpoint evidence. It
+retains the original invocation identity and adds no proof events. The fixture has no planned or
+live actions. It does not assert the total number of later Attempts or turns. The focused four-mode
+selector passed (4 passed); the new mode also passed independently and in critic review. Ruff
+lint/format and `git diff --check` passed. This is offline fake evidence, not real systemd/cgroup or
+live-provider evidence; full P3 remains open. See [MASTER_PLAN section 305](MASTER_PLAN.md#305-m2-p3-installed-owner-recovers-after-unknown-projection-child-exit-2026-11-11).
+
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps
