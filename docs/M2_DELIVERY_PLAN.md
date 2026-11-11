@@ -1392,6 +1392,18 @@ seconds); an independent critic also passed the exit mode. Ruff lint/format and 
 passed. Evidence is offline fake only, not real systemd/cgroup or provider behavior; full P3 remains
 open. See [MASTER_PLAN section 302](MASTER_PLAN.md#302-m2-p3-installed-owner-recovers-after-task-stop-child-exit-2026-11-11).
 
+The installed-wheel lost-proof-ack regression now also covers abrupt recovery-child exit after the
+second and final `PROVEN_EMPTY` append returns. The wrapper delegates both appends to
+`SQLiteProviderInvocationStore.append_process_use_event`, then writes an external marker and exits
+with code 75 before the coordinator receives the final acknowledgement. Both process-use records
+are already `OBSERVED, PROVEN_EMPTY`; START remains PENDING with generation 2 `RECOVERY_REQUIRED`,
+process ABSENT and owner lock AVAILABLE. Task, Run and Invocation facts are unchanged. Retrying the
+same START adds no proofs, reaches generation 3 and STOPs cleanly. The four-mode focused selector
+passed (4 passed in 154.10 seconds); the new mode passed again independently before and after review.
+Ruff lint/format and `git diff --check` passed. This is offline fake installed-wheel evidence, not
+real systemd/cgroup or provider behavior, and does not simulate death inside an open SQLite
+transaction. Full P3 remains open. See [MASTER_PLAN section 303](MASTER_PLAN.md#303-m2-p3-installed-owner-recovers-after-final-proof-child-exit-2026-11-11).
+
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps

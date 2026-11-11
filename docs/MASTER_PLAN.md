@@ -5715,3 +5715,27 @@ passed both modes (2 passed in 49.38 seconds). The independent critic also ran t
 passed in 24.67 seconds). Ruff lint, formatting and `git diff --check` passed. This is offline fake
 installed-wheel evidence only; it does not establish real systemd/cgroup or live-provider behavior.
 Full P3 recovery, crash/refusal, cancellation and host process-containment acceptance remain open.
+
+## 303. M2-P3 installed owner recovers after final proof child exit (2026-11-11)
+
+Source test commit: `db35247` (`test: cover final proof ack child exit`). The installed-wheel
+lost-proof-ack test adds a `final_exit` mode that calls the real SQLite append for the first
+`PROVEN_EMPTY` event and returns its acknowledgement, then calls the real append for the second
+event, writes an external final-commit marker and exits the recovery child with code 75 before
+returning the final acknowledgement. This terminates after both proof commits and before recovery
+consumes the complete result.
+
+After exit 75, the same START remains PENDING with generation 2 `RECOVERY_REQUIRED`, process ABSENT
+and owner lock AVAILABLE. Both generation-2 process-use records contain exactly `OBSERVED,
+PROVEN_EMPTY`. Task, Run and Invocation facts remain equal to their pre-recovery values. Retrying the
+same START performs no further proof appends, preserves exact process-use records and Task facts,
+reaches generation 3 and STOPs cleanly.
+
+The source-external Python 3.13.12 selector
+`/tmp/m2-p3-proof-ack-venv/bin/python -I -m pytest -q tests/unit/test_product_process_controller_recovery.py::test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement`
+passed four modes (4 passed in 154.10 seconds). The `final_exit` case passed a separate focused run
+(38.65 seconds) and an independent critic run (37.75 seconds). Ruff lint, formatting and
+`git diff --check` passed. This is offline fake installed-wheel evidence only; it does not establish
+real systemd/cgroup or live-provider behavior, and does not simulate termination inside an open
+SQLite transaction. Full P3 recovery, crash/refusal, cancellation and host process-containment
+acceptance remain open.
