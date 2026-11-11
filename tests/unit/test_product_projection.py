@@ -27,6 +27,7 @@ from product_support import (
     make_result,
     publish_raw,
     receive,
+    record_attempt_receipt,
     restamp,
     rewrite_run,
     run_attempt,
@@ -269,9 +270,15 @@ def test_switch_cannot_open_the_next_step_before_the_attempt_ended(tmp_path: Pat
 
 
 def test_end_or_switch_needs_the_final_attempt_of_the_last_step(tmp_path: Path) -> None:
-    env = make_env(tmp_path)
-    run_attempt(env, "attempt.one", "FAILED")
-    run_attempt(env, "attempt.two", "FAILED", number=2, created=-45, base=-40)
+    env = make_env(
+        tmp_path,
+        initial_attempts=(
+            ("attempt.one", 1, -80, -60),
+            ("attempt.two", 2, -45, -40),
+        ),
+    )
+    record_attempt_receipt(env, "attempt.one", "FAILED", base=-60)
+    record_attempt_receipt(env, "attempt.two", "FAILED", number=2, base=-40)
     with pytest.raises(ProductProjectionIneligible):
         project(env, "attempt.one", END)  # not the final Attempt of the Step
     project(env, "attempt.one")
@@ -282,9 +289,15 @@ def test_end_or_switch_needs_the_final_attempt_of_the_last_step(tmp_path: Path) 
 
 
 def test_end_needs_every_other_attempt_of_the_step_terminal(tmp_path: Path) -> None:
-    env = make_env(tmp_path)
-    run_attempt(env, "attempt.one", "FAILED")  # never projected: still RUNNING
-    run_attempt(env, "attempt.two", "SUCCEEDED", number=2, created=-45, base=-40)
+    env = make_env(
+        tmp_path,
+        initial_attempts=(
+            ("attempt.one", 1, -80, -60),
+            ("attempt.two", 2, -45, -40),
+        ),
+    )
+    record_attempt_receipt(env, "attempt.one", "FAILED", base=-60)  # still RUNNING
+    record_attempt_receipt(env, "attempt.two", "SUCCEEDED", number=2, base=-40)
     with pytest.raises(ProductProjectionIneligible):
         project(env, "attempt.two", END)
 
@@ -774,8 +787,7 @@ def test_run_end_requires_declared_artifacts(tmp_path: Path) -> None:
 
 
 def test_run_end_without_steps_is_failed_or_cancelled_only(tmp_path: Path) -> None:
-    env = make_env(tmp_path)
-    rewrite_run(env, lambda d: d.update(steps=[]))
+    env = make_env(tmp_path, initial_step=False)
     with pytest.raises(ProductProjectionIneligible):
         end_run(env, "COMPLETED")
     assert end_run(env, "CANCELLED").status == "RUN_ENDED"

@@ -1440,10 +1440,15 @@ Open safety gap: a failed quota observation while the Task is RUNNING is not cov
 existing WAITING_FOR_QUOTA retry schedule. A later owner visit can lose the transient exclusion of
 the profile whose Attempt just returned verified quota exhaustion and plan another Attempt. The
 replacement durable scheduling and failover contract, implementation, and recovery evidence must
-be reviewed before R1 acceptance. Current Run bundles do not enforce Attempt ordering or retention
-across revisions, so a simple tail-based guard cannot establish the latest retained failure. A
-bounded history-authority contract and its implementation are needed before relying on that history;
-see [MASTER_PLAN section 291](MASTER_PLAN.md#291-m2-r1-attempt-history-authority-gap-2026-11-11). See [MASTER_PLAN section 271](MASTER_PLAN.md#271-m2-r1-running-observation-retry-gap-2026-11-10).
+be reviewed before R1 acceptance. The SQLite ExecutionStore now preserves ordered Step/Attempt
+prefixes and lifecycle facts across successive revisions, but its initial receipt is unconstrained
+and it does not verify settled invocation evidence or authenticate a historical baseline. A simple
+tail-based guard still cannot establish the latest retained failure or retry authority. See
+[MASTER_PLAN section 291](MASTER_PLAN.md#291-m2-r1-attempt-history-authority-gap-2026-11-11) and
+[MASTER_PLAN section 292](MASTER_PLAN.md#292-m2-executionstore-step-and-attempt-history-guard-2026-11-11).
+The bounded history consistency guard and its legacy-read impact are recorded in
+[Execution Storage](EXECUTION_STORAGE.md). The separate observation failure remains open; see
+[MASTER_PLAN section 271](MASTER_PLAN.md#271-m2-r1-running-observation-retry-gap-2026-11-10).
 The bounded [protocol direction](M2_RUNNING_QUOTA_OBSERVATION_PROTOCOL.md) passed independent review;
 the [Attempt account-binding design](M2_ATTEMPT_ACCOUNT_BINDING_PROTOCOL.md) also passed independent
 review. Storage migration, provider enforcement and implementation remain open.

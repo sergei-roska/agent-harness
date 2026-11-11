@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,11 @@ from agent_harness.core.product_runner_types import (
 )
 from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
 from agent_harness.state import (
+    ExecutionWriteReceipt,
     ExecutionWriteRequest,
     ProductTaskResumeBaseline,
     SQLiteProductTaskResumeStore,
+    StoredExecutionBundle,
     TaskKey,
 )
 
@@ -59,14 +62,62 @@ def append_tampered_attempt_finish(env: RunnerEnv, *, use_started_at: bool) -> N
         attempt_data,
     )
     tampered_bundle = ExecutionBundle.model_validate(bundle_data)
-    receipt = env.execution_store.write_run_bundle(
-        ExecutionWriteRequest(
-            write_id=f"test.resume.tampered.{stored.storage_revision}",
+    database = env.root / "execution.sqlite"
+    with sqlite3.connect(database) as connection:
+        row = connection.execute(
+            "SELECT write_id, storage_revision, request_json, receipt_json "
+            "FROM write_receipts WHERE project_id=? AND task_id=? AND run_id=? "
+            "AND storage_revision=?",
+            (
+                stored.scope.project_id,
+                stored.scope.task_id,
+                stored.scope.run_id,
+                stored.storage_revision,
+            ),
+        ).fetchone()
+        assert row is not None
+        request = ExecutionWriteRequest.model_validate_json(row[2])
+        receipt = ExecutionWriteReceipt.model_validate_json(row[3])
+        assert request.bundle == receipt.stored.bundle == stored.bundle
+        write_id = f"test.resume.tampered.{stored.storage_revision + 1}"
+        tampered_request = ExecutionWriteRequest(
+            write_id=write_id,
             bundle=tampered_bundle,
             expected_revision=stored.storage_revision,
         )
-    )
-    assert receipt.stored.bundle.attempts[-1].finished_at == tampered_finished_at
+        tampered_receipt = ExecutionWriteReceipt(
+            write_id=write_id,
+            stored=StoredExecutionBundle(
+                storage_revision=stored.storage_revision + 1,
+                bundle=tampered_bundle,
+            ),
+            committed_at=receipt.committed_at,
+        )
+        connection.execute(
+            "INSERT INTO write_receipts(project_id, task_id, run_id, write_id, "
+            "storage_revision, request_json, receipt_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                stored.scope.project_id,
+                stored.scope.task_id,
+                stored.scope.run_id,
+                write_id,
+                stored.storage_revision + 1,
+                tampered_request.model_dump_json(),
+                tampered_receipt.model_dump_json(),
+            ),
+        )
+        connection.execute(
+            "UPDATE run_heads SET storage_revision=?, write_id=? "
+            "WHERE project_id=? AND task_id=? AND run_id=?",
+            (
+                stored.storage_revision + 1,
+                write_id,
+                stored.scope.project_id,
+                stored.scope.task_id,
+                stored.scope.run_id,
+            ),
+        )
+    assert tampered_receipt.stored.bundle.attempts[-1].finished_at == tampered_finished_at
 
 
 async def retain_admitted_claim(
@@ -899,7 +950,7 @@ async def test_tampered_settled_attempt_finish_cannot_prove_delivery(
 
     assert result.status == "UNRESOLVED"
     assert result.claim is not None
-    assert result.claim.events[-1].outcome == "DISPATCH_AMBIGUOUS"
+    assert result.claim.events[-1].outcome == "JOURNAL_UNAVAILABLE"
     assert result.claim.events[-1].event_kind == "UNRESOLVED"
     assert gate._active_lease is None
 
@@ -942,7 +993,7 @@ async def test_tampered_not_started_attempt_finish_cannot_prove_no_dispatch(
 
     assert result.status == "UNRESOLVED"
     assert result.claim is not None
-    assert result.claim.events[-1].outcome == "DISPATCH_AMBIGUOUS"
+    assert result.claim.events[-1].outcome == "JOURNAL_UNAVAILABLE"
     assert result.claim.events[-1].event_kind == "UNRESOLVED"
     assert gate._active_lease is None
 

@@ -21,6 +21,7 @@ from agent_harness.contracts import (
     AgentDefinition,
     ArtifactRecord,
     ArtifactReference,
+    AttemptRecord,
     ConfigurationSnapshot,
     ExecutionBundle,
     GlobalInstructionBundle,
@@ -196,7 +197,12 @@ class ProductEnv:
 
 
 def make_env(
-    tmp_path: Path, *, task_runner_kind: str = "PRODUCT", start: bool = True
+    tmp_path: Path,
+    *,
+    task_runner_kind: str = "PRODUCT",
+    start: bool = True,
+    initial_step: bool = True,
+    initial_attempts: tuple[tuple[str, int, int, int], ...] = (),
 ) -> ProductEnv:
     root = tmp_path / "product"
     root.mkdir(parents=True)
@@ -229,12 +235,29 @@ def make_env(
             reason="Create product Task.",
         )
     )
+    initial_records = tuple(
+        AttemptRecord(
+            attempt_id=attempt_id,
+            scope=scope,
+            step_id="step.one",
+            agent_id="agent.alpha",
+            provider_id=PROVIDER.provider_id,
+            profile_id="profile.alpha",
+            attempt_number=number,
+            outcome="RUNNING",
+            created_at=at(created),
+            started_at=at(started),
+            updated_at=at(started),
+        )
+        for attempt_id, number, created, started in initial_attempts
+    )
+    initial_stamp = max((at(-100), *(item.updated_at for item in initial_records)))
     run = RunRecord(
         scope=scope,
         snapshot_id=config.snapshot_id,
         state="RUNNING",
         created_at=at(-150),
-        updated_at=at(-100),
+        updated_at=initial_stamp,
     )
     step = StepRecord(
         step_id="step.one",
@@ -243,13 +266,14 @@ def make_env(
         agent_id="agent.alpha",
         state="RUNNING",
         created_at=at(-140),
-        updated_at=at(-100),
+        updated_at=initial_stamp,
     )
     bundle = ExecutionBundle(
         snapshot=config,
-        task=pending.model_copy(update={"updated_at": at(-100)}),
+        task=pending.model_copy(update={"updated_at": initial_stamp}),
         run=run,
-        steps=(step,),
+        steps=(step,) if initial_step else (),
+        attempts=initial_records,
     )
     execution_store.write_run_bundle(
         ExecutionWriteRequest(write_id="run.initial", bundle=bundle, expected_revision=None)
@@ -270,7 +294,7 @@ def make_env(
         write_task(
             env,
             state="RUNNING",
-            updated_at=at(-90),
+            updated_at=max(at(-90), initial_stamp),
             current_run=scope,
             reason="Start product Task.",
         )
@@ -535,6 +559,23 @@ def receive(
     )
 
 
+def record_attempt_receipt(
+    env: ProductEnv,
+    attempt_id: str,
+    outcome: str = "SUCCEEDED",
+    *,
+    step_id: str = "step.one",
+    number: int = 1,
+    agent: str = "alpha",
+    base: int = -60,
+    **result_changes: Any,
+) -> ProviderInvocationPlan:
+    """Record a settled invocation receipt for an Attempt already in the Run bundle."""
+    plan = make_plan(env, attempt_id, step_id=step_id, agent=agent)
+    receive(env, plan, make_result(plan, outcome, base=base, **result_changes))
+    return plan
+
+
 def run_attempt(
     env: ProductEnv,
     attempt_id: str,
@@ -559,15 +600,23 @@ def run_attempt(
         outcome="RUNNING" if running else "PENDING",
         started=base if running else None,
     )
+    if running:
+        return record_attempt_receipt(
+            env,
+            attempt_id,
+            outcome,
+            step_id=step_id,
+            number=number,
+            agent=agent,
+            base=base,
+            **result_changes,
+        )
     plan = make_plan(env, attempt_id, step_id=step_id, agent=agent)
-    result = make_result(
+    receive(
+        env,
         plan,
-        outcome,
-        base=base,
-        **({} if running else {"started_at": None}),
-        **result_changes,
+        make_result(plan, outcome, base=base, started_at=None, **result_changes),
     )
-    receive(env, plan, result)
     return plan
 
 

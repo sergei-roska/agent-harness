@@ -187,26 +187,208 @@ class SQLiteExecutionStore(ExecutionStore, ExecutionRunHistory):
     def _validate_preserved_facts(previous: ExecutionBundle, current: ExecutionBundle) -> None:
         if previous.snapshot != current.snapshot:
             raise ExecutionStoreConflict("a Run cannot change its pinned configuration snapshot")
+        if len(current.steps) < len(previous.steps) or tuple(
+            item.step_id for item in current.steps[: len(previous.steps)]
+        ) != tuple(item.step_id for item in previous.steps):
+            raise ExecutionStoreConflict("a Run cannot remove or reorder recorded Steps")
+        appended_steps = current.steps[len(previous.steps) :]
+        if len(appended_steps) > 1:
+            raise ExecutionStoreConflict("a Run cannot append multiple Steps in one revision")
+        if len(current.attempts) < len(previous.attempts) or tuple(
+            item.attempt_id for item in current.attempts[: len(previous.attempts)]
+        ) != tuple(item.attempt_id for item in previous.attempts):
+            raise ExecutionStoreConflict("a Run cannot remove or reorder recorded Attempts")
+
+        current_steps = {item.step_id: item for item in current.steps}
+        terminal_step_states = {"COMPLETED", "FAILED", "CANCELLED"}
+        terminal_attempt_outcomes = {"SUCCEEDED", "FAILED", "CANCELLED"}
+        terminal_run_states = {"COMPLETED", "FAILED", "CANCELLED"}
+        for old_step in previous.steps:
+            new_step = current_steps[old_step.step_id]
+            if (
+                new_step.scope,
+                new_step.step_id,
+                new_step.description,
+                new_step.agent_id,
+                new_step.created_at,
+            ) != (
+                old_step.scope,
+                old_step.step_id,
+                old_step.description,
+                old_step.agent_id,
+                old_step.created_at,
+            ):
+                raise ExecutionStoreConflict("a Run cannot change recorded Step identity")
+            if old_step.state in terminal_step_states:
+                cancel_rewrite = (
+                    old_step.state != "CANCELLED"
+                    and new_step.state == "CANCELLED"
+                    and current.steps[-1].step_id == old_step.step_id
+                    and current.run.state not in terminal_run_states
+                    and current.task.runner_kind == "PRODUCT"
+                    and new_step.end_reason is None
+                    and old_step.finished_at is not None
+                    and new_step.finished_at is not None
+                    and new_step.finished_at >= old_step.finished_at
+                    and new_step.updated_at == new_step.finished_at
+                    and new_step.updated_at >= old_step.updated_at
+                    and all(
+                        attempt.outcome in terminal_attempt_outcomes
+                        for attempt in current.attempts
+                        if attempt.step_id == old_step.step_id
+                    )
+                )
+                if new_step != old_step and not cancel_rewrite:
+                    raise ExecutionStoreConflict("a Run cannot rewrite a terminal Step")
+            else:
+                if new_step.updated_at < old_step.updated_at:
+                    raise ExecutionStoreConflict("a Run cannot move a Step update time backwards")
+                if (
+                    old_step.finished_at is not None
+                    and new_step.finished_at != old_step.finished_at
+                ):
+                    raise ExecutionStoreConflict("a Run cannot erase or change a Step finish fact")
+                if old_step.end_reason is not None and new_step.end_reason != old_step.end_reason:
+                    raise ExecutionStoreConflict("a Run cannot erase or change a Step end reason")
+                if new_step.state not in {
+                    old_step.state,
+                    "RUNNING" if old_step.state == "PENDING" else old_step.state,
+                    "COMPLETED",
+                    "FAILED",
+                    "CANCELLED",
+                }:
+                    raise ExecutionStoreConflict("a Run has an unsupported Step state transition")
+
+        current_attempts = {item.attempt_id: item for item in current.attempts}
+        for old_attempt in previous.attempts:
+            new_attempt = current_attempts[old_attempt.attempt_id]
+            if (
+                new_attempt.scope,
+                new_attempt.attempt_id,
+                new_attempt.step_id,
+                new_attempt.agent_id,
+                new_attempt.provider_id,
+                new_attempt.profile_id,
+                new_attempt.attempt_number,
+                new_attempt.created_at,
+            ) != (
+                old_attempt.scope,
+                old_attempt.attempt_id,
+                old_attempt.step_id,
+                old_attempt.agent_id,
+                old_attempt.provider_id,
+                old_attempt.profile_id,
+                old_attempt.attempt_number,
+                old_attempt.created_at,
+            ):
+                raise ExecutionStoreConflict("a Run cannot change recorded Attempt identity")
+            if new_attempt.updated_at < old_attempt.updated_at:
+                raise ExecutionStoreConflict("a Run cannot move an Attempt update time backwards")
+            if (
+                old_attempt.started_at is not None
+                and new_attempt.started_at != old_attempt.started_at
+            ):
+                raise ExecutionStoreConflict("a Run cannot erase or change an Attempt start fact")
+            if (
+                old_attempt.finished_at is not None
+                and new_attempt.finished_at != old_attempt.finished_at
+            ):
+                raise ExecutionStoreConflict("a Run cannot erase or change an Attempt finish fact")
+            if (
+                old_attempt.reconciliation is not None
+                and new_attempt.reconciliation != old_attempt.reconciliation
+            ):
+                raise ExecutionStoreConflict("a Run cannot change Attempt reconciliation evidence")
+            if (
+                old_attempt.reconciliation is None
+                and new_attempt.reconciliation is not None
+                and not (old_attempt.outcome == "UNKNOWN" and new_attempt.outcome == "FAILED")
+            ):
+                raise ExecutionStoreConflict(
+                    "Attempt reconciliation can be added only when resolving UNKNOWN"
+                )
+            if old_attempt.outcome in terminal_attempt_outcomes:
+                if new_attempt != old_attempt:
+                    raise ExecutionStoreConflict("a Run cannot rewrite a terminal Attempt")
+            elif old_attempt.outcome == "UNKNOWN":
+                if new_attempt.outcome != "UNKNOWN" and not (
+                    old_attempt.reconciliation is None
+                    and new_attempt.outcome == "FAILED"
+                    and new_attempt.reconciliation is not None
+                ):
+                    raise ExecutionStoreConflict(
+                        "an UNKNOWN Attempt can resolve only with new reconciliation evidence"
+                    )
+            elif new_attempt.outcome not in {
+                old_attempt.outcome,
+                "RUNNING" if old_attempt.outcome == "PENDING" else old_attempt.outcome,
+                "UNKNOWN",
+                "SUCCEEDED",
+                "FAILED",
+                "CANCELLED",
+            }:
+                raise ExecutionStoreConflict("a Run has an unsupported Attempt outcome transition")
+
+        appended_attempts = current.attempts[len(previous.attempts) :]
+        if len(appended_attempts) > 1:
+            raise ExecutionStoreConflict("a Run cannot append multiple Attempts in one revision")
+        if appended_steps:
+            if any(step.state not in terminal_step_states for step in current.steps[:-1]):
+                raise ExecutionStoreConflict(
+                    "a Run can append a Step only after prior Steps are terminal"
+                )
+            if any(
+                attempt.outcome not in terminal_attempt_outcomes for attempt in current.attempts
+            ):
+                raise ExecutionStoreConflict(
+                    "a Run can append a Step only after prior Attempts are settled"
+                )
+        if appended_attempts:
+            added = appended_attempts[0]
+            if not current.steps or added.step_id != current.steps[-1].step_id:
+                raise ExecutionStoreConflict("a new Attempt must target the final current Step")
+            if current.steps[-1].state in terminal_step_states:
+                raise ExecutionStoreConflict("a new Attempt must target a nonterminal Step")
+            if any(
+                attempt.outcome not in terminal_attempt_outcomes for attempt in previous.attempts
+            ):
+                raise ExecutionStoreConflict(
+                    "a new Attempt requires every previous Attempt to be settled"
+                )
+            prior_numbers = [
+                item.attempt_number for item in previous.attempts if item.step_id == added.step_id
+            ]
+            if added.attempt_number != (max(prior_numbers, default=0) + 1):
+                raise ExecutionStoreConflict(
+                    "a newly appended Attempt must have the next per-Step attempt number"
+                )
+
         current_actions = {item.intent.action_id: item for item in current.actions}
-        for old in previous.actions:
-            new_action = current_actions.get(old.intent.action_id)
-            if new_action is None or new_action.intent != old.intent:
+        for old_action in previous.actions:
+            new_action = current_actions.get(old_action.intent.action_id)
+            if new_action is None or new_action.intent != old_action.intent:
                 raise ExecutionStoreConflict(
                     "a Run cannot remove or change a recorded action intent"
                 )
-            if old.dispatched_at is not None and new_action.dispatched_at != old.dispatched_at:
+            if (
+                old_action.dispatched_at is not None
+                and new_action.dispatched_at != old_action.dispatched_at
+            ):
                 raise ExecutionStoreConflict("a Run cannot erase or change a dispatch fact")
-            if old.finished_at is not None and new_action.finished_at != old.finished_at:
+            if (
+                old_action.finished_at is not None
+                and new_action.finished_at != old_action.finished_at
+            ):
                 raise ExecutionStoreConflict("a Run cannot erase or change a finish fact")
-            if not set(old.result_artifact_ids).issubset(new_action.result_artifact_ids):
+            if not set(old_action.result_artifact_ids).issubset(new_action.result_artifact_ids):
                 raise ExecutionStoreConflict("a Run cannot remove a recorded action artifact")
-            if old.outcome in {"SUCCEEDED", "FAILED", "CANCELLED"} and (
-                new_action.outcome != old.outcome
+            if old_action.outcome in {"SUCCEEDED", "FAILED", "CANCELLED"} and (
+                new_action.outcome != old_action.outcome
             ):
                 raise ExecutionStoreConflict("a Run cannot rewrite a terminal action outcome")
             if (
-                old.outcome == "SUCCEEDED"
-                and new_action.result_artifact_ids != old.result_artifact_ids
+                old_action.outcome == "SUCCEEDED"
+                and new_action.result_artifact_ids != old_action.result_artifact_ids
             ):
                 raise ExecutionStoreConflict("a Run cannot rewrite a successful action receipt")
         current_artifacts = {item.artifact_id: item for item in current.artifacts}

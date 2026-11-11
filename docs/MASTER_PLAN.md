@@ -5469,3 +5469,29 @@ baseline, migration or a fix for the R1 defect. The live-use restriction remains
 
 This was a read-only source review and disposable local probe, not an application acceptance test.
 No provider, account, credential, model or paid action was used.
+
+## 292. M2 ExecutionStore Step and Attempt history guard (2026-11-11)
+
+`SQLiteExecutionStore` now checks each successor Run revision against its predecessor. Step and
+Attempt records retain ordered prefixes and immutable identities; known timestamps and
+reconciliation evidence cannot be erased or rewritten. Step and Attempt lifecycle changes are
+bounded, terminal records are frozen, and the existing final-Step cancellation transition remains
+available for an open PRODUCT Run after its Attempts settle. Each successor revision may append at
+most one Step and one Attempt. Attempts target the final nonterminal Step with consecutive per-Step
+numbers, and new Steps require prior Steps and Attempts to be settled. Step/Run `COMPLETED` states
+and Attempt `SUCCEEDED` outcomes use separate terminal rules.
+
+The guard applies to writes and history loads. It does not validate the initial receipt against a
+prior baseline; a first bundle may contain any locally valid Step/Attempt tuple. Existing chains
+that violate the new successor rules now fail closed during reads, without automatic repair or
+migration. A coordinated raw database rewrite is not authenticated. Invocation settlement, account
+binding, observation retry scheduling, retry-round authority and automatic failover remain open, so
+this is a storage-consistency prerequisite only and does not close M2-R1 or M2.
+
+The three focused suites passed: SQLite ExecutionStore (41 tests), Product projection (59 tests),
+and ProductRunner resume (26 tests). Scoped Ruff lint/format, scoped mypy for the five changed Python
+files, and `git diff --check` passed. Full `uv run --locked mypy src tests` reported 34 errors in
+three untouched test files: `test_product_process_controller_recovery.py`,
+`test_product_generation_active_recovery.py`, and `test_ui_shell.py`. Independent review approved the
+storage-history consistency boundary and verified the final not-started tamper regression. No live
+provider, account, credential, model or paid action was used.

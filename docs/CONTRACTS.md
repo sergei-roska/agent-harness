@@ -94,6 +94,8 @@ Pending approvals have no decision metadata. Approved and denied approvals requi
 - Task ArtifactReferences from another Run remain scope-qualified and must match the same Project and Task. The bundle does not verify that a prior-run artifact exists, its chronology, bytes, or content; those require separate history and content lookups. It does not reject a valid reference solely because the producing Run differs from the current Run.
 - Empty PENDING bundles and UNKNOWN attempt/action outcomes are representable. Completed Task references record claimed validation evidence only.
 
+These checks validate one bundle at a time and do not define Step/Attempt ordering across revisions. The SQLite ExecutionStore adds a bounded cross-revision preservation guard; its first receipt remains unconstrained, and it does not establish invocation settlement or retry authority. See [Execution Storage](EXECUTION_STORAGE.md).
+
 ## Invalid input examples
 
 The following are rejected by the supported validation methods:
