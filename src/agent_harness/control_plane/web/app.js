@@ -5,8 +5,9 @@
   const app = document.getElementById('app');
   const sidebar = document.getElementById('sidebar');
   const menuButton = document.getElementById('menuButton');
+  const sidebarCloseButton = document.getElementById('sidebarCloseButton');
   const selector = document.getElementById('projectSelector');
-  const pages = ['overview', 'configuration', 'tasks', 'task-detail', 'history'];
+  const pages = ['overview', 'configuration', 'tasks', 'task-detail', 'runtime', 'history'];
   const requestTimeout = 10000;
   const productRequested = new URLSearchParams(location.search).get('mode') === 'product';
   const productSubmissionStorageKey = 'harness-ui-product-submission-v1';
@@ -81,6 +82,11 @@
     pollInFlight: false,
     timer: null,
     runtimeRequest: 0,
+    productRuntimeRequest: 0,
+    productRuntimeStatus: null,
+    productRuntimeError: null,
+    productRuntimeLoading: false,
+    productRuntimePageActive: false,
     detailRequest: 0,
     taskReadQueued: false,
     taskRowsStale: false,
@@ -417,15 +423,44 @@
     return pages.includes(name) ? name : 'overview';
   }
 
+  function routeFromUrl(value) {
+    try {
+      const hash = new URL(value, location.href).hash || '#overview';
+      const name = hash.slice(1).split(/[/?]/)[0];
+      return pages.includes(name) ? name : 'overview';
+    } catch (error) {
+      return 'overview';
+    }
+  }
+
+  function invalidateProductRuntimePageRequest() {
+    state.productRuntimeRequest += 1;
+    state.productRuntimePageActive = false;
+    state.productRuntimeStatus = null;
+    state.productRuntimeError = null;
+    state.productRuntimeLoading = false;
+  }
+
   function navigate(route) {
     closeMenu(false);
     invalidateProductReviewReport();
+    if (state.productRuntimePageActive && route.split(/[/?]/)[0] !== 'runtime') {
+      invalidateProductRuntimePageRequest();
+    }
     if (location.hash !== '#' + route) location.hash = route;
     else renderRoute();
   }
 
   function renderRoute() {
     const route = activeRoute();
+    const onProductRuntimePage = state.mode === 'product' && route === 'runtime';
+    if (state.productRuntimePageActive && !onProductRuntimePage) {
+      invalidateProductRuntimePageRequest();
+    }
+    const enteredProductRuntimePage = onProductRuntimePage && !state.productRuntimePageActive;
+    state.productRuntimePageActive = onProductRuntimePage;
+    const runtimeNavigation = document.getElementById('productRuntimeNav');
+    runtimeNavigation.hidden = state.mode !== 'product';
     if (route === 'task-detail') {
       try { state.selectedSubmission = decodeURIComponent((location.hash.split('/')[1] || '').split('?')[0]); }
       catch (error) { state.selectedSubmission = ''; }
@@ -436,6 +471,7 @@
     });
     document.getElementById('breadcrumb').textContent = 'Workspace / ' + route.replaceAll('-', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
     renderPage(route);
+    if (enteredProductRuntimePage) loadProductRuntimeStatus();
     if (state.mode === 'fixture') {
       if (route === 'tasks' && state.projectId) loadTasks();
       if (route === 'task-detail' && state.projectId && state.selectedSubmission) loadDetail();
@@ -512,6 +548,11 @@
 
   function renderPage(route) {
     app.replaceChildren();
+    if (route === 'runtime') {
+      if (state.mode === 'product') renderProductRuntimePage();
+      else renderProductRuntimeUnavailable();
+      return;
+    }
     if (state.mode === 'detecting' || state.mode === 'product-loading') {
       app.append(heading('Local workspace', 'Connecting', 'Checking the explicitly selected local data source.'));
       app.append(el('article', { className: 'card empty-state' }, [el('h2', { text: 'Loading local records' }), el('p', { text: 'No Task or Runtime state is inferred while the connection is pending.' })]));
@@ -575,6 +616,205 @@
     ]));
     const reviewDecisionPanel = renderProductReviewDecisionPanel(null);
     if (reviewDecisionPanel) app.append(reviewDecisionPanel);
+  }
+
+  const productRuntimeStates = [
+    'STARTING', 'RUNNING', 'STOPPING', 'RECOVERY_REQUIRED', 'STOPPED', 'FAILED',
+  ];
+  const productRuntimeStatusKeys = [
+    'journal_revision', 'last_generation', 'observed_at', 'recorded_owner', 'recovery_only', 'runtime_id',
+  ];
+  const productRuntimeOwnerKeys = [
+    'created_at', 'finished_at', 'generation', 'state', 'updated_at',
+  ];
+
+  function productRuntimeTimestamp(value) {
+    if (typeof value !== 'string' || value.length > 64 ||
+        !/^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return null;
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) ? timestamp : null;
+  }
+
+  function validateProductRuntimeStatus(value) {
+    if (!hasExactProductKeys(value, productRuntimeStatusKeys) ||
+        !validOpaqueProductId(value.runtime_id) ||
+        !Number.isSafeInteger(value.journal_revision) || value.journal_revision < 0 ||
+        !Number.isSafeInteger(value.last_generation) || value.last_generation < 0 ||
+        typeof value.recovery_only !== 'boolean' || productRuntimeTimestamp(value.observed_at) === null) {
+      throw new Error('The Product Runtime status response is invalid.');
+    }
+    let recordedOwner = null;
+    if (value.recorded_owner !== null) {
+      const owner = value.recorded_owner;
+      const created = isPlainProductObject(owner) ? productRuntimeTimestamp(owner.created_at) : null;
+      const updated = isPlainProductObject(owner) ? productRuntimeTimestamp(owner.updated_at) : null;
+      const finished = isPlainProductObject(owner) && owner.finished_at !== null ?
+        productRuntimeTimestamp(owner.finished_at) : null;
+      const terminal = isPlainProductObject(owner) && ['STOPPED', 'FAILED'].includes(owner.state);
+      if (!hasExactProductKeys(owner, productRuntimeOwnerKeys) ||
+          !productRuntimeStates.includes(owner.state) ||
+          !Number.isSafeInteger(owner.generation) || owner.generation < 1 ||
+          owner.generation !== value.last_generation || created === null || updated === null ||
+          created > updated || (owner.finished_at !== null && finished === null) ||
+          (terminal && (finished === null || finished < created || finished > updated)) ||
+          (!terminal && owner.finished_at !== null)) {
+        throw new Error('The Product Runtime status response is invalid.');
+      }
+      recordedOwner = {
+        state: owner.state,
+        generation: owner.generation,
+        created_at: owner.created_at,
+        updated_at: owner.updated_at,
+        finished_at: owner.finished_at,
+      };
+    }
+    return {
+      runtime_id: value.runtime_id,
+      observed_at: value.observed_at,
+      journal_revision: value.journal_revision,
+      last_generation: value.last_generation,
+      recovery_only: value.recovery_only,
+      recorded_owner: recordedOwner,
+    };
+  }
+
+  function renderProductRuntimeUnavailable() {
+    const modePending = state.mode === 'detecting' || state.mode === 'product-loading';
+    const productModeRequested = productRequested || state.mode === 'product-error';
+    const description = modePending ?
+      'Checking the local data source before reading Product Runtime status.' :
+      productModeRequested ?
+        'Product Runtime status is unavailable because Product data could not be confirmed.' :
+        'Product Runtime status is unavailable in fixture mode. Fixture observations are not substituted.';
+    const actions = modePending ? null : productModeRequested ?
+      button('Retry Product connection', boot, '', state.busy) :
+      el('a', { className: 'button primary', href: '?mode=product#runtime', text: 'Open Product Runtime status' });
+    app.append(heading('Runtime', 'Product Runtime status unavailable', description, actions));
+    app.append(el('article', { className: 'card empty-state' }, [
+      el('h2', { text: 'No Product Runtime journal status shown' }),
+      el('p', { text: 'This page never substitutes fixture Runtime facts or infers a stopped state.' }),
+    ]));
+    app.append(renderProductRuntimeControls());
+  }
+
+  function renderProductRuntimeControls() {
+    const body = el('div', { className: 'runtime-summary' });
+    const controls = el('div', { className: 'actions product-runtime-controls' });
+    const startUnavailable = keyed(button('Start Runtime', () => {}, '', true), 'product-runtime-start-unavailable');
+    const stopUnavailable = keyed(button('Stop Runtime', () => {}, '', true), 'product-runtime-stop-unavailable');
+    startUnavailable.setAttribute('aria-describedby', 'product-runtime-command-reason');
+    stopUnavailable.setAttribute('aria-describedby', 'product-runtime-command-reason');
+    controls.append(startUnavailable, stopUnavailable);
+    body.append(controls);
+    body.append(el('p', {
+      id: 'product-runtime-command-reason',
+      className: 'help',
+      text: 'Start and Stop are unavailable here. This page reads recorded journal facts only and does not issue Runtime commands.',
+    }));
+    return card('Runtime controls unavailable', 'Read-only page', body);
+  }
+
+  function renderProductRuntimeReviewNotice() {
+    const record = state.productReviewDecisionRecord;
+    if (!record && !state.productReviewDecisionRecordError && !state.productReviewDecisionStorageError) return null;
+    const message = state.productReviewDecisionRecordError || state.productReviewDecisionStorageError ?
+      'A saved review decision needs attention. Its details are hidden on this page.' :
+      record.status === 'CONFIRMED' ?
+        'A review decision receipt is saved for a Task. Its details are hidden on this page.' :
+        'A saved review decision may need confirmation. Its details are hidden on this page.';
+    const body = el('div', { className: 'runtime-summary' }, [
+      el('p', { className: 'inline-message warning', role: 'status', text: message }),
+    ]);
+    if (record && state.productProjects.some(item => item.project_id === record.project_id)) {
+      body.append(keyed(button(
+        'Return to original Task',
+        () => returnToProductReviewDecisionTask(record.project_id, record.task_id),
+      ), 'product-runtime-review-return'));
+    } else if (record) {
+      body.append(el('p', { className: 'help', text: 'The original Task is not available in the current Product Project list.' }));
+    }
+    return card('Saved review decision', 'Task details hidden', body);
+  }
+
+  function renderProductRuntimePage() {
+    const refresh = keyed(button('Refresh status', loadProductRuntimeStatus, '', false), 'product-runtime-refresh');
+    app.append(heading(
+      'Runtime',
+      'Recorded Runtime state',
+      'This page reads the Product Runtime control journal. It does not inspect processes or issue commands.',
+      refresh,
+    ));
+    const region = el('section', {
+      className: 'product-runtime-status-region',
+      'aria-busy': state.productRuntimeLoading,
+      'aria-live': 'polite',
+    });
+    if (state.productRuntimeLoading) {
+      region.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Reading the recorded Runtime state...' }));
+    } else if (state.productRuntimeError) {
+      region.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productRuntimeError }));
+      region.append(keyed(button('Retry status read', loadProductRuntimeStatus), 'product-runtime-retry'));
+    } else if (state.productRuntimeStatus) {
+      const status = state.productRuntimeStatus;
+      const body = el('div', { className: 'runtime-summary' });
+      const fact = (label, value) => body.append(el('div', { className: 'fact-row' }, [
+        el('strong', { text: label }),
+        value instanceof Node ? value : el('span', { text: String(value) }),
+      ]));
+      fact('Recorded Runtime state', el('span', {
+        className: 'runtime-recorded-state',
+        text: status.recorded_owner ? status.recorded_owner.state.toLowerCase().replaceAll('_', ' ') : 'No owner recorded',
+      }));
+      fact('Runtime ID', el('code', { text: status.runtime_id }));
+      fact('Journal read time', status.observed_at);
+      fact('Journal revision', status.journal_revision);
+      fact('Last generation', status.last_generation);
+      fact('Recovery-only journal flag', status.recovery_only ? 'Yes' : 'No');
+      if (status.recorded_owner) {
+        fact('Recorded owner generation', status.recorded_owner.generation);
+        fact('Owner recorded at', status.recorded_owner.created_at);
+        fact('Owner last updated', status.recorded_owner.updated_at);
+        fact('Owner finished at', status.recorded_owner.finished_at || 'Not finished in the journal');
+      }
+      body.append(el('p', { className: 'inline-message warning', role: 'note', text: 'The journal read time is not a heartbeat. Recorded state may differ from current process state.' }));
+      region.append(card('Product Runtime journal', 'Recorded facts', body));
+    } else {
+      region.append(el('p', { className: 'inline-message warning', role: 'status', text: 'No recorded Runtime status is available. Refresh to read the journal.' }));
+    }
+    app.append(region);
+    app.append(renderProductRuntimeControls());
+    const reviewNotice = renderProductRuntimeReviewNotice();
+    if (reviewNotice) app.append(reviewNotice);
+  }
+
+  function productRuntimeContextIsCurrent(request) {
+    return request === state.productRuntimeRequest && state.mode === 'product' &&
+      state.productRuntimePageActive && activeRoute() === 'runtime';
+  }
+
+  async function loadProductRuntimeStatus() {
+    if (state.mode !== 'product' || !state.productRuntimePageActive || activeRoute() !== 'runtime') return;
+    const request = ++state.productRuntimeRequest;
+    state.productRuntimeStatus = null;
+    state.productRuntimeError = null;
+    state.productRuntimeLoading = true;
+    renderKeepingFocus(app, renderRoute);
+    try {
+      const response = await api('/product/runtime/status');
+      const status = validateProductRuntimeStatus(response);
+      if (!productRuntimeContextIsCurrent(request)) return;
+      state.productRuntimeStatus = status;
+    } catch (error) {
+      if (!productRuntimeContextIsCurrent(request)) return;
+      state.productRuntimeError = error && error.status === 503 ?
+        'The Product Runtime journal is unavailable. No state is inferred.' :
+        'The Product Runtime status could not be read. No state is inferred.';
+    } finally {
+      if (productRuntimeContextIsCurrent(request)) {
+        state.productRuntimeLoading = false;
+        renderKeepingFocus(app, renderRoute);
+      }
+    }
   }
 
   function renderProductOverview() {
@@ -1767,6 +2007,11 @@
       renderKeepingFocus(app, () => {
         app.replaceChildren();
         renderProductOverview();
+      });
+    } else if (activeRoute() === 'runtime') {
+      renderKeepingFocus(app, () => {
+        app.replaceChildren();
+        renderProductRuntimePage();
       });
     }
   }
@@ -3446,7 +3691,9 @@
     const open = sidebar.classList.toggle('open');
     menuButton.setAttribute('aria-expanded', String(open));
     menuButton.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
+    if (open) sidebarCloseButton.focus();
   });
+  sidebarCloseButton.addEventListener('click', () => closeMenu(true));
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && sidebar.classList.contains('open')) closeMenu(true); });
   selector.addEventListener('change', async () => {
     if (state.mode === 'product') {
@@ -3484,11 +3731,23 @@
       else renderRoute();
     } catch (error) { setNotice(describeError(error), 'error'); }
   });
-  document.querySelectorAll('[data-route]').forEach(link => link.addEventListener('click', () => closeMenu(false)));
+  document.querySelectorAll('a[href^="#"]').forEach(link => link.addEventListener('click', () => {
+    if (link.hasAttribute('data-route')) closeMenu(false);
+    if (state.productRuntimePageActive && routeFromUrl(link.href) !== 'runtime') {
+      invalidateProductRuntimePageRequest();
+    }
+  }));
   if (!location.hash) history.replaceState(null, '', '#overview');
-  window.addEventListener('hashchange', () => {
+  window.addEventListener('hashchange', event => {
     closeMenu(false);
     invalidateProductReviewReport();
+    const oldRoute = routeFromUrl(event.oldURL);
+    const newRoute = routeFromUrl(event.newURL);
+    if (oldRoute === 'runtime' && newRoute !== 'runtime') {
+      invalidateProductRuntimePageRequest();
+    } else if (oldRoute !== 'runtime' && newRoute === 'runtime' && state.productRuntimePageActive) {
+      invalidateProductRuntimePageRequest();
+    }
     renderRoute();
   });
   setTheme(state.theme);

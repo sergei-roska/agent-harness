@@ -173,6 +173,7 @@ button:disabled {
   font-weight: 620;
   text-decoration: none;
 }
+.nav a[hidden] { display: none; }
 .nav a:hover {
   background: var(--surface-strong);
   color: var(--ink);
@@ -244,6 +245,9 @@ button:disabled {
   color: #162039;
 }
 .mobile-menu {
+  display: none;
+}
+.sidebar-close {
   display: none;
 }
 .content {
@@ -696,6 +700,10 @@ input[type="number"] {
   }
   .mobile-menu {
     display: inline-flex;
+  }
+  .sidebar-close {
+    display: inline-flex;
+    align-self: flex-end;
   }
   .breadcrumb {
     display: none;

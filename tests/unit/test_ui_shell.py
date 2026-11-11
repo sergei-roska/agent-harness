@@ -90,6 +90,196 @@ def test_ui_exposes_product_mode_without_falling_back_to_fixture_data() -> None:
     assert script.count(product_notice) == 2
 
 
+def test_product_runtime_navigation_is_separate_and_never_uses_fixture_status() -> None:
+    with TestClient(app) as client:
+        html = client.get("/ui/").text
+        script = client.get("/ui/app.js").text
+        stylesheet = client.get("/ui/styles.css").text
+
+    assert 'id="productRuntimeNav"' in html
+    assert 'href="#runtime" data-route="runtime"' in html
+    assert 'id="productRuntimeNav" hidden' in html
+    assert (
+        "'runtime'" in script[script.index("const pages =") : script.index("const requestTimeout")]
+    )
+    assert "runtimeNavigation.hidden = state.mode !== 'product';" in script
+    route = script[script.index("function renderPage(route)") : script.index("function heading(")]
+    assert route.index("if (route === 'runtime')") < route.index(
+        "if (state.mode === 'product-error')"
+    )
+    assert "renderProductRuntimeUnavailable();" in route
+    assert "renderProductRuntimePage();" in route
+    unavailable = script[
+        script.index("function renderProductRuntimeUnavailable()") : script.index(
+            "function renderProductRuntimeReviewNotice()"
+        )
+    ]
+    assert "Fixture observations are not substituted." in unavailable
+    assert "No Product Runtime journal status shown" in unavailable
+    assert "Checking the local data source before reading Product Runtime status." in unavailable
+    assert "href: '?mode=product#runtime'" in unavailable
+    assert "await readRuntime()" not in unavailable
+    assert ".nav a[hidden] { display: none; }" in stylesheet
+
+
+def test_product_runtime_status_response_is_strictly_validated() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    validator = script[
+        script.index("function validateProductRuntimeStatus(value)") : script.index(
+            "function renderProductRuntimeUnavailable()"
+        )
+    ]
+    assert "hasExactProductKeys(value, productRuntimeStatusKeys)" in validator
+    assert "validOpaqueProductId(value.runtime_id)" in validator
+    assert "Number.isSafeInteger(value.journal_revision)" in validator
+    assert "Number.isSafeInteger(value.last_generation)" in validator
+    assert "typeof value.recovery_only !== 'boolean'" in validator
+    assert "productRuntimeTimestamp(value.observed_at) === null" in validator
+    assert "hasExactProductKeys(owner, productRuntimeOwnerKeys)" in validator
+    assert "!productRuntimeStates.includes(owner.state)" in validator
+    assert "owner.generation !== value.last_generation" in validator
+    assert "created > updated" in validator
+    assert (
+        "terminal && (finished === null || finished < created || finished > updated)" in validator
+    )
+    assert "(!terminal && owner.finished_at !== null)" in validator
+    assert "recordedOwner = null" in validator
+    assert "recorded_owner: recordedOwner" in validator
+
+
+def test_product_runtime_page_uses_honest_recorded_state_and_disabled_controls() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    page = script[
+        script.index("function renderProductRuntimePage()") : script.index(
+            "function productRuntimeContextIsCurrent(request)"
+        )
+    ]
+    controls = script[
+        script.index("function renderProductRuntimeControls()") : script.index(
+            "function renderProductRuntimeReviewNotice()"
+        )
+    ]
+    assert "Recorded Runtime state" in page
+    assert "No owner recorded" in page
+    assert "Journal read time" in page
+    assert "Owner last updated" in page
+    assert "Owner finished at" in page
+    assert "The journal read time is not a heartbeat." in page
+    assert "Recorded state may differ from current process state." in page
+    assert "owner_condition" not in page
+    assert "ownerView(" not in page
+    assert "process.status" not in page
+    assert "PRESENT" not in page
+    assert "ABSENT" not in page
+    assert "renderProductRuntimeControls()" in page
+    assert "keyed(button('Start Runtime', () => {}, '', true)" in controls
+    assert "keyed(button('Stop Runtime', () => {}, '', true)" in controls
+    assert "setAttribute('aria-describedby', 'product-runtime-command-reason')" in controls
+    assert "does not issue Runtime commands" in controls
+    assert "renderProductReviewDecisionPanel" not in page
+    assert "loadProductRuntimeStatus" in page
+    assert "role: 'alert'" in page
+
+
+def test_product_runtime_reads_are_explicit_only_and_race_guarded() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    route = script[
+        script.index("function renderRoute()") : script.index("function updateSelector()")
+    ]
+    loader = script[
+        script.index("function productRuntimeContextIsCurrent(request)") : script.index(
+            "function renderProductOverview()"
+        )
+    ]
+    poll = script[
+        script.index("async function poll()") : script.index(
+            "document.getElementById('themeButton')"
+        )
+    ]
+    selector = script[
+        script.index("selector.addEventListener('change'") : script.index(
+            "document.querySelectorAll('[data-route]')"
+        )
+    ]
+    invalidate = script[
+        script.index("function routeFromUrl(value)") : script.index("function navigate(route)")
+    ]
+    navigation = script[
+        script.index("function navigate(route)") : script.index("function renderRoute()")
+    ]
+    hashchange = script[
+        script.index("window.addEventListener('hashchange'") : script.index("setTheme(state.theme)")
+    ]
+    anchor_navigation = script[
+        script.index("document.querySelectorAll('a[href^=\"#\"]')") : script.index(
+            "if (!location.hash) history.replaceState"
+        )
+    ]
+    assert (
+        "enteredProductRuntimePage = onProductRuntimePage && !state.productRuntimePageActive"
+        in route
+    )
+    assert "if (enteredProductRuntimePage) loadProductRuntimeStatus();" in route
+    assert "invalidateProductRuntimePageRequest();" in route
+    assert "await api('/product/runtime/status')" in loader
+    assert "request === state.productRuntimeRequest" in loader
+    assert loader.count("if (!productRuntimeContextIsCurrent(request)) return;") == 2
+    assert "if (productRuntimeContextIsCurrent(request)) {" in loader
+    assert "state.mode === 'product'" in loader
+    assert "activeRoute() === 'runtime'" in loader
+    assert "validateProductRuntimeStatus(response)" in loader
+    assert "sendRuntimeCommand" not in loader
+    assert "method: 'POST'" not in loader
+    assert "renderKeepingFocus(app, renderRoute);" in loader
+    assert "state.productRuntimeStatus = null;" in loader
+    assert "state.productRuntimeError = error && error.status === 503" in loader
+    assert "const request = ++state.productRuntimeRequest;" in loader
+    assert "function invalidateProductRuntimePageRequest()" in invalidate
+    assert "state.productRuntimePageActive = false;" in invalidate
+    assert "state.productRuntimeRequest += 1;" in invalidate
+    assert "state.productRuntimeStatus = null;" in invalidate
+    assert "state.productRuntimeError = null;" in invalidate
+    assert "state.productRuntimePageActive && route.split(/[/?]/)[0] !== 'runtime'" in navigation
+    assert "routeFromUrl(event.oldURL)" in hashchange
+    assert "routeFromUrl(event.newURL)" in hashchange
+    assert "oldRoute === 'runtime' && newRoute !== 'runtime'" in hashchange
+    assert (
+        "oldRoute !== 'runtime' && newRoute === 'runtime' && state.productRuntimePageActive"
+        in hashchange
+    )
+    assert "invalidateProductRuntimePageRequest();" in hashchange
+    assert "routeFromUrl(link.href) !== 'runtime'" in anchor_navigation
+    assert "invalidateProductRuntimePageRequest();" in anchor_navigation
+    assert "loadProductRuntimeStatus" not in poll
+    assert "readRuntime()" not in poll or "state.mode === 'fixture'" in poll
+    assert "productRuntimeRequest" not in selector
+    assert "productRuntimeStatus" not in selector
+    assert "productRuntimeError" not in selector
+
+
+def test_product_runtime_review_notice_hides_record_and_only_returns_to_task() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    notice = script[
+        script.index("function renderProductRuntimeReviewNotice()") : script.index(
+            "function renderProductRuntimePage()"
+        )
+    ]
+    assert "record.receipt" not in notice
+    assert "record.decision" not in notice
+    assert "Return to original Task" in notice
+    assert "renderProductReviewDecisionPanel" not in notice
+    assert "retryProductReviewDecision" not in notice
+    assert "productReviewDecisionRecordError" in notice
+
+
 def test_product_task_reads_are_project_scoped_bounded_and_stale_guarded() -> None:
     with TestClient(app) as client:
         script = client.get("/ui/app.js").text
@@ -827,10 +1017,36 @@ def test_ui_poll_rerender_keeps_the_mobile_navigation_state() -> None:
     ]
     assert "closeMenu" not in render_route
     assert "function navigate(route) {\n    closeMenu(false);" in script
-    assert (
-        "window.addEventListener('hashchange', () => {" in script
-        and "closeMenu(false);\n    invalidateProductReviewReport();\n    renderRoute();" in script
-    )
+    hashchange = script[
+        script.index("window.addEventListener('hashchange'") : script.index("setTheme(state.theme)")
+    ]
+    assert "window.addEventListener('hashchange', event => {" in hashchange
+    assert "closeMenu(false);" in hashchange
+    assert "routeFromUrl(event.oldURL)" in hashchange
+    assert "invalidateProductRuntimePageRequest();" in hashchange
+    assert "renderRoute();" in hashchange
+
+
+def test_open_mobile_sidebar_has_a_visible_close_control_and_returns_focus() -> None:
+    with TestClient(app) as client:
+        html = client.get("/ui/").text
+        script = client.get("/ui/app.js").text
+        stylesheet = client.get("/ui/styles.css").text
+
+    sidebar = html[html.index('<aside class="sidebar"') : html.index("</aside>")]
+    assert 'id="sidebarCloseButton"' in sidebar
+    assert 'aria-label="Close navigation"' in sidebar
+    assert sidebar.index('id="sidebarCloseButton"') < sidebar.index('<nav class="nav"')
+    assert "sidebarCloseButton.addEventListener('click', () => closeMenu(true));" in script
+    assert "if (open) sidebarCloseButton.focus();" in script
+    default_close = stylesheet[
+        stylesheet.index(".sidebar-close {") : stylesheet.index("@media(max-width:1000px)")
+    ]
+    mobile = stylesheet[
+        stylesheet.index("@media(max-width:700px)") : stylesheet.index("@media(max-width:390px)")
+    ]
+    assert "display: none;" in default_close
+    assert ".sidebar-close {\n    display: inline-flex;" in mobile
 
 
 def test_ui_detail_read_failure_keeps_focus_and_does_not_repeat_the_render() -> None:
