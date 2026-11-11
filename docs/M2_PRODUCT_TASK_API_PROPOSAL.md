@@ -89,6 +89,8 @@ Task lock and may not start dispatch.
 ## Proposed routes
 
 These additive routes live under `/api/v1/product/`; they do not reuse fixture route handlers.
+The separate `GET /runtime/status` reads only the Product Runtime control journal. It does not
+observe OS process liveness or authorize dispatch; see [MASTER_PLAN section 289](MASTER_PLAN.md#289-m2-product-runtime-journal-status-api-2026-11-11).
 The implemented protected `GET /projects` returns only the unique bound Product Project IDs, names
 and current revisions, sorted by ID, with resource validation before and after the reads. Missing or
 inconsistent bound configuration fails closed with a sanitized 503. Each Project is read separately;
