@@ -510,6 +510,11 @@ loses its acknowledgement. The exact pending START retry recognizes the durable 
 second proof once, reaches generation 3, and stops cleanly. This injects an exception after commit;
 it does not cover abrupt termination inside the append or actual systemd/cgroup behavior. See
 [section 298](docs/MASTER_PLAN.md#298-m2-p3-installed-owner-retries-lost-proof-ack-2026-11-11).
+The same installed-wheel regression now also kills the recovery child with exit code 73 after the
+SQLite append returns but before the recovery coordinator receives its acknowledgement. Readback
+finds one committed proof and one `OBSERVED`-only record; retrying the exact START writes the second
+proof once and stops cleanly. This does not simulate termination inside an open SQLite transaction
+or establish real systemd/cgroup behavior. See [section 300](docs/MASTER_PLAN.md#300-m2-p3-installed-owner-recovers-after-proof-commit-child-exit-2026-11-11).
 
 An additional installed-wheel exact-stop regression injects one failure before the exact-unit stopper
 delegates. The failed recovery preserves generation 2 as `RECOVERY_REQUIRED`, the same pending START,

@@ -5641,3 +5641,27 @@ independent critic rerun passed 1 test in 23.83 seconds. Ruff lint and formattin
 installed-wheel owner composition. It does not establish real systemd/cgroup or live-provider
 behavior. Full P3 recovery, crash/refusal, cancellation and host process-containment acceptance
 remain open.
+
+## 300. M2-P3 installed owner recovers after proof commit child exit (2026-11-11)
+
+Source test commit: `24ff275` (`test: cover recovery child proof ack exit`). The installed-wheel
+lost-proof-ack test now runs both the existing commit-then-exception case and an abrupt child-exit
+case. In exit mode, the test wrapper first calls the real
+`SQLiteProviderInvocationStore.append_process_use_event`, waits for it to return, writes a marker
+outside the Runtime root, then calls `os._exit(73)` before returning the event to the recovery
+coordinator. The captured recovery child is asserted to have exit code 73.
+
+The same START remains PENDING with generation 2 `RECOVERY_REQUIRED`, owner process ABSENT, and
+owner lock AVAILABLE. Readback shows one generation-2 process-use record with exactly
+`OBSERVED, PROVEN_EMPTY` and the other with `OBSERVED` only. Retrying the exact START reaches
+generation 3 and preserves exactly one `PROVEN_EMPTY` per process-use record; generation 3 then
+STOPs with exit code 0 and releases the owner lock.
+
+The source-external Python 3.13.12 command
+`/tmp/m2-p3-proof-ack-venv/bin/python -I -m pytest -q tests/unit/test_product_process_controller_recovery.py::test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement`
+passed both parameter cases. The independent critic run also passed both cases in 77.09 seconds.
+Ruff lint/format and `git diff --check` passed. The injected termination occurs only after the SQLite
+append method has returned; this does not simulate death during an open SQLite transaction. Evidence
+is limited to the offline fake AppServer and installed-wheel owner composition, not real
+systemd/cgroup or live-provider behavior. Full P3 recovery, crash/refusal, cancellation and host
+process-containment acceptance remain open.

@@ -1358,6 +1358,16 @@ passed 1 test in 23.83 seconds. Ruff lint/format and `git diff --check` passed. 
 evidence only, not real systemd/cgroup or live-provider evidence; full P3 remains open. See
 [MASTER_PLAN section 299](MASTER_PLAN.md#299-m2-p3-installed-owner-retries-failed-exact-unit-stop-2026-11-11).
 
+The installed-wheel lost-proof-ack test now also covers abrupt recovery-child exit after the SQLite
+append returns and before the recovery coordinator receives the acknowledgement. Exit mode writes an
+external marker and uses `os._exit(73)`. The same START remains PENDING with generation 2
+`RECOVERY_REQUIRED`, process ABSENT and owner lock AVAILABLE. Readback shows exactly one committed
+proof and one `OBSERVED`-only record; retry reaches generation 3 with exactly one proof per record,
+then STOPs cleanly. Both the existing exception mode and abrupt-exit mode passed, as did the
+independent critic run (2 cases). The crash occurs after the completed append, not inside an open
+SQLite transaction; it remains offline fake evidence without real systemd/cgroup or provider
+behavior. Full P3 remains open. See [MASTER_PLAN section 300](MASTER_PLAN.md#300-m2-p3-installed-owner-recovers-after-proof-commit-child-exit-2026-11-11).
+
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps
