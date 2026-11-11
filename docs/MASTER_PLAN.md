@@ -5363,3 +5363,24 @@ inconsistent-history substitution gap; direct byte binding closed it, and review
 rerunning the suite. This is an offline API slice, not a UI viewer or review action. M2, complete T1,
 P3, R1 and live admission remain open. No live provider, account, credential, model or paid action was
 used.
+
+## 287. M2 Product review report viewer (2026-11-11)
+
+Source commit: `1e053e0`.
+
+Product Task details can display the server-verified published change report on explicit request for
+the exact current review target. The view shows the branch, base and published result commits, diff
+statistics and final message as text. It does not interpret report content as HTML or claim that
+the result is correct, contains a full diff, or matches the current workspace HEAD. The client
+validates target and report identity and fields, and discards late responses after navigation,
+Project changes or detail refresh. A changed target or invalid response offers a detail refresh.
+The viewer does not submit a review decision or start Runtime.
+
+The 57 focused UI tests passed; JavaScript syntax, scoped Ruff/format and diff checks passed.
+Independent review exercised exact response acceptance, duplicate-click suppression and stale
+response invalidation. Headless browser checks using disposable mocks covered explicit scoped read,
+safe text rendering, navigation away and back while a response was pending, keyboard activation,
+changed-target and invalid-response recovery, and a dark 390-pixel viewport without horizontal
+overflow. Browser mocks do not establish live provider or end-to-end behavior. M2, complete T1, P3,
+R1 and live admission remain open. No live provider, account, credential, model or paid action was
+used.

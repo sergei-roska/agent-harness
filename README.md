@@ -10,11 +10,11 @@ the UI can now read Product Projects, paged Tasks and exact Task details. Use `/
 to select Product explicitly; without that parameter the shell uses a configured fixture first and
 otherwise attempts Product discovery. The Product view can queue Task, cancellation and resume
 requests. Receipts describe request handling, not Task outcomes. Artifact metadata can link to a
-server-verified download; metadata alone does not verify bytes. Runtime and review actions are not
-exposed. See [MASTER_PLAN section 284](docs/MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11).
+server-verified download; metadata alone does not verify bytes. Runtime and review decision controls
+are not exposed. See [MASTER_PLAN section 284](docs/MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11).
 Task detail exposes a metadata-only review candidate when the selected result is unambiguous. A
-separate API reads its verified canonical report; the server rechecks any review decision. See
-[MASTER_PLAN section 286](docs/MASTER_PLAN.md#286-m2-product-review-report-read-api-2026-11-11).
+separate API reads its verified canonical report, which the UI can show on request. The server
+rechecks any review decision. See [MASTER_PLAN section 287](docs/MASTER_PLAN.md#287-m2-product-review-report-viewer-2026-11-11).
 
 An offline owner probe exposed an unresolved M2-R1 safety gap: after a verified quota failure, an
 error observing another candidate can leave the Task RUNNING without an observation-retry delay.
