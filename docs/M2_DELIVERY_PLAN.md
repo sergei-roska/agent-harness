@@ -14,7 +14,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
 | Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222, 265 | Ordinary startup remains fixed-fake; an installed-wheel regression covers one active fake Task STOP/drain and one interrupted-owner recovery with both `PROVEN_EMPTY` records. A separate active-cancellation regression interrupts a held fake turn and verifies journal-derived Task outcome; its process-use records remain `OBSERVED`, so it is not P3 containment evidence. Full recovery, refusal, and end-to-end acceptance remain open |
-| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [Task-resume store](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), [cancellation store](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-265 | Standalone submission, resume, and cancellation stores and one-record submission reconciliation are independently accepted; tracked submission delivery with pristine partial-submission recovery is implemented offline. The current ten fixed Product Runtime resources are pinned under digest v4. Queue-only submission POST, bounded Task list GET, read-only Task detail GET, verified artifact-byte GET, Task resume POST, Task cancellation POST, and exact-result Task review POST are implemented. Resume delivery uses the recovery-first ProductRunner facade. Project cursors traverse bounded pages across terminal rows, incomplete scans block scheduler discovery, and STOP drains settled delivery results; prior `ADMITTED` claims still require `NO_DISPATCH` before a new delivery claim. Cancellation owner delivery interrupts and drains scheduler/resume visits, projects outcomes from retained journals, completes Project sweeps fairly, and waits through STOPPED/STOPPING until the next START. Independent implementation review approved the cancellation delivery slice. Product UI review actions and complete end-to-end API Task delivery remain open |
+| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [Task-resume store](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), [cancellation store](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-265 | Standalone submission, resume, and cancellation stores and one-record submission reconciliation are independently accepted; tracked submission delivery with pristine partial-submission recovery is implemented offline. The current ten fixed Product Runtime resources are pinned under digest v4. Queue-only submission POST, bounded Task list GET, read-only Task detail GET, verified artifact-byte GET, Task resume POST, Task cancellation POST, and exact-result Task review POST are implemented. Resume delivery uses the recovery-first ProductRunner facade. Project cursors traverse bounded pages across terminal rows, incomplete scans block scheduler discovery, and STOP drains settled delivery results; prior `ADMITTED` claims still require `NO_DISPATCH` before a new delivery claim. Cancellation owner delivery interrupts and drains scheduler/resume visits, projects outcomes from retained journals, completes Project sweeps fairly, and waits through STOPPED/STOPPING until the next START. Independent implementation review approved the cancellation delivery slice. Complete end-to-end API Task delivery remains open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence |
@@ -1537,10 +1537,11 @@ section 267](MASTER_PLAN.md#267-m2-r1-due-quota-wait-rechecked-by-installed-fake
 The protected Product API now provides bounded read-only Project discovery for the Product UI,
 limited to bound Project ID, name and current revision. The read-only Product UI displays bound
 Projects, paged Tasks and exact Task details, and can queue Product Task, cancellation and resume
-requests. Eligible artifact metadata links to the server-verified attachment download. Review decision
-and Runtime controls remain unavailable in the Product UI. Task detail exposes a metadata-only review
-candidate when eligible, and the UI can show its verified canonical report on request; POST still
-revalidates. See [MASTER_PLAN section 287](MASTER_PLAN.md#287-m2-product-review-report-viewer-2026-11-11),
+requests. Eligible artifact metadata links to the server-verified attachment download. Runtime controls
+remain unavailable in the Product UI. Task detail exposes a metadata-only review candidate when
+eligible; the UI can show its report and submit an explicit decision, and POST still revalidates. See
+[MASTER_PLAN section 288](MASTER_PLAN.md#288-m2-product-review-decision-ui-2026-11-11),
+[section 287](MASTER_PLAN.md#287-m2-product-review-report-viewer-2026-11-11),
 [section 286](MASTER_PLAN.md#286-m2-product-review-report-read-api-2026-11-11),
 [MASTER_PLAN section 285](MASTER_PLAN.md#285-m2-product-review-target-metadata-2026-11-11),
 [MASTER_PLAN section 284](MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11),
@@ -1586,7 +1587,8 @@ delivers retained requests across queued and active Tasks, drains scheduler and 
 projection, and closes only from journal evidence. STOP precedence is preserved, and requests
 received during STOPPED or STOPPING wait until the next START. Interrupted resume claims are settled
 idempotently from exact terminal closure and Attempt evidence. Coordinated Project sweeps keep
-bounded history scans from starving scheduler turns. Product UI review actions remain unimplemented.
+bounded history scans from starving scheduler turns. Product review decisions are available in the UI
+after opening the exact published report; end-to-end acceptance remains open.
 The review POST
 accepts only the decision and exact result artifact ID/digest, derives `operator.local`, calls
 `ProductRunner.record_review` with those expected facts, and returns a no-store receipt only after

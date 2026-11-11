@@ -56,8 +56,8 @@ a provider. Offline owner delivery and journal-derived cancellation outcome proj
 full end-to-end acceptance remains open. The Product review
 POST is implemented offline: it accepts only a decision and the exact result artifact ID and
 digest, derives `operator.local` as the actor, and returns a no-store receipt only after the stored
-review, terminal Task, Run and closure evidence verify. It never dispatches. Product UI review
-actions remain open. The existing fixture API remains test-only and is not a Product Task interface. See
+review, terminal Task, Run and closure evidence verify. It never dispatches. The Product UI can
+submit an explicit decision after showing the exact report; full end-to-end acceptance remains open. The existing fixture API remains test-only and is not a Product Task interface. See
 [MASTER_PLAN section 261](MASTER_PLAN.md#261-m2-t1-exact-result-product-task-review-post-implemented-offline-2026-11-10).
 
 ## Scope
@@ -104,8 +104,10 @@ POST revalidates under the Task lock, and exact retry of a stored decision remai
 when the field is null. The review-report GET requires exact Run, artifact ID and digest selectors;
 it verifies and decodes canonical bytes and rechecks the target, journal revision and resources.
 The returned report describes a published commit, not current workspace HEAD. The UI shows the
-report on explicit request and discards results when the selected context changes. Review decisions
-and Runtime controls remain unavailable in the UI. See
+report on explicit request and discards results when the selected context changes. The UI can record
+an explicit approval or rejection after the report is opened; exact retries retain the same body.
+A verified receipt reports closure, while rejection closes the Task as FAILED. Runtime controls remain
+unavailable. See [MASTER_PLAN section 288](MASTER_PLAN.md#288-m2-product-review-decision-ui-2026-11-11),
 [MASTER_PLAN section 287](MASTER_PLAN.md#287-m2-product-review-report-viewer-2026-11-11),
 [MASTER_PLAN section 286](MASTER_PLAN.md#286-m2-product-review-report-read-api-2026-11-11),
 [MASTER_PLAN section 285](MASTER_PLAN.md#285-m2-product-review-target-metadata-2026-11-11),
@@ -278,7 +280,7 @@ POST, Task list GET, Task detail GET, verified artifact-byte GET, queue-only Tas
 cancellation POST routes, and exact-result Task review POST are implemented offline. The launcher
 can explicitly compose existing Product resources with fixed Project-revision snapshot bindings; the default and
 fixture modes do not enable these routes. Cancellation owner delivery is implemented offline;
-Product UI review actions and complete T1 acceptance remain open.
+Product UI review decisions are implemented; complete T1 acceptance remains open.
 
 ## Acceptance gates
 
