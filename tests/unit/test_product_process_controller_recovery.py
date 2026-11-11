@@ -1028,10 +1028,10 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
                 candidate.process.wait(timeout=10)
 
 
-@pytest.mark.parametrize("failure_mode", ("exception", "exit", "preappend_exit"))
+@pytest.mark.parametrize("failure_mode", ("exception", "exit", "preappend_exit", "final_exit"))
 def test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement(
     tmp_path: Path,
-    failure_mode: Literal["exception", "exit", "preappend_exit"],
+    failure_mode: Literal["exception", "exit", "preappend_exit", "final_exit"],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1112,6 +1112,14 @@ marker = Path(sys.argv[1])
 failure_mode = sys.argv[2]
 original_append = SQLiteProviderInvocationStore.append_process_use_event
 def lose_first_proof_ack(self, event):
+    if event.event_kind == "PROVEN_EMPTY" and failure_mode == "final_exit":
+        stored = original_append(self, event)
+        if not marker.exists():
+            marker.write_text("first-proof-committed\n", encoding="ascii")
+            return stored
+        marker.write_text("final-proof-committed\n", encoding="ascii")
+        import os
+        os._exit(75)
     if (
         event.event_kind == "PROVEN_EMPTY"
         and not marker.exists()
@@ -1219,7 +1227,19 @@ raise SystemExit(main())
         second_owner = second.inspection.head.owner if second.inspection.head is not None else None
         assert second_owner is not None and second_owner.state == "RUNNING"
         assert second_owner.identity.generation == 2
-        submit_and_wait("task.installed-lost-proof-ack.second")
+        second_task = submit_and_wait("task.installed-lost-proof-ack.second")
+        before_task = resources.tasks.get_task(second_task)
+        assert before_task is not None and before_task.task.state == "WAITING_FOR_APPROVAL"
+        before_scope = before_task.current_run
+        assert before_scope is not None
+        before_run = resources.execution.get_run_bundle(before_scope)
+        assert before_run is not None
+        assert len(before_run.bundle.attempts) == 1
+        before_attempt_id = before_run.bundle.attempts[0].attempt_id
+        before_invocation = resources.invocations.get_invocation_for_attempt(
+            before_scope, before_attempt_id
+        )
+        assert before_invocation is not None
         second_process = controller._candidates[-1].process
         second_process.terminate()
         assert second_process.wait(timeout=10) is not None
@@ -1231,17 +1251,23 @@ raise SystemExit(main())
         assert interrupted.command is not None and interrupted.command.outcome == "PENDING"
         assert interrupted.wait_status == "TIMED_OUT"
         marker_state = (
-            f"entered:{failure_mode}\n"
+            "final-proof-committed\n"
+            if failure_mode == "final_exit"
+            else f"entered:{failure_mode}\n"
             if failure_mode == "preappend_exit"
             else f"committed:{failure_mode}\n"
         )
         assert marker.read_text(encoding="ascii") == marker_state, launch_marker.read_text(
             encoding="ascii"
         )
-        if failure_mode in ("exit", "preappend_exit"):
+        if failure_mode in ("exit", "preappend_exit", "final_exit"):
             assert len(recovery_children) == 1
-            expected_exit_code = 72 if failure_mode == "preappend_exit" else 73
-            assert recovery_children[0].poll() == expected_exit_code
+            expected_exit_code = {
+                "exit": 73,
+                "preappend_exit": 72,
+                "final_exit": 75,
+            }[failure_mode]
+            assert recovery_children[0].wait(timeout=10) == expected_exit_code
         pending = controller.inspect(retry.command_id)
         assert pending.command is not None and pending.command.outcome == "PENDING"
         assert pending.head is not None and pending.head.owner is not None
@@ -1249,6 +1275,13 @@ raise SystemExit(main())
         assert pending.head.owner.identity.generation == 2
         assert pending.process is not None and pending.process.status == "ABSENT"
         assert pending.lock_status == "AVAILABLE"
+        if failure_mode == "final_exit":
+            assert resources.tasks.get_task(second_task) == before_task
+            assert resources.execution.get_run_bundle(before_scope) == before_run
+            assert (
+                resources.invocations.get_invocation_for_attempt(before_scope, before_attempt_id)
+                == before_invocation
+            )
         partial = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
         assert partial.next_cursor is None and len(partial.records) == 2
         proof_records = [
@@ -1264,6 +1297,9 @@ raise SystemExit(main())
         if failure_mode == "preappend_exit":
             assert len(proof_records) == 0
             assert len(observed_records) == 2
+        elif failure_mode == "final_exit":
+            assert len(proof_records) == 2
+            assert len(observed_records) == 0
         else:
             assert len(proof_records) == 1
             assert len(observed_records) == 1
@@ -1286,6 +1322,14 @@ raise SystemExit(main())
             [event.event_kind for event in record.events] == ["OBSERVED", "PROVEN_EMPTY"]
             for record in complete.records
         )
+        if failure_mode == "final_exit":
+            assert complete.records == partial.records
+            assert resources.tasks.get_task(second_task) == before_task
+            assert resources.execution.get_run_bundle(before_scope) == before_run
+            assert (
+                resources.invocations.get_invocation_for_attempt(before_scope, before_attempt_id)
+                == before_invocation
+            )
 
         final_stop = controller.stop(
             _runtime_command("command.installed-lost-proof-ack.final-stop", "STOP", 3)
