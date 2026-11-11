@@ -1027,6 +1027,241 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
                 candidate.process.wait(timeout=10)
 
 
+def test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed-wheel interpreter")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    try:
+        writer, reader = socket.socketpair()
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks local socketpair creation")
+    try:
+        writer.send(b"x")
+        assert reader.recv(1) == b"x"
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks the asyncio socketpair wakeup")
+    finally:
+        writer.close()
+        reader.close()
+
+    fixture_role_id = "role.codex.test-fixture"
+    root = _valid_root(tmp_path, role_id=fixture_role_id)
+    LocalOwnerLock(root).acquire().close()
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-fake-codex"
+    prepare_fake_app_server(fake_codex)
+    provider_digest, _profiles_root = _configure_codex_capsule(
+        root,
+        role_id=fixture_role_id,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+
+    from agent_harness.contracts import GlobalInstructionBundle, ProductTaskResumeRequest
+    from agent_harness.core.product_runner import ProductRunner
+    from agent_harness.core.product_snapshot import build_product_snapshot
+
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=provider_digest
+    ).open_existing()
+    project_id = "project.alpha"
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.codex", "agent.fake"),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.installed-lost-proof-ack",
+            revision=1,
+            text="Run only the local fixed fake AppServer fixture.",
+        ),
+        snapshot_id="snapshot.installed-lost-proof-ack",
+        created_at=datetime.now(UTC),
+    )
+    runner = next(
+        binding.runner for binding in resources.bindings if binding.project_id == project_id
+    )
+    assert isinstance(runner, ProductRunner)
+    controller = ProductRuntimeProcessController(
+        root,
+        RUNTIME,
+        _offline_composition=ProductOfflineComposition(),
+    )
+    marker = tmp_path / "committed-proof-ack-lost.marker"
+    launch_marker = tmp_path / "committed-proof-ack-lost.launch"
+    original_popen = subprocess.Popen
+    injection = {"armed": False}
+    bootstrap = r"""import sys
+from pathlib import Path
+import agent_harness
+from agent_harness.state.sqlite_invocations import SQLiteProviderInvocationStore
+assert Path(agent_harness.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+marker = Path(sys.argv[1])
+original_append = SQLiteProviderInvocationStore.append_process_use_event
+def lose_first_proof_ack(self, event):
+    stored = original_append(self, event)
+    if event.event_kind == "PROVEN_EMPTY" and not marker.exists():
+        marker.write_text("committed\n", encoding="ascii")
+        raise RuntimeError("injected lost PROVEN_EMPTY acknowledgement")
+    return stored
+SQLiteProviderInvocationStore.append_process_use_event = lose_first_proof_ack
+sys.argv = ["product_offline_owner_process", *sys.argv[2:]]
+from agent_harness.runtime.product_offline_owner_process import main
+raise SystemExit(main())
+"""
+
+    def wrapped_popen(args: Any, *pargs: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        launch_marker.write_text(repr(args), encoding="ascii")
+        if (
+            injection["armed"]
+            and isinstance(args, (list, tuple))
+            and len(args) > 3
+            and list(args[1:4])
+            == ["-I", "-m", "agent_harness.runtime.product_offline_owner_process"]
+        ):
+            args = [sys.executable, "-I", "-c", bootstrap, str(marker), *args[4:]]
+        return original_popen(args, *pargs, **kwargs)
+
+    task_key = asyncio.run(
+        runner.submit(
+            task_id="task.installed-lost-proof-ack",
+            goal="Complete one local fake Codex Task.",
+            acceptance_criteria=("The offline fake Task reaches its normal review state.",),
+            snapshot_id="snapshot.installed-lost-proof-ack",
+        )
+    )
+    resume_request = ProductTaskResumeRequest(
+        project_id=project_id,
+        task_id=task_key.task_id,
+        client_request_id="request.installed-lost-proof-ack",
+    )
+    resources.task_resumes.register(resume_request.canonical_request_json.encode("ascii"))
+
+    def wait_for_review_state(task_id: Any) -> None:
+        deadline = time.monotonic() + 30
+        stored = None
+        while time.monotonic() < deadline:
+            stored = resources.tasks.get_task(task_id)
+            if stored is not None and stored.task.state in (
+                "WAITING_FOR_APPROVAL",
+                "COMPLETED",
+                "FAILED",
+                "CANCELLED",
+            ):
+                break
+            time.sleep(0.05)
+        assert stored is not None and stored.task.state == "WAITING_FOR_APPROVAL"
+
+    def submit_and_wait(task_id: str) -> Any:
+        submitted = asyncio.run(
+            runner.submit(
+                task_id=task_id,
+                goal="Complete one local fake Codex Task.",
+                acceptance_criteria=("The offline fake Task reaches its normal review state.",),
+                snapshot_id="snapshot.installed-lost-proof-ack",
+            )
+        )
+        wait_for_review_state(submitted)
+        return submitted
+
+    try:
+        first = controller.start(
+            _runtime_command("command.installed-lost-proof-ack.start-one", "START", 0)
+        )
+        assert first.command is not None and first.command.outcome == "SUCCEEDED"
+        wait_for_review_state(task_key)
+        stopped = controller.stop(
+            _runtime_command("command.installed-lost-proof-ack.stop-one", "STOP", 1)
+        )
+        assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+        assert stopped.child_exit_code == 0
+        assert stopped.inspection.lock_status == "AVAILABLE"
+
+        second = controller.start(
+            _runtime_command("command.installed-lost-proof-ack.start-two", "START", 1)
+        )
+        assert second.command is not None and second.command.outcome == "SUCCEEDED"
+        second_owner = second.inspection.head.owner if second.inspection.head is not None else None
+        assert second_owner is not None and second_owner.state == "RUNNING"
+        assert second_owner.identity.generation == 2
+        submit_and_wait("task.installed-lost-proof-ack.second")
+        second_process = controller._candidates[-1].process
+        second_process.terminate()
+        assert second_process.wait(timeout=10) is not None
+
+        retry = _runtime_command("command.installed-lost-proof-ack.recover", "START", 2)
+        subprocess.Popen = wrapped_popen
+        injection["armed"] = True
+        interrupted = controller.start(retry)
+        assert interrupted.command is not None and interrupted.command.outcome == "PENDING"
+        assert interrupted.wait_status == "TIMED_OUT"
+        assert marker.read_text(encoding="ascii") == "committed\n", launch_marker.read_text(
+            encoding="ascii"
+        )
+        pending = controller.inspect(retry.command_id)
+        assert pending.command is not None and pending.command.outcome == "PENDING"
+        assert pending.head is not None and pending.head.owner is not None
+        assert pending.head.owner.state == "RECOVERY_REQUIRED"
+        assert pending.head.owner.identity.generation == 2
+        assert pending.process is not None and pending.process.status == "ABSENT"
+        assert pending.lock_status == "AVAILABLE"
+        partial = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
+        assert partial.next_cursor is None and len(partial.records) == 2
+        proof_records = [
+            record
+            for record in partial.records
+            if [event.event_kind for event in record.events] == ["OBSERVED", "PROVEN_EMPTY"]
+        ]
+        observed_records = [
+            record
+            for record in partial.records
+            if [event.event_kind for event in record.events] == ["OBSERVED"]
+        ]
+        assert len(proof_records) == 1
+        assert len(observed_records) == 1
+
+        recovered = controller.start(retry)
+        assert recovered.wait_status == "RESOLVED"
+        assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
+        retried_launch = launch_marker.read_text(encoding="ascii")
+        assert "product_offline_owner_process" in retried_launch
+        assert retry.command_id in retried_launch
+        assert marker.read_text(encoding="ascii") == "committed\n"
+        third_owner = (
+            recovered.inspection.head.owner if recovered.inspection.head is not None else None
+        )
+        assert third_owner is not None and third_owner.state == "RUNNING"
+        assert third_owner.identity.generation == 3
+        complete = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
+        assert complete.next_cursor is None and len(complete.records) == 2
+        assert all(
+            [event.event_kind for event in record.events] == ["OBSERVED", "PROVEN_EMPTY"]
+            for record in complete.records
+        )
+
+        final_stop = controller.stop(
+            _runtime_command("command.installed-lost-proof-ack.final-stop", "STOP", 3)
+        )
+        assert final_stop.wait_status == "RESOLVED"
+        assert final_stop.command is not None and final_stop.command.outcome == "SUCCEEDED"
+        assert final_stop.child_exit_code == 0
+        assert final_stop.inspection.lock_status == "AVAILABLE"
+    finally:
+        subprocess.Popen = original_popen
+        for candidate in controller._candidates:
+            if candidate.process.poll() is None:
+                candidate.process.terminate()
+                candidate.process.wait(timeout=10)
+
+
 @pytest.mark.parametrize("shared_account", (False, True))
 def test_installed_wheel_product_owner_switches_codex_profiles_after_quota_checkpoint(
     tmp_path: Path, shared_account: bool
