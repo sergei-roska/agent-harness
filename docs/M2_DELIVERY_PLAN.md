@@ -14,7 +14,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
 | Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222, 265 | Ordinary startup remains fixed-fake; an installed-wheel regression covers one active fake Task STOP/drain and one interrupted-owner recovery with both `PROVEN_EMPTY` records. A separate active-cancellation regression interrupts a held fake turn and verifies journal-derived Task outcome; its process-use records remain `OBSERVED`, so it is not P3 containment evidence. Full recovery, refusal, and end-to-end acceptance remain open |
-| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [Task-resume store](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), [cancellation store](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-265 | Standalone submission, resume, and cancellation stores and one-record submission reconciliation are independently accepted; tracked submission delivery with pristine partial-submission recovery is implemented offline. The current ten fixed Product Runtime resources are pinned under digest v4. Queue-only submission POST, bounded Task list GET, read-only Task detail GET, verified artifact-byte GET, Task resume POST, Task cancellation POST, and exact-result Task review POST are implemented. Resume delivery uses the recovery-first ProductRunner facade. Project cursors traverse bounded pages across terminal rows, incomplete scans block scheduler discovery, and STOP drains settled delivery results; prior `ADMITTED` claims still require `NO_DISPATCH` before a new delivery claim. Cancellation owner delivery interrupts and drains scheduler/resume visits, projects outcomes from retained journals, completes Project sweeps fairly, and waits through STOPPED/STOPPING until the next START. Independent implementation review approved the cancellation delivery slice. Complete end-to-end API Task delivery remains open |
+| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [Task-resume store](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), [cancellation store](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-265 | Standalone submission, resume, and cancellation stores and one-record submission reconciliation are independently accepted; tracked submission delivery with pristine partial-submission recovery is implemented offline. The current ten fixed Product Runtime resources are pinned under digest v4. Queue-only submission POST, bounded Task list GET, read-only Task detail GET, verified artifact-byte GET, Task resume POST, Task cancellation POST, and exact-result Task review POST are implemented. Resume delivery uses the recovery-first ProductRunner facade. Project cursors traverse bounded pages across terminal rows, incomplete scans block scheduler discovery, and STOP drains settled delivery results; prior `ADMITTED` claims still require `NO_DISPATCH` before a new delivery claim. Cancellation owner delivery interrupts and drains scheduler/resume visits, projects outcomes from retained journals, completes Project sweeps fairly, and waits through STOPPED/STOPPING until the next START. Independent implementation review approved the cancellation delivery slice. Two additional test-only sequences cover submission-to-owner response-loss/reconciliation and fake-backed report-to-review replay; complete end-to-end API Task delivery remains open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence. The Product Runtime page displays recorded journal facts without a process observation; its controls remain unavailable |
@@ -1794,6 +1794,31 @@ finalizer also attempts STOP if START raises after spawn. Focused pytest passed 
 and format passed, `git diff --check` passed, and the independent critic reran the focused test and
 approved. This offline evidence does not establish live-provider behavior or systemd/cgroup
 containment; full T1 and P3 remain open. See [MASTER_PLAN section 307](MASTER_PLAN.md#307-m2-t1-product-api-submission-replay-through-fixed-fake-owner-reconciled-offline-2026-11-11).
+
+#### M2-T1b. Exercise Product report-to-review API sequence
+
+Status: Implemented as a fake-backed API-sequence test in `4fcf5bc` and independently reviewed.
+This does not close M2-T1. Owner: junior_worker. Worktree: branch
+`test/m2-t1-review-closure-integration`, path
+`/home/sr/Projects/Workspace/agent-harness-worktrees/m2-t1-review-closure-integration`.
+Boundary: one integration test in `tests/unit/test_product_task_submission_api.py`; no production
+changes, live provider, model turn, external account action, or v2 migration.
+Result: read the canonical current report through the Product API, submit its exact result identity
+for approval, verify API-visible fake Task/Run closure evidence, and replay the same decision.
+Accept: the route returns the canonical report target; the exact artifact ID/digest is accepted;
+the API reports COMPLETED Task/Run state with matching fake stored review evidence; exact replay
+leaves retained facts unchanged; a changed result artifact ID is rejected without changing the
+decision or closure.
+Checks: focused test, scoped Ruff lint/format, and `git diff --check`.
+
+Evidence: the API sequence test reads the exact report and uses its returned artifact ID/digest for
+the approval POST. It verifies COMPLETED Task/Run state, the stored decision and closure Run
+revision, exact response replay with no mutation, and 409 refusal for an altered artifact ID while
+the retained review and Run remain unchanged. The test uses `FakeReviewRunner` and in-memory stores;
+it does not prove real ProductRunner closure persistence, changed artifact-byte refusal, or moved
+workspace-head refusal. Focused pytest passed (1 test), scoped Ruff lint/format and `git diff --check`
+passed, and the independent critic reran the test and approved. This is partial API-level offline
+evidence only; full T1 and P3 remain open. See [MASTER_PLAN section 308](MASTER_PLAN.md#308-m2-t1-product-report-to-review-api-sequence-tested-offline-2026-11-11).
 
 ### M2-T2. Activate the approved Developer and run a real user Task
 

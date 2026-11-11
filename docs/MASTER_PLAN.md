@@ -5836,3 +5836,18 @@ focused test and approved the change.
 This is offline fixed-fake submission-to-owner evidence only. It does not close review delivery,
 full T1, the owner quota-gate evidence gap, full P3 recovery, real systemd/cgroup containment, or live
 provider behavior. No external provider or account action was used.
+
+## 308. M2-T1 Product report-to-review API sequence tested offline (2026-11-11)
+
+Source test commit: `4fcf5bc` (`test: cover Product review report closure flow`). A new TestClient
+sequence reads the exact canonical current report, uses its returned artifact ID and digest for the
+approval POST, and verifies COMPLETED Task/Run state plus the stored review and closure Run revision.
+Exact replay returns the same receipt without changing the review or Run. A changed artifact ID is
+rejected with 409 and leaves the retained review and closure facts unchanged.
+
+The test uses `FakeReviewRunner` and in-memory stores. It demonstrates the composed Product API
+sequence but not real ProductRunner closure persistence, changed artifact-byte refusal, or moved
+workspace-head refusal. Focused pytest passed (1 test), scoped Ruff lint/format and `git diff --check`
+passed, and an independent critic reran and approved the test. This is partial API-level offline
+evidence only; full T1 and P3 remain open. No live provider, account, credential, model, or paid
+action was used.
