@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `c1840bc`, 2026-11-11. M2 is open. This is the
+Planning baseline: `develop` at `698c1f3`, 2026-11-11. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1319,6 +1319,17 @@ independent review reran it successfully. Scoped Ruff lint/format and `git diff 
 is offline fake evidence; it does not establish real-provider behavior or systemd/cgroup containment.
 Full P3 remains open. See [MASTER_PLAN section
 312](MASTER_PLAN.md#312-m2-p3-installed-recovery-after-turn-start-acknowledgement-loss-2026-11-11).
+
+A follow-on installed-wheel experiment attempted the adjacent `thread/start` acknowledgement-loss
+point. The fake AppServer durably retained its request, but before owner termination the test found
+the original Invocation in `PLANNED`, not `DISPATCHED`, and stopped at that assertion. The owner was
+not killed and recovery was not exercised. The uncommitted implementation experiment was discarded;
+this is not accepted P3 evidence and does not establish a product defect. The adapter sends
+`thread/start` before `turn/start`, while the dispatch handoff marks the Invocation `DISPATCHED`
+before the turn request.
+Source review shows recovery routes a retained `PLANNED` Invocation through the not-started path, but
+that owner recovery path remains unverified for this scenario. See [MASTER_PLAN section
+313](MASTER_PLAN.md#313-m2-p3-thread-start-experiment-left-unaccepted-2026-11-11).
 
 Partial current-host scope evidence: all 11 `requires_user_manager` tests in
 `tests/unit/test_codex_scope_launch.py` passed across three explicit locked-uv runs using the fake

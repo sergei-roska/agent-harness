@@ -5940,3 +5940,27 @@ module passed 13 tests. Scoped Ruff lint/format and `git diff --check` passed. T
 fake AppServer request receipt before acknowledgement loss and recovery of the original invocation;
 it does not establish real-provider execution or systemd/cgroup containment. Full P3 and M2 remain
 open; no live provider, account, credential, model, or paid action was used.
+
+## 313. M2-P3 thread-start experiment left unaccepted (2026-11-11)
+
+A local test-only experiment on a fresh topic worktree based on `develop` at `698c1f3` attempted to
+cover owner death after the fake AppServer received `thread/start` and before it replied. The fake
+AppServer durably retained that request and its PID matched the Task process-use inventory. Before
+the test killed the owner, it found the retained Invocation was `PLANNED`, not the test's expected
+`DISPATCHED` phase. The focused source-external installed-wheel run therefore had one passing
+`turn/start` case and one failing `thread/start` case (1 failed, 1 passed, 42 deselected). The local
+fake AppServer unit file passed 14 tests. No owner death or recovery occurred in the failing case.
+
+Source inspection explains the phase boundary: `CodexAppServerAdapter._start_thread` sends
+`thread/start` before `_start_turn`; the turn dispatch handoff is the point that marks the Invocation
+`DISPATCHED`. `ProductRunner._resolve_inflight` routes `PLANNED` Invocations through
+`_retire_undispatched`, which records `NOT_STARTED` for the Attempt. This source path was not
+exercised by the failed installed-owner scenario. The experiment does not show a product defect or
+accepted recovery evidence. Its uncommitted source changes were discarded at the user's direction;
+the accepted turn-start acknowledgement-loss evidence remains in section 312.
+
+Next work, if resumed, should first decide whether this setup/turn boundary is a required P3 crash
+point and then write a test for the observed `PLANNED`/not-started contract without assuming
+`DISPATCHED`. Do not infer that recovery completes correctly from source inspection alone. No live
+provider, account, credential, model, paid action, or host configuration was used. Full P3 and M2
+remain open.

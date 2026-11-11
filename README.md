@@ -152,6 +152,10 @@ unreviewed; generation 2 starts and stops cleanly. This is offline fake evidence
 turn execution or systemd/cgroup containment. Full P3 and M2 remain open. See [MASTER_PLAN section
 312](docs/MASTER_PLAN.md#312-m2-p3-installed-recovery-after-turn-start-acknowledgement-loss-2026-11-11).
 
+An unaccepted follow-on experiment reached a fake `thread/start` request but stopped before killing
+the owner: the retained Invocation was still `PLANNED`, not `DISPATCHED`. It did not test recovery;
+see [MASTER_PLAN section 313](docs/MASTER_PLAN.md#313-m2-p3-thread-start-experiment-left-unaccepted-2026-11-11).
+
 The offline child-composition contract now also requires a complete code-owned set of fake process
 ports before abandoned recovery or ClaimStart: manager/anchor capture, exact-unit stop and
 observation, subtree and inventory observation, and fake AppServer spawn. The concrete supervisor,
