@@ -1763,6 +1763,27 @@ the stored decision to the exact artifact ID, digest and report head; exact repl
 while changed decision/result identity and a moved workspace head fail closed. A provider final
 message alone never closes a Task. Initial implementation remains fake-backed.
 
+#### M2-T1a. Exercise Product API submission through installed owner reconciliation
+
+Status: PLANNED at `b4bd062`. Owner: junior_worker. Worktree: branch
+`test/m2-t1-api-owner-delivery`, path
+`/home/sr/Projects/Workspace/agent-harness-worktrees/m2-t1-api-owner-delivery`.
+Depends on: accepted M2-T1 behavior and the implemented fixed-fake submission queue, owner
+reconciler, and Product API composition. No live provider, model turn, external account action,
+or v2 migration is in scope.
+Boundary: one new test module, `tests/unit/test_product_task_api_owner_integration.py`; production
+changes require a lead decision if the test exposes a defect.
+Result: an exact Product Task POST survives a simulated response loss after commit, retries to the
+same durable receipt, then the fixed-fake installed owner reconciles that request into the exact
+Task and initial Run visible through the Product API. Stop the owner and verify its lock is released.
+Accept: use explicitly provisioned SQLite resources and one exact server-owned snapshot binding;
+prove one retained submission after exact retry, `QUEUED` before START, `RECONCILED` after owner
+delivery, exact Task/Run/snapshot lineage, no duplicate Task or Run, honest API reads, no provider
+Attempt while the fixed fake quota observer is UNKNOWN, and a clean STOP. This is a submission-to-
+owner integration slice only; it does not accept review closure, full T1, full P3, live Codex, or
+systemd/cgroup containment.
+Checks: focused new test, scoped Ruff lint/format, and `git diff --check`. Record any unrun check.
+
 ### M2-T2. Activate the approved Developer and run a real user Task
 
 Depends on: S2 eligibility, R1, T1 and separately authorized product activation/Task scope.
