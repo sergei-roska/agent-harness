@@ -5593,3 +5593,28 @@ The focused first-page, empty-history second-page, and populated-history second-
 (3 passed). Ruff lint, formatting and `git diff --check` passed. This is offline fake
 installed-wheel evidence only; full P3 crash, refusal, cancellation and host containment acceptance
 remain open. No provider, account, credential, model or paid action was used.
+
+## 298. M2-P3 installed owner retries lost proof acknowledgement (2026-11-11)
+
+The installed-wheel `CODEX_PROCESS_BOUND_V1` fake-owner regression exercises recovery after a
+durable process-use proof append loses its acknowledgement. Generation 2 creates two `OBSERVED`
+process-use records through the local fake AppServer. The test-only recovery-child wrapper delegates
+the first `PROVEN_EMPTY` append to `SQLiteProviderInvocationStore.append_process_use_event`; after
+the method returns from its SQLite transaction, the wrapper writes a marker outside the Runtime
+root and raises before the caller receives the acknowledgement.
+
+The same START remains PENDING with the generation-2 owner `RECOVERY_REQUIRED`, process ABSENT and
+owner lock AVAILABLE. Readback confirms one record contains exactly `OBSERVED, PROVEN_EMPTY` while
+the other remains `OBSERVED`. Retrying the exact same START does not reinject the failure, resolves
+the already committed proof, writes the other proof once, and starts generation 3. Both generation-2
+records then contain exactly one `PROVEN_EMPTY`; STOP exits generation 3 with code 0 and releases the
+owner lock.
+
+The source-external command
+`/tmp/m2-p3-proof-ack-venv/bin/python -I -m pytest -q tests/unit/test_product_process_controller_recovery.py::test_installed_wheel_recovery_retries_lost_proven_empty_acknowledgement`
+passed with 1 test in 41.04 seconds under Python 3.13.12. `uv run --locked ruff check
+tests/unit/test_product_process_controller_recovery.py`, Ruff formatting check, and
+`git diff --check` passed. The provider/AppServer and process-bound composition are offline fakes;
+no live provider, account, or privileged system manager was used. The injected failure is an
+exception after commit, not abrupt process death inside SQLite append. Real systemd/cgroup behavior
+and full P3 crash, refusal, cancellation and host-containment acceptance remain open.

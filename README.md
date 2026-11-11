@@ -505,6 +505,11 @@ Recovery preserves the populated history but takes its no-open-Attempt fast path
 Invocation. The cases leave the owner `RECOVERY_REQUIRED`, process absent and lock available, with a
 pending START and unchanged Task/Run and SQLite databases. They do not cover failure after partial
 recovery proof. See [section 297](docs/MASTER_PLAN.md#297-m2-p3-task-page-failure-preserves-populated-history-2026-11-11).
+P3 also has an installed process-bound owner regression that commits one `PROVEN_EMPTY` event and
+loses its acknowledgement. The exact pending START retry recognizes the durable event, records the
+second proof once, reaches generation 3, and stops cleanly. This injects an exception after commit;
+it does not cover abrupt termination inside the append or actual systemd/cgroup behavior. See
+[section 298](docs/MASTER_PLAN.md#298-m2-p3-installed-owner-retries-lost-proof-ack-2026-11-11).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

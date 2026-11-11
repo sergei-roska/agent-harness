@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `91abd01`, 2026-11-11. M2 is open. This is the
+Planning baseline: `develop` at `e6d3ecb`, 2026-11-11. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1281,10 +1281,14 @@ untouched; unknown effects park the Task; globally uncertain process evidence bl
 Check exact durable facts, not just exit codes. Unsupported host facilities produce UNVERIFIED, not
 a containment claim.
 
-The host-independent recovery-helper suite now also covers a durable `PROVEN_EMPTY` append whose
+The host-independent recovery-helper suite covers a durable `PROVEN_EMPTY` append whose
 acknowledgement is lost, followed by recovery re-entry with fresh observations and no duplicate
-proof. This is partial helper evidence; it does not establish installed-owner process restart after
-that failure or full P3 acceptance. See [MASTER_PLAN section 258](MASTER_PLAN.md#258-m2-p3-lost-acknowledgement-proof-append-retry-tested-offline-2026-11-10).
+proof. An installed-wheel `CODEX_PROCESS_BOUND_V1` owner test now also commits one proof, loses its
+acknowledgement, and retries the exact pending START through generation 3 before a successful STOP.
+The injected error occurs after the SQLite commit returns; it does not simulate abrupt process death
+inside the append or establish actual systemd/cgroup behavior. Full P3 acceptance remains open. See
+[MASTER_PLAN section 258](MASTER_PLAN.md#258-m2-p3-lost-acknowledgement-proof-append-retry-tested-offline-2026-11-10)
+and [section 298](MASTER_PLAN.md#298-m2-p3-installed-owner-retries-lost-proof-ack-2026-11-11).
 
 Partial current-host scope evidence: all 11 `requires_user_manager` tests in
 `tests/unit/test_codex_scope_launch.py` passed across three explicit locked-uv runs using the fake
