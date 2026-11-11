@@ -5495,3 +5495,25 @@ three untouched test files: `test_product_process_controller_recovery.py`,
 `test_product_generation_active_recovery.py`, and `test_ui_shell.py`. Independent review approved the
 storage-history consistency boundary and verified the final not-started tamper regression. No live
 provider, account, credential, model or paid action was used.
+
+## 293. M2-P3 installed child Task-page failure fences recovery (2026-11-11)
+
+The new installed-wheel regression starts from a generation 1 owner in `RECOVERY_REQUIRED` and
+creates a real Product Task with its initial empty Run. A separate fixed-fake recovery START launches
+the locked installed wheel. A test-only child wrapper preserves isolated `-I` launch arguments and
+the controller's empty environment, then patches `SQLiteTaskStore.list_project_tasks` to fail before
+the real owner entrypoint performs the recovery Task scan. The marker confirms the exception came
+from the installed child.
+
+The recovery START remains PENDING; the owner remains `RECOVERY_REQUIRED`, process observation is
+ABSENT, and the Runtime lock is AVAILABLE. The Task and Run remain equal to their pre-recovery
+records, the Run has no Attempts, and the Task, Execution and Invocation SQLite database bytes are
+unchanged. The focused test passed 1 test; scoped Ruff, format and `git diff --check` passed.
+Independent review approved the test-only failure injection and durable assertions. Scoped mypy
+still reports the existing nullability diagnostic in unchanged code at
+`tests/unit/test_product_process_controller_recovery.py:1529`.
+
+This covers failure on the first Task page with empty Attempt history. It does not cover a later-page
+failure after partial recovery progress, populated invocation histories, or full P3 recovery,
+crash/refusal, cancellation and process-containment acceptance. No live provider, account,
+credential, model or paid action was used.

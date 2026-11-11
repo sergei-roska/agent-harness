@@ -1329,6 +1329,16 @@ section 240](MASTER_PLAN.md#240-m2-p3-libc-pidfd-fallback-and-manager-context-ho
 and implementation evidence are in [sections 231-232](MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09)
 and the [accepted P3 test-composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-design-m2-p3-systemd-backed-fake-owner-test-composition).
 
+Offline partial evidence on 2026-11-11: an installed-wheel test stages an abandoned generation in
+`RECOVERY_REQUIRED`, then starts a fixed-fake recovery child with a test-only wrapper. The wrapper
+injects an `SQLiteTaskStore.list_project_tasks` failure in the child before the real owner entrypoint
+scans Tasks. It preserves the isolated installed interpreter, forwards the exact launch arguments,
+and verifies the controller passes `env={}`. The failed recovery leaves the START PENDING, owner
+`RECOVERY_REQUIRED`, process ABSENT and owner lock AVAILABLE. A real Task and initial Run remain
+unchanged, with no Attempts and byte-identical Task/Execution/Invocation databases. The focused test
+passed; this covers only failure on the first Task page with empty Attempt history, not a later-page
+failure after partial progress or populated invocation histories. See [MASTER_PLAN section 293](MASTER_PLAN.md#293-m2-p3-installed-child-task-page-failure-fences-recovery-2026-11-11).
+
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps

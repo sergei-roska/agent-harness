@@ -490,6 +490,11 @@ available owner lock at the crash point. This isolated case creates no Task or R
 its disposable child after the RUNNING assertion; it does not prove STOP/drain or Task preservation.
 The focused smoke passed 1 test and the full touched module passed 18 tests on 2026-11-09. See
 [P3k evidence](docs/MASTER_PLAN.md#211-m2-p3k-parent-crash-before-start-intent-and-same-command-retry-implemented-offline-2026-11-09).
+P3 now also has a focused installed-wheel failure at `SQLiteTaskStore.list_project_tasks` during
+recovery. The child leaves the owner `RECOVERY_REQUIRED`, exits with the process absent and lock
+available, and preserves one real Task and its empty Run without Attempts or invocation changes.
+This covers only the first Task page of recovery; later-page partial proof and populated invocation
+histories remain open. See [section 293](docs/MASTER_PLAN.md#293-m2-p3-installed-child-task-page-failure-fences-recovery-2026-11-11).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

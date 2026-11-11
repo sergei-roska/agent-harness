@@ -34,7 +34,11 @@ import agent_harness.runtime.product_process_controller as process_controller_mo
 import agent_harness.runtime.product_recovery as product_recovery
 import agent_harness.runtime.product_startup as product_startup
 from agent_harness.contracts.runtime import RuntimeCommand, RuntimeCommandRecord
-from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
+from agent_harness.runtime.local import (
+    LocalOwnerLock,
+    ProcessObservation,
+    read_current_process_identity,
+)
 from agent_harness.runtime.product_control import ProductRuntimeCommandService
 from agent_harness.runtime.product_offline_composition import (
     ProductOfflineComposition,
@@ -3783,3 +3787,234 @@ print(json.dumps({
     assert before_spawn_report["final_stop_outcome"] == "SUCCEEDED"
     assert before_spawn_report["final_owner_state"] == "STOPPED"
     assert before_spawn_report["final_owner_lock"] == "AVAILABLE"
+
+
+def test_installed_wheel_task_page_failure_fences_recovery_without_data_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    root, first = _startup_root(tmp_path, command_id="command.p3.task-page-first")
+    from agent_harness.contracts import GlobalInstructionBundle, RunScope
+    from agent_harness.core.product_runner import ProductRunner
+    from agent_harness.core.product_snapshot import build_product_snapshot
+
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id="project.alpha",
+        agent_ids=("agent.fake",),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.p3-task-page-failure",
+            revision=1,
+            text="Use the local fake fixture only.",
+        ),
+        snapshot_id="snapshot.p3-task-page-failure",
+        created_at=datetime.now(UTC),
+    )
+    binding = next(item for item in resources.bindings if item.project_id == "project.alpha")
+    task_key = asyncio.run(
+        cast(ProductRunner, binding.runner).submit(
+            task_id="task.p3-task-page-failure",
+            goal="Preserve this Task while recovery is fenced.",
+            acceptance_criteria=("The Task and initial Run remain unchanged.",),
+            snapshot_id="snapshot.p3-task-page-failure",
+        )
+    )
+    scope = RunScope(project_id="project.alpha", task_id=task_key.task_id, run_id="run.1")
+    before_task = resources.tasks.get_task(task_key)
+    before_run = resources.execution.get_run_bundle(scope)
+    assert before_task is not None and before_run is not None
+    assert before_run.bundle.attempts == ()
+    before_tasks = resources.tasks.list_project_tasks(
+        "project.alpha", after=None, page_size=128
+    ).items
+    data_store_paths = tuple(
+        root / name for name in ("tasks.sqlite", "execution.sqlite", "invocations.sqlite")
+    )
+    before_data_stores = tuple(path.read_bytes() for path in data_store_paths)
+    current_identity = read_current_process_identity
+    monkeypatch.setattr(
+        product_startup,
+        "read_current_process_identity",
+        lambda: current_identity().model_copy(update={"pid": 2_147_483_647}),
+    )
+
+    def fail_ready(*_args: object) -> None:
+        raise RuntimeError("stage recovery-required owner")
+
+    monkeypatch.setattr(product_startup, "_apply_ready", fail_ready)
+    with pytest.raises(ProductRuntimeStartupError):
+        _start_product_runtime(root, RUNTIME, first.command_id)
+    owner = resources.control.get_head().owner
+    assert owner is not None and owner.state == "RECOVERY_REQUIRED"
+
+    wheel_dir = tmp_path / "wheel"
+    wheel_dir.mkdir()
+    venv_dir = tmp_path / "external-venv"
+    requirements = tmp_path / "requirements.txt"
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    environment.pop("PYTHONHOME", None)
+    subprocess.run(
+        ["uv", "build", "--wheel", "--out-dir", str(wheel_dir)],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        [
+            "uv",
+            "export",
+            "--locked",
+            "--no-dev",
+            "--no-emit-project",
+            "--format",
+            "requirements.txt",
+            "--output-file",
+            str(requirements),
+        ],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["uv", "venv", "--python", "3.13.12", str(venv_dir)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    external_python = venv_dir / "bin" / "python"
+    subprocess.run(
+        ["uv", "pip", "sync", "--python", str(external_python), str(requirements)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheel = next(wheel_dir.glob("agent_harness-*.whl"))
+    subprocess.run(
+        ["uv", "pip", "install", "--python", str(external_python), "--no-deps", str(wheel)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    marker = tmp_path / "task-page-failure.json"
+    script = r"""
+import json, os, subprocess, sys
+from pathlib import Path
+from datetime import UTC, datetime, timedelta
+import agent_harness
+from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.runtime.product_control import ProductRuntimeCommandService
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+
+root = Path(sys.argv[1])
+runtime_id = "runtime.local"
+marker = Path(sys.argv[2])
+checkout = Path(sys.argv[3])
+original_popen = subprocess.Popen
+bootstrap = r'''import json, os, sys
+from pathlib import Path
+import agent_harness
+from agent_harness.state.sqlite_tasks import SQLiteTaskStore
+assert Path(agent_harness.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+assert not Path(agent_harness.__file__).resolve().is_relative_to(Path(sys.argv[2]).resolve())
+marker = Path(sys.argv[1])
+def fail(self, *args, **kwargs):
+    marker.write_text(
+        json.dumps(
+            {
+                "injected": True,
+                "pid": os.getpid(),
+                "isolated": sys.flags.isolated == 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    raise RuntimeError("injected Task-page scan failure")
+SQLiteTaskStore.list_project_tasks = fail
+sys.argv = ["product_owner_process", *sys.argv[3:]]
+from agent_harness.runtime.product_owner_process import main
+raise SystemExit(main())
+'''
+def wrapped_popen(args, *pargs, **kwargs):
+    marker.with_suffix(".launch").write_text(
+        json.dumps({"argv": repr(args), "empty_env": kwargs.get("env") == {}}),
+        encoding="utf-8",
+    )
+    owner_module = "agent_harness.runtime.product_owner_process"
+    if (
+        isinstance(args, (list, tuple))
+        and len(args) > 3
+        and list(args[1:4]) == ["-I", "-m", owner_module]
+    ):
+        args = [sys.executable, "-I", "-c", bootstrap, str(marker), str(checkout), *args[4:]]
+    return original_popen(args, *pargs, **kwargs)
+subprocess.Popen = wrapped_popen
+command = RuntimeCommand(
+    command_id="command.p3.task-page-retry",
+    runtime_id=runtime_id,
+    actor_ref="user.owner",
+    operation="START",
+    target_generation=1,
+    requested_at=datetime.now(UTC),
+    deadline=datetime.now(UTC) + timedelta(seconds=20),
+)
+controller = ProductRuntimeProcessController(root, runtime_id)
+controller.start(command)
+subprocess.Popen = original_popen
+inspection = controller.inspect(command.command_id)
+print(
+    json.dumps(
+        {
+            "owner_state": inspection.head.owner.state,
+            "process_status": inspection.process.status,
+            "lock_status": inspection.lock_status,
+            "command_outcome": inspection.command.outcome,
+        }
+    )
+)
+"""
+    result = subprocess.run(
+        [str(external_python), "-I", "-c", script, str(root), str(marker), str(checkout)],
+        cwd=tmp_path,
+        env={},
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    report = json.loads(result.stdout)
+    assert marker.exists(), (report, result.stderr)
+    injection = json.loads(marker.read_text(encoding="utf-8"))
+    assert injection["injected"] is True
+    launch = json.loads(marker.with_suffix(".launch").read_text(encoding="utf-8"))
+    assert launch["empty_env"] is True
+    assert injection["isolated"] is True
+    assert report == {
+        "owner_state": "RECOVERY_REQUIRED",
+        "process_status": "ABSENT",
+        "lock_status": "AVAILABLE",
+        "command_outcome": "PENDING",
+    }
+    assert (
+        resources.tasks.list_project_tasks("project.alpha", after=None, page_size=128).items
+        == before_tasks
+    )
+    assert resources.tasks.get_task(task_key) == before_task
+    after_run = resources.execution.get_run_bundle(scope)
+    assert after_run == before_run
+    assert after_run is not None and after_run.bundle.attempts == ()
+    assert tuple(path.read_bytes() for path in data_store_paths) == before_data_stores
