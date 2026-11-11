@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `3ab3f38`, 2026-11-10. M2 is open. This is the
+Planning baseline: `develop` at `0f9bc7b`, 2026-11-11. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1330,14 +1330,15 @@ and implementation evidence are in [sections 231-232](MASTER_PLAN.md#231-m2-p3-s
 and the [accepted P3 test-composition design](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md#accepted-offline-design-m2-p3-systemd-backed-fake-owner-test-composition).
 
 Offline partial evidence on 2026-11-11: an installed-wheel test stages an abandoned generation in
-`RECOVERY_REQUIRED`, then starts a fixed-fake recovery child with a test-only wrapper. The wrapper
-injects an `SQLiteTaskStore.list_project_tasks` failure in the child before the real owner entrypoint
-scans Tasks. It preserves the isolated installed interpreter, forwards the exact launch arguments,
-and verifies the controller passes `env={}`. The failed recovery leaves the START PENDING, owner
-`RECOVERY_REQUIRED`, process ABSENT and owner lock AVAILABLE. A real Task and initial Run remain
-unchanged, with no Attempts and byte-identical Task/Execution/Invocation databases. The focused test
-passed; this covers only failure on the first Task page with empty Attempt history, not a later-page
-failure after partial progress or populated invocation histories. See [MASTER_PLAN section 293](MASTER_PLAN.md#293-m2-p3-installed-child-task-page-failure-fences-recovery-2026-11-11).
+`RECOVERY_REQUIRED`, then starts a fixed-fake recovery child with a test-only wrapper. It injects
+`SQLiteTaskStore.list_project_tasks` failures on the first and second calls. In the second-page case,
+the child first reads all 128 rows from page one and receives a non-null cursor before the injected
+failure. Both cases preserve the isolated installed interpreter, exact launch arguments, and the
+controller's `env={}`. Failed recovery leaves the START PENDING, owner `RECOVERY_REQUIRED`, process
+ABSENT and owner lock AVAILABLE. A real Task and initial Run remain unchanged, with no Attempts and
+byte-identical Task/Execution/Invocation databases. Both focused cases pass. This remains partial:
+it does not cover a populated invocation history or a failure after partial recovery proof. See
+[MASTER_PLAN section 296](MASTER_PLAN.md#296-m2-p3-installed-child-second-task-page-failure-fences-recovery-2026-11-11).
 
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 

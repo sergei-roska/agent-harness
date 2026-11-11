@@ -5555,3 +5555,19 @@ but the existing-manager option remains unverified. A privileged broker remains 
 product/platform decision. No maintenance authority, MAC/cgroup fence, baseline, or migration was
 implemented or exercised; v2 migration stays disabled. No provider, account, credential, model, or
 paid action was used.
+
+## 296. M2-P3 installed child second Task-page failure fences recovery (2026-11-11)
+
+The installed-wheel fixed-fake recovery regression now parameterizes failure on the first and second
+`SQLiteTaskStore.list_project_tasks` call. The second case seeds 129 Tasks so page one returns 128
+items and a continuation cursor; the child completes that read and then fails on page two. Both
+cases verify recovery remains fenced: the owner is `RECOVERY_REQUIRED`, process ABSENT, owner lock
+AVAILABLE, and START PENDING. The original Task and Run remain unchanged, the Run has no Attempts,
+and the Task, Execution and Invocation database bytes match their pre-recovery snapshots.
+
+The focused command
+`uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py::test_installed_wheel_task_page_failure_fences_recovery_without_data_changes`
+passed with 2 cases. Ruff lint, formatting, and `git diff --check` passed. This is offline fake
+installed-wheel evidence only; populated invocation history, failure after partial recovery proof,
+live provider behavior and full P3 host process containment remain open. No provider, account,
+credential, model or paid action was used.
