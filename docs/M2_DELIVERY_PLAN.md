@@ -1765,8 +1765,8 @@ message alone never closes a Task. Initial implementation remains fake-backed.
 
 #### M2-T1a. Exercise Product API submission through installed owner reconciliation
 
-Status: PLANNED at `b4bd062`. Owner: junior_worker. Worktree: branch
-`test/m2-t1-api-owner-delivery`, path
+Status: Implemented as an offline test-only slice in `b631691` and independently reviewed. This does
+not close M2-T1. Owner: junior_worker. Worktree: branch `test/m2-t1-api-owner-delivery`, path
 `/home/sr/Projects/Workspace/agent-harness-worktrees/m2-t1-api-owner-delivery`.
 Depends on: accepted M2-T1 behavior and the implemented fixed-fake submission queue, owner
 reconciler, and Product API composition. No live provider, model turn, external account action,
@@ -1783,6 +1783,17 @@ Attempt while the fixed fake quota observer is UNKNOWN, and a clean STOP. This i
 owner integration slice only; it does not accept review closure, full T1, full P3, live Codex, or
 systemd/cgroup containment.
 Checks: focused new test, scoped Ruff lint/format, and `git diff --check`. Record any unrun check.
+
+Evidence: the ASGI test wrapper buffers the committed 202 response without forwarding it, then raises
+an `OSError` outside the application. The exact retry returns the retained receipt and Task ID. The
+fixed-fake owner reconciles the request; API Task detail/list and TaskStore show one Task with the
+same snapshot and initial `run.1`. The Run has no Attempts. A direct query of the configured fake
+quota observer returned `UNKNOWN`, but this test does not prove that the owner visited the quota gate
+or invoked that observer. The owner STOP returned success with exit code 0 and an available lock; a
+finalizer also attempts STOP if START raises after spawn. Focused pytest passed (1 test), Ruff lint
+and format passed, `git diff --check` passed, and the independent critic reran the focused test and
+approved. This offline evidence does not establish live-provider behavior or systemd/cgroup
+containment; full T1 and P3 remain open. See [MASTER_PLAN section 307](MASTER_PLAN.md#307-m2-t1-product-api-submission-replay-through-fixed-fake-owner-reconciled-offline-2026-11-11).
 
 ### M2-T2. Activate the approved Developer and run a real user Task
 

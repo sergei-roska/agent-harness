@@ -5815,3 +5815,24 @@ review ran it again (1 passed in 23.39 seconds). Ruff lint, formatting and `git 
 passed. This evidence is limited to the offline fake installed-wheel composition; it does not
 establish live-provider or real systemd/cgroup behavior. Full P3 recovery, crash/refusal,
 cancellation and host process-containment acceptance remain open.
+
+## 307. M2-T1 Product API submission replay through fixed-fake owner reconciled offline (2026-11-11)
+
+Source test commit: `b631691` (`test: arm owner cleanup before startup`). The new Product API/owner
+integration test buffers the committed submission `202` response without forwarding it, then raises
+an `OSError` outside the application. The client observes the transport failure and retries the
+exact POST, receiving the same durable `QUEUED` receipt and Task ID. The fixed-fake Product owner
+reconciles that retained request; API Task detail/list and TaskStore expose one Task with the same
+snapshot and initial `run.1`. The initial Run contains no Attempts, and the retained submission is
+`RECONCILED` with no queued duplicate.
+
+The test directly queried the configured fake quota observer and received `UNKNOWN`; no Attempt was
+persisted, but this does not prove that the owner visited the quota gate or invoked the observer.
+Clean STOP returned success with child exit code 0 and an available owner lock; the test reacquired
+the lock. Its finalizer attempts STOP if START raises after spawning. Focused pytest passed (1 test),
+scoped Ruff lint and format passed, and `git diff --check` passed. An independent critic reran the
+focused test and approved the change.
+
+This is offline fixed-fake submission-to-owner evidence only. It does not close review delivery,
+full T1, the owner quota-gate evidence gap, full P3 recovery, real systemd/cgroup containment, or live
+provider behavior. No external provider or account action was used.

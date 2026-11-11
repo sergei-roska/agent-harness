@@ -273,8 +273,13 @@ store is provisioned. An abandoned or recovery-fenced v3 owner must be recovered
 implementation while its original nine stores remain intact; the v4 digest intentionally refuses
 old abandoned-owner recovery. A v2 owner must first complete the earlier v2-to-v3 resume-store
 transition with its original eight stores. A v1 owner must first complete the earlier v1-to-v2
-submission-store transition. Resume and cancellation owner-loop delivery are implemented offline;
-complete end-to-end Task delivery remains open. The review POST and decision UI are implemented offline. The standalone cancellation intent store is
+submission-store transition. Resume and cancellation owner-loop delivery are implemented offline. A
+new offline Product API/owner integration test covers a lost post-commit submission response, exact
+replay, fixed-fake owner reconciliation, and API-visible Task/Run identity. It does not verify an
+owner quota-gate visit or close review delivery; complete end-to-end Task delivery remains open. The
+review POST and decision UI are implemented offline. See the [T1a delivery card](docs/M2_DELIVERY_PLAN.md#m2-t1a-exercise-product-api-submission-through-installed-owner-reconciliation)
+and [MASTER_PLAN section 307](docs/MASTER_PLAN.md#307-m2-t1-product-api-submission-replay-through-fixed-fake-owner-reconciled-offline-2026-11-11).
+The standalone cancellation intent store is
 separate from fixture storage and does not claim cancellation completion. The pure resume request envelope,
 standalone SQLite resume store, v3 fixed-resource
 binding, queue-only resume and cancellation routes, and isolated ProductRunner delivery/reconciliation facades are
