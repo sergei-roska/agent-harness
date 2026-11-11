@@ -539,6 +539,15 @@ back; exact START retry writes one proof per process use, preserves Task/Run/Inv
 generation 3 and STOPs cleanly. This is not power-loss or real systemd/cgroup evidence; full P3
 remains open. See [section 310](docs/MASTER_PLAN.md#310-m2-p3-proof-append-transaction-interior-crash-recovered-offline-2026-11-11).
 
+The installed-wheel recovery test also covers a live fake Task unit whose durable launch intent
+exists but whose `OBSERVED` event append has not started: the child exits after confirming the exact
+unit identity, PID, start ticks and capsule digest. Recovery stops that exact unit and records
+`INTENT_TO_PROVEN_EMPTY`; a second child exit after generation 2 is marked recovery-only leaves the
+same START pending, and retry reaches generation 3 without further Task/Run/Invocation changes or
+duplicate process-use records. The interrupted Attempt is retained as `FAILED` with its
+invocation key and plan. This is offline fake evidence, not real systemd/cgroup or live-provider
+evidence; full P3 remains open. See [section 311](docs/MASTER_PLAN.md#311-m2-p3-recovers-live-unit-with-intent-only-process-use-record-2026-11-11).
+
 An additional installed-wheel exact-stop regression injects one failure before the exact-unit stopper
 delegates. The failed recovery preserves generation 2 as `RECOVERY_REQUIRED`, the same pending START,
 available owner lock and `OBSERVED`-only process-use records. Retrying that START uses the marker-bound

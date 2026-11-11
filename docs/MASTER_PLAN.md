@@ -5893,3 +5893,26 @@ passed (1 test); scoped Ruff lint/format and `git diff --check` passed. An indep
 the selector and approved the change. This proves process death before SQLite commit, not power-loss
 durability, death during `COMMIT`, or real systemd/cgroup containment. Full P3 and M2 remain open; no
 live provider or account action was used.
+
+## 311. M2-P3 recovers live unit with intent-only process-use record (2026-11-11)
+
+Source test commit: `e5a32b3` (`test: cover intent-only process unit recovery`). The installed-wheel
+fixed-fake exact-stop recovery test adds `intent_only_exit`. After START has durably retained the
+Task process-use intent and spawned its fake unit, a child-side interception exits with code 80
+before the `OBSERVED` append. The test reads the fake unit inventory and verifies the retained intent
+and running unit share the exact process-use ID, unit name, PID, start ticks and capsule digest. The
+process-use event history is empty and the inventory contains no unrecognized unit; Task, Run and
+Invocation state at the crash point remains unchanged.
+
+Retrying the exact recovery START stops the matching unit and stores `INTENT_TO_PROVEN_EMPTY`. The
+recovery child then exits with code 79 after generation 2 is durably `FAILED` with
+`recovery_only=true`, but before ClaimStart. The same START remains `PENDING`, the owner is absent and
+the lock is available. The interrupted Attempt is `FAILED` without reconciliation at this point;
+its Invocation key and plan remain intact. Retrying this same START reaches generation 3 without a
+second stop or proof append and without further Task/Run/Invocation mutation, then STOPs cleanly.
+
+The source-external Python 3.13.12 focused `intent_only_exit` selector and the existing
+`completion_before_claim_exit` selector each passed; independent review reran both (2 passed in
+50.29 seconds). Scoped Ruff lint/format and `git diff --check` passed. This is offline fake
+installed-wheel evidence; it does not establish live-provider or real systemd/cgroup behavior. Full
+P3 and M2 remain open; no live provider, account, credential, model, or paid action was used.

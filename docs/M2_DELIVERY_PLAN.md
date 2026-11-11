@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `e6d3ecb`, 2026-11-11. M2 is open. This is the
+Planning baseline: `develop` at `e5a32b3`, 2026-11-11. M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -1295,6 +1295,18 @@ behavior. Full P3 acceptance remains open. See
 [MASTER_PLAN section 258](MASTER_PLAN.md#258-m2-p3-lost-acknowledgement-proof-append-retry-tested-offline-2026-11-10)
 and [section 298](MASTER_PLAN.md#298-m2-p3-installed-owner-retries-lost-proof-ack-2026-11-11),
 [section 310](MASTER_PLAN.md#310-m2-p3-proof-append-transaction-interior-crash-recovered-offline-2026-11-11).
+
+The installed-wheel exact-stop recovery test also kills the owner after the fake Task unit is live,
+with its exact launch intent retained but before the `OBSERVED` event append. It verifies the intent
+matches the unit name, process-use ID, PID, start ticks and capsule digest, with no unknown unit in
+the fake inventory. Recovery stops that exact unit and appends `INTENT_TO_PROVEN_EMPTY`. A second
+child exit after generation 2 becomes `FAILED` and `recovery_only` leaves the same START pending;
+retry completes generation 3 without duplicate stop/proof or further Task/Run/invocation mutation.
+Recovery retains the interrupted Attempt as `FAILED` with its invocation identity and plan. The two
+focused installed-wheel selectors passed, and independent review reran both (2 passed); scoped Ruff
+lint/format and `git diff --check` passed. This is offline fake evidence, not actual systemd/cgroup or
+live-provider behavior. Full P3 remains open. See
+[MASTER_PLAN section 311](MASTER_PLAN.md#311-m2-p3-recovers-live-unit-with-intent-only-process-use-record-2026-11-11).
 
 Partial current-host scope evidence: all 11 `requires_user_manager` tests in
 `tests/unit/test_codex_scope_launch.py` passed across three explicit locked-uv runs using the fake
