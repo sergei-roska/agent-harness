@@ -1348,12 +1348,22 @@ raise SystemExit(main())
 
 @pytest.mark.parametrize(
     "failure_mode",
-    ("exception", "exit_after_delegate", "unknown_write_exit", "unknown_project_exit"),
+    (
+        "exception",
+        "exit_after_delegate",
+        "unknown_write_exit",
+        "unknown_project_exit",
+        "completion_before_claim_exit",
+    ),
 )
 def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
     tmp_path: Path,
     failure_mode: Literal[
-        "exception", "exit_after_delegate", "unknown_write_exit", "unknown_project_exit"
+        "exception",
+        "exit_after_delegate",
+        "unknown_write_exit",
+        "unknown_project_exit",
+        "completion_before_claim_exit",
     ],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
@@ -1431,6 +1441,7 @@ def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
     marker = tmp_path / "failed-exact-task-stop.marker"
     unknown_write_marker = tmp_path / "unknown-attempt-write-not-started.marker"
     unknown_project_marker = tmp_path / "unknown-attempt-projection-not-started.marker"
+    claim_marker = tmp_path / "completed-recovery-before-claim.marker"
     original_popen = subprocess.Popen
     injection = {"armed": False, "order_identities": False}
     frozen_process: tuple[int, int] | None = None
@@ -1461,6 +1472,8 @@ from pathlib import Path
 import agent_harness
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.providers.codex.process_use import TaskAttemptProcessUseIntentV2
+from agent_harness.runtime import product_recovery, product_startup
+from agent_harness.runtime.local import LocalOwnerLock
 from agent_harness.runtime.product_offline_composition import (
     ProductOfflineComposition,
     _process_status,
@@ -1473,6 +1486,7 @@ target_task_id = sys.argv[3]
 target_attempt_id = sys.argv[4]
 failure_mode = sys.argv[5]
 unknown_project_marker = Path(sys.argv[6])
+claim_marker = Path(sys.argv[7])
 original_stop = ProductOfflineComposition.stop_exact_unit
 original_observe = ProductOfflineComposition.observe_exact_unit
 async def record_stopped_observation(self, intent, parent, capsule, anchor):
@@ -1583,7 +1597,120 @@ async def exit_before_unknown_attempt_projection(self, scope, attempt_id, decisi
             os._exit(78)
     return await original_project(self, scope, attempt_id, decision)
 ProductRunner._project = exit_before_unknown_attempt_projection
-sys.argv = ["product_offline_owner_process", *sys.argv[7:]]
+target_start_command_id = sys.argv[8]
+original_observe_process = product_recovery.observe_process
+original_scan_projects = product_recovery._scan_projects
+original_recover_profile_process_uses = product_recovery.recover_profile_process_uses
+original_validate_for_root = LocalOwnerLock.validate_for_root
+original_apply_claim = product_startup._apply_claim
+def claim_state():
+    if not claim_marker.exists():
+        return None
+    return json.loads(claim_marker.read_text(encoding="ascii"))
+def save_claim_state(value):
+    claim_marker.write_text(json.dumps(value), encoding="ascii")
+def record_retry_event(name, **facts):
+    state = claim_state()
+    if state is None:
+        return
+    state.setdefault("retry_events", []).append({"name": name, **facts})
+    save_claim_state(state)
+def observe_old_process(identity):
+    result = original_observe_process(identity)
+    state = claim_state()
+    if (
+        state is not None
+        and identity.model_dump(mode="json") == state["old_process"]
+    ):
+        record_retry_event("old_process_observed", status=result.status)
+    return result
+product_recovery.observe_process = observe_old_process
+async def recover_profile_uses_again(*args, **kwargs):
+    result = await original_recover_profile_process_uses(*args, **kwargs)
+    record_retry_event(
+        "process_use_proofs_revalidated",
+        profile_id=args[2],
+        recovered_process_use_ids=list(result.recovered_process_use_ids),
+        already_proven_empty_ids=list(result.already_proven_empty_ids),
+    )
+    return result
+product_recovery.recover_profile_process_uses = recover_profile_uses_again
+async def scan_recovery_projects(*args, **kwargs):
+    result = await original_scan_projects(*args, **kwargs)
+    record_retry_event("continuity_scan", status=result.status)
+    return result
+product_recovery._scan_projects = scan_recovery_projects
+def validate_held_owner_lock(self, expected_root, expected_identity):
+    result = original_validate_for_root(self, expected_root, expected_identity)
+    record_retry_event(
+        "held_owner_lock_validated",
+        held=self._root_fd is not None and self._lock_fd is not None,
+    )
+    return result
+LocalOwnerLock.validate_for_root = validate_held_owner_lock
+def gate_completed_recovery_claim(*args, **kwargs):
+    if failure_mode != "completion_before_claim_exit":
+        return original_apply_claim(*args, **kwargs)
+    resources, owner_lock, owner_identity, process_identity, command_id = args[:5]
+    head = resources.control.get_head()
+    command = resources.control.get_command(command_id)
+    if not claim_marker.exists():
+        assert command_id == target_start_command_id
+        assert command is not None and command.outcome == "PENDING"
+        assert head.recovery_only is True
+        assert head.owner is not None and head.owner.state == "FAILED"
+        assert head.owner.identity.generation == 2
+        assert head.last_generation == 2
+        claim_marker.write_text(
+            json.dumps({
+                "command_id": command_id,
+                "command_outcome": command.outcome,
+                "old_generation": head.last_generation,
+                "old_owner_state": head.owner.state,
+                "recovery_only": head.recovery_only,
+                "old_process": head.owner.process.model_dump(mode="json"),
+                "retry_events": [],
+            }),
+            encoding="ascii",
+        )
+        import os
+        os._exit(79)
+    assert command_id == target_start_command_id
+    state = claim_state()
+    assert state is not None
+    events = state.get("retry_events", [])
+    observation_indexes = [
+        index
+        for index, event in enumerate(events)
+        if event.get("name") == "old_process_observed"
+        and event.get("status") in ("ABSENT", "DIFFERENT_IDENTITY")
+    ]
+    scan_indexes = [
+        index
+        for index, event in enumerate(events)
+        if event.get("name") == "continuity_scan"
+        and event.get("status") in ("READY", "SAFELY_PARKED")
+    ]
+    proof_indexes = [
+        index
+        for index, event in enumerate(events)
+        if event.get("name") == "process_use_proofs_revalidated"
+        and event.get("already_proven_empty_ids")
+        and not event.get("recovered_process_use_ids")
+    ]
+    assert observation_indexes and scan_indexes and proof_indexes
+    assert scan_indexes[0] > observation_indexes[0]
+    assert proof_indexes[0] < scan_indexes[0]
+    assert any(
+        event.get("name") == "held_owner_lock_validated"
+        and event.get("held") is True
+        for event in events[scan_indexes[0] + 1 :]
+    )
+    state["claim_delegated"] = True
+    save_claim_state(state)
+    return original_apply_claim(*args, **kwargs)
+product_startup._apply_claim = gate_completed_recovery_claim
+sys.argv = ["product_offline_owner_process", *sys.argv[9:]]
 from agent_harness.runtime.product_offline_owner_process import main
 raise SystemExit(main())
 """
@@ -1611,6 +1738,8 @@ raise SystemExit(main())
                     attempt_id,
                     failure_mode,
                     str(unknown_project_marker),
+                    str(claim_marker),
+                    retry.command_id,
                     *args[4:],
                 ]
         child = original_popen(args, *pargs, **kwargs)
@@ -1745,18 +1874,36 @@ raise SystemExit(main())
             assert project_value["run_id"] == scope.run_id
             assert project_value["attempt_id"] == attempt_id
             assert project_value["outcome"] == "UNKNOWN"
+        elif failure_mode == "completion_before_claim_exit":
+            assert recovery_child_exit_code == 79
+            assert marker_value["stop_calls"] == 1
+            assert marker_value["delegate_completed"] is True
+            claim_state_value = json.loads(claim_marker.read_text(encoding="ascii"))
+            assert claim_state_value["command_id"] == retry.command_id
+            assert claim_state_value["command_outcome"] == "PENDING"
+            assert claim_state_value["old_generation"] == 2
+            assert claim_state_value["old_owner_state"] == "FAILED"
+            assert claim_state_value["recovery_only"] is True
         else:
             assert marker_value["stop_calls"] == 1
             assert marker_value["delegate_completed"] is False
         pending = controller.inspect(retry.command_id)
         assert pending.command is not None and pending.command.outcome == "PENDING"
         assert pending.head is not None and pending.head.owner is not None
-        assert pending.head.owner.state == "RECOVERY_REQUIRED"
+        assert pending.head.owner.state == (
+            "FAILED" if failure_mode == "completion_before_claim_exit" else "RECOVERY_REQUIRED"
+        )
         assert pending.head.owner.identity.generation == 2
+        assert pending.head.recovery_only is True
+        assert pending.head.last_generation == 2
         assert pending.process is not None and pending.process.status == "ABSENT"
         assert pending.lock_status == "AVAILABLE"
         failed_page = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
-        if failure_mode in ("unknown_write_exit", "unknown_project_exit"):
+        if failure_mode in (
+            "unknown_write_exit",
+            "unknown_project_exit",
+            "completion_before_claim_exit",
+        ):
             assert failed_page.next_cursor is None
             assert len(failed_page.records) == 2
             assert all(
@@ -1775,15 +1922,23 @@ raise SystemExit(main())
         )
         assert [event.event_kind for event in failed_task_use.events] == (
             ["OBSERVED", "PROVEN_EMPTY"]
-            if failure_mode in ("unknown_write_exit", "unknown_project_exit")
+            if failure_mode
+            in ("unknown_write_exit", "unknown_project_exit", "completion_before_claim_exit")
             else ["OBSERVED"]
         )
         assert _process_status(*frozen_process) == (
             "ABSENT"
-            if failure_mode in ("exit_after_delegate", "unknown_write_exit", "unknown_project_exit")
+            if failure_mode
+            in (
+                "exit_after_delegate",
+                "unknown_write_exit",
+                "unknown_project_exit",
+                "completion_before_claim_exit",
+            )
             else "LIVE"
         )
-        assert resources.tasks.get_task(task_key) == before_task
+        if failure_mode != "completion_before_claim_exit":
+            assert resources.tasks.get_task(task_key) == before_task
         failed_run = resources.execution.get_run_bundle(scope)
         if failure_mode == "unknown_project_exit":
             assert failed_run is not None
@@ -1794,11 +1949,26 @@ raise SystemExit(main())
             )
             assert failed_attempt.outcome == "UNKNOWN"
             assert failed_attempt.reconciliation is None
+        elif failure_mode == "completion_before_claim_exit":
+            assert failed_run is not None
+            failed_attempt = next(
+                attempt
+                for attempt in failed_run.bundle.attempts
+                if attempt.attempt_id == attempt_id
+            )
+            assert failed_attempt.outcome == "FAILED"
+            assert failed_attempt.reconciliation is not None
+            assert failed_attempt.reconciliation.actor_kind == "RUNNER"
+            assert failed_attempt.reconciliation.effects == "UNKNOWN"
+            assert failed_attempt.reconciliation.workspace_commit_id
+            completed_reconciliation = failed_attempt.reconciliation
         else:
             assert failed_run == before_run
-        assert (
-            resources.invocations.get_invocation_for_attempt(scope, attempt_id) == before_invocation
-        )
+        if failure_mode != "completion_before_claim_exit":
+            assert (
+                resources.invocations.get_invocation_for_attempt(scope, attempt_id)
+                == before_invocation
+            )
 
         recovered = controller.start(retry)
         assert recovered.wait_status == "RESOLVED"
@@ -1815,6 +1985,27 @@ raise SystemExit(main())
         elif failure_mode == "unknown_project_exit":
             assert recovered_marker["stop_calls"] == 1
             assert recovered_marker["delegate_completed"] is True
+        elif failure_mode == "completion_before_claim_exit":
+            assert recovered_marker["stop_calls"] == 1
+            assert recovered_marker["delegate_completed"] is True
+            claim_state_value = json.loads(claim_marker.read_text(encoding="ascii"))
+            retry_events = claim_state_value["retry_events"]
+            event_names = [event["name"] for event in retry_events]
+            assert "old_process_observed" in event_names
+            assert "continuity_scan" in event_names
+            assert "held_owner_lock_validated" in event_names
+            assert claim_state_value["claim_delegated"] is True
+            observed = next(
+                event for event in retry_events if event["name"] == "old_process_observed"
+            )
+            assert observed["status"] in ("ABSENT", "DIFFERENT_IDENTITY")
+            proof_revalidation = next(
+                event for event in retry_events if event["name"] == "process_use_proofs_revalidated"
+            )
+            assert proof_revalidation["recovered_process_use_ids"] == []
+            assert set(proof_revalidation["already_proven_empty_ids"]) == {
+                record.intent.process_use_id for record in failed_page.records
+            }
         else:
             assert recovered_marker["stop_calls"] == 2
             assert recovered_marker["delegate_completed"] is True
@@ -1839,7 +2030,11 @@ raise SystemExit(main())
             "PROVEN_EMPTY",
         ]
         assert _process_status(*frozen_process) == "ABSENT"
-        if failure_mode in ("unknown_write_exit", "unknown_project_exit"):
+        if failure_mode in (
+            "unknown_write_exit",
+            "unknown_project_exit",
+            "completion_before_claim_exit",
+        ):
             assert complete.records == failed_page.records
             final_bundle = resources.execution.get_run_bundle(scope)
             assert final_bundle is not None
@@ -1853,6 +2048,8 @@ raise SystemExit(main())
             assert original_attempt.reconciliation.actor_kind == "RUNNER"
             assert original_attempt.reconciliation.effects == "UNKNOWN"
             assert original_attempt.reconciliation.workspace_commit_id
+            if failure_mode == "completion_before_claim_exit":
+                assert original_attempt.reconciliation == completed_reconciliation
             final_invocation = resources.invocations.get_invocation_for_attempt(scope, attempt_id)
             assert final_invocation is not None
             assert final_invocation.key == before_invocation.key
