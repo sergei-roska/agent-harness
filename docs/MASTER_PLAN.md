@@ -5517,3 +5517,25 @@ This covers failure on the first Task page with empty Attempt history. It does n
 failure after partial recovery progress, populated invocation histories, or full P3 recovery,
 crash/refusal, cancellation and process-containment acceptance. No live provider, account,
 credential, model or paid action was used.
+
+## 294. M2-R1 bounded Attempt history authority direction reviewed (2026-11-11)
+
+An independent contract review approved the design direction in
+[M2_ATTEMPT_HISTORY_AUTHORITY_PROTOCOL](M2_ATTEMPT_HISTORY_AUTHORITY_PROTOCOL.md). The Product Run
+genesis must contain no Steps or Attempts; legacy noncanonical Product Runs cannot gain automatic
+failover authority from a current-head inspection. After a fully validated v1-to-v2 migration with
+a durable baseline, normal v2 reads can follow the current head to one cumulative receipt, and
+exact-revision lookups can validate the named receipt without replaying every Run revision. Full
+history validation remains required for migration and explicit integrity inspection.
+
+An automatic failure class requires an exact current Run/round trigger and one matching invocation
+with a settled `RECEIVED` result whose outcome and start/finish timestamps match the Attempt.
+Missing, open, mismatched, or unsettled evidence is `UNRESOLVED`, not provider or quota evidence.
+Explicitly reconciled Attempts retain their separate `RECONCILED` authority and existing
+continuation route; reconciliation does not prove quota or permit automatic cross-profile failover.
+
+This is a reviewed design direction only. The all-writer maintenance fence, crash-recoverable v2
+baseline, migration, bounded store APIs, AccountBinding persistence, provider identity enforcement,
+and RUNNING retry implementation are not complete. No runtime behavior changed. Documentation
+diff, local link target, whitespace, and ASCII checks passed; no application test was required or
+run. No live provider, account, credential, model or paid action was used. R1 and M2 remain open.

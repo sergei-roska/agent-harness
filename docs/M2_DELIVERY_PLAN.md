@@ -1461,7 +1461,11 @@ The bounded history consistency guard and its legacy-read impact are recorded in
 [MASTER_PLAN section 271](MASTER_PLAN.md#271-m2-r1-running-observation-retry-gap-2026-11-10).
 The bounded [protocol direction](M2_RUNNING_QUOTA_OBSERVATION_PROTOCOL.md) passed independent review;
 the [Attempt account-binding design](M2_ATTEMPT_ACCOUNT_BINDING_PROTOCOL.md) also passed independent
-review. Storage migration, provider enforcement and implementation remain open.
+review. A bounded [Attempt history authority direction](M2_ATTEMPT_HISTORY_AUTHORITY_PROTOCOL.md)
+passed independent design review on 2026-11-11. It defines canonical Product genesis, bounded
+current-head/exact-revision reads, exact settled receipt linkage, and a separate explicit
+reconciliation basis. It grants no runtime authority. The v2 maintenance fence, durable migration
+baseline, provider enforcement, and implementation remain open.
 The pure standalone account-binding model is independently reviewed; it is not wired to selection,
 history or provider dispatch. See [MASTER_PLAN section 274](MASTER_PLAN.md#274-m2-r1-standalone-attempt-account-binding-model-2026-11-10).
 The model now has a separately reviewed pure validator for exact Run, Attempt and snapshot context;

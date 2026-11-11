@@ -130,8 +130,11 @@ active would incorrectly block some supported wait-resume and provider-retry flo
 exact-revision history API reloads the full Run history for each lookup; an unbounded per-revision
 scan is not a safe scheduler design. Define and independently review bounded history authority,
 identity, transition and invocation-settlement checks before using history for automatic failover
-or claiming a durable latest failure. This finding does not authorize a migration or establish an
-authenticated historical baseline. Current live-use restrictions remain in force.
+or claiming a durable latest failure. The independently reviewed [bounded Attempt history authority
+protocol](M2_ATTEMPT_HISTORY_AUTHORITY_PROTOCOL.md) defines canonical Product genesis, current-head
+and exact-revision reads, settled invocation linkage, and a separate reconciliation basis. It grants
+no implementation or dispatch authority. This finding does not authorize a migration or establish
+an authenticated historical baseline. Current live-use restrictions remain in force.
 
 ## Retry round state
 

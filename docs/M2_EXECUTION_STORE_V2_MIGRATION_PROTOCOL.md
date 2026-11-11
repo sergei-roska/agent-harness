@@ -1,8 +1,10 @@
 # ExecutionStore v1 to v2 migration protocol
 
-Status: bounded migration direction independently reviewed on 2026-11-10. The maintenance
-authority, baseline, deployment enforcement and migration are not implemented. Do not enable v2
-writes, automatic observation rounds, or live dispatch on the basis of this document.
+Status: bounded migration direction independently reviewed on 2026-11-10, with the related
+[Attempt history authority direction](M2_ATTEMPT_HISTORY_AUTHORITY_PROTOCOL.md) independently
+reviewed on 2026-11-11. The maintenance authority, baseline, deployment enforcement and migration
+are not implemented. Do not enable v2 writes, automatic observation rounds, or live dispatch on the
+basis of these documents.
 The related [maintenance authority direction](M2_MAINTENANCE_AUTHORITY_PROTOCOL.md) is reviewed
 but not implemented; it does not establish that the current host can enforce the required fence.
 The existing v1 writer now rechecks its format after acquiring `BEGIN IMMEDIATE`; v2 writer and
@@ -128,7 +130,9 @@ following inside the held transaction before any update:
   receipt validates against its exact request and complete bundle, the head names the final
   revision and write ID, and preserved-fact rules hold. Include scopes with orphan receipt rows and
   heads without receipts so these fail validation. Validate referenced configuration snapshots
-  using the existing ConfigurationStore. Do not add an account binding to old Attempts.
+  using the existing ConfigurationStore. For a Product Run, require its revision-1 bundle to have
+  no Steps or Attempts; refuse a noncanonical genesis without writes or automatic repair. Do not
+  add an account binding to old Attempts.
 - Capture row counts, sorted primary keys and SHA-256 of exact raw `request_json` and `receipt_json`
   bytes for every row, plus exact head rows. These hashes are not stored in v1. A transient capture
   cannot support lost-ack recovery after process death. Before commit is approved, a separate
@@ -142,6 +146,14 @@ preflight: the migration must enumerate every scope, run SQLite integrity/foreig
 reject additional schema objects. If any validator required for these checks is not exposed by the
 implementation, migration remains gated until a separately reviewed migration utility can perform
 the same checks without weakening normal store open.
+
+After complete v1 validation and a durable v2 baseline, normal v2 current-head reads follow
+`run_heads` to its exact receipt instead of replaying every Run revision. V2 writes read that exact
+prior receipt inside `BEGIN IMMEDIATE` and apply the successor guard before appending. Exact-revision
+reads validate the requested row; migration and explicit integrity inspection still validate the
+complete receipt chain. These bounded access rules are part of the separately reviewed
+[Attempt history authority direction](M2_ATTEMPT_HISTORY_AUTHORITY_PROTOCOL.md); they do not
+authenticate coordinated raw database edits.
 
 ## Atomic database change
 
@@ -244,7 +256,8 @@ observation/dispatch until it can read and reconcile the exact durable facts.
   WAL busy/checkpoint, disk full, read-only, I/O failure, and supported-filesystem crash tests.
 - Integrity and foreign-key corruption; extra table/index/trigger/view; invalid metadata; malformed
   request/receipt JSON; missing/orphan head; duplicate/gapped revisions; row-key mismatch;
-  invalid receipt; changed snapshot; and changed preserved fact all refuse.
+  invalid receipt; changed snapshot; changed preserved fact; and noncanonical Product genesis all
+  refuse.
 - A durable authenticated baseline is crash-consistent and survives crashes before transaction,
   during transaction, after SQLite commit before acknowledgment, and after postflight. Resume
   compares every payload byte, row key, revision, and head to that baseline; absent or invalid
@@ -277,3 +290,6 @@ observation/dispatch until it can read and reconcile the exact durable facts.
    observation-round marker. Migration preserves those facts and cannot safely invent them.
 6. Decide whether a separately verified backup and rollback procedure is required; do not treat
    SQLite rollback of the marker transaction as an application rollback after v2 writes.
+7. Implement the reviewed bounded Attempt history rules only after the migration baseline and
+   maintenance fence are complete: canonical Product genesis, current-head/exact-revision reads,
+   exact settled receipt matching, and separate explicit-reconciliation authority.

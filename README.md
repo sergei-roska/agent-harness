@@ -38,6 +38,11 @@ defines retained selection evidence, but its storage migration and provider enfo
 An independently reviewed standalone model validates that evidence and its exact Attempt, Run and
 snapshot context without changing existing records. Capture and persistence are still open. See
 [MASTER_PLAN section 277](docs/MASTER_PLAN.md#277-m2-r1-attempt-account-binding-context-validation-2026-11-10).
+The bounded [Attempt history authority direction](docs/M2_ATTEMPT_HISTORY_AUTHORITY_PROTOCOL.md)
+is independently reviewed as design only. It defines canonical Product genesis, bounded current-head
+reads, settled invocation matching, and a separate explicit-reconciliation basis; the v2 maintenance
+fence, durable migration baseline, and runtime changes remain open. See
+[MASTER_PLAN section 294](docs/MASTER_PLAN.md#294-m2-r1-bounded-attempt-history-authority-direction-reviewed-2026-11-11).
 The [ExecutionStore v2 migration direction](docs/M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) is
 independently reviewed; its maintenance fence, durable baseline and migration are not implemented.
 The independently reviewed [maintenance direction](docs/M2_MAINTENANCE_AUTHORITY_PROTOCOL.md)
