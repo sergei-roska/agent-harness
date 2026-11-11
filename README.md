@@ -144,6 +144,14 @@ generation 2 owner death. Recovery leaves the START pending, retains generation 
 recovery review approved this refusal/retry slice; it does not close P2 or P3 acceptance. See [MASTER_PLAN section
 223](docs/MASTER_PLAN.md#223-m2-p2b-2ab-unknown-profile-inventory-refusal-and-retry-tested-offline-2026-11-09).
 
+An installed-wheel fake AppServer regression now kills the generation 1 owner after the fake has
+durably received `turn/start` but before it replies. Recovery proves the exact Task and quota
+process-use units empty before reconciling the original Attempt as `FAILED` with `UNKNOWN` effects.
+The original Invocation remains `DISPATCHED` without a receipt, and the Task remains open and
+unreviewed; generation 2 starts and stops cleanly. This is offline fake evidence, not real-provider
+turn execution or systemd/cgroup containment. Full P3 and M2 remain open. See [MASTER_PLAN section
+312](docs/MASTER_PLAN.md#312-m2-p3-installed-recovery-after-turn-start-acknowledgement-loss-2026-11-11).
+
 The offline child-composition contract now also requires a complete code-owned set of fake process
 ports before abandoned recovery or ClaimStart: manager/anchor capture, exact-unit stop and
 observation, subtree and inventory observation, and fake AppServer spawn. The concrete supervisor,

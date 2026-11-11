@@ -5916,3 +5916,27 @@ The source-external Python 3.13.12 focused `intent_only_exit` selector and the e
 50.29 seconds). Scoped Ruff lint/format and `git diff --check` passed. This is offline fake
 installed-wheel evidence; it does not establish live-provider or real systemd/cgroup behavior. Full
 P3 and M2 remain open; no live provider, account, credential, model, or paid action was used.
+
+## 312. M2-P3 installed recovery after turn/start acknowledgement loss (2026-11-11)
+
+Source test commit: `35de830` (`test: cover turn-start acknowledgement loss recovery`). The
+installed-wheel fake AppServer fixture durably records the first `turn/start` request, withholds its
+reply, and stays live until recovery stops its exact process-use unit. The test orders the retained
+Task process-use ID before the quota-observation ID and verifies that ordering, since the fake
+subtree observer sees every live unit in the profile tree. Before recovery, the marker PID and start
+ticks match the retained Task-unit inventory; killing the owner leaves that fake unit live and the
+owner lock available.
+
+Recovery stops the old Task unit and proves it empty, then records `PROVEN_EMPTY` for the retained
+Task and quota process-use records. The original Attempt is reconciled as `FAILED` with `RUNNER` and
+`UNKNOWN` effects only after the proof timestamp. Its original Invocation key and plan remain
+unchanged in `DISPATCHED` with no receipt. The Task remains `RUNNING`, without Review or closure;
+generation 2 starts and stops cleanly. Cleanup uses the exact fake process PID and start-time
+identity with bounded pidfd signaling.
+
+The source-external Python 3.13.12 installed-wheel selector passed (1 passed, 42 deselected); an
+independent reviewer rebuilt the wheel and reran the selector (1 passed). The fake AppServer unit
+module passed 13 tests. Scoped Ruff lint/format and `git diff --check` passed. This proves offline
+fake AppServer request receipt before acknowledgement loss and recovery of the original invocation;
+it does not establish real-provider execution or systemd/cgroup containment. Full P3 and M2 remain
+open; no live provider, account, credential, model, or paid action was used.
