@@ -1346,6 +1346,18 @@ arguments, and controller `env={}`. Failed recovery leaves START PENDING, owner
 Task/Execution/Invocation databases. The focused cases pass. Failure after partial recovery proof
 remains a separate gap. See [MASTER_PLAN section 297](MASTER_PLAN.md#297-m2-p3-task-page-failure-preserves-populated-history-2026-11-11).
 
+Additional offline partial evidence on 2026-11-11 covers failed exact-unit stopping and retry. An
+installed-wheel fake-owner test starts with a SIGSTOPed exact TaskAttempt PID/start-time identity.
+The first recovery START injects one exception before the exact stopper delegates, leaving the same
+process live, generation 2 `RECOVERY_REQUIRED`, the same START PENDING, the owner lock AVAILABLE,
+Task/Run/invocation unchanged, and process-use records `OBSERVED`-only. Retrying the same START reuses
+the marker-bound process-use/unit identity, resumes and normally stops that exact process, records
+exactly one `PROVEN_EMPTY` per process use, reaches generation 3, then cleanly STOPs and releases the
+lock. The focused selector passed 1 test (32 deselected) in 23.69 seconds; independent critic rerun
+passed 1 test in 23.83 seconds. Ruff lint/format and `git diff --check` passed. This is offline fake
+evidence only, not real systemd/cgroup or live-provider evidence; full P3 remains open. See
+[MASTER_PLAN section 299](MASTER_PLAN.md#299-m2-p3-installed-owner-retries-failed-exact-unit-stop-2026-11-11).
+
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps

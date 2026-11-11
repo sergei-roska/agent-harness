@@ -510,6 +510,13 @@ loses its acknowledgement. The exact pending START retry recognizes the durable 
 second proof once, reaches generation 3, and stops cleanly. This injects an exception after commit;
 it does not cover abrupt termination inside the append or actual systemd/cgroup behavior. See
 [section 298](docs/MASTER_PLAN.md#298-m2-p3-installed-owner-retries-lost-proof-ack-2026-11-11).
+
+An additional installed-wheel exact-stop regression injects one failure before the exact-unit stopper
+delegates. The failed recovery preserves generation 2 as `RECOVERY_REQUIRED`, the same pending START,
+available owner lock and `OBSERVED`-only process-use records. Retrying that START uses the marker-bound
+process-use/unit identity, proves the exact TaskAttempt unit empty once, reaches generation 3 and
+stops cleanly. This is offline fake evidence, not real systemd/cgroup evidence; full P3 remains open.
+See [section 299](docs/MASTER_PLAN.md#299-m2-p3-installed-owner-retries-failed-exact-unit-stop-2026-11-11).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

@@ -5618,3 +5618,26 @@ tests/unit/test_product_process_controller_recovery.py`, Ruff formatting check, 
 no live provider, account, or privileged system manager was used. The injected failure is an
 exception after commit, not abrupt process death inside SQLite append. Real systemd/cgroup behavior
 and full P3 crash, refusal, cancellation and host-containment acceptance remain open.
+
+## 299. M2-P3 installed owner retries failed exact-unit stop (2026-11-11)
+
+Source test commit: `e2425a6` (`test: cover failed exact-unit recovery stop`), adding
+`test_installed_wheel_recovery_retries_failed_exact_task_unit_stop` in
+`tests/unit/test_product_process_controller_recovery.py`. The offline installed-wheel fake-owner
+test begins with a SIGSTOPed exact TaskAttempt PID/start-time identity. On the first recovery START,
+a test-only wrapper injects one exception before the exact-unit stopper delegates. The same process
+remains live; generation 2 remains `RECOVERY_REQUIRED`, the same START remains PENDING, the owner
+lock is AVAILABLE, Task/Run/invocation records are unchanged, and process-use records remain
+`OBSERVED`-only.
+
+Retrying the same START reuses the marker-bound process-use/unit identity, resumes and normally stops
+that exact process, and records exactly one `PROVEN_EMPTY` event per process use. Recovery reaches
+generation 3, which then STOPs cleanly and releases the owner lock. This shows retry after the
+pre-delegation stopper exception without substituting another process identity.
+
+The focused Python 3.13.12 selector passed 1 test with 32 deselected in 23.69 seconds; the
+independent critic rerun passed 1 test in 23.83 seconds. Ruff lint and formatting checks and
+`git diff --check` passed. The evidence is limited to an offline fake AppServer and test-only
+installed-wheel owner composition. It does not establish real systemd/cgroup or live-provider
+behavior. Full P3 recovery, crash/refusal, cancellation and host process-containment acceptance
+remain open.
