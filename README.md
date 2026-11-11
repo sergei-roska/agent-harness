@@ -554,6 +554,17 @@ checkpoint evidence, without duplicating process proofs. It inspects the origina
 and makes no claim about total later Attempts or turns. This is offline fake evidence; full P3 and
 real systemd/cgroup behavior remain open. See [section
 305](docs/MASTER_PLAN.md#305-m2-p3-installed-owner-recovers-after-unknown-projection-child-exit-2026-11-11).
+
+The installed-wheel active-Task recovery test now also exits with code 79 after generation 2 is
+durably FAILED with `recovery_only=true`, but before the pending retry START reaches ClaimStart.
+After the exit, generation 2 and the PENDING command remain, with the owner process absent and lock
+available; both process-use proofs and the original Attempt reconciliation are retained. The retry
+child records a fresh old-process observation, revalidates the already-proven process-use records,
+completes a safe Task/Project scan, and validates the held owner lock before delegating ClaimStart.
+The same command reaches generation 3 and STOPs cleanly without duplicate proofs or reconciliation.
+This is offline fake installed-wheel evidence, not live-provider or real systemd/cgroup evidence;
+full P3 remains open. See [section
+306](docs/MASTER_PLAN.md#306-m2-p3-installed-owner-retries-completed-recovery-before-claim-child-exit-2026-11-11).
 Startup remains `FIXED_FAKE_V1`, Codex dispatch is unavailable, and M2-S1/S2
 and live gates remain closed. The [M2-S1 evidence inventory](docs/M2_LIVE_ADMISSION.md) separates
 offline controls from the dated 2026-11-04 live record and lists current-path gaps; it does not

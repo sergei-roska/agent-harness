@@ -1433,6 +1433,19 @@ selector passed (4 passed); the new mode also passed independently and in critic
 lint/format and `git diff --check` passed. This is offline fake evidence, not real systemd/cgroup or
 live-provider evidence; full P3 remains open. See [MASTER_PLAN section 305](MASTER_PLAN.md#305-m2-p3-installed-owner-recovers-after-unknown-projection-child-exit-2026-11-11).
 
+The installed-wheel active-Task recovery test now covers child exit with code 79 after generation 2
+is durably FAILED with `recovery_only=true` and before the pending retry START reaches ClaimStart.
+After exit, the same START remains PENDING, generation 2 remains current, the old process is absent,
+and the owner lock is available. The two process-use proofs and original Attempt reconciliation are
+retained. On retry, child-side instrumentation delegates to the real old-process observation,
+process-use journal validation, safe Task/Project continuity scan, and held-lock validation; the
+claim gate requires those successful checks in order before real ClaimStart. The same START reaches
+generation 3 and STOPs cleanly without duplicate proofs or reconciliation. The focused installed-
+wheel selector passed all five modes; the new mode passed independently and in the independent
+critic run. Ruff lint/format and `git diff --check` passed. Evidence remains offline fake only, not
+live-provider or real systemd/cgroup behavior. Full P3 remains open. See [MASTER_PLAN section
+306](MASTER_PLAN.md#306-m2-p3-installed-owner-retries-completed-recovery-before-claim-child-exit-2026-11-11).
+
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps

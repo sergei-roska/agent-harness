@@ -5788,3 +5788,30 @@ passed all four modes. The new mode passed a separate focused run and an indepen
 passed in 24.23 seconds). Ruff lint, formatting and `git diff --check` passed. This is offline fake
 installed-wheel evidence only; it does not establish real systemd/cgroup or live-provider behavior.
 Full P3 recovery, crash/refusal, cancellation and host process-containment acceptance remain open.
+
+## 306. M2-P3 installed owner retries completed recovery before ClaimStart child exit (2026-11-11)
+
+Source test commit: `b3ce792` (`test: cover crash after completed recovery before claim`). The
+installed-wheel active-Task recovery test adds `completion_before_claim_exit`. A child-side
+`_apply_claim` wrapper verifies that the exact retry START is still PENDING and generation 2 is
+durably FAILED with `recovery_only=true`, writes an external marker, and exits with code 79 before
+delegating the claim.
+
+After exit 79, generation 2 remains current, the same START remains PENDING, the old owner process
+is absent and its lock is available. Both generation-2 process-use records retain
+`OBSERVED, PROVEN_EMPTY`, and the original Attempt retains its completed `RUNNER` reconciliation
+with `effects=UNKNOWN`. Retrying the same START instruments the actual child checks: exact old-owner
+process observation, revalidation of the two already-proven process-use records without new proof
+appends, successful Task/Project continuity scan, and validation of the held owner lock. The claim
+gate requires successful process-use validation before the scan and lock validation after it before
+delegating to real ClaimStart. The same command reaches generation 3 and STOPs cleanly. The original
+invocation identity and reconciliation are retained; no duplicate proofs or reconciliation are
+created.
+
+The source-external Python 3.13.12 focused selector
+`/tmp/m2-p3-proof-ack-venv/bin/python -I -m pytest -q tests/unit/test_product_process_controller_recovery.py::test_installed_wheel_recovery_retries_failed_exact_task_unit_stop`
+passed all five modes (5 passed in 127.94 seconds). The new mode passed alone, and independent
+review ran it again (1 passed in 23.39 seconds). Ruff lint, formatting and `git diff --check`
+passed. This evidence is limited to the offline fake installed-wheel composition; it does not
+establish live-provider or real systemd/cgroup behavior. Full P3 recovery, crash/refusal,
+cancellation and host process-containment acceptance remain open.
