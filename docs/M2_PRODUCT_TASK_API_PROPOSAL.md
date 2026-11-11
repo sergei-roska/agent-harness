@@ -103,8 +103,10 @@ not proof of content, current workspace HEAD, continued eligibility or review au
 POST revalidates under the Task lock, and exact retry of a stored decision remains available even
 when the field is null. The review-report GET requires exact Run, artifact ID and digest selectors;
 it verifies and decodes canonical bytes and rechecks the target, journal revision and resources.
-The returned report describes a published commit, not current workspace HEAD. The UI does not yet
-show this report, review or start Runtime. See
+The returned report describes a published commit, not current workspace HEAD. The UI shows the
+report on explicit request and discards results when the selected context changes. Review decisions
+and Runtime controls remain unavailable in the UI. See
+[MASTER_PLAN section 287](MASTER_PLAN.md#287-m2-product-review-report-viewer-2026-11-11),
 [MASTER_PLAN section 286](MASTER_PLAN.md#286-m2-product-review-report-read-api-2026-11-11),
 [MASTER_PLAN section 285](MASTER_PLAN.md#285-m2-product-review-target-metadata-2026-11-11),
 [MASTER_PLAN section 284](MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11),

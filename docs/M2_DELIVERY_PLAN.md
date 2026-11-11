@@ -1537,10 +1537,11 @@ section 267](MASTER_PLAN.md#267-m2-r1-due-quota-wait-rechecked-by-installed-fake
 The protected Product API now provides bounded read-only Project discovery for the Product UI,
 limited to bound Project ID, name and current revision. The read-only Product UI displays bound
 Projects, paged Tasks and exact Task details, and can queue Product Task, cancellation and resume
-requests. Eligible artifact metadata links to the server-verified attachment download. Review and
-Runtime controls remain unavailable in the Product UI. Task detail exposes a metadata-only review
-candidate when eligible, and a separate read API returns its verified canonical report; POST still
-revalidates. See [MASTER_PLAN section 286](MASTER_PLAN.md#286-m2-product-review-report-read-api-2026-11-11),
+requests. Eligible artifact metadata links to the server-verified attachment download. Review decision
+and Runtime controls remain unavailable in the Product UI. Task detail exposes a metadata-only review
+candidate when eligible, and the UI can show its verified canonical report on request; POST still
+revalidates. See [MASTER_PLAN section 287](MASTER_PLAN.md#287-m2-product-review-report-viewer-2026-11-11),
+[section 286](MASTER_PLAN.md#286-m2-product-review-report-read-api-2026-11-11),
 [MASTER_PLAN section 285](MASTER_PLAN.md#285-m2-product-review-target-metadata-2026-11-11),
 [MASTER_PLAN section 284](MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11),
 [MASTER_PLAN section 283](MASTER_PLAN.md#283-m2-product-task-resume-ui-2026-11-11),
