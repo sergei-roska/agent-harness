@@ -12,6 +12,7 @@
   const productSubmissionStorageKey = 'harness-ui-product-submission-v1';
   const productCancellationStorageKey = 'harness-ui-product-cancellation-v1';
   const productResumeStorageKey = 'harness-ui-product-resume-v1';
+  const productReviewDecisionStorageKey = 'harness-ui-product-review-decision-v1';
   const productArtifactDownloadLimit = 16_777_216;
   const state = {
     theme: root.dataset.theme,
@@ -44,6 +45,12 @@
     productReviewReportContext: null,
     productReviewReportResult: null,
     productReviewReportError: null,
+    productReviewDecisionRecord: null,
+    productReviewDecisionRecordError: null,
+    productReviewDecisionStorageError: null,
+    productReviewDecisionError: null,
+    productReviewDecisionInFlight: null,
+    productReviewDecisionRequest: 0,
     productSubmissionRecord: null,
     productSubmissionRecordError: null,
     productSubmissionStorageError: null,
@@ -452,7 +459,7 @@
         (state.mode === 'product' ? 'Project selection stays active across pages.' : 'Project data is unavailable.');
       document.getElementById('modeLabel').textContent = state.mode === 'product' ? 'Product data' : 'Product data unavailable';
       document.getElementById('modeNote').textContent = state.mode === 'product' ?
-        'Project details and current Tasks are read-only. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable, and review decisions cannot be recorded here.' :
+        'Project details and current Tasks are read-only. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' :
         'Product data could not be confirmed. Fixture data is not substituted.';
       return;
     }
@@ -566,6 +573,8 @@
       el('p', { text: 'Project configuration editing and history are unavailable here.' }),
       button('Open Tasks', () => navigate('tasks'), '', !state.productProjectId),
     ]));
+    const reviewDecisionPanel = renderProductReviewDecisionPanel(null);
+    if (reviewDecisionPanel) app.append(reviewDecisionPanel);
   }
 
   function renderProductOverview() {
@@ -574,13 +583,15 @@
     const body = el('div', { className: 'runtime-summary' });
     if (project) {
       body.append(el('div', { className: 'revision-line' }, [statusBadge('PRODUCT'), el('span', { text: project.project_id + ' / revision ' + project.config_revision })]));
-      body.append(el('p', { text: 'Project details and current Task records are read-only. Task, cancellation and resume requests can be queued from Tasks; Runtime and provider controls are unavailable, and review decisions cannot be recorded here.' }));
+      body.append(el('p', { text: 'Project details and current Task records are read-only. Task, cancellation and resume requests can be queued from Tasks; Runtime and provider controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' }));
       body.append(keyed(button('Open Tasks', () => navigate('tasks'), 'primary', false), 'product-open-tasks'));
     } else {
       body.append(el('p', { className: 'inline-message warning', role: 'status', text: state.productProjects.length ? 'Choose a Project from the selector.' : 'No Project is available.' }));
     }
     app.append(card('Product Project', 'Existing resources', body));
-    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task, cancellation and resume requests can be queued. Current Task records are read-only; Runtime and provider controls are unavailable, and review decisions cannot be recorded here.' }));
+    app.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Task, cancellation and resume requests can be queued. Current Task records are read-only; Runtime and provider controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.' }));
+    const reviewDecisionPanel = renderProductReviewDecisionPanel(null);
+    if (reviewDecisionPanel) app.append(reviewDecisionPanel);
   }
 
   function renderProductTasks() {
@@ -589,6 +600,8 @@
     app.append(heading('Tasks', 'Current Tasks', project ? 'Current Tasks for ' + project.name + '. Queued requests without a Task are not listed yet.' : 'Choose a Project to view its current Tasks.'));
     const submissionPanel = renderProductSubmissionPanel(project);
     if (submissionPanel) app.append(submissionPanel);
+    const reviewDecisionPanel = renderProductReviewDecisionPanel(null);
+    if (reviewDecisionPanel) app.append(reviewDecisionPanel);
     if (!project) {
       app.append(el('article', { className: 'card empty-state' }, [
         el('h2', { text: 'No Project selected' }),
@@ -1214,6 +1227,8 @@
       if (cancellationPanel) app.append(cancellationPanel);
       const resumePanel = renderProductResumePanel(null);
       if (resumePanel) app.append(resumePanel);
+      const reviewDecisionPanel = renderProductReviewDecisionPanel(null);
+      if (reviewDecisionPanel) app.append(reviewDecisionPanel);
       app.append(el('article', { className: 'card empty-state' }, [
         el('h2', { text: 'No Task selected' }),
         el('p', { text: 'Open details from a Task row in the selected Project.' }),
@@ -1232,10 +1247,12 @@
     const cancellationPanel = renderProductCancellationPanel(detail);
     const resumePanel = renderProductResumePanel(detail);
     const reportPanel = renderProductReviewReportPanel(detail);
+    const reviewDecisionPanel = renderProductReviewDecisionPanel(detail);
     if (!detail) {
       if (cancellationPanel) target.append(cancellationPanel);
       if (resumePanel) target.append(resumePanel);
       if (reportPanel) target.append(reportPanel);
+      if (reviewDecisionPanel) target.append(reviewDecisionPanel);
       if (state.productDetailError) {
         target.append(el('article', { className: 'card empty-state' }, [
           el('h2', { text: 'Task details unavailable' }),
@@ -1322,9 +1339,10 @@
     }
     target.append(card('Declared artifact metadata', 'Byte check on download', artifacts));
     if (reportPanel) target.append(reportPanel);
+    if (reviewDecisionPanel) target.append(reviewDecisionPanel);
     if (cancellationPanel) target.append(cancellationPanel);
     if (resumePanel) target.append(resumePanel);
-    target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Task state is read-only. Cancellation and resume receipts report request handling only, not Task outcomes. Runtime and provider actions are unavailable; this view does not offer review decisions.' }));
+    target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Task state is read-only. Cancellation and resume receipts report request handling only, not Task outcomes. Runtime and provider actions are unavailable. Review decisions require opening the current report; rejection closes the Task as failed.' }));
   }
 
   const productReviewTargetKeys = ['artifact_id', 'byte_count', 'media_type', 'run_id', 'sha256'];
@@ -1570,6 +1588,463 @@
     }
   }
 
+  const productReviewDecisionReceiptKeys = [
+    'actor_id', 'decided_at', 'decision', 'head_commit_id', 'project_id', 'result_artifact_id',
+    'result_artifact_sha256', 'run_id', 'task_id', 'task_revision', 'task_state',
+  ];
+
+  function validateProductReviewDecisionReceipt(response, record) {
+    if (!hasExactProductKeys(response, ['review']) ||
+        !hasExactProductKeys(response.review, productReviewDecisionReceiptKeys)) {
+      throw new Error('The review receipt could not be matched to the saved decision.');
+    }
+    const receipt = response.review;
+    const expectedState = record.decision === 'APPROVED' ? 'COMPLETED' : 'FAILED';
+    if (receipt.project_id !== record.project_id || receipt.task_id !== record.task_id ||
+        receipt.run_id !== record.run_id || receipt.decision !== record.decision ||
+        receipt.result_artifact_id !== record.result_artifact_id ||
+        receipt.result_artifact_sha256 !== record.result_artifact_sha256 ||
+        receipt.head_commit_id !== record.head_commit_id ||
+        receipt.actor_id !== 'operator.local' || receipt.task_state !== expectedState ||
+        !Number.isSafeInteger(receipt.task_revision) || receipt.task_revision < 1 ||
+        typeof receipt.decided_at !== 'string' || receipt.decided_at.length > 64 ||
+        !Number.isFinite(Date.parse(receipt.decided_at))) {
+      throw new Error('The review receipt could not be matched to the saved decision.');
+    }
+    return {
+      project_id: receipt.project_id,
+      task_id: receipt.task_id,
+      run_id: receipt.run_id,
+      decision: receipt.decision,
+      task_state: receipt.task_state,
+      task_revision: receipt.task_revision,
+      result_artifact_id: receipt.result_artifact_id,
+      result_artifact_sha256: receipt.result_artifact_sha256,
+      head_commit_id: receipt.head_commit_id,
+      actor_id: receipt.actor_id,
+      decided_at: receipt.decided_at,
+    };
+  }
+
+  function validateStoredProductReviewDecision(value) {
+    const pendingKeys = [
+      'body_json', 'decision', 'head_commit_id', 'project_id', 'result_artifact_id',
+      'result_artifact_sha256', 'run_id', 'status', 'target', 'task_id', 'task_revision', 'version',
+    ];
+    const confirmedKeys = pendingKeys.concat('receipt');
+    if (!isPlainProductObject(value) || value.version !== 1 ||
+        !['PENDING', 'CONFIRMED'].includes(value.status) ||
+        !hasExactProductKeys(value, value.status === 'CONFIRMED' ? confirmedKeys : pendingKeys) ||
+        !validOpaqueProductId(value.project_id) || !validOpaqueProductId(value.task_id) ||
+        !validOpaqueProductId(value.run_id) || !validOpaqueProductId(value.result_artifact_id) ||
+        typeof value.result_artifact_sha256 !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(value.result_artifact_sha256) ||
+        typeof value.head_commit_id !== 'string' ||
+        !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value.head_commit_id) ||
+        !['APPROVED', 'REJECTED'].includes(value.decision) ||
+        !Number.isSafeInteger(value.task_revision) || value.task_revision < 1 ||
+        typeof value.body_json !== 'string' || value.body_json.length > 1024 ||
+        !hasExactProductKeys(value.target, productReviewTargetKeys) ||
+        value.target.run_id !== value.run_id ||
+        value.target.artifact_id !== value.result_artifact_id ||
+        value.target.sha256 !== value.result_artifact_sha256 ||
+        !Number.isSafeInteger(value.target.byte_count) || value.target.byte_count < 0 ||
+        value.target.byte_count > 1_048_576 || value.target.media_type !== 'application/json') {
+      throw new Error('The saved review decision identity is invalid.');
+    }
+    const body = JSON.parse(value.body_json);
+    if (!hasExactProductKeys(body, ['decision', 'result_artifact_id', 'result_artifact_sha256']) ||
+        body.decision !== value.decision || body.result_artifact_id !== value.result_artifact_id ||
+        body.result_artifact_sha256 !== value.result_artifact_sha256) {
+      throw new Error('The saved review decision body is invalid.');
+    }
+    if (value.status === 'CONFIRMED') {
+      return {
+        ...value,
+        receipt: validateProductReviewDecisionReceipt({ review: value.receipt }, value),
+      };
+    }
+    return { ...value };
+  }
+
+  function restoreProductReviewDecisionRecord() {
+    state.productReviewDecisionRecordError = null;
+    state.productReviewDecisionStorageError = null;
+    state.productReviewDecisionError = null;
+    let serialized;
+    try {
+      serialized = sessionStorage.getItem(productReviewDecisionStorageKey);
+    } catch (error) {
+      state.productReviewDecisionStorageError = 'Tab storage is unavailable. New review decisions are disabled until saved state can be read.';
+      state.productReviewDecisionRecord = null;
+      return;
+    }
+    if (serialized === null) {
+      state.productReviewDecisionRecord = null;
+      return;
+    }
+    try {
+      state.productReviewDecisionRecord = validateStoredProductReviewDecision(JSON.parse(serialized));
+    } catch (error) {
+      state.productReviewDecisionRecordError = 'Saved review decision data is invalid. New decisions are disabled to protect its identity.';
+      state.productReviewDecisionRecord = null;
+    }
+  }
+
+  function saveProductReviewDecisionRecord(record) {
+    let validated;
+    try {
+      validated = validateStoredProductReviewDecision(record);
+    } catch (error) {
+      state.productReviewDecisionError = 'The saved review decision failed local validation.';
+      return false;
+    }
+    try {
+      const serialized = JSON.stringify(record);
+      sessionStorage.setItem(productReviewDecisionStorageKey, serialized);
+      if (sessionStorage.getItem(productReviewDecisionStorageKey) !== serialized) {
+        throw new Error('tab storage did not preserve the review decision');
+      }
+      state.productReviewDecisionRecord = validated;
+      state.productReviewDecisionRecordError = null;
+      state.productReviewDecisionStorageError = null;
+      return true;
+    } catch (error) {
+      state.productReviewDecisionStorageError = 'The saved review decision could not be confirmed in this tab.';
+      return false;
+    }
+  }
+
+  function clearProductReviewDecisionRecord() {
+    try {
+      sessionStorage.removeItem(productReviewDecisionStorageKey);
+      state.productReviewDecisionRecord = null;
+      state.productReviewDecisionRecordError = null;
+      state.productReviewDecisionStorageError = null;
+      state.productReviewDecisionError = null;
+      return true;
+    } catch (error) {
+      state.productReviewDecisionStorageError = 'Tab storage could not clear the review decision record.';
+      return false;
+    }
+  }
+
+  function verifyProductReviewDecisionStorage(record) {
+    try {
+      if (sessionStorage.getItem(productReviewDecisionStorageKey) === JSON.stringify(record)) return true;
+      state.productReviewDecisionStorageError = 'Tab storage does not contain the exact saved review decision. No retry was sent.';
+      return false;
+    } catch (error) {
+      state.productReviewDecisionStorageError = 'Tab storage could not confirm the exact saved review decision.';
+      return false;
+    }
+  }
+
+  function productReviewDecisionMatchesSelection(record) {
+    return Boolean(record && state.mode === 'product' && activeRoute() === 'task-detail' &&
+      record.project_id === state.productProjectId && record.task_id === state.selectedSubmission);
+  }
+
+  function returnToProductReviewDecisionTask(projectId, taskId) {
+    if (state.mode !== 'product' ||
+        !state.productProjects.some(item => item.project_id === projectId) ||
+        !validOpaqueProductId(taskId)) return;
+    if (state.productProjectId !== projectId) {
+      selector.value = projectId;
+      selector.dispatchEvent(new Event('change'));
+    }
+    navigate('task-detail/' + encodeURIComponent(taskId));
+  }
+
+  function renderProductReviewDecisionState() {
+    if (state.mode !== 'product') return;
+    if (activeRoute() === 'task-detail') {
+      const target = document.getElementById('productDetailBody');
+      if (target) renderKeepingFocus(target, () => renderProductTaskDetailBody(target));
+    } else if (activeRoute() === 'tasks') {
+      renderKeepingFocus(app, renderProductTasks);
+    } else if (activeRoute() === 'overview') {
+      renderKeepingFocus(app, () => {
+        app.replaceChildren();
+        renderProductOverview();
+      });
+    }
+  }
+
+  function reviewDecisionReadyContext(detail) {
+    if (!detail || !productDetailMatchesSelection() || state.productDetail !== detail ||
+        state.productDetailInFlight || state.productDetailError ||
+        state.productReviewDecisionRecord || state.productReviewDecisionRecordError ||
+        state.productReviewDecisionStorageError ||
+        (state.productReviewDecisionError && !state.productReviewDecisionRecord) ||
+        state.productReviewDecisionInFlight !== null) return null;
+    const targetState = productReviewTargetState(detail);
+    const reportContext = state.productReviewReportContext;
+    const reportRequest = state.productReviewReportRequest;
+    const result = state.productReviewReportResult;
+    if (targetState.kind !== 'valid' || !result || state.productReviewReportInFlight !== null ||
+        !reportContext || !productReviewReportContextIsCurrent(reportContext, reportRequest) ||
+        result.report.project_id !== detail.task.project_id ||
+        result.report.task_id !== detail.task.task_id ||
+        !validGitCommitId(result.report.head_commit_id) ||
+        !sameProductReviewTarget(result.target, targetState.target)) return null;
+    return {
+      project_id: detail.task.project_id,
+      task_id: detail.task.task_id,
+      task_revision: detail.task.revision,
+      run_id: targetState.target.run_id,
+      target: { ...targetState.target },
+      head_commit_id: result.report.head_commit_id,
+    };
+  }
+
+  function renderProductReviewDecisionPanel(detail) {
+    const record = state.productReviewDecisionRecord;
+    const error = state.productReviewDecisionError;
+    const matching = productReviewDecisionMatchesSelection(record);
+    if (state.productReviewDecisionRecordError) {
+      const body = el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productReviewDecisionRecordError }),
+        el('p', { className: 'inline-message warning', role: 'note', text: 'The original decision may already be stored. Discarding local data does not reverse it.' }),
+        keyed(button('Discard invalid local decision', discardInvalidProductReviewDecision), 'product-review-discard-invalid'),
+      ]);
+      return card('Review decision needs attention', 'Retry protection', body);
+    }
+    if (state.productReviewDecisionStorageError && !record) {
+      return card('Review decisions unavailable', 'Tab storage check required', el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productReviewDecisionStorageError }),
+        keyed(button('Retry tab storage check', () => {
+          restoreProductReviewDecisionRecord();
+          renderProductReviewDecisionState();
+        }), 'product-review-storage-retry'),
+      ]));
+    }
+    if (record && !matching) {
+      const body = el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message warning', role: 'status', text: record.status === 'CONFIRMED' ?
+          'A verified review decision receipt for another Task needs attention. Its details are hidden here.' :
+          'A review decision request for another Task needs attention. Its details are hidden here.' }),
+      ]);
+      if (record.status === 'PENDING') {
+        body.append(keyed(button(state.productReviewDecisionInFlight !== null ? 'Sending exact decision...' : 'Retry exact decision', retryProductReviewDecision, 'primary', state.productReviewDecisionInFlight !== null || Boolean(state.productReviewDecisionStorageError)), 'product-review-retry'));
+        if (state.productReviewDecisionStorageError) {
+          body.append(keyed(button('Retry tab storage check', retryProductReviewDecisionStorageCheck, '', state.productReviewDecisionInFlight !== null), 'product-review-storage-retry'));
+          body.append(el('p', { className: 'inline-message warning', role: 'status', text: 'The exact retry is paused until its saved record can be verified.' }));
+        }
+        if (state.productReviewDecisionError) body.append(el('p', { className: 'inline-message warning', role: 'alert', text: 'The saved decision for another Task needs attention. Its exact retry remains available.' }));
+      } else if (state.productReviewDecisionStorageError) {
+        body.append(el('p', { className: 'inline-message error', role: 'alert', text: 'A verified review receipt could not be saved in this tab. Its details are hidden here.' }));
+        body.append(keyed(button('Retry receipt storage check', retryProductReviewDecisionStorageCheck), 'product-review-storage-retry'));
+      }
+      if (state.productProjects.some(item => item.project_id === record.project_id)) {
+        body.append(keyed(button('Return to original Task', () => returnToProductReviewDecisionTask(record.project_id, record.task_id)), 'product-review-return'));
+      } else {
+        body.append(el('p', { className: 'help', text: 'The original Project is unavailable. Retry protection remains active.' }));
+      }
+      return card('Another Task review decision needs attention', 'Decision details hidden', body);
+    }
+    if (record && record.status === 'PENDING') {
+      const body = el('div', { className: 'runtime-summary' });
+      body.append(el('p', { className: 'inline-message warning', role: 'status', text: 'The decision outcome is not confirmed. The original decision may already be stored. Retry sends the exact saved decision and body.' }));
+      body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Decision' }), el('span', { text: record.decision })]));
+      body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Published result' }), el('code', { text: record.result_artifact_id })]));
+      if (state.productReviewDecisionError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productReviewDecisionError }));
+      if (state.productReviewDecisionStorageError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productReviewDecisionStorageError }));
+      const controls = el('div', { className: 'actions' });
+      controls.append(keyed(button(state.productReviewDecisionInFlight !== null ? 'Sending exact decision...' : 'Retry exact decision', retryProductReviewDecision, 'primary', state.productReviewDecisionInFlight !== null || Boolean(state.productReviewDecisionStorageError)), 'product-review-retry'));
+      if (state.productReviewDecisionStorageError) {
+        controls.append(keyed(button('Retry tab storage check', retryProductReviewDecisionStorageCheck, '', state.productReviewDecisionInFlight !== null), 'product-review-storage-retry'));
+      }
+      controls.append(keyed(button('Refresh Task details', loadProductTaskDetail, '', Boolean(state.productDetailInFlight)), 'product-review-refresh'));
+      controls.append(keyed(button('Discard local retry', discardPendingProductReviewDecision, '', state.productReviewDecisionInFlight !== null), 'product-review-discard'));
+      body.append(controls);
+      body.append(el('p', { className: 'help', text: 'Discarding this tab retry does not reverse a decision that the server may already have stored.' }));
+      return card('Review decision awaiting confirmation', 'Exact retry retained', body);
+    }
+    if (record && record.status === 'CONFIRMED') {
+      const body = el('div', { className: 'runtime-summary' });
+      body.append(el('div', { className: 'detail-status' }, [
+        el('strong', { text: 'Verified closure receipt' }), productStatusBadge(record.receipt.task_state),
+      ]));
+      body.append(el('p', { text: 'The server verified this review decision and closed the Task. This receipt does not refresh the Task detail shown below.' }));
+      body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Decision' }), el('span', { text: record.receipt.decision })]));
+      body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Published result commit' }), el('code', { text: record.receipt.head_commit_id })]));
+      body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Receipt recorded' }), el('span', { text: record.receipt.decided_at })]));
+      if (state.productReviewDecisionStorageError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productReviewDecisionStorageError }));
+      if (error) body.append(el('p', { className: 'inline-message error', role: 'alert', text: error }));
+      const controls = el('div', { className: 'actions' });
+      controls.append(keyed(button('Refresh Task details', loadProductTaskDetail, '', Boolean(state.productDetailInFlight)), 'product-review-refresh'));
+      if (state.productReviewDecisionStorageError) {
+        controls.append(keyed(button('Retry receipt storage check', retryProductReviewDecisionStorageCheck), 'product-review-storage-retry'));
+      }
+      if (!state.productReviewDecisionStorageError) {
+        controls.append(keyed(button('Close verified receipt', closeProductReviewDecisionReceipt), 'product-review-close'));
+      }
+      body.append(controls);
+      return card('Review decision recorded', 'Verified closure', body);
+    }
+    if (state.productReviewDecisionStorageError) {
+      return card('Review decisions unavailable', 'Tab storage check required', el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productReviewDecisionStorageError }),
+        keyed(button('Retry tab storage check', () => {
+          restoreProductReviewDecisionRecord();
+          renderProductReviewDecisionState();
+        }), 'product-review-storage-retry'),
+      ]));
+    }
+    if (state.productReviewDecisionError && !record) {
+      return card('Review decision could not be prepared', 'No request was sent', el('div', { className: 'runtime-summary' }, [
+        el('p', { className: 'inline-message error', role: 'alert', text: state.productReviewDecisionError }),
+        keyed(button('Refresh Task details', loadProductTaskDetail, '', Boolean(state.productDetailInFlight)), 'product-review-refresh'),
+      ]));
+    }
+    const ready = reviewDecisionReadyContext(detail);
+    if (!ready) return null;
+    const body = el('div', { className: 'runtime-summary' }, [
+      el('p', { className: 'help', text: 'This records a decision for the published report you opened. Rejection closes the Task as FAILED; it does not request rework.' }),
+      keyed(button('Approve published change', () => requestProductReviewDecision(detail, 'APPROVED'), 'primary'), 'product-review-approve'),
+      keyed(button('Reject and close Task as failed', () => requestProductReviewDecision(detail, 'REJECTED'), 'danger'), 'product-review-reject'),
+    ]);
+    return card('Record review decision', 'Exact published report', body);
+  }
+
+  function retryProductReviewDecisionStorageCheck() {
+    const record = state.productReviewDecisionRecord;
+    if (record && record.status === 'CONFIRMED') {
+      if (!saveProductReviewDecisionRecord(record)) {
+        renderProductReviewDecisionState();
+        return;
+      }
+    } else if (record && record.status === 'PENDING') {
+      if (verifyProductReviewDecisionStorage(record)) state.productReviewDecisionStorageError = null;
+    } else {
+      restoreProductReviewDecisionRecord();
+    }
+    renderProductReviewDecisionState();
+  }
+
+  function createProductReviewDecisionRecord(detail, decision, ready) {
+    const bodyJson = JSON.stringify({
+      decision,
+      result_artifact_id: ready.target.artifact_id,
+      result_artifact_sha256: ready.target.sha256,
+    });
+    return {
+      version: 1,
+      status: 'PENDING',
+      project_id: ready.project_id,
+      task_id: ready.task_id,
+      task_revision: ready.task_revision,
+      run_id: ready.run_id,
+      target: ready.target,
+      head_commit_id: ready.head_commit_id,
+      decision,
+      result_artifact_id: ready.target.artifact_id,
+      result_artifact_sha256: ready.target.sha256,
+      body_json: bodyJson,
+    };
+  }
+
+  async function requestProductReviewDecision(detail, decision) {
+    if (!['APPROVED', 'REJECTED'].includes(decision) ||
+        state.productReviewDecisionInFlight !== null || state.productReviewDecisionRecord ||
+        state.productReviewDecisionRecordError || state.productReviewDecisionStorageError ||
+        state.productReviewDecisionError) return;
+    const ready = reviewDecisionReadyContext(detail);
+    if (!ready) return;
+    const record = createProductReviewDecisionRecord(detail, decision, ready);
+    if (!saveProductReviewDecisionRecord(record)) {
+      renderProductReviewDecisionState();
+      return;
+    }
+    await sendProductReviewDecisionRecord(state.productReviewDecisionRecord);
+  }
+
+  async function retryProductReviewDecision() {
+    const record = state.productReviewDecisionRecord;
+    if (state.productReviewDecisionInFlight !== null || !record || record.status !== 'PENDING') return;
+    if (!verifyProductReviewDecisionStorage(record)) {
+      renderProductReviewDecisionState();
+      return;
+    }
+    state.productReviewDecisionStorageError = null;
+    await sendProductReviewDecisionRecord(record);
+  }
+
+  async function sendProductReviewDecisionRecord(record) {
+    if (!record || record.status !== 'PENDING' || state.productReviewDecisionInFlight !== null) return;
+    const request = ++state.productReviewDecisionRequest;
+    state.productReviewDecisionInFlight = request;
+    state.productReviewDecisionError = null;
+    renderProductReviewDecisionState();
+    try {
+      const response = await api('/product/projects/' + encodeURIComponent(record.project_id) +
+        '/tasks/' + encodeURIComponent(record.task_id) + '/review', {
+          method: 'POST',
+          rawBody: record.body_json,
+        });
+      const receipt = validateProductReviewDecisionReceipt(response, record);
+      const confirmed = validateStoredProductReviewDecision({
+        ...record,
+        status: 'CONFIRMED',
+        receipt,
+      });
+      if (!saveProductReviewDecisionRecord(confirmed)) {
+        state.productReviewDecisionRecord = confirmed;
+        state.productReviewDecisionStorageError = 'The server verified the closure receipt, but this tab could not confirm saving it. The receipt remains authoritative in memory; after reload only the exact pending decision may remain.';
+      }
+      const sameContext = productReviewDecisionMatchesSelection(confirmed);
+      setNotice(sameContext ?
+        'The server verified a review decision and Task closure. Refresh Task details separately to read the current Task record.' :
+        'A review decision receipt was verified for another Task. Its details are hidden because the current view changed.', 'subtle');
+    } catch (error) {
+      if (error.status === 409 && error.code === 'review_busy') {
+        state.productReviewDecisionError = 'The Task is busy. Retry the exact saved decision when ready.';
+      } else if (error.status === 409) {
+        state.productReviewDecisionError = 'The review request conflicts with current server state. The original decision remains saved; refresh Task details and retry only the exact request.';
+      } else {
+        state.productReviewDecisionError = 'The review outcome is not confirmed. The exact saved decision remains available for retry.';
+      }
+    } finally {
+      if (state.productReviewDecisionRequest === request) {
+        state.productReviewDecisionInFlight = null;
+        renderProductReviewDecisionState();
+      }
+    }
+  }
+
+  function discardPendingProductReviewDecision() {
+    if (state.productReviewDecisionInFlight !== null ||
+        !state.productReviewDecisionRecord || state.productReviewDecisionRecord.status !== 'PENDING') return;
+    const accepted = window.confirm('The original decision may already be stored. Discarding this tab retry does not reverse it, and the server may reject an opposite decision. Continue?');
+    if (!accepted || !clearProductReviewDecisionRecord()) return;
+    if (state.mode === 'product' && activeRoute() === 'task-detail' && state.selectedSubmission) {
+      loadProductTaskDetail();
+    } else {
+      renderProductReviewDecisionState();
+    }
+  }
+
+  function discardInvalidProductReviewDecision() {
+    if (state.productReviewDecisionInFlight !== null) return;
+    const accepted = window.confirm('The saved decision could not be validated. Its original may already be stored. Discarding local data does not reverse it. Clear the local record?');
+    if (!accepted || !clearProductReviewDecisionRecord()) return;
+    if (state.mode === 'product' && activeRoute() === 'task-detail' && state.selectedSubmission) {
+      loadProductTaskDetail();
+    } else {
+      renderProductReviewDecisionState();
+    }
+  }
+
+  function closeProductReviewDecisionReceipt() {
+    const record = state.productReviewDecisionRecord;
+    if (state.productReviewDecisionInFlight !== null || !record || record.status !== 'CONFIRMED') return;
+    const accepted = window.confirm('The server retains this verified review decision and closed Task. Closing the local receipt allows a later explicit decision attempt, which the server may reject. Continue?');
+    if (!accepted || !clearProductReviewDecisionRecord()) return;
+    if (productDetailMatchesSelection()) loadProductTaskDetail();
+    else renderProductReviewDecisionState();
+  }
+
   function renderProductCancellationPanel(detail) {
     if (state.productCancellationRecordError) {
       return card('Cancellation request needs attention', 'Retry protection', el('div', { className: 'runtime-summary' }, [
@@ -1777,6 +2252,10 @@
   function validOpaqueProductId(value) {
     return typeof value === 'string' && value.length <= 64 &&
       /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(value);
+  }
+
+  function validGitCommitId(value) {
+    return typeof value === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
   }
 
   function validateProductReceipt(response, record) {
@@ -2117,6 +2596,7 @@
       restoreProductSubmissionRecord();
       restoreProductCancellationRecord();
       restoreProductResumeRecord();
+      restoreProductReviewDecisionRecord();
       if (!state.productProjects.some(item => item.project_id === state.productProjectId)) {
         state.productProjectId = state.productProjects[0] ? state.productProjects[0].project_id : '';
       }
@@ -2224,6 +2704,7 @@
     if (state.productDetailInFlight === flightKey) return;
     const request = ++state.productDetailRequest;
     invalidateProductReviewReport();
+    if (!state.productReviewDecisionRecord) state.productReviewDecisionError = null;
     state.productDetailInFlight = flightKey;
     state.productDetailError = null;
     const detailTarget = document.getElementById('productDetailBody');
@@ -2901,7 +3382,7 @@
       if (productRequested) {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable, and review decisions cannot be recorded here.', '');
+        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.', '');
         return;
       }
       const status = await api('/status');
@@ -2918,7 +3399,7 @@
       } else {
         const connected = await loadProductProjects();
         if (!connected) throw new Error(state.productProjectsError || 'The Product API is unavailable.');
-        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable, and review decisions cannot be recorded here.', 'subtle');
+        setNotice('Connected. Task, cancellation and resume requests can be queued; Runtime and provider controls are unavailable. Eligible Tasks can be reviewed after opening the current report; rejection closes the Task as failed.', 'subtle');
       }
     } catch (error) {
       if (state.mode === 'fixture') state.configured = false;
