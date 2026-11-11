@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -1256,6 +1257,309 @@ raise SystemExit(main())
         assert final_stop.inspection.lock_status == "AVAILABLE"
     finally:
         subprocess.Popen = original_popen
+        for candidate in controller._candidates:
+            if candidate.process.poll() is None:
+                candidate.process.terminate()
+                candidate.process.wait(timeout=10)
+
+
+def test_installed_wheel_recovery_retries_failed_exact_task_unit_stop(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed-wheel interpreter")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    try:
+        writer, reader = socket.socketpair()
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks local socketpair creation")
+    try:
+        writer.send(b"x")
+        assert reader.recv(1) == b"x"
+    except PermissionError:
+        pytest.skip("the managed sandbox blocks the asyncio socketpair wakeup")
+    finally:
+        writer.close()
+        reader.close()
+
+    fixture_role_id = "role.codex.test-fixture"
+    root = _valid_root(tmp_path, role_id=fixture_role_id)
+    LocalOwnerLock(root).acquire().close()
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(Path(sys.executable).resolve(), support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-fake-codex"
+    prepare_fake_app_server(fake_codex, wait_for_cancel=True)
+    provider_digest, profiles_root = _configure_codex_capsule(
+        root,
+        role_id=fixture_role_id,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+
+    from agent_harness.contracts import GlobalInstructionBundle, ProductTaskResumeRequest
+    from agent_harness.core.product_runner import ProductRunner
+    from agent_harness.core.product_snapshot import build_product_snapshot
+    from agent_harness.runtime.product_offline_composition import (
+        _process_status,
+        _signal_exact_process,
+    )
+
+    resources = ProductRuntimeResourceFactory(
+        root, RUNTIME, expected_provider_runtime_digest=provider_digest
+    ).open_existing()
+    project_id = "project.alpha"
+    snapshot_id = "snapshot.installed-exact-stop-failure"
+    build_product_snapshot(
+        resources.catalog,
+        resources.configuration,
+        project_id=project_id,
+        agent_ids=("agent.codex", "agent.fake"),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.installed-exact-stop-failure",
+            revision=1,
+            text="Run only the local fixed fake AppServer fixture.",
+        ),
+        snapshot_id=snapshot_id,
+        created_at=datetime.now(UTC),
+    )
+    runner = next(
+        binding.runner for binding in resources.bindings if binding.project_id == project_id
+    )
+    assert isinstance(runner, ProductRunner)
+    controller = ProductRuntimeProcessController(
+        root,
+        RUNTIME,
+        _offline_composition=ProductOfflineComposition(),
+    )
+    profile_home = profiles_root / "profile.codex" / "codex"
+    ready_marker = profile_home / ".agent-harness-offline-cancel-ready"
+    marker = tmp_path / "failed-exact-task-stop.marker"
+    original_popen = subprocess.Popen
+    injection = {"armed": False}
+    frozen_process: tuple[int, int] | None = None
+    bootstrap = r"""import json, signal, sys
+from pathlib import Path
+import agent_harness
+from agent_harness.providers.codex.process_use import TaskAttemptProcessUseIntentV2
+from agent_harness.runtime.product_offline_composition import (
+    ProductOfflineComposition,
+    _process_status,
+    _signal_exact_process,
+)
+assert Path(agent_harness.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+marker = Path(sys.argv[1])
+original_stop = ProductOfflineComposition.stop_exact_unit
+def fail_first_task_stop(self, intent, parent, capsule, anchor, guard, previous):
+    if type(intent) is TaskAttemptProcessUseIntentV2:
+        if not marker.exists():
+            marker.write_text(
+                json.dumps({"intent_id": intent.process_use_id, "unit_name": intent.unit_name}),
+                encoding="ascii",
+            )
+            raise RuntimeError("injected exact TaskAttempt process-use stop failure")
+        retained = json.loads(marker.read_text(encoding="ascii"))
+        if retained != {"intent_id": intent.process_use_id, "unit_name": intent.unit_name}:
+            raise RuntimeError("retry selected a different TaskAttempt process-use intent")
+        record = self._read_record(intent, capsule)
+        if record is None:
+            raise RuntimeError("fake TaskAttempt process-use identity disappeared")
+        if _process_status(record["pid"], record["start_time_ticks"]) == "LIVE":
+            _signal_exact_process(record["pid"], record["start_time_ticks"], signal.SIGCONT)
+    return original_stop(self, intent, parent, capsule, anchor, guard, previous)
+ProductOfflineComposition.stop_exact_unit = fail_first_task_stop
+sys.argv = ["product_offline_owner_process", *sys.argv[2:]]
+from agent_harness.runtime.product_offline_owner_process import main
+raise SystemExit(main())
+"""
+
+    def wrapped_popen(args: Any, *pargs: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        if (
+            injection["armed"]
+            and isinstance(args, (list, tuple))
+            and len(args) > 3
+            and list(args[1:4])
+            == ["-I", "-m", "agent_harness.runtime.product_offline_owner_process"]
+        ):
+            args = [sys.executable, "-I", "-c", bootstrap, str(marker), *args[4:]]
+        return original_popen(args, *pargs, **kwargs)
+
+    try:
+        first = controller.start(
+            _runtime_command("command.installed-exact-stop-failure.start-one", "START", 0)
+        )
+        assert first.command is not None and first.command.outcome == "SUCCEEDED"
+        stopped = controller.stop(
+            _runtime_command("command.installed-exact-stop-failure.stop-one", "STOP", 1)
+        )
+        assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+        assert stopped.child_exit_code == 0
+
+        task_key = asyncio.run(
+            runner.submit(
+                task_id="task.installed-exact-stop-failure",
+                goal="Wait for the owner to be interrupted during the fake Codex turn.",
+                acceptance_criteria=("The fixed fake turn remains active for recovery.",),
+                snapshot_id=snapshot_id,
+            )
+        )
+        resume_request = ProductTaskResumeRequest(
+            project_id=project_id,
+            task_id=task_key.task_id,
+            client_request_id="request.installed-exact-stop-failure",
+        )
+        resources.task_resumes.register(resume_request.canonical_request_json.encode("ascii"))
+        ready_marker.unlink(missing_ok=True)
+        assert not ready_marker.exists()
+
+        second = controller.start(
+            _runtime_command("command.installed-exact-stop-failure.start-two", "START", 1)
+        )
+        assert second.command is not None and second.command.outcome == "SUCCEEDED"
+        second_owner = second.inspection.head.owner if second.inspection.head is not None else None
+        assert second_owner is not None and second_owner.identity.generation == 2
+        assert second_owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                if ready_marker.read_bytes() == b"ready\n":
+                    break
+            except FileNotFoundError:
+                pass
+            time.sleep(0.05)
+        assert ready_marker.read_bytes() == b"ready\n"
+        before_task = resources.tasks.get_task(task_key)
+        assert before_task is not None and before_task.task.state == "RUNNING"
+        scope = before_task.current_run
+        assert scope is not None
+        before_run = resources.execution.get_run_bundle(scope)
+        assert before_run is not None
+        assert len(before_run.bundle.attempts) == 1
+        attempt_id = before_run.bundle.attempts[0].attempt_id
+        before_invocation = resources.invocations.get_invocation_for_attempt(scope, attempt_id)
+        assert before_invocation is not None
+        before_page = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
+        assert before_page.next_cursor is None
+        task_uses = [
+            record
+            for record in before_page.records
+            if json.loads(record.intent.intent_payload).get("purpose") == "TASK_ATTEMPT"
+        ]
+        assert len(task_uses) == 1
+        task_use = task_uses[0]
+        assert [event.event_kind for event in task_use.events] == ["OBSERVED"]
+        use_state = (
+            profiles_root
+            / "profile.codex"
+            / ".offline-process-use"
+            / f"{task_use.intent.unit_name}.json"
+        )
+        active_state = json.loads(use_state.read_text(encoding="ascii"))
+        assert active_state["status"] == "RUNNING"
+        frozen_process = (active_state["pid"], active_state["start_time_ticks"])
+        assert _process_status(*frozen_process) == "LIVE"
+        _signal_exact_process(*frozen_process, signal.SIGSTOP)
+        assert _process_status(*frozen_process) == "LIVE"
+
+        second_process = controller._candidates[-1].process
+        second_process.kill()
+        assert second_process.wait(timeout=10) is not None
+        assert _process_status(*frozen_process) == "LIVE"
+
+        retry = _runtime_command("command.installed-exact-stop-failure.recover", "START", 2)
+        subprocess.Popen = wrapped_popen
+        injection["armed"] = True
+        failed = controller.start(retry)
+        assert failed.command is not None and failed.command.outcome == "PENDING"
+        assert failed.wait_status != "RESOLVED"
+        assert marker.exists()
+        marker_value = json.loads(marker.read_text(encoding="ascii"))
+        assert marker_value == {
+            "intent_id": task_use.intent.process_use_id,
+            "unit_name": task_use.intent.unit_name,
+        }
+        pending = controller.inspect(retry.command_id)
+        assert pending.command is not None and pending.command.outcome == "PENDING"
+        assert pending.head is not None and pending.head.owner is not None
+        assert pending.head.owner.state == "RECOVERY_REQUIRED"
+        assert pending.head.owner.identity.generation == 2
+        assert pending.process is not None and pending.process.status == "ABSENT"
+        assert pending.lock_status == "AVAILABLE"
+        failed_page = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
+        assert all(
+            [event.event_kind for event in record.events] == ["OBSERVED"]
+            for record in failed_page.records
+        )
+        failed_task_use = next(
+            record
+            for record in failed_page.records
+            if record.intent.process_use_id == task_use.intent.process_use_id
+        )
+        assert [event.event_kind for event in failed_task_use.events] == ["OBSERVED"]
+        assert _process_status(*frozen_process) == "LIVE"
+        assert resources.tasks.get_task(task_key) == before_task
+        assert resources.execution.get_run_bundle(scope) == before_run
+        assert (
+            resources.invocations.get_invocation_for_attempt(scope, attempt_id) == before_invocation
+        )
+
+        recovered = controller.start(retry)
+        assert recovered.wait_status == "RESOLVED"
+        assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
+        assert marker.exists()
+        assert json.loads(marker.read_text(encoding="ascii")) == marker_value
+        third_owner = (
+            recovered.inspection.head.owner if recovered.inspection.head is not None else None
+        )
+        assert third_owner is not None and third_owner.state == "RUNNING"
+        assert third_owner.identity.generation == 3
+        complete = resources.invocations.list_process_uses(RUNTIME, 2, limit=16)
+        assert complete.next_cursor is None
+        assert all(
+            [event.event_kind for event in record.events] == ["OBSERVED", "PROVEN_EMPTY"]
+            for record in complete.records
+        )
+        recovered_task_use = next(
+            record
+            for record in complete.records
+            if record.intent.process_use_id == task_use.intent.process_use_id
+        )
+        assert [event.event_kind for event in recovered_task_use.events] == [
+            "OBSERVED",
+            "PROVEN_EMPTY",
+        ]
+        assert _process_status(*frozen_process) == "ABSENT"
+
+        final_stop = controller.stop(
+            _runtime_command("command.installed-exact-stop-failure.final-stop", "STOP", 3)
+        )
+        assert final_stop.wait_status == "RESOLVED"
+        assert final_stop.command is not None and final_stop.command.outcome == "SUCCEEDED"
+        assert final_stop.child_exit_code == 0
+        assert final_stop.inspection.lock_status == "AVAILABLE"
+    finally:
+        subprocess.Popen = original_popen
+        ready_marker.unlink(missing_ok=True)
+        if frozen_process is not None:
+            try:
+                if _process_status(*frozen_process) == "LIVE":
+                    _signal_exact_process(*frozen_process, signal.SIGCONT)
+                    _signal_exact_process(*frozen_process, signal.SIGTERM)
+                    cleanup_deadline = time.monotonic() + 2
+                    while (
+                        _process_status(*frozen_process) == "LIVE"
+                        and time.monotonic() < cleanup_deadline
+                    ):
+                        time.sleep(0.02)
+                    if _process_status(*frozen_process) == "LIVE":
+                        _signal_exact_process(*frozen_process, signal.SIGKILL)
+            except RuntimeError:
+                pass
         for candidate in controller._candidates:
             if candidate.process.poll() is None:
                 candidate.process.terminate()
