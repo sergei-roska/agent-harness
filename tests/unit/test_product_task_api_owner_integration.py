@@ -69,12 +69,12 @@ def test_product_submission_survives_response_loss_and_reconciles_through_fixed_
         "constraints": ["Use the offline fixed fake provider only."],
     }
     controller = ProductRuntimeProcessController(root, RUNTIME)
-    started = False
+    start_attempted = False
     stopped = False
 
     def stop_after_failure() -> None:
         nonlocal stopped
-        if started and not stopped:
+        if start_attempted and not stopped:
             cleanup = controller.stop(_runtime_command("command.m2-t1a.cleanup", "STOP", 1))
             assert cleanup.wait_status == "RESOLVED"
             assert cleanup.command is not None and cleanup.command.outcome == "SUCCEEDED"
@@ -138,8 +138,8 @@ def test_product_submission_survives_response_loss_and_reconciles_through_fixed_
         assert queued_receipt["task_state"] is None
         assert len(resources.submissions.list_queued(project_id, page_size=10).items) == 1
 
+        start_attempted = True
         start_result = controller.start(start_command)
-        started = True
         assert start_result.wait_status == "RESOLVED"
         assert start_result.command is not None
         assert start_result.command.outcome == "SUCCEEDED"
@@ -209,7 +209,7 @@ def test_product_submission_survives_response_loss_and_reconciles_through_fixed_
         assert stop_result.inspection.lock_status == "AVAILABLE"
         stopped = True
 
-    assert started and stopped
+    assert start_attempted and stopped
     lock = LocalOwnerLock(root)
     acquired = lock.acquire()
     acquired.close()
