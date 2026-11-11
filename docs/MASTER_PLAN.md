@@ -5384,3 +5384,28 @@ changed-target and invalid-response recovery, and a dark 390-pixel viewport with
 overflow. Browser mocks do not establish live provider or end-to-end behavior. M2, complete T1, P3,
 R1 and live admission remain open. No live provider, account, credential, model or paid action was
 used.
+
+## 288. M2 Product review decision UI (2026-11-11)
+
+Source commit: `8d086ca`.
+
+Product Task details can explicitly approve or reject the exact published report after it is opened
+for the current matching review target. Rejection closes the Task as FAILED and does not request
+rework. The UI retains and verifies a separate tab-scoped decision record and exact POST body before
+sending. A lost or invalid response can be retried explicitly with the same body after reload, even
+when Task details are unavailable or the Task is terminal. It does not create a client request ID,
+automatically retry, or infer closure from an error.
+
+A successful receipt is matched to Project, Task, Run, decision, artifact, digest, published commit,
+actor and expected terminal state. The receipt reports server-verified closure; the separate Task
+detail is not changed optimistically. If saving confirmation fails, the verified receipt remains
+authoritative in memory and can be saved again. Other Task and Project contexts hide its details.
+Explicit local discard warns that a retained decision is not reversed.
+
+The 62 focused UI tests passed; JavaScript syntax, scoped Ruff/format and diff checks passed.
+Independent review exercised exact replay, storage failure and recovery, confirmed-receipt retention
+and independent operation storage. Headless browser tests with disposable mocks covered lost-response
+retry across reload with failed detail, verified closure, keyboard rejection, FAILED receipt, opposite
+decision suppression and a dark 390-pixel viewport without horizontal overflow. These mocks do not
+establish backend or live-owner behavior. Complete T1, P3, R1, live admission and M2 remain open. No
+live provider, account, credential, model or paid action was used.
