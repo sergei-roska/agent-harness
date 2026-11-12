@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `afe3563`, 2026-11-12; refreshed through MASTER_PLAN section 315.
+Planning baseline: `develop` at `a06641c`, 2026-11-12; refreshed through MASTER_PLAN section 316.
 M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
@@ -1984,9 +1984,10 @@ result. Use fake Role fixtures for workflow tests; verify real behavior through 
 Status: the user accepted the static M2 proposal at
 [docs/ui-review/m2-proposal/README.md](ui-review/m2-proposal/README.md) on 2026-11-10. The proposal
 uses fixture states and disabled controls. Product Task read, submission, cancellation, resume and
-artifact download UI slices and the recorded Runtime status page are implemented separately; full accessibility, responsive
-and integrated workflow acceptance
-remain open.
+artifact download UI slices and the recorded Runtime status page are implemented separately. A
+bounded keyboard/browser slice fixes mobile route focus and focus retention after asynchronous page
+renders; see [MASTER_PLAN section 316](MASTER_PLAN.md#316-m2-u1-mobile-route-focus-retained-through-async-renders-2026-11-12).
+Full accessibility, responsive, populated workflow and integrated acceptance remain open.
 Depends on: existing M1 tokens/navigation; T1 API and account operation contracts must be agreed
 before their controls are implemented. May proceed in parallel with non-overlapping runtime work.
 Boundary: representative light/dark screens extending the accepted UI, not a replacement theme.
@@ -1994,6 +1995,20 @@ Result: review account add/login/check/remove, stale/unknown quota provenance, c
 Product Task/Run/results and separate Runtime controls with the user before substantial UI work.
 Accept: clear scope, keyboard focus, contrast, narrow layout, waiting/approval/recovery/failure
 states and unavailable capability reasons. No decorative status grants execution permission.
+
+#### M2-U1a. Retain focus through mobile route changes and async renders
+
+Source commit: `a06641c` (`fix: retain page focus after mobile navigation`). Independent review
+approved the focus restoration behavior. At 390x844, Enter opens the mobile menu and focuses Close;
+Escape closes it and restores Menu focus. Activating a route from the menu focuses its H1. Async
+Product Tasks and Runtime reads retain the page H1 after loading; refreshing Tasks restores the
+Refresh control. Back/Forward retain the matching heading. Focus outlines are visible, and the
+viewport has no horizontal overflow. Theme persistence was also checked through keyboard input.
+
+The browser check used disposable Product state and read-only GET requests. It covered an empty
+Tasks result and the recorded Runtime status, not populated workflows, screen-reader behavior,
+account operations, or live execution. This is one U1 accessibility/responsive slice, not full U1
+acceptance. See [MASTER_PLAN section 316](MASTER_PLAN.md#316-m2-u1-mobile-route-focus-retained-through-async-renders-2026-11-12).
 
 ### M2-U2. Implement supported account operations and UI
 

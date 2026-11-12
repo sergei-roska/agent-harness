@@ -6030,3 +6030,29 @@ review approved the behavior, test isolation, exact closure and STOP evidence. T
 provider evidence only; full T1, P3 recovery/refusal/cancellation and host containment, live Codex,
 and M2 remain open. No live provider, account, credential, model, paid action, or host configuration
 was used.
+
+## 316. M2-U1 mobile route focus retained through async renders (2026-11-12)
+
+Source commit: `a06641c` (`fix: retain page focus after mobile navigation`). Product UI route
+activation now moves keyboard focus to the new page H1 when navigation starts from the application
+or mobile sidebar. The H1 has a stable focus key, and region rerenders restore a matching keyed
+element even when it is not a form control. This preserves the H1 through asynchronous Product page
+reads while retaining existing keyed-control restoration. Brand and internal route links use the
+same navigation path; Back/Forward focus the corresponding heading when focus was within the app.
+
+Independent review approved the latest source and reran a local Chrome check at 390x844 against a
+disposable Product API state. Enter opens the menu and focuses Close; Escape returns focus to Menu.
+Navigating to Tasks focuses `Current Tasks`; after the empty Tasks GET completes, the H1 remains
+focused and the loading message is gone. Refresh Tasks restores its keyed button. The recorded
+Runtime read also retains its H1, and Back/Forward preserve the route heading. Focus outlines were
+3px and visible; no horizontal overflow was observed. Keyboard theme switching persisted across a
+reload. The browser MCP capture tool was unavailable, so this check used local Chrome over CDP.
+
+The Product requests were read-only GETs against disposable state; no Task was submitted and
+Runtime was not started. The pass does not cover populated Product workflows, screen-reader output,
+all viewport sizes, account operations, live execution, or complete U1 acceptance. Selected text
+contrast pairs were separately checked against the current tokens: light body 12.58:1, muted
+5.08:1, active navigation 5.02:1, error 4.80:1 and disabled 5.88:1; dark body 12.17:1, muted
+7.22:1, active navigation 4.79:1, error 5.99:1 and disabled 6.86:1. This is partial keyboard and
+narrow-layout evidence. M2-U1, full T1, P3, R1, live admission, and M2 remain open. No live
+provider, account, credential, model, paid action, or host configuration was used.
