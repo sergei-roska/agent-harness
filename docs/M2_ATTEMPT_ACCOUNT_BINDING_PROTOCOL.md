@@ -192,7 +192,7 @@ the launch boundary; a persisted binding never preserves revoked permission.
 
 Note 2026-11-12: for R1 the proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md) supersedes the placement and version proposal in this
 section: no `AttemptRecord` field is added and bundle JSON is unchanged; the format is bumped to
-version 2 for the two companion tables by an explicit single-transaction upgrade that does not
+version 2 for the companion tables by an explicit single-transaction upgrade that does not
 require the maintenance fence. Legacy Attempts remain unbound and cannot take part in
 cross-profile failover.
 

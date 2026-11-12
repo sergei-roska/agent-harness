@@ -164,7 +164,7 @@ authenticate coordinated raw database edits.
 ## Atomic database change
 
 Note 2026-11-12: the statement below that v2 keeps the v1 DDL is superseded for R1. The proposed
-[ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md) adds the same-file tables `run_failover` and `attempt_bindings` in the same single
+[ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md) adds the same-file tables `run_failover`, `attempt_bindings` and `write_companions` in the same single
 transaction as the marker update and `user_version=2`. Payload rows are still never rewritten.
 
 The v2 DDL remains exactly the v1 DDL in this proposal. AccountBinding and observation-round fields

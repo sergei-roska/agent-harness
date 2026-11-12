@@ -5,8 +5,8 @@ binding, storage compatibility, and provider enforcement contracts and implement
 This document does not establish live-provider execution or M2 acceptance.
 
 Note 2026-11-12 (scope of storage statements): for R1 the round marker, its genesis and the
-Attempt account binding are stored in the same-file companion tables `run_failover` and
-`attempt_bindings` of the proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md),
+Attempt account binding are stored in the same-file companion tables `run_failover`,
+`attempt_bindings` and `write_companions` of the proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md),
 not as `ExecutionBundle` fields. Wherever this document says "in the ExecutionBundle" or "the
 Run CAS", read the v2-lite mechanics (store-built genesis row, round compare-and-swap, bundle-write
 companion). The v2-lite document is pending independent review and grants no authority.
@@ -148,7 +148,9 @@ an authenticated historical baseline. Current live-use restrictions remain in fo
 Note 2026-11-12: the round is persisted in `run_failover.round_json` with its own `round_version`
 compare-and-swap; round-only updates create no bundle revision, and a transition that settles or
 creates an Attempt rides the bundle write. See the v2-lite "Round compare-and-swap" and "Writer
-rules" sections. The round fields and lifecycle below are unchanged.
+rules" sections. The round fields and lifecycle below are unchanged, except that the v2-lite review adds a fifth
+trigger kind, `NOT_STARTED_RETRY` (no quota claim, no cross-visit account exclusion), and requires
+every Attempt-introducing or Attempt-terminalizing bundle write to carry a round transition.
 
 Store failover round state in a versioned `QuotaObservationRound` field in the per-Run
 ExecutionBundle, updated with the existing Run compare-and-swap. Do not use a separate file as the
