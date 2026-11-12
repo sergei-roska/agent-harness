@@ -438,7 +438,18 @@ async def test_private_offline_composition_retains_intent_before_fake_spawn_and_
 
 
 @pytest.mark.asyncio
-async def test_changed_manager_anchor_refuses_before_intent_or_spawn(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "change",
+    [
+        "pid",
+        "cgroup2_mount_id",
+        "observer_mount_namespace",
+        "observer_cgroup_namespace_device",
+    ],
+)
+async def test_changed_manager_anchor_refuses_before_intent_or_spawn(
+    tmp_path: Path, change: str
+) -> None:
     capsule = _make_v2_capsule(tmp_path)
     setup = _setup(tmp_path, capsule=capsule)
     base = _typed_intent_v2(capsule)
@@ -446,9 +457,21 @@ async def test_changed_manager_anchor_refuses_before_intent_or_spawn(tmp_path: P
     async with _root_context(capsule, setup)(capsule) as manager_root:
         pinned_snapshot = manager_root.anchor.before
         capsule_digest = manager_root.anchor.capsule_digest
-    changed_snapshot = pinned_snapshot.model_copy(
-        update={"user_service_main_pid": pinned_snapshot.user_service_main_pid + 1}
-    )
+    updates: dict[str, Any] = {
+        "pid": {"user_service_main_pid": pinned_snapshot.user_service_main_pid + 1},
+        "cgroup2_mount_id": {"cgroup2_mount_id": pinned_snapshot.cgroup2_mount_id + 1},
+        "observer_mount_namespace": {
+            "observer_mount_namespace": pinned_snapshot.observer_mount_namespace.model_copy(
+                update={"inode": pinned_snapshot.observer_mount_namespace.inode + 1}
+            )
+        },
+        "observer_cgroup_namespace_device": {
+            "observer_cgroup_namespace": pinned_snapshot.observer_cgroup_namespace.model_copy(
+                update={"device": pinned_snapshot.observer_cgroup_namespace.device + 1}
+            )
+        },
+    }
+    changed_snapshot = pinned_snapshot.model_copy(update=updates[change])
 
     async def revalidate_changed_manager() -> Any:
         return changed_snapshot

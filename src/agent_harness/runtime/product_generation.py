@@ -38,6 +38,7 @@ from agent_harness.providers.codex.manager_context import (
     ManagerAnchorSnapshot,
     PrelaunchManagerRoot,
     prelaunch_manager_root,
+    same_retained_manager_identity,
 )
 from agent_harness.providers.codex.process_supervisor import ProcessScopeSupervisor
 from agent_harness.providers.codex.process_use import (
@@ -887,9 +888,7 @@ class ProductRuntimeGeneration:
                 if type(snapshot) is not ManagerAnchorSnapshot:
                     raise ProductRuntimeGenerationError("prelaunch manager snapshot is invalid")
                 final_snapshot = await manager_root.anchor.revalidate()
-                if final_snapshot.model_dump(exclude={"observed_at"}) != snapshot.model_dump(
-                    exclude={"observed_at"}
-                ):
+                if not same_retained_manager_identity(final_snapshot, snapshot):
                     raise ProductRuntimeGenerationError("prelaunch manager identity changed")
             settings = CodexRunnerSettings(
                 codex_binary=provider.settings.codex_binary,

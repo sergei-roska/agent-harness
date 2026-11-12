@@ -510,14 +510,18 @@ type CgroupSubtreeResult = Annotated[
 _SUBTREE_ADAPTER: TypeAdapter[CgroupSubtreeResult] = TypeAdapter(cast(Any, CgroupSubtreeResult))
 
 
-class CodexProvenEmptyProcessUse(ContractModel):
-    """Structural V1 empty-boundary evidence bound to one locator-bearing V2 intent.
+INITIAL_CGROUP_NAMESPACE_INODE = 0xEFFFFFFB
+NSFS_MAGIC = 0x6E736673
+MAX_MOUNT_VIEW_ATTEMPTS = 3
+
+
+class _CodexProvenEmptyBase(ContractModel):
+    """Fields and equations shared by every PROVEN_EMPTY evidence version.
 
     This records caller-supplied observations. It neither acquires them nor proves they are fresh
     or truthful.
     """
 
-    evidence_version: _VersionOne = 1
     process_use_id: OpaqueId
     runtime_id: OpaqueId
     owner_generation: int = Field(strict=True, ge=1, le=2**63 - 1)
@@ -550,10 +554,6 @@ class CodexProvenEmptyProcessUse(ContractModel):
     main_pid_start_time_before: int = Field(strict=True, ge=1, le=2**63 - 1)
     main_pid_start_time_after: int = Field(strict=True, ge=1, le=2**63 - 1)
     proc_main_pid_cgroup: _CanonicalCgroupPathText
-    manager_cgroup_namespace: NamespaceDeviceInode
-    observer_cgroup_namespace: NamespaceDeviceInode
-    manager_mount_namespace: NamespaceDeviceInode
-    observer_mount_namespace: NamespaceDeviceInode
     cgroup2_filesystem: Literal["cgroup2"]
     cgroup2_mount_root: Literal["/"]
     cgroup2_mount_id: int = Field(strict=True, ge=1, le=2**63 - 1)
@@ -568,7 +568,7 @@ class CodexProvenEmptyProcessUse(ContractModel):
     previous_observed_control_group: _CanonicalCgroupPathText | None = None
 
     @model_validator(mode="after")
-    def validate_evidence_equations(self) -> CodexProvenEmptyProcessUse:
+    def validate_evidence_equations(self) -> _CodexProvenEmptyBase:
         expected_service = f"user@{self.manager_namespace.runtime_uid}.service"
         expected_control_group = (
             f"{self.manager_control_group_root}/codex.slice/{self.unit_component}"
@@ -595,11 +595,6 @@ class CodexProvenEmptyProcessUse(ContractModel):
             and self.main_pid_start_time_before == self.main_pid_start_time_after
         ):
             raise ValueError("user-manager MainPID or process start-time identity changed")
-        if (
-            self.manager_cgroup_namespace != self.observer_cgroup_namespace
-            or self.manager_mount_namespace != self.observer_mount_namespace
-        ):
-            raise ValueError("manager and observer namespaces do not match")
         if (
             self.cgroup2_mount_root != "/"
             or self.cgroup2_filesystem != "cgroup2"
@@ -666,9 +661,90 @@ class CodexProvenEmptyProcessUse(ContractModel):
         return self
 
 
-_PROVEN_EMPTY_ADAPTER: TypeAdapter[CodexProvenEmptyProcessUse] = TypeAdapter(
+class CodexProvenEmptyProcessUse(_CodexProvenEmptyBase):
+    """Frozen V1 PROVEN_EMPTY evidence that recorded manager namespace descriptor identities.
+
+    V1 evidence is read-only: it can still be decoded from an existing journal event, but it is
+    never constructed for a new event, converted to V2, or accepted where V2 is required.
+    """
+
+    evidence_version: _VersionOne = 1
+    manager_cgroup_namespace: NamespaceDeviceInode
+    observer_cgroup_namespace: NamespaceDeviceInode
+    manager_mount_namespace: NamespaceDeviceInode
+    observer_mount_namespace: NamespaceDeviceInode
+
+    @model_validator(mode="after")
+    def validate_v1_namespaces(self) -> CodexProvenEmptyProcessUse:
+        if (
+            self.manager_cgroup_namespace != self.observer_cgroup_namespace
+            or self.manager_mount_namespace != self.observer_mount_namespace
+        ):
+            raise ValueError("manager and observer namespaces do not match")
+        return self
+
+
+class CodexProvenEmptyProcessUseV2(_CodexProvenEmptyBase):
+    """V2 PROVEN_EMPTY evidence from the unprivileged manager-root attestation.
+
+    It carries the Harness's own namespace identities, the user manager `init.scope` ControlGroup
+    and the mount-view digest instead of any manager namespace descriptor identity.
+    """
+
+    evidence_version: _VersionTwo = 2
+    attestation_version: _VersionOne = 1
+    observer_cgroup_namespace: NamespaceDeviceInode
+    observer_mount_namespace: NamespaceDeviceInode
+    user_manager_init_scope_control_group: _CanonicalCgroupPathText
+    mount_id_set_sha256: _DIGEST
+    mount_count: int = Field(strict=True, ge=1, le=2**31 - 1)
+    mountinfo_attempts: int = Field(strict=True, ge=1, le=MAX_MOUNT_VIEW_ATTEMPTS)
+    attested_cgroup2_mount_id: int = Field(strict=True, ge=1, le=2**63 - 1)
+    manager_peer_binding: Literal["NONE"]
+
+    @model_validator(mode="after")
+    def validate_v2_attestation(self) -> CodexProvenEmptyProcessUseV2:
+        if self.observer_cgroup_namespace.inode != INITIAL_CGROUP_NAMESPACE_INODE:
+            raise ValueError("Harness cgroup namespace is not the initial cgroup namespace")
+        if (
+            self.user_manager_init_scope_control_group
+            != f"{self.manager_control_group_root}/init.scope"
+        ):
+            raise ValueError("user-manager init.scope ControlGroup equation is inconsistent")
+        if self.attested_cgroup2_mount_id != self.cgroup2_mount_id:
+            raise ValueError("attested cgroup2 mount ID differs from the observed cgroup2 mount")
+        return self
+
+
+type CodexProvenEmptyEvidence = CodexProvenEmptyProcessUse | CodexProvenEmptyProcessUseV2
+_PROVEN_EMPTY_V1_ADAPTER: TypeAdapter[CodexProvenEmptyProcessUse] = TypeAdapter(
     CodexProvenEmptyProcessUse
 )
+_PROVEN_EMPTY_V2_ADAPTER: TypeAdapter[CodexProvenEmptyProcessUseV2] = TypeAdapter(
+    CodexProvenEmptyProcessUseV2
+)
+
+
+def _proven_empty_adapter(
+    evidence: CodexProvenEmptyEvidence,
+) -> TypeAdapter[Any]:
+    if type(evidence) is CodexProvenEmptyProcessUse:
+        return _PROVEN_EMPTY_V1_ADAPTER
+    if type(evidence) is CodexProvenEmptyProcessUseV2:
+        return _PROVEN_EMPTY_V2_ADAPTER
+    raise TypeError("evidence must be exactly a V1 or V2 PROVEN_EMPTY model")
+
+
+def _decode_proven_empty_evidence(decoded: object) -> CodexProvenEmptyEvidence:
+    """Select the evidence model by its exact integer version; never coerce between versions."""
+    if not isinstance(decoded, dict):
+        raise ValueError("PROVEN_EMPTY evidence must be a JSON object")
+    version = decoded.get("evidence_version")
+    if type(version) is int and version == 1:
+        return _PROVEN_EMPTY_V1_ADAPTER.validate_python(decoded)
+    if type(version) is int and version == 2:
+        return _PROVEN_EMPTY_V2_ADAPTER.validate_python(decoded)
+    raise ValueError("PROVEN_EMPTY evidence version is unsupported")
 
 
 def _copied_model_data(value: object, active: set[int] | None = None) -> object:
@@ -1121,28 +1197,31 @@ def decode_observed_process_use_v2(
 
 
 def validate_proven_empty_process_use(
-    evidence: CodexProvenEmptyProcessUse,
+    evidence: CodexProvenEmptyEvidence,
     parent: ProviderProcessUseIntent,
     intent: CodexProcessUseIntentV2,
     capsule: RecoveryCapsule,
     previous_observed: CodexObservedProcessUseV2 | None,
-) -> CodexProvenEmptyProcessUse:
+) -> CodexProvenEmptyEvidence:
     """Validate structural empty-boundary evidence against a V2 locator and capsule.
 
-    This function validates field consistency only. It does not inspect the operating system or
-    establish freshness, containment, process absence, or recovery authority.
+    Both frozen V1 evidence (read only) and V2 evidence validate here, each against its own model;
+    the version is never coerced. This function validates field consistency only. It does not
+    inspect the operating system or establish freshness, containment, process absence, or recovery
+    authority.
     """
     checked_intent = validate_process_use_intent_v2(intent, parent, capsule)
     checked_parent = _validate_parent(parent)
     checked_capsule = _validate_capsule(capsule)
-    if not isinstance(evidence, CodexProvenEmptyProcessUse):
-        raise TypeError("evidence must be a CodexProvenEmptyProcessUse")
+    adapter = _proven_empty_adapter(evidence)
     if isinstance(evidence.unit_observation_before, UnitPresentActiveObservation) or isinstance(
         evidence.unit_observation_after, UnitPresentActiveObservation
     ):
         raise ValueError("active unit observations cannot establish PROVEN_EMPTY")
     try:
-        checked_evidence = _PROVEN_EMPTY_ADAPTER.validate_python(_copied_model_data(evidence))
+        checked_evidence = cast(
+            CodexProvenEmptyEvidence, adapter.validate_python(_copied_model_data(evidence))
+        )
     except (ValidationError, TypeError, ValueError) as error:
         raise ValueError("typed Codex PROVEN_EMPTY payload is invalid") from error
     if (
@@ -1242,13 +1321,18 @@ def validate_proven_empty_process_use(
 
 
 def encode_proven_empty_process_use(
-    evidence: CodexProvenEmptyProcessUse,
+    evidence: CodexProvenEmptyProcessUseV2,
     parent: ProviderProcessUseIntent,
     intent: CodexProcessUseIntentV2,
     capsule: RecoveryCapsule,
     previous_observed: CodexObservedProcessUseV2 | None,
 ) -> bytes:
-    """Validate copied evidence and encode its canonical structural record."""
+    """Validate copied V2 evidence and encode its canonical structural record.
+
+    Frozen V1 evidence is never encoded for a new event.
+    """
+    if type(evidence) is not CodexProvenEmptyProcessUseV2:
+        raise TypeError("new PROVEN_EMPTY evidence must be exactly CodexProvenEmptyProcessUseV2")
     return _encode_model(
         validate_proven_empty_process_use(evidence, parent, intent, capsule, previous_observed)
     )
@@ -1260,11 +1344,15 @@ def decode_proven_empty_process_use(
     intent: CodexProcessUseIntentV2,
     capsule: RecoveryCapsule,
     previous_observed: CodexObservedProcessUseV2 | None,
-) -> CodexProvenEmptyProcessUse:
-    """Decode canonical structural empty-boundary evidence and validate every binding."""
+) -> CodexProvenEmptyEvidence:
+    """Decode canonical structural empty-boundary evidence and validate every binding.
+
+    The exact integer `evidence_version` selects the V1 or V2 model; a V1 payload is never
+    accepted as V2 or the reverse.
+    """
     decoded = _decode_json_object(payload)
     try:
-        evidence = _PROVEN_EMPTY_ADAPTER.validate_python(decoded)
+        evidence = _decode_proven_empty_evidence(decoded)
     except (ValidationError, TypeError, ValueError) as error:
         raise ValueError("PROVEN_EMPTY payload is invalid") from error
     if _encode_model(evidence) != payload:
@@ -1295,10 +1383,16 @@ def proven_empty_event_input(
     parent: ProviderProcessUseIntent,
     intent: CodexProcessUseIntentV2,
     capsule: RecoveryCapsuleV2,
-    evidence: CodexProvenEmptyProcessUse,
+    evidence: CodexProvenEmptyProcessUseV2,
     recorded_at: datetime,
 ) -> ProviderProcessUseEventInput:
-    """Prepare a validated next PROVEN_EMPTY journal event without appending it."""
+    """Prepare a validated next PROVEN_EMPTY journal event without appending it.
+
+    Only V2 evidence can be written. Retained V1 events are read as terminal history for their own
+    record and make this function refuse as terminal.
+    """
+    if type(evidence) is not CodexProvenEmptyProcessUseV2:
+        raise TypeError("new PROVEN_EMPTY evidence must be exactly CodexProvenEmptyProcessUseV2")
     if not isinstance(record, ProviderProcessUseRecord):
         raise TypeError("record must be a ProviderProcessUseRecord")
     if type(capsule) is not RecoveryCapsuleV2:

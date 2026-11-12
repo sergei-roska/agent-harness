@@ -263,7 +263,9 @@ async def test_observer_queries_only_exact_user_unit_and_returns_stopped(tmp_pat
                 "org.freedesktop.DBus.Properties",
                 "Get",
                 "ss",
-                "org.freedesktop.systemd1.Unit",
+                "org.freedesktop.systemd1.Scope"
+                if argv[-1] in {"Slice", "ControlGroup"}
+                else "org.freedesktop.systemd1.Unit",
                 argv[-1],
             ]
             assert argv[-1] in {
@@ -688,3 +690,42 @@ def test_notifications_authenticate_sender_and_reject_duplicate_or_truncated() -
     finally:
         sender.close()
         endpoint.close()
+
+
+def _read_datagrams(*datagrams: bytes, exit_status: int | None = None) -> str | None:
+    endpoint, address = _notification_socket()
+    sender = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    target = address.replace("@", "\0", 1)
+    try:
+        for datagram in datagrams:
+            sender.sendto(datagram, target)
+        return _read_notification(endpoint, os.getpid(), exit_status)
+    finally:
+        sender.close()
+        endpoint.close()
+
+
+def test_systemd_259_exit_notifications_are_accepted_only_in_exact_form() -> None:
+    error = b"BUSERROR=org.freedesktop.systemd1.NoSuchUnit"
+    assert _read_datagrams(error, b"ERRNO=2", b"EXIT_STATUS=1", exit_status=1) == (
+        "org.freedesktop.systemd1.NoSuchUnit"
+    )
+    assert _read_datagrams(b"EXIT_STATUS=0", exit_status=0) is None
+    assert _read_datagrams(error + b"\nERRNO=2", exit_status=1) == (
+        "org.freedesktop.systemd1.NoSuchUnit"
+    )
+    for refused in (
+        (error, b"ERRNO=2", b"ERRNO=3"),
+        (error, b"EXIT_STATUS=1", b"EXIT_STATUS=1"),
+        (error, b"ERRNO=x"),
+        (error, b"ERRNO="),
+        (error, b"EXIT_STATUS=-1"),
+        (error, b"EXIT_STATUS=00001"),
+        (error, b"READY=1"),
+        (error, b"STATUS=ok"),
+        (error + b"\nREADY=1",),
+    ):
+        with pytest.raises(ExactUnitObservationError):
+            _read_datagrams(*refused, exit_status=1)
+    with pytest.raises(ExactUnitObservationError, match="differs from the process exit status"):
+        _read_datagrams(error, b"EXIT_STATUS=2", exit_status=1)

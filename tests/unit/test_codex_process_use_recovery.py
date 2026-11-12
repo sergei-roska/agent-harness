@@ -39,6 +39,7 @@ from agent_harness.providers.codex.manager_context import (
     PinnedManagerAnchor,
 )
 from agent_harness.providers.codex.process_use import (
+    INITIAL_CGROUP_NAMESPACE_INODE,
     CgroupSubtreeAbsent,
     CgroupSubtreePopulatedEmpty,
     NamespaceDeviceInode,
@@ -168,20 +169,24 @@ class _StopGuard:
 
 def _manager_snapshot(intent: Any, capsule: Any, observed_at: datetime) -> ManagerAnchorSnapshot:
     root = intent.manager_control_group_root
-    namespace = NamespaceDeviceInode(device=4, inode=4026531837)
+    namespace = NamespaceDeviceInode(device=4, inode=INITIAL_CGROUP_NAMESPACE_INODE)
     mount_namespace = NamespaceDeviceInode(device=4, inode=4026531840)
     return ManagerAnchorSnapshot(
         manager_control_group=root,
         user_service_control_group=root,
+        user_manager_init_scope_control_group=f"{root}/init.scope",
         user_service_unit_name=f"user@{capsule.runtime_uid}.service",
         user_service_main_pid=1234,
         main_pid_start_time=98765,
         proc_main_pid_cgroup=f"{root}/init.scope",
-        manager_cgroup_namespace=namespace,
         observer_cgroup_namespace=namespace,
-        manager_mount_namespace=mount_namespace,
         observer_mount_namespace=mount_namespace,
         manager_control_group_root_identity=intent.manager_control_group_root_identity,
+        cgroup2_mount_id=72,
+        cgroup2_mount_point=capsule.cgroup_root.path,
+        mount_id_set_sha256=hashlib.sha256(b"1\n2\n").hexdigest(),
+        mount_count=2,
+        mountinfo_attempts=1,
         observed_at=observed_at,
     )
 

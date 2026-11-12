@@ -19,11 +19,13 @@ from agent_harness.providers.codex.manager_context import (
     ManagerAnchorSnapshot,
     PinnedManagerAnchor,
     pinned_manager_anchor,
+    same_retained_manager_identity,
 )
 from agent_harness.providers.codex.process_use import (
     CodexObservedProcessUseV2,
     CodexProcessUseIntentV2,
-    CodexProvenEmptyProcessUse,
+    CodexProvenEmptyEvidence,
+    CodexProvenEmptyProcessUseV2,
     QuotaObservationProcessUseIntentV2,
     TaskAttemptProcessUseIntentV2,
     UnitAbsentObservation,
@@ -100,7 +102,7 @@ class _ValidatedRecord:
     parent: ProviderProcessUseIntent
     intent: CodexProcessUseIntentV2
     previous_observed: CodexObservedProcessUseV2 | None
-    previous_proven_empty: CodexProvenEmptyProcessUse | None
+    previous_proven_empty: CodexProvenEmptyEvidence | None
     terminal: bool
 
 
@@ -146,7 +148,7 @@ def _validate_record(
             raise ValueError("process-use purpose is unsupported")
         previous_recorded_at = parent.intent_at
         previous_observed: CodexObservedProcessUseV2 | None = None
-        previous_proven_empty: CodexProvenEmptyProcessUse | None = None
+        previous_proven_empty: CodexProvenEmptyEvidence | None = None
         terminal = False
         for sequence, event in enumerate(record.events, start=1):
             if terminal:
@@ -337,7 +339,7 @@ def _check_empty_snapshot(
 
 
 def _same_manager(before: ManagerAnchorSnapshot, after: ManagerAnchorSnapshot) -> bool:
-    return before.model_dump(exclude={"observed_at"}) == after.model_dump(exclude={"observed_at"})
+    return same_retained_manager_identity(before, after)
 
 
 def _check_observation_bracket(
@@ -362,11 +364,11 @@ def _build_evidence(
     unit_before: UnitObservation,
     filesystem: CgroupV2SubtreeSnapshot,
     unit_after: UnitObservation,
-) -> CodexProvenEmptyProcessUse:
+) -> CodexProvenEmptyProcessUseV2:
     parent = item.parent
     intent = item.intent
     service_name = f"user@{capsule.runtime_uid}.service"
-    return CodexProvenEmptyProcessUse.model_validate(
+    return CodexProvenEmptyProcessUseV2.model_validate(
         {
             "process_use_id": parent.process_use_id,
             "runtime_id": parent.runtime_id,
@@ -404,10 +406,17 @@ def _build_evidence(
             "main_pid_start_time_before": manager_before.main_pid_start_time,
             "main_pid_start_time_after": manager_after.main_pid_start_time,
             "proc_main_pid_cgroup": manager_before.proc_main_pid_cgroup,
-            "manager_cgroup_namespace": manager_before.manager_cgroup_namespace,
+            "attestation_version": 1,
             "observer_cgroup_namespace": manager_before.observer_cgroup_namespace,
-            "manager_mount_namespace": manager_before.manager_mount_namespace,
             "observer_mount_namespace": manager_before.observer_mount_namespace,
+            "user_manager_init_scope_control_group": (
+                manager_before.user_manager_init_scope_control_group
+            ),
+            "mount_id_set_sha256": manager_before.mount_id_set_sha256,
+            "mount_count": manager_before.mount_count,
+            "mountinfo_attempts": manager_before.mountinfo_attempts,
+            "attested_cgroup2_mount_id": manager_before.cgroup2_mount_id,
+            "manager_peer_binding": "NONE",
             "cgroup2_filesystem": "cgroup2",
             "cgroup2_mount_root": "/",
             "cgroup2_mount_id": filesystem.cgroup2_mount_id,
@@ -429,8 +438,8 @@ def _build_evidence(
 
 
 def _validate_direct_terminal_identity(
-    evidence: CodexProvenEmptyProcessUse,
-    previous: CodexProvenEmptyProcessUse,
+    evidence: CodexProvenEmptyEvidence,
+    previous: CodexProvenEmptyEvidence,
 ) -> None:
     previous_unit = previous.unit_observation_after
     fresh_units = (evidence.unit_observation_before, evidence.unit_observation_after)
@@ -678,7 +687,7 @@ async def recover_profile_process_use_session(
             check_authority()
 
         appended: list[ProviderProcessUseEvent] = []
-        evidences: dict[str, CodexProvenEmptyProcessUse] = {}
+        evidences: dict[str, CodexProvenEmptyProcessUseV2] = {}
         final_snapshots: dict[str, CgroupV2SubtreeSnapshot] = {}
         with ExitStack() as resources:
             check_authority()
@@ -733,13 +742,16 @@ async def recover_profile_process_use_session(
                         filesystem=filesystem,
                         unit_after=after,
                     )
-                    evidence = validate_proven_empty_process_use(
+                    checked_evidence = validate_proven_empty_process_use(
                         evidence,
                         item.parent,
                         item.intent,
                         capsule,
                         item.previous_observed,
                     )
+                    if type(checked_evidence) is not CodexProvenEmptyProcessUseV2:
+                        raise ValueError("fresh PROVEN_EMPTY evidence must be V2")
+                    evidence = checked_evidence
                     if item.terminal and item.previous_observed is None:
                         if item.previous_proven_empty is None:
                             raise ValueError(

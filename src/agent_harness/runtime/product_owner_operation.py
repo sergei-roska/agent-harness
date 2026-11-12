@@ -26,6 +26,7 @@ from agent_harness.providers.codex.manager_context import (
     ManagerAnchorSnapshot,
     PinnedManagerAnchor,
     pinned_manager_anchor,
+    same_retained_manager_identity,
 )
 from agent_harness.providers.codex.process_use import (
     CgroupSubtreeAbsent,
@@ -292,8 +293,8 @@ class OwnerOperationLaunchEvidence:
         )
         if observed != self.observed:
             raise ProductOwnerOperationError("typed OBSERVED differs from journal readback")
-        if self.manager_anchor_identity.model_dump(exclude={"observed_at"}) != (
-            pins.manager_anchor_identity.model_dump(exclude={"observed_at"})
+        if not same_retained_manager_identity(
+            self.manager_anchor_identity, pins.manager_anchor_identity
         ):
             raise ProductOwnerOperationError("manager-anchor identity changed during launch")
 
@@ -433,8 +434,7 @@ class _ProductOwnerActiveCleanupGuard:
         if type(anchor) is not PinnedManagerAnchor:
             raise ProductOwnerOperationError("active cleanup requires a pinned manager anchor")
         if anchor.capsule_digest != binding.pins.capsule_digest or (
-            anchor.before.model_dump(exclude={"observed_at"})
-            != binding.pins.manager_anchor_identity.model_dump(exclude={"observed_at"})
+            not same_retained_manager_identity(anchor.before, binding.pins.manager_anchor_identity)
         ):
             raise ProductOwnerOperationError("live manager anchor differs from retained identity")
         lock_source = binding.profile_lock
@@ -1323,9 +1323,7 @@ class ProductOwnerOperationCoordinator:
             raise ProductOwnerOperationError(
                 "exact observations do not bracket the cgroup snapshot"
             )
-        if manager_before.model_dump(exclude={"observed_at"}) != (
-            manager_after.model_dump(exclude={"observed_at"})
-        ):
+        if not same_retained_manager_identity(manager_before, manager_after):
             raise ProductOwnerOperationError("manager identity changed during empty-scope proof")
         if isinstance(before, UnitAbsentObservation) and not isinstance(
             after, UnitAbsentObservation

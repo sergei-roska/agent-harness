@@ -6,7 +6,10 @@ from contextlib import AbstractAsyncContextManager
 from typing import Any, Literal, Protocol
 
 from agent_harness.contracts.common import ContractModel
-from agent_harness.providers.codex.manager_context import PinnedManagerAnchor
+from agent_harness.providers.codex.manager_context import (
+    PinnedManagerAnchor,
+    same_retained_manager_identity,
+)
 from agent_harness.providers.codex.process_use import (
     CodexObservedProcessUseV2,
     CodexProcessUseIntentV2,
@@ -176,9 +179,7 @@ async def _request_stop_active_exact_unit(
         raise ExactUnitObservationError("active stop evidence differs from its owner pins")
     checked = validate_process_use_intent(intent, parent, capsule)
     observed = validate_observed_process_use_v2(observed, parent, checked, capsule)
-    if anchor.before.model_dump(exclude={"observed_at"}) != pins.manager_anchor_identity.model_dump(
-        exclude={"observed_at"}
-    ):
+    if not same_retained_manager_identity(anchor.before, pins.manager_anchor_identity):
         raise ExactUnitObservationError("live manager anchor differs from retained identity")
     anchor._validate_stop_unit(checked.unit_name)
     verify_capsule_physical_identities(capsule)

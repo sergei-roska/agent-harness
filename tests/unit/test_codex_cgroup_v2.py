@@ -737,3 +737,19 @@ def test_events_path_replacement_during_bracket_is_unresolved(tmp_path: Path) ->
 
     with pytest.raises(CgroupV2ObservationError):
         _observe(context, source=replace_events)
+
+
+def test_mountinfo_accepts_nsfs_pseudo_roots_but_not_other_noncanonical_roots() -> None:
+    from agent_harness.providers.codex.cgroup_v2 import (
+        CgroupV2ObservationError,
+        _parse_mountinfo,
+    )
+
+    base = "36 28 0:30 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n"
+    nsfs = "3019 578 0:5 mnt:[4026533445] /run/snapd/ns/cups.mnt rw - nsfs nsfs rw\n"
+    entries = _parse_mountinfo((base + nsfs).encode("ascii"))
+    assert [entry.root for entry in entries] == ["/", "mnt:[4026533445]"]
+    for bad_root in ("mnt:[x]", "relative", "mnt:[1]/x", "MNT:[1]", "mnt:1"):
+        bad = f"3019 578 0:5 {bad_root} /run/x rw - nsfs nsfs rw\n"
+        with pytest.raises(CgroupV2ObservationError):
+            _parse_mountinfo((base + bad).encode("ascii"))

@@ -11,18 +11,27 @@ import os
 import re
 import select
 import stat
+import struct
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import ExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from agent_harness.contracts.common import AwareUtcTimestamp, ContractModel
+from agent_harness.providers.codex.cgroup_v2 import (
+    MAX_MOUNTINFO_BYTES,
+    CgroupV2ObservationError,
+    _parse_mountinfo,
+)
 from agent_harness.providers.codex.process_use import (
+    INITIAL_CGROUP_NAMESPACE_INODE,
+    MAX_MOUNT_VIEW_ATTEMPTS,
+    NSFS_MAGIC,
     CodexProcessUseIntentV2,
     NamespaceDeviceInode,
     _CanonicalCgroupPathText,
@@ -47,6 +56,10 @@ _DECIMAL = re.compile(r"^(?:0|[1-9][0-9]*)$")
 _POSITIVE_DECIMAL = re.compile(r"^[1-9][0-9]*$")
 _VALID_PROCESS_STATES = frozenset("RSDTtWKPI")
 _NAMESPACE_NAMES = ("cgroup", "mnt")
+_DELETED_MARKER = " (deleted)"
+_RETAINED_AUDIT_FIELDS = frozenset(
+    {"observed_at", "mount_id_set_sha256", "mount_count", "mountinfo_attempts"}
+)
 _MFD_CLOEXEC = 0x0001
 _MFD_ALLOW_SEALING = 0x0002
 _F_ADD_SEALS = 1033
@@ -56,6 +69,30 @@ _SYSTEMCTL_SNAPSHOT_SEALS = 0x0001 | 0x0002 | 0x0004 | 0x0008
 
 class ManagerContextUnavailableError(RuntimeError):
     """A stable, pinned local user-manager observation could not be established."""
+
+
+type AttestationReason = Literal[
+    "HARNESS_CGROUPNS_NOT_INITIAL",
+    "MANAGER_QUERY_FAILED",
+    "MANAGER_ROOT_MISMATCH",
+    "MANAGER_ROOT_IDENTITY_CHANGED",
+    "PROC_CGROUP_MALFORMED",
+    "PROC_CGROUP_MISMATCH",
+    "MANAGER_PROCESS_UNSTABLE",
+    "MOUNTINFO_MALFORMED",
+    "CGROUP2_MOUNT_INVALID",
+    "MOUNT_VIEW_MISMATCH",
+    "MOUNT_VIEW_UNSTABLE",
+    "NAMESPACE_CHANGED",
+]
+
+
+class ManagerAttestationError(ManagerContextUnavailableError):
+    """An unprivileged manager-root attestation check refused with a closed reason code."""
+
+    def __init__(self, reason: AttestationReason, message: str) -> None:
+        super().__init__(message)
+        self.reason: AttestationReason = reason
 
 
 class _QueryRunner(Protocol):
@@ -74,7 +111,20 @@ class _ProcReader(Protocol):
 
 
 class _NamespaceOpener(Protocol):
-    def __call__(self, pid: int | None, name: str) -> int: ...
+    """Opens one of the Harness's own namespace links; manager links are never opened."""
+
+    def __call__(self, name: str) -> int: ...
+
+
+@dataclass(frozen=True)
+class _NamespaceFacts:
+    filesystem_magic: int
+    device: int
+    inode: int
+
+
+class _NamespaceProbe(Protocol):
+    def __call__(self, fd: int) -> _NamespaceFacts: ...
 
 
 class _PidfdOpener(Protocol):
@@ -82,20 +132,62 @@ class _PidfdOpener(Protocol):
 
 
 class ManagerAnchorSnapshot(ContractModel):
-    """One validated set of local manager and process facts, without boundary authority."""
+    """One validated set of attested local manager and process facts, without boundary authority.
 
+    Attestation version 1 carries no manager namespace descriptor identity: the manager's cgroup
+    paths and mount view are attested from data an unprivileged process can read.
+    """
+
+    attestation_version: Literal[1] = 1
     manager_control_group: _CanonicalCgroupPathText
     user_service_control_group: _CanonicalCgroupPathText
+    user_manager_init_scope_control_group: _CanonicalCgroupPathText
     user_service_unit_name: str
     user_service_main_pid: int = Field(strict=True, ge=1, le=2**31 - 1)
     main_pid_start_time: int = Field(strict=True, ge=1, le=2**63 - 1)
     proc_main_pid_cgroup: _CanonicalCgroupPathText
-    manager_cgroup_namespace: NamespaceDeviceInode
     observer_cgroup_namespace: NamespaceDeviceInode
-    manager_mount_namespace: NamespaceDeviceInode
     observer_mount_namespace: NamespaceDeviceInode
     manager_control_group_root_identity: PhysicalIdentity
+    cgroup2_mount_id: int = Field(strict=True, ge=1, le=2**63 - 1)
+    cgroup2_mount_point: _CanonicalCgroupPathText
+    mount_id_set_sha256: str = Field(
+        strict=True, min_length=64, max_length=64, pattern="^[0-9a-f]{64}$"
+    )
+    mount_count: int = Field(strict=True, ge=1, le=2**31 - 1)
+    mountinfo_attempts: int = Field(strict=True, ge=1, le=MAX_MOUNT_VIEW_ATTEMPTS)
     observed_at: AwareUtcTimestamp
+
+    @model_validator(mode="after")
+    def validate_attested_equations(self) -> ManagerAnchorSnapshot:
+        if (
+            self.manager_control_group != self.user_service_control_group
+            or self.user_manager_init_scope_control_group
+            != f"{self.manager_control_group}/init.scope"
+            or self.proc_main_pid_cgroup != self.user_manager_init_scope_control_group
+        ):
+            raise ValueError("attested manager ControlGroup equation is inconsistent")
+        if self.observer_cgroup_namespace.inode != INITIAL_CGROUP_NAMESPACE_INODE:
+            raise ValueError("Harness cgroup namespace is not the initial cgroup namespace")
+        return self
+
+    def retained_identity(self) -> dict[str, Any]:
+        """The stable attested facts compared across captures, without timestamps or audit data."""
+        return self.model_dump(exclude=set(_RETAINED_AUDIT_FIELDS))
+
+
+def same_retained_manager_identity(left: object, right: object) -> bool:
+    """The one shared comparison of retained manager-anchor identity.
+
+    Both operands must be exactly a `ManagerAnchorSnapshot`. The comparison ignores the capture
+    timestamp and the audit-only mount-set digest, count and attempts, and compares every other
+    attested fact, including the cgroup2 mount ID and the Harness namespace identities.
+    """
+    return (
+        type(left) is ManagerAnchorSnapshot
+        and type(right) is ManagerAnchorSnapshot
+        and left.retained_identity() == right.retained_identity()
+    )
 
 
 @dataclass(frozen=True)
@@ -132,9 +224,7 @@ class PinnedManagerAnchor:
         if self._closed:
             raise ManagerContextUnavailableError("pinned manager context is already closed")
         snapshot = await self._revalidator()
-        if snapshot.model_dump(exclude={"observed_at"}) != self.before.model_dump(
-            exclude={"observed_at"}
-        ):
+        if not same_retained_manager_identity(snapshot, self.before):
             raise ManagerContextUnavailableError("manager or process identity changed")
         self.after = snapshot
         self._close_ready = True
@@ -225,8 +315,14 @@ class _ExactUnitStopCapability:
 
 @dataclass(frozen=True)
 class _ProcessFacts:
+    """Identity facts of the pinned manager process.
+
+    The scheduler state is validated as live on every read but is not part of the identity: a
+    busy manager legitimately moves between S, R and D between two reads.
+    """
+
     pid: int
-    state: str
+    state: str = field(compare=False)
     start_time: int
     cgroup: str
 
@@ -238,6 +334,22 @@ class _ServiceProperties:
     active_state: str
     control_group: str
     main_pid: int
+
+
+@dataclass(frozen=True)
+class _ManagerQueries:
+    user_root: str
+    init_scope: str
+    service: _ServiceProperties
+
+
+@dataclass(frozen=True)
+class _MountView:
+    mount_id_set_sha256: str
+    mount_count: int
+    cgroup2_mount_id: int
+    cgroup2_mount_point: str
+    attempts: int
 
 
 @dataclass(frozen=True)
@@ -280,6 +392,24 @@ def _unavailable(
     if error is not None:
         result.__cause__ = error
     return result
+
+
+def _refuse(
+    reason: AttestationReason, message: str, error: BaseException | None = None
+) -> ManagerAttestationError:
+    result = ManagerAttestationError(reason, message)
+    if error is not None:
+        result.__cause__ = error
+    return result
+
+
+def _as_attestation_error(
+    error: ManagerContextUnavailableError, reason: AttestationReason
+) -> ManagerAttestationError:
+    """Keep an already classified refusal; otherwise classify an existing base-class refusal."""
+    if isinstance(error, ManagerAttestationError):
+        return error
+    return _refuse(reason, str(error), error)
 
 
 def _canonical_cgroup_path(value: str) -> str:
@@ -375,19 +505,26 @@ def _parse_proc_cgroup(payload: bytes, manager_root: str) -> str:
     try:
         text = payload.decode("ascii")
     except UnicodeDecodeError as error:
-        raise _unavailable("manager proc cgroup is not ASCII", error)
+        raise _refuse("PROC_CGROUP_MALFORMED", "manager proc cgroup is not ASCII", error)
     if not text or not text.endswith("\n") or "\x00" in text or "\r" in text:
-        raise _unavailable("manager proc cgroup is malformed")
+        raise _refuse("PROC_CGROUP_MALFORMED", "manager proc cgroup is malformed")
     lines = text[:-1].split("\n")
     if len(lines) != 1:
-        raise _unavailable("manager proc cgroup must contain one unified entry")
+        raise _refuse("PROC_CGROUP_MALFORMED", "manager proc cgroup must contain one unified entry")
     fields = lines[0].split(":", 2)
     if len(fields) != 3 or fields[0] != "0" or fields[1] != "":
-        raise _unavailable("manager proc cgroup is not a unified hierarchy")
-    cgroup = _canonical_cgroup_path(fields[2])
+        raise _refuse("PROC_CGROUP_MALFORMED", "manager proc cgroup is not a unified hierarchy")
+    if fields[2].endswith(_DELETED_MARKER):
+        raise _refuse("PROC_CGROUP_MALFORMED", "manager proc cgroup path is marked deleted")
+    try:
+        cgroup = _canonical_cgroup_path(fields[2])
+    except ManagerContextUnavailableError as error:
+        raise _refuse("PROC_CGROUP_MALFORMED", "manager proc cgroup path is noncanonical", error)
     expected = f"{manager_root.rstrip('/')}/init.scope"
     if cgroup != expected:
-        raise _unavailable("manager process is not in the exact init.scope cgroup")
+        raise _refuse(
+            "PROC_CGROUP_MISMATCH", "manager process is not in the exact init.scope cgroup"
+        )
     return cgroup
 
 
@@ -456,25 +593,87 @@ def _verify_directory_chain(opened: Sequence[_OpenedDirectory]) -> None:
             raise _unavailable("cannot recheck the manager ControlGroup path", error)
 
 
-def _open_namespace_fd(pid: int | None, name: str) -> int:
+def _open_namespace_fd(name: str) -> int:
+    """Open one of the Harness's own namespace links; manager namespace links are never opened."""
     if name not in _NAMESPACE_NAMES:
         raise _unavailable("unsupported namespace name")
-    proc_pid = "self" if pid is None else str(pid)
-    path = f"/proc/{proc_pid}/ns/{name}"
+    path = f"/proc/self/ns/{name}"
     try:
         return os.open(path, os.O_RDONLY | os.O_CLOEXEC)
     except OSError as error:
-        raise _unavailable("cannot open a required process namespace", error)
+        if name == "cgroup":
+            raise _refuse(
+                "HARNESS_CGROUPNS_NOT_INITIAL", "cannot open the Harness cgroup namespace", error
+            )
+        raise _unavailable("cannot open a required Harness namespace", error)
 
 
-def _namespace_identity(fd: int) -> NamespaceDeviceInode:
+def _probe_namespace_fd(fd: int) -> _NamespaceFacts:
     try:
         info = os.fstat(fd)
-    except OSError as error:
+        libc = ctypes.CDLL(None, use_errno=True)
+        fstatfs = libc.fstatfs
+        fstatfs.argtypes = (ctypes.c_int, ctypes.c_void_p)
+        fstatfs.restype = ctypes.c_int
+        buffer = ctypes.create_string_buffer(256)
+        if fstatfs(fd, ctypes.addressof(buffer)) != 0:
+            error_number = ctypes.get_errno()
+            raise OSError(error_number, os.strerror(error_number))
+    except (AttributeError, OSError) as error:
         raise _unavailable("cannot inspect a held namespace descriptor", error)
-    if info.st_ino <= 0:
+    (magic,) = struct.unpack_from("@l", buffer.raw)
+    return _NamespaceFacts(magic & 0xFFFFFFFF, info.st_dev, info.st_ino)
+
+
+def _namespace_identity(facts: _NamespaceFacts) -> NamespaceDeviceInode:
+    if facts.inode <= 0:
         raise _unavailable("namespace descriptor has an invalid inode")
-    return NamespaceDeviceInode(device=info.st_dev, inode=info.st_ino)
+    return NamespaceDeviceInode(device=facts.device, inode=facts.inode)
+
+
+def _require_initial_cgroup_namespace(facts: _NamespaceFacts) -> None:
+    if facts.filesystem_magic != NSFS_MAGIC or facts.inode != INITIAL_CGROUP_NAMESPACE_INODE:
+        raise _refuse(
+            "HARNESS_CGROUPNS_NOT_INITIAL",
+            "the Harness is not in the initial cgroup namespace",
+        )
+
+
+def _open_harness_namespaces(
+    stack: ExitStack,
+    opener: _NamespaceOpener,
+    probe: _NamespaceProbe,
+) -> dict[str, int]:
+    """Step 1: require the initial cgroup namespace and hold both Harness namespace links."""
+    opened: dict[str, int] = {}
+    for namespace in _NAMESPACE_NAMES:
+        fd = opener(namespace)
+        stack.callback(os.close, fd)
+        opened[namespace] = fd
+        facts = probe(fd)
+        if namespace == "cgroup":
+            _require_initial_cgroup_namespace(facts)
+    return opened
+
+
+def _reopen_and_check_harness_namespaces(
+    held: Mapping[str, int],
+    opener: _NamespaceOpener,
+    probe: _NamespaceProbe,
+) -> dict[str, NamespaceDeviceInode]:
+    current: dict[str, NamespaceDeviceInode] = {}
+    with ExitStack() as stack:
+        for namespace in _NAMESPACE_NAMES:
+            fd = opener(namespace)
+            stack.callback(os.close, fd)
+            facts = probe(fd)
+            if namespace == "cgroup":
+                _require_initial_cgroup_namespace(facts)
+            identity = _namespace_identity(facts)
+            if identity != _namespace_identity(probe(held[namespace])):
+                raise _refuse("NAMESPACE_CHANGED", "Harness namespace changed during observation")
+            current[namespace] = identity
+    return current
 
 
 def _open_pidfd(pid: int) -> int:
@@ -618,7 +817,7 @@ def _ensure_pidfd_live(fd: int) -> None:
     except OSError as error:
         raise _unavailable("cannot inspect the pinned MainPID", error)
     if events:
-        raise _unavailable("pinned user-manager MainPID has exited")
+        raise _refuse("MANAGER_PROCESS_UNSTABLE", "pinned user-manager MainPID has exited")
 
 
 def _parse_property_output(payload: bytes, expected: frozenset[str]) -> dict[str, str]:
@@ -672,7 +871,13 @@ def _parse_user_service(payload: bytes, unit_name: str) -> _ServiceProperties:
     )
 
 
-def _query_argv(systemctl_fd: int, *, user_manager: bool, service_unit: str) -> tuple[str, ...]:
+def _query_argv(
+    systemctl_fd: int,
+    *,
+    user_manager: bool,
+    service_unit: str,
+    init_scope: bool = False,
+) -> tuple[str, ...]:
     endpoint = "--user" if user_manager else "--system"
     properties = (
         ("ControlGroup",)
@@ -694,7 +899,9 @@ def _query_argv(systemctl_fd: int, *, user_manager: bool, service_unit: str) -> 
         "--no-ask-password",
         *(f"--property={name}" for name in properties),
     )
-    return command if user_manager else (*command, service_unit)
+    if user_manager:
+        return (*command, "init.scope") if init_scope else command
+    return (*command, service_unit)
 
 
 async def _read_bounded(stream: asyncio.StreamReader, limit: int) -> bytes:
@@ -843,8 +1050,8 @@ async def _await_systemctl_stop_cleanup(cleanup: asyncio.Task[None]) -> None:
                 raise
 
 
-def _proc_path(proc_root: Path, pid: int, filename: str) -> str:
-    if filename not in {"stat", "cgroup"}:
+def _proc_path(proc_root: Path, pid: int | Literal["self"], filename: str) -> str:
+    if filename not in {"stat", "cgroup", "mountinfo"}:
         raise _unavailable("unsupported manager proc filename")
     return str(proc_root / str(pid) / filename)
 
@@ -855,9 +1062,12 @@ def _read_process_facts(
     proc_root: Path,
     proc_reader: _ProcReader,
 ) -> _ProcessFacts:
-    stat_payload = proc_reader(_proc_path(proc_root, pid, "stat"), MAX_PROC_FILE_BYTES)
-    state, start_time = _parse_proc_stat(stat_payload, pid)
-    cgroup_payload = proc_reader(_proc_path(proc_root, pid, "cgroup"), MAX_PROC_FILE_BYTES)
+    try:
+        stat_payload = proc_reader(_proc_path(proc_root, pid, "stat"), MAX_PROC_FILE_BYTES)
+        state, start_time = _parse_proc_stat(stat_payload, pid)
+        cgroup_payload = proc_reader(_proc_path(proc_root, pid, "cgroup"), MAX_PROC_FILE_BYTES)
+    except ManagerContextUnavailableError as error:
+        raise _as_attestation_error(error, "MANAGER_PROCESS_UNSTABLE")
     cgroup = _parse_proc_cgroup(cgroup_payload, manager_root)
     return _ProcessFacts(pid, state, start_time, cgroup)
 
@@ -923,44 +1133,6 @@ def _recheck_pidfd(fd: int) -> None:
     _ensure_pidfd_live(fd)
 
 
-def _open_namespace_set(
-    pid: int,
-    stack: ExitStack,
-    namespace_opener: _NamespaceOpener,
-) -> dict[str, int]:
-    opened: dict[str, int] = {}
-    for namespace in _NAMESPACE_NAMES:
-        for target in (pid, None):
-            fd = namespace_opener(target, namespace)
-            stack.callback(os.close, fd)
-            opened[f"{target if target is not None else 'observer'}:{namespace}"] = fd
-    for namespace in _NAMESPACE_NAMES:
-        if _namespace_identity(opened[f"{pid}:{namespace}"]) != _namespace_identity(
-            opened[f"observer:{namespace}"]
-        ):
-            raise _unavailable("manager and observer namespaces do not match")
-    return opened
-
-
-def _reopen_and_check_namespaces(
-    pid: int,
-    held: Mapping[str, int],
-    namespace_opener: _NamespaceOpener,
-) -> dict[str, NamespaceDeviceInode]:
-    current: dict[str, NamespaceDeviceInode] = {}
-    with ExitStack() as stack:
-        for namespace in _NAMESPACE_NAMES:
-            for target in (pid, None):
-                fd = namespace_opener(target, namespace)
-                stack.callback(os.close, fd)
-                key = f"{target if target is not None else 'observer'}:{namespace}"
-                identity = _namespace_identity(fd)
-                if identity != _namespace_identity(held[key]):
-                    raise _unavailable("process namespace path changed during observation")
-                current[key] = identity
-    return current
-
-
 async def _query_manager_pair(
     capsule: RecoveryCapsule,
     systemctl_fd: int,
@@ -968,59 +1140,208 @@ async def _query_manager_pair(
     runtime_fd: int,
     runtime_directories: Sequence[_OpenedDirectory],
     runner: _QueryRunner,
-) -> tuple[str, _ServiceProperties]:
+) -> _ManagerQueries:
+    """Step 2: read `M`, `I` and `S` through the pinned systemctl, bracketed by directory checks."""
     env = {
         "PATH": capsule.scope.launcher_path,
         "XDG_RUNTIME_DIR": capsule.runtime_dir.path,
     }
     timeout = capsule.scope.command_timeout
     pass_fds = (systemctl_fd,)
+
+    def checked_runtime_directory(label: str) -> None:
+        _verify_directory_chain(runtime_directories)
+        if _identity(capsule.runtime_dir.path, os.fstat(runtime_fd)) != capsule.runtime_dir:
+            raise _unavailable(f"capsule runtime directory path changed during {label}")
+
     _verify_directory_chain(runtime_directories)
     if _identity(capsule.runtime_dir.path, os.fstat(runtime_fd)) != capsule.runtime_dir:
         raise _unavailable("capsule runtime directory descriptor identity changed")
-    user_payload = await runner(
-        _query_argv(systemctl_fd, user_manager=True, service_unit=service_unit),
-        env,
-        timeout,
-        pass_fds=pass_fds,
+    try:
+        user_payload = await runner(
+            _query_argv(systemctl_fd, user_manager=True, service_unit=service_unit),
+            env,
+            timeout,
+            pass_fds=pass_fds,
+        )
+    except ManagerContextUnavailableError as error:
+        raise _as_attestation_error(error, "MANAGER_QUERY_FAILED")
+    checked_runtime_directory("user query")
+    try:
+        init_payload = await runner(
+            _query_argv(
+                systemctl_fd, user_manager=True, service_unit=service_unit, init_scope=True
+            ),
+            env,
+            timeout,
+            pass_fds=pass_fds,
+        )
+    except ManagerContextUnavailableError as error:
+        raise _as_attestation_error(error, "MANAGER_QUERY_FAILED")
+    checked_runtime_directory("init.scope query")
+    try:
+        service_payload = await runner(
+            _query_argv(systemctl_fd, user_manager=False, service_unit=service_unit),
+            env,
+            timeout,
+            pass_fds=pass_fds,
+        )
+    except ManagerContextUnavailableError as error:
+        raise _as_attestation_error(error, "MANAGER_QUERY_FAILED")
+    checked_runtime_directory("service query")
+    try:
+        return _ManagerQueries(
+            user_root=_parse_user_manager(user_payload),
+            init_scope=_parse_user_manager(init_payload),
+            service=_parse_user_service(service_payload, service_unit),
+        )
+    except ManagerContextUnavailableError as error:
+        raise _as_attestation_error(error, "MANAGER_QUERY_FAILED")
+
+
+def _require_manager_path_equation(queries: _ManagerQueries, expected_root: str) -> None:
+    """Step 3: `M`, `S` and the expected root are equal and `I` is that root plus `/init.scope`."""
+    if (
+        queries.user_root != expected_root
+        or queries.service.control_group != expected_root
+        or queries.init_scope != f"{expected_root}/init.scope"
+    ):
+        raise _refuse(
+            "MANAGER_ROOT_MISMATCH",
+            "user and system manager ControlGroup roots do not match intent",
+        )
+
+
+type _MountSnapshot = tuple[frozenset[int], tuple[int, int, int, int, str, str, str, str]]
+
+
+def _read_mount_snapshot(
+    label: int | Literal["self"],
+    capsule: RecoveryCapsule,
+    proc_root: Path,
+    proc_reader: _ProcReader,
+) -> _MountSnapshot:
+    """Read and strictly parse one process's mountinfo into its comparable mount view."""
+    payload = proc_reader(_proc_path(proc_root, label, "mountinfo"), MAX_MOUNTINFO_BYTES)
+    try:
+        entries = _parse_mountinfo(payload)
+    except CgroupV2ObservationError as error:
+        raise _refuse("MOUNTINFO_MALFORMED", "mountinfo is malformed or unsupported", error)
+    cgroup_root = capsule.cgroup_root.path
+    cgroup2 = [entry for entry in entries if entry.filesystem == "cgroup2"]
+    if len(cgroup2) != 1:
+        raise _refuse("CGROUP2_MOUNT_INVALID", "mountinfo must contain exactly one cgroup2 mount")
+    entry = cgroup2[0]
+    nested_prefix = cgroup_root.rstrip("/") + "/"
+    if (
+        entry.mount_point != cgroup_root
+        or entry.root != "/"
+        or any(other.mount_point.startswith(nested_prefix) for other in entries)
+    ):
+        raise _refuse(
+            "CGROUP2_MOUNT_INVALID",
+            "cgroup2 mount is not a full-root mount at the pinned root without nested mounts",
+        )
+    return (
+        frozenset(item.mount_id for item in entries),
+        (
+            entry.mount_id,
+            entry.parent_id,
+            entry.major,
+            entry.minor,
+            entry.root,
+            entry.mount_point,
+            entry.filesystem,
+            entry.source,
+        ),
     )
-    _verify_directory_chain(runtime_directories)
-    if _identity(capsule.runtime_dir.path, os.fstat(runtime_fd)) != capsule.runtime_dir:
-        raise _unavailable("capsule runtime directory path changed during user query")
-    service_payload = await runner(
-        _query_argv(systemctl_fd, user_manager=False, service_unit=service_unit),
-        env,
-        timeout,
-        pass_fds=pass_fds,
-    )
-    _verify_directory_chain(runtime_directories)
-    if _identity(capsule.runtime_dir.path, os.fstat(runtime_fd)) != capsule.runtime_dir:
-        raise _unavailable("capsule runtime directory path changed during service query")
-    return _parse_user_manager(user_payload), _parse_user_service(service_payload, service_unit)
+
+
+def _attest_mount_view(
+    pid: int,
+    capsule: RecoveryCapsule,
+    proc_root: Path,
+    proc_reader: _ProcReader,
+    pidfd: int,
+) -> _MountView:
+    """Step 6: manager and Harness mountinfo must agree in two consecutive read pairs.
+
+    Up to `MAX_MOUNT_VIEW_ATTEMPTS` attempts are made; each passing attempt itself consists of two
+    matching read pairs, so a retry never weakens the check.
+    """
+    cross_process_difference = False
+    for attempt in range(1, MAX_MOUNT_VIEW_ATTEMPTS + 1):
+        pairs: list[tuple[_MountSnapshot, _MountSnapshot]] = []
+        for _ in range(2):
+            try:
+                manager = _read_mount_snapshot(pid, capsule, proc_root, proc_reader)
+                harness = _read_mount_snapshot("self", capsule, proc_root, proc_reader)
+            except ManagerAttestationError:
+                raise
+            except ManagerContextUnavailableError as error:
+                _recheck_pidfd(pidfd)
+                raise _refuse("MOUNTINFO_MALFORMED", "mountinfo cannot be read", error)
+            pairs.append((manager, harness))
+        cross_process_difference = any(manager != harness for manager, harness in pairs)
+        if not cross_process_difference and pairs[0] == pairs[1]:
+            ids, entry = pairs[0][0]
+            digest = hashlib.sha256("".join(f"{item}\n" for item in sorted(ids)).encode("ascii"))
+            return _MountView(
+                mount_id_set_sha256=digest.hexdigest(),
+                mount_count=len(ids),
+                cgroup2_mount_id=entry[0],
+                cgroup2_mount_point=entry[5],
+                attempts=attempt,
+            )
+        _recheck_pidfd(pidfd)
+    if cross_process_difference:
+        raise _refuse(
+            "MOUNT_VIEW_MISMATCH", "manager and Harness mount views differ after all attempts"
+        )
+    raise _refuse("MOUNT_VIEW_UNSTABLE", "mount view changed between reads in every attempt")
 
 
 def _snapshot(
     manager_root: str,
     service_unit: str,
-    service: _ServiceProperties,
+    queries: _ManagerQueries,
     facts: _ProcessFacts,
     namespace_ids: Mapping[str, NamespaceDeviceInode],
     manager_identity: PhysicalIdentity,
+    mount_view: _MountView,
 ) -> ManagerAnchorSnapshot:
     return ManagerAnchorSnapshot(
         manager_control_group=manager_root,
-        user_service_control_group=service.control_group,
+        user_service_control_group=queries.service.control_group,
+        user_manager_init_scope_control_group=queries.init_scope,
         user_service_unit_name=service_unit,
-        user_service_main_pid=service.main_pid,
+        user_service_main_pid=queries.service.main_pid,
         main_pid_start_time=facts.start_time,
         proc_main_pid_cgroup=facts.cgroup,
-        manager_cgroup_namespace=namespace_ids[f"{service.main_pid}:cgroup"],
-        observer_cgroup_namespace=namespace_ids["observer:cgroup"],
-        manager_mount_namespace=namespace_ids[f"{service.main_pid}:mnt"],
-        observer_mount_namespace=namespace_ids["observer:mnt"],
+        observer_cgroup_namespace=namespace_ids["cgroup"],
+        observer_mount_namespace=namespace_ids["mnt"],
         manager_control_group_root_identity=manager_identity,
+        cgroup2_mount_id=mount_view.cgroup2_mount_id,
+        cgroup2_mount_point=mount_view.cgroup2_mount_point,
+        mount_id_set_sha256=mount_view.mount_id_set_sha256,
+        mount_count=mount_view.mount_count,
+        mountinfo_attempts=mount_view.attempts,
         observed_at=datetime.now(UTC),
     )
+
+
+def _verify_manager_root_chain(
+    directories: Sequence[_OpenedDirectory],
+    manager_fd: int,
+    manager_root_identity: PhysicalIdentity,
+) -> None:
+    """Step 4 recheck: the held manager-root chain and descriptor still name the pinned root."""
+    try:
+        _verify_directory_chain(directories)
+        if _identity(manager_root_identity.path, os.fstat(manager_fd)) != manager_root_identity:
+            raise _unavailable("manager ControlGroup root descriptor changed")
+    except ManagerContextUnavailableError as error:
+        raise _as_attestation_error(error, "MANAGER_ROOT_IDENTITY_CHANGED")
 
 
 async def _capture_stable_snapshot(
@@ -1041,20 +1362,23 @@ async def _capture_stable_snapshot(
     proc_reader: _ProcReader,
     namespace_fds: Mapping[str, int],
     namespace_opener: _NamespaceOpener,
+    namespace_probe: _NamespaceProbe,
     runner: _QueryRunner,
 ) -> ManagerAnchorSnapshot:
+    """One complete attestation: Harness namespaces, process facts, mount view and managers."""
+    namespaces = _reopen_and_check_harness_namespaces(
+        namespace_fds, namespace_opener, namespace_probe
+    )
     _recheck_pidfd(pidfd)
     facts_before = _read_process_facts(
         expected_service.main_pid, expected_manager_root, proc_root, proc_reader
     )
-    namespaces = _reopen_and_check_namespaces(
-        expected_service.main_pid, namespace_fds, namespace_opener
+    mount_view = _attest_mount_view(
+        expected_service.main_pid, capsule, proc_root, proc_reader, pidfd
     )
-    _verify_directory_chain(directories)
-    if _identity(manager_root_identity.path, os.fstat(manager_fd)) != manager_root_identity:
-        raise _unavailable("manager ControlGroup root descriptor changed")
+    _verify_manager_root_chain(directories, manager_fd, manager_root_identity)
 
-    user_root, service = await _query_manager_pair(
+    queries = await _query_manager_pair(
         capsule,
         systemctl_fd,
         service_unit,
@@ -1062,26 +1386,28 @@ async def _capture_stable_snapshot(
         runtime_directories,
         runner,
     )
-    if user_root != expected_manager_root or service != expected_service:
-        raise _unavailable("systemd manager properties changed during observation")
+    _require_manager_path_equation(queries, expected_manager_root)
+    if queries.service != expected_service:
+        raise _refuse("MANAGER_PROCESS_UNSTABLE", "systemd manager properties changed")
 
     facts_after = _read_process_facts(
         expected_service.main_pid, expected_manager_root, proc_root, proc_reader
     )
-    namespaces_after = _reopen_and_check_namespaces(
-        expected_service.main_pid, namespace_fds, namespace_opener
+    namespaces_after = _reopen_and_check_harness_namespaces(
+        namespace_fds, namespace_opener, namespace_probe
     )
-    _verify_directory_chain(directories)
+    _verify_manager_root_chain(directories, manager_fd, manager_root_identity)
     if facts_after != facts_before or namespaces_after != namespaces:
-        raise _unavailable("manager process identity changed during observation")
+        raise _refuse("MANAGER_PROCESS_UNSTABLE", "manager process identity changed")
     _recheck_pidfd(pidfd)
     return _snapshot(
         expected_manager_root,
         service_unit,
-        expected_service,
+        queries,
         facts_after,
         namespaces_after,
         manager_identity,
+        mount_view,
     )
 
 
@@ -1094,6 +1420,7 @@ async def pinned_manager_anchor(
     _query_runner: _QueryRunner | None = None,
     _proc_reader: _ProcReader | None = None,
     _namespace_opener: _NamespaceOpener | None = None,
+    _namespace_probe: _NamespaceProbe | None = None,
     _pidfd_opener: _PidfdOpener | None = None,
     _proc_root: Path = Path("/proc"),
 ) -> AsyncIterator[PinnedManagerAnchor]:
@@ -1112,13 +1439,15 @@ async def pinned_manager_anchor(
     runner = _run_systemctl_query if _query_runner is None else _query_runner
     proc_reader = _read_proc_file if _proc_reader is None else _proc_reader
     namespace_opener = _namespace_opener or _open_namespace_fd
+    namespace_probe = _namespace_probe or _probe_namespace_fd
     pidfd_opener = _pidfd_opener or _open_pidfd
     service_unit = f"user@{capsule.runtime_uid}.service"
     with ExitStack() as stack:
+        namespace_fds = _open_harness_namespaces(stack, namespace_opener, namespace_probe)
         systemctl_fd = _open_pinned_systemctl(capsule, stack)
         runtime_directories, runtime_fd = _open_verified_directory(capsule.runtime_dir, stack)
         verify_capsule_physical_identities(capsule)
-        user_root_before, service_before = await _query_manager_pair(
+        queries_before = await _query_manager_pair(
             capsule,
             systemctl_fd,
             service_unit,
@@ -1126,19 +1455,19 @@ async def pinned_manager_anchor(
             runtime_directories,
             runner,
         )
+        service_before = queries_before.service
         expected_root = checked_intent.manager_control_group_root
-        if user_root_before != expected_root or service_before.control_group != expected_root:
-            raise _unavailable("user and system manager ControlGroup roots do not match intent")
-        if service_before.unit_id != service_unit:
-            raise _unavailable("system manager returned the wrong user service")
+        _require_manager_path_equation(queries_before, expected_root)
 
-        directories, manager_fd, manager_identity = _open_manager_root(
-            capsule, expected_root, checked_intent.manager_control_group_root_identity, stack
-        )
+        try:
+            directories, manager_fd, manager_identity = _open_manager_root(
+                capsule, expected_root, checked_intent.manager_control_group_root_identity, stack
+            )
+        except ManagerContextUnavailableError as error:
+            raise _as_attestation_error(error, "MANAGER_ROOT_IDENTITY_CHANGED")
         pidfd = pidfd_opener(service_before.main_pid)
         stack.callback(os.close, pidfd)
         _recheck_pidfd(pidfd)
-        namespace_fds = _open_namespace_set(service_before.main_pid, stack, namespace_opener)
 
         before = await _capture_stable_snapshot(
             capsule=capsule,
@@ -1157,6 +1486,7 @@ async def pinned_manager_anchor(
             proc_reader=proc_reader,
             namespace_fds=namespace_fds,
             namespace_opener=namespace_opener,
+            namespace_probe=namespace_probe,
             runner=runner,
         )
 
@@ -1178,6 +1508,7 @@ async def pinned_manager_anchor(
                 proc_reader=proc_reader,
                 namespace_fds=namespace_fds,
                 namespace_opener=namespace_opener,
+                namespace_probe=namespace_probe,
                 runner=runner,
             )
 
@@ -1224,6 +1555,7 @@ async def prelaunch_manager_root(
     _query_runner: _QueryRunner | None = None,
     _proc_reader: _ProcReader | None = None,
     _namespace_opener: _NamespaceOpener | None = None,
+    _namespace_probe: _NamespaceProbe | None = None,
     _pidfd_opener: _PidfdOpener | None = None,
     _proc_root: Path = Path("/proc"),
 ) -> AsyncIterator[PrelaunchManagerRoot]:
@@ -1241,15 +1573,17 @@ async def prelaunch_manager_root(
     runner = _run_systemctl_query if _query_runner is None else _query_runner
     proc_reader = _read_proc_file if _proc_reader is None else _proc_reader
     namespace_opener = _namespace_opener or _open_namespace_fd
+    namespace_probe = _namespace_probe or _probe_namespace_fd
     pidfd_opener = _pidfd_opener or _open_pidfd
     service_unit = f"user@{checked_capsule.runtime_uid}.service"
     with ExitStack() as stack:
+        namespace_fds = _open_harness_namespaces(stack, namespace_opener, namespace_probe)
         systemctl_fd = _open_pinned_systemctl(checked_capsule, stack)
         runtime_directories, runtime_fd = _open_verified_directory(
             checked_capsule.runtime_dir, stack
         )
         verify_capsule_physical_identities(checked_capsule)
-        manager_root, service = await _query_manager_pair(
+        queries = await _query_manager_pair(
             checked_capsule,
             systemctl_fd,
             service_unit,
@@ -1257,45 +1591,48 @@ async def prelaunch_manager_root(
             runtime_directories,
             runner,
         )
-        if service.unit_id != service_unit or service.control_group != manager_root:
-            raise _unavailable("user and system manager ControlGroup roots do not match")
+        manager_root = queries.user_root
+        service = queries.service
+        _require_manager_path_equation(queries, manager_root)
         expected_path = str(Path(checked_capsule.cgroup_root.path) / manager_root.lstrip("/"))
-        directories, root_fd = _open_directory_chain(checked_capsule.cgroup_root.path, stack)
-        if (
-            _identity(checked_capsule.cgroup_root.path, os.fstat(root_fd))
-            != checked_capsule.cgroup_root
-        ):
-            raise _unavailable("capsule cgroup root physical identity changed")
-        parent_fd = root_fd
-        current_path = checked_capsule.cgroup_root.path.rstrip("/")
-        for name in manager_root.strip("/").split("/"):
-            if not name:
-                continue
-            current_path = f"{current_path}/{name}"
-            try:
-                fd = os.open(
-                    name,
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
-                    dir_fd=parent_fd,
+        try:
+            directories, root_fd = _open_directory_chain(checked_capsule.cgroup_root.path, stack)
+            if (
+                _identity(checked_capsule.cgroup_root.path, os.fstat(root_fd))
+                != checked_capsule.cgroup_root
+            ):
+                raise _unavailable("capsule cgroup root physical identity changed")
+            parent_fd = root_fd
+            current_path = checked_capsule.cgroup_root.path.rstrip("/")
+            for name in manager_root.strip("/").split("/"):
+                if not name:
+                    continue
+                current_path = f"{current_path}/{name}"
+                try:
+                    fd = os.open(
+                        name,
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                        dir_fd=parent_fd,
+                    )
+                except OSError as error:
+                    raise _unavailable("cannot open a manager ControlGroup component safely", error)
+                stack.callback(os.close, fd)
+                directories.append(
+                    _OpenedDirectory(
+                        fd=fd,
+                        path=current_path,
+                        parent_fd=parent_fd,
+                        name=name,
+                        identity=_identity(current_path, os.fstat(fd)),
+                    )
                 )
-            except OSError as error:
-                raise _unavailable("cannot open a manager ControlGroup component safely", error)
-            stack.callback(os.close, fd)
-            directories.append(
-                _OpenedDirectory(
-                    fd=fd,
-                    path=current_path,
-                    parent_fd=parent_fd,
-                    name=name,
-                    identity=_identity(current_path, os.fstat(fd)),
-                )
-            )
-            parent_fd = fd
-        manager_identity = _identity(expected_path, os.fstat(parent_fd))
+                parent_fd = fd
+            manager_identity = _identity(expected_path, os.fstat(parent_fd))
+        except ManagerContextUnavailableError as error:
+            raise _as_attestation_error(error, "MANAGER_ROOT_IDENTITY_CHANGED")
         pidfd = pidfd_opener(service.main_pid)
         stack.callback(os.close, pidfd)
         _recheck_pidfd(pidfd)
-        namespace_fds = _open_namespace_set(service.main_pid, stack, namespace_opener)
 
         async def capture() -> ManagerAnchorSnapshot:
             return await _capture_stable_snapshot(
@@ -1315,6 +1652,7 @@ async def prelaunch_manager_root(
                 proc_reader=proc_reader,
                 namespace_fds=namespace_fds,
                 namespace_opener=namespace_opener,
+                namespace_probe=namespace_probe,
                 runner=runner,
             )
 

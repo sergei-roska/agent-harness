@@ -39,6 +39,8 @@ _POSITIVE_DECIMAL = re.compile(r"^[1-9][0-9]*$")
 _EVENT_KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 _OPTIONAL_MOUNT_FIELD = re.compile(r"^[A-Za-z0-9_:.=-]+$")
 _MOUNT_ESCAPES = {"040": " ", "011": "\t", "012": "\n", "134": "\\"}
+# nsfs bind mounts (snapd and docker namespace files) report a pseudo root such as mnt:[4026533445].
+_PSEUDO_MOUNT_ROOT = re.compile(r"^[a-z_]+:\[[0-9]+\]$")
 
 
 class CgroupV2ObservationError(ValueError):
@@ -267,7 +269,9 @@ def _parse_mountinfo(payload: bytes | str) -> tuple[_MountInfoEntry, ...]:
             raise _unresolved("mountinfo contains a duplicate mount ID")
         mount_ids.add(mount_id)
 
-        root = _decode_mount_path(fields[3])
+        root = (
+            fields[3] if _PSEUDO_MOUNT_ROOT.fullmatch(fields[3]) else _decode_mount_path(fields[3])
+        )
         mount_point = _decode_mount_path(fields[4])
         mount_options = _parse_options(fields[5])
         optional_fields = tuple(fields[6:separator])

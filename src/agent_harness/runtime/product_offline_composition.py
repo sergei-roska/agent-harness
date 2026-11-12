@@ -768,22 +768,29 @@ def _manager_identity(capsule: RecoveryCapsuleV2) -> tuple[str, PhysicalIdentity
 def _snapshot(
     capsule: RecoveryCapsuleV2, root: str, identity: PhysicalIdentity
 ) -> ManagerAnchorSnapshot:
-    from agent_harness.providers.codex.process_use import NamespaceDeviceInode
+    from agent_harness.providers.codex.process_use import (
+        INITIAL_CGROUP_NAMESPACE_INODE,
+        NamespaceDeviceInode,
+    )
 
-    namespace = NamespaceDeviceInode(device=4, inode=4026531837)
+    namespace = NamespaceDeviceInode(device=4, inode=INITIAL_CGROUP_NAMESPACE_INODE)
     mount_namespace = NamespaceDeviceInode(device=4, inode=4026531840)
     return ManagerAnchorSnapshot(
         manager_control_group=root,
         user_service_control_group=root,
+        user_manager_init_scope_control_group=f"{root}/init.scope",
         user_service_unit_name=f"user@{capsule.runtime_uid}.service",
         user_service_main_pid=os.getpid(),
         main_pid_start_time=1,
         proc_main_pid_cgroup=f"{root}/init.scope",
-        manager_cgroup_namespace=namespace,
         observer_cgroup_namespace=namespace,
-        manager_mount_namespace=mount_namespace,
         observer_mount_namespace=mount_namespace,
         manager_control_group_root_identity=identity,
+        cgroup2_mount_id=1,
+        cgroup2_mount_point=capsule.cgroup_root.path,
+        mount_id_set_sha256="0" * 64,
+        mount_count=1,
+        mountinfo_attempts=1,
         observed_at=datetime.now(UTC),
     )
 

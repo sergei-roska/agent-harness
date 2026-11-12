@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -14,11 +15,14 @@ from test_codex_process_use import _parent_v2, _typed_intent_v2
 from test_codex_recovery_capsule import _make_v2_capsule
 
 from agent_harness.providers.codex.adapter import CodexAppServerAdapter
+from agent_harness.providers.codex.manager_context import ManagerAnchorSnapshot
 from agent_harness.providers.codex.process_use import (
+    INITIAL_CGROUP_NAMESPACE_INODE,
+    NamespaceDeviceInode,
     expected_unit_description,
     new_process_use_unit_identity,
 )
-from agent_harness.providers.codex.recovery_capsule import capsule_sha256
+from agent_harness.providers.codex.recovery_capsule import PhysicalIdentity, capsule_sha256
 from agent_harness.runtime import product_fake_app_server
 from agent_harness.runtime import product_offline_composition as offline
 from agent_harness.runtime.product_offline_composition import prepare_fake_app_server
@@ -369,17 +373,42 @@ async def test_closed_manager_anchor_context_does_not_revalidate_after_close(
         unit_name="unit.fixture",
     )
     calls = 0
+    root = "/user.slice/user-1000.slice/user@1000.service"
+    snapshot = ManagerAnchorSnapshot(
+        manager_control_group=root,
+        user_service_control_group=root,
+        user_manager_init_scope_control_group=f"{root}/init.scope",
+        user_service_unit_name="user@1000.service",
+        user_service_main_pid=1234,
+        main_pid_start_time=1,
+        proc_main_pid_cgroup=f"{root}/init.scope",
+        observer_cgroup_namespace=NamespaceDeviceInode(
+            device=4, inode=INITIAL_CGROUP_NAMESPACE_INODE
+        ),
+        observer_mount_namespace=NamespaceDeviceInode(device=4, inode=4026531840),
+        manager_control_group_root_identity=PhysicalIdentity(
+            path="/sys/fs/cgroup" + root,
+            kind="directory",
+            device=1,
+            inode=2,
+            owner_uid=1000,
+            mode=0o700,
+        ),
+        cgroup2_mount_id=1,
+        cgroup2_mount_point="/sys/fs/cgroup",
+        mount_id_set_sha256="0" * 64,
+        mount_count=1,
+        mountinfo_attempts=1,
+        observed_at=datetime.now(UTC),
+    )
+    original_copy = ManagerAnchorSnapshot.model_copy
 
-    class Snapshot:
-        def model_dump(self, **_kwargs: object) -> dict[str, str]:
-            return {"manager_root": manager_root}
+    def counting_copy(self: ManagerAnchorSnapshot, **kwargs: Any) -> ManagerAnchorSnapshot:
+        nonlocal calls
+        calls += 1
+        return original_copy(self, **kwargs)
 
-        def model_copy(self, **_kwargs: object) -> Snapshot:
-            nonlocal calls
-            calls += 1
-            return self
-
-    snapshot = Snapshot()
+    monkeypatch.setattr(ManagerAnchorSnapshot, "model_copy", counting_copy)
 
     monkeypatch.setattr(offline, "validate_process_use_intent", lambda *_args: checked)
     monkeypatch.setattr(

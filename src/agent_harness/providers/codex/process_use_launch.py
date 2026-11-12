@@ -26,6 +26,7 @@ from agent_harness.providers.codex.manager_context import (
     ManagerAnchorSnapshot,
     PrelaunchManagerRoot,
     prelaunch_manager_root,
+    same_retained_manager_identity,
 )
 from agent_harness.providers.codex.process_use import (
     CodexObservedProcessUseV2,
@@ -308,9 +309,7 @@ async def journaled_spawn_scoped(
         expected_anchor = context.expected_manager_anchor_identity
         if expected_anchor is not None:
             captured_anchor = manager_root.anchor.before
-            if type(captured_anchor) is not ManagerAnchorSnapshot or captured_anchor.model_dump(
-                exclude={"observed_at"}
-            ) != expected_anchor.model_dump(exclude={"observed_at"}):
+            if not same_retained_manager_identity(captured_anchor, expected_anchor):
                 raise LaunchBoundaryUnavailableError(
                     "prelaunch manager identity differs from the retained owner pin"
                 )
