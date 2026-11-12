@@ -1905,3 +1905,31 @@ real V2 attestation. A host where the attestation refuses (for example a non-ini
 namespace) remains a skip with the refusal reason recorded as UNVERIFIED. The existing 82 scope-layer
 tests (`test_codex_scope_launch.py`, `test_codex_product_runner.py`,
 `test_codex_manager_context.py`) must continue to pass.
+
+### Implementation notes and real-host findings (2026-11-12)
+
+The first run against the real supported host (systemd 259, kernel 7.0) exposed four defects that
+no offline test could show, in addition to the namespace descriptor issue above. Each is fixed
+without relaxing a check, and each has an offline regression test:
+
+- The strict mountinfo parser rejected every nsfs bind mount (snapd and docker namespace files),
+  whose mount root is a pseudo value such as `mnt:[4026533445]`. The parser now accepts exactly
+  `<lowercase word>:[<decimal>]` as a non-path root; the cgroup2 mount must still have root `/`.
+- The manager process scheduler state (`R`, `S`, `D`) changes between two reads of a busy manager.
+  It is validated as a live state on every read but is no longer part of the compared identity;
+  PID, start time and the exact `init.scope` cgroup line remain compared.
+- systemd 259 `busctl` reports `ERRNO=` and `EXIT_STATUS=` notifications on exit in addition to
+  `BUSERROR=`. The exact-unit observer accepts those two keys only as bounded decimals, at most
+  once each, with `EXIT_STATUS` equal to the observed exit status; any other key still refuses.
+- systemd 259 exposes `Slice` and `ControlGroup` on the `org.freedesktop.systemd1.Scope`
+  interface, not on `Unit`; the exact-unit observer reads them from `Scope` (observed units are
+  always scopes).
+
+The existing installed-wheel test asserted a `PROVEN_EMPTY` event after a clean STOP. The accepted
+protocol states that ordinary live cleanup does not append it (prior-generation recovery and the
+active Task-boundary pass do), and no code path appends it at clean STOP, so that assertion now
+expects `OBSERVED` only. Real-host V2 `PROVEN_EMPTY` evidence is asserted by
+`test_installed_wheel_systemd_abandoned_owner_recovery_appends_v2_proven_empty`
+(`tests/unit/test_systemd_manager_attestation_host.py`), which abandons the owner and lets the next
+START recover the prior generation through the real attestation. Both installed-wheel tests skip
+under the source tree by design and run only from a source-external installed wheel.
