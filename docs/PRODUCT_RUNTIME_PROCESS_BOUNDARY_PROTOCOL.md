@@ -1596,12 +1596,12 @@ failure-path tests are required before this path contributes P3 acceptance; see 
 
 ## Unprivileged manager-root attestation amendment (proposed 2026-11-12)
 
-Status: proposed contract amendment; not reviewed, not accepted, and not implemented. Until it is
-accepted and implemented, the accepted text above (the manager/process anchor, the
-`CodexProvenEmptyProcessUse` evidence and the recovery ordering) describes the code as it is. When
-accepted, this section supersedes only the namespace-descriptor statements marked with a pointer to
-it; every other accepted guarantee is retained. No source, test, MASTER_PLAN, M2 delivery plan or
-README change is part of this proposal.
+Status: accepted 2026-11-12 after independent review; implementation in progress. Until the
+implementation lands, the accepted text above (the manager/process anchor, the
+`CodexProvenEmptyProcessUse` evidence and the recovery ordering) describes the code as it is. This
+section supersedes only the namespace-descriptor statements marked with a pointer to it; every
+other accepted guarantee is retained. The MASTER_PLAN, M2 delivery plan and README are updated
+separately by the lead.
 
 ### Problem and host evidence
 
@@ -1672,16 +1672,23 @@ capture; no partial result is returned.
    refusal.
 6. Mount view. Starting after step 5 and while the pidfd is held, read `/proc/<MainPID>/mountinfo`
    and `/proc/self/mountinfo` (manager first, Harness second), then read both again in the same
-   order. Each file is read to EOF with a 1 MiB bound. Parsing is strict: ASCII with octal escapes
-   decoded only in path fields, LF-terminated lines, the single ` - ` separator, decimal mount and
-   parent IDs, no duplicate mount IDs, no NUL. The following must hold: the set of mount IDs is
+   order. Each file is read to EOF with the existing 4 MiB mountinfo bound. Parsing is the existing
+   strict mountinfo parser: ASCII with octal escapes decoded only in path fields, LF-terminated
+   lines, the single ` - ` separator, decimal mount and parent IDs, no duplicate mount IDs, no
+   NUL. The following must hold: the set of mount IDs is
    identical for the manager and the Harness in both reads; each file contains exactly one entry
    with filesystem type `cgroup2`; that entry's mount point equals the capsule-pinned cgroup root
    path (`/sys/fs/cgroup` on the supported host) and its mount root is `/`; its mount ID, parent ID,
    device, root, mount point, filesystem type and source are identical across both processes and
-   both reads; and no other mount in either file lies below that mount point. Mount IDs are
-   allocated from a kernel-global counter and every mount namespace copy receives fresh IDs, so
-   identical ID sets mean the manager and the Harness see the same mounts. A mismatch within one
+   both reads; and no other mount in either file lies below that mount point. The mount ID in
+   mountinfo comes from a reusable allocator (the unique 64-bit mount ID is not exposed there), so
+   the argument is not that IDs are globally unique forever. It is that every mount belongs to
+   exactly one mount namespace, so two namespaces alive at the same moment have disjoint ID sets:
+   identical full ID sets, read from both processes while the manager is pinned, mean the manager
+   and the Harness see the same namespace's mounts. ID reuse is a residual window (see the lost
+   guarantees list): it needs a different namespace to adopt exactly the full ID set of the
+   Harness's own namespace, which requires full-set churn in the Harness's own namespace, a
+   privileged or same-UID action that is out of scope. A mismatch within one
    attempt, or between the two reads, discards that attempt. At most three attempts are made inside
    one capture; each passing attempt must itself consist of two matching read pairs. Exhaustion is
    a refusal.
@@ -1732,7 +1739,10 @@ Replaced, with an explicit weakening:
   atomic. A manager that replaced or entered a different mount namespace (needing a user namespace
   or privilege the supported manager does not use) after the last read, or between two attempts, is
   detected only at the next capture or revalidation, not at the instant of replacement. Within one
-  capture a replacement between reads changes the ID set and is refused. Namespace descriptors had
+  capture a replacement between reads changes the ID set and is refused. A further residual
+  window is mount-ID reuse: a replacement namespace could pass only if it re-created exactly the
+  Harness namespace's full ID set after the unmount of the old IDs, which needs full-set churn in
+  the Harness's own namespace and is out of scope. Namespace descriptors had
   the same time-of-use limit between reopen checks; the new check is weaker only in that a replaced
   namespace is inferred from content rather than from object identity.
 - The retained owner-side anchor identity no longer includes any manager namespace inode (see
@@ -1747,14 +1757,24 @@ All failures raise one refusal type: a new `ManagerAttestationError`, a subclass
 `ManagerContextUnavailableError`, carrying a closed `reason` enumeration so existing handlers
 (including the `unit_observer` handler that maps the base class to an unresolved observation) keep
 failing closed. The reasons are: `HARNESS_CGROUPNS_NOT_INITIAL` (step 1, including unreadable link,
-wrong magic or wrong inode), `MANAGER_ROOT_MISMATCH` (step 3, any of `S`, `M`, `I` or the expected
-root differ), `PROC_CGROUP_MALFORMED` (step 5 parse failures, `..`, relative or deleted path),
-`PROC_CGROUP_MISMATCH` (valid line that differs from `S` plus `/init.scope`),
-`MANAGER_PROCESS_UNSTABLE` (pidfd exit, PID reuse, start-time change, step 5 or 7),
-`MOUNTINFO_MALFORMED`, `MOUNT_VIEW_MISMATCH` (ID sets or cgroup2 entry differ between the manager
-and the Harness), `MOUNT_VIEW_UNSTABLE` (differs between reads, attempts exhausted), and
-`NAMESPACE_CHANGED` (a retained Harness descriptor changed). A refusal has these effects, with no
-retry-by-fallback to any other evidence form:
+wrong magic or wrong inode), `MANAGER_QUERY_FAILED` (step 2: a manager query fails, times out,
+returns a malformed, empty, duplicate or noncanonical property, or the `init.scope` unit or the
+user service is missing or in an unexpected state), `MANAGER_ROOT_MISMATCH` (step 3, any of `S`,
+`M`, `I` or the expected root differ), `MANAGER_ROOT_IDENTITY_CHANGED` (step 4 and its rechecks:
+the manager root directory cannot be opened safely, is replaced, or differs from the retained
+physical identity), `PROC_CGROUP_MALFORMED` (step 5 parse failures, `..`, relative or deleted
+path), `PROC_CGROUP_MISMATCH` (valid line that differs from `S` plus `/init.scope`),
+`MANAGER_PROCESS_UNSTABLE` (pidfd exit, PID reuse, zombie, unreadable or changed stat or start
+time, step 5 or 7), `MOUNTINFO_MALFORMED` (unreadable, oversized or unparsable mountinfo),
+`CGROUP2_MOUNT_INVALID` (zero or several cgroup2 entries, wrong mount point, root other than `/`,
+or a nested mount), `MOUNT_VIEW_MISMATCH` and `MOUNT_VIEW_UNSTABLE` (step 6), and
+`NAMESPACE_CHANGED` (a retained Harness descriptor changed). When the attempts are exhausted the
+reason is `MOUNT_VIEW_MISMATCH` if the last attempt showed any difference between the manager and
+the Harness within a read pair, and `MOUNT_VIEW_UNSTABLE` if the last attempt's cross-process pairs
+matched but the two reads differed. The remaining step 8 rechecks (Runtime-directory chain, pinned
+`systemctl` snapshot, capsule physical identities, executable and process-owner checks, systemctl
+output bounds) keep raising the existing base `ManagerContextUnavailableError` and are not given
+reasons. A refusal has these effects, with no retry-by-fallback to any other evidence form:
 
 - Pre-launch (`prelaunch_manager_root`, product generation startup): no process-use intent is
   written, no `systemd-run` is invoked, the owner start fails.
@@ -1777,10 +1797,16 @@ they and the format-4 journal tables are unchanged; no store migration is needed
    `observer_mount_namespace` (the Harness's own descriptors; the cgroup one must have inode
    `0xEFFFFFFB`), and adds `attestation_version` (fixed 1), `user_manager_init_scope_control_group`
    (`I`), `mount_id_set_sha256` (SHA-256 over the ascending decimal mount IDs, each followed by LF),
-   `mount_count`, `mountinfo_attempts` (1 through 3), and `manager_peer_binding` (fixed `"NONE"`).
+   `mount_count`, `mountinfo_attempts` (1 through 3), `attested_cgroup2_mount_id`, and
+   `manager_peer_binding` (fixed `"NONE"`). The mount-view fields (`mount_id_set_sha256`,
+   `mount_count`, `mountinfo_attempts`, `attested_cgroup2_mount_id`), `I` and the other manager
+   facts are taken from the "before" manager capture, the same capture that supplies the existing
+   manager fields; the "after" capture must have passed its own complete attestation and must equal
+   the retained identity (below), but its mount-set digest, count and attempts are not recorded.
    The existing MainPID before/after and start-time fields, `proc_main_pid_cgroup`, cgroup2 mount
    facts (mount ID, root `/`, pinned physical root identity), exact-unit observations and filesystem
-   check timestamps are kept, and the cgroup2 mount ID must equal the attested mount view entry.
+   check timestamps are kept, and the cgroup2 mount ID observed by the cgroup subtree observer must
+   equal `attested_cgroup2_mount_id`.
    Its validator enforces the step 3 and 5 equations (`manager_control_group`,
    `user_service_control_group` and the manager root equal; `I` and `proc_main_pid_cgroup` equal the
    root plus `/init.scope`).
@@ -1790,20 +1816,30 @@ they and the format-4 journal tables are unchanged; no store migration is needed
    only V2 evidence from this amendment on; given V1 evidence it refuses. No code path converts,
    upgrades or rewrites a V1 payload into V2 or the reverse, and no check treats V1 and V2 evidence
    as interchangeable.
-4. Owner-side retained anchor identity (`ManagerAnchorSnapshot`, held only in owner memory and
-   compared with `model_dump(exclude={"observed_at"})` at stop and operation time) becomes a V2
-   snapshot with its own `attestation_version` field. It drops the manager namespace inodes and
-   holds: `S`/`M`/`I`/MainPID cgroup path, MainPID and start time, the manager root physical
+4. Owner-side retained anchor identity (`ManagerAnchorSnapshot`, held only in owner memory) becomes
+   a V2 snapshot with its own `attestation_version` field. It drops the manager namespace inodes
+   and holds: `S`/`M`/`I`/MainPID cgroup path, MainPID and start time, the manager root physical
    identity, the cgroup2 mount ID and mount point, and the Harness's own cgroup/mnt descriptors.
-   `mount_id_set_sha256` is recorded in the snapshot for audit but is excluded from the retained
-   identity comparison, because the unrelated mount set legitimately changes over an owner's
-   lifetime; the equality that matters is enforced inside each capture (step 6). A V1 snapshot
+   `mount_id_set_sha256`, `mount_count` and `mountinfo_attempts` are recorded in the snapshot for
+   audit but are excluded from the retained identity comparison, because the unrelated mount set
+   legitimately changes over an owner's lifetime; the equality that matters is enforced inside
+   each capture (step 6). Exactly one shared comparison helper defines the retained identity
+   (every field except `observed_at` and those three audit fields) and requires both operands to
+   be the exact V2 snapshot class. It replaces the eight open-coded
+   `model_dump(exclude={"observed_at"})` comparisons: `ManagerAnchorSnapshot.revalidate`
+   (`manager_context.py`), `runtime/product_generation.py`, `runtime/product_owner_operation.py`
+   (three sites), `providers/codex/unit_stopper.py`, `providers/codex/process_use_launch.py` and
+   `providers/codex/process_use_recovery.py` (`_same_manager`). Each site has a test showing that a
+   changed cgroup2 mount ID or Harness mount-namespace identity is refused there while a changed
+   mount-set digest alone is not. A V1 snapshot
    object cannot exist across processes (it is never persisted), so an upgraded owner always
    captures a V2 snapshot; a snapshot of a different class or version is a type refusal.
 5. Meaning of an existing stored V1 PROVEN_EMPTY event after upgrade. The event is immutable and
    journal events are append-only. Recovery reads it with the V1 validator (unchanged logic) and
-   treats exactly that process-use record as already settled, as it was under the accepted rules:
-   no authority is lost because the record is not re-opened, re-proven or rewritten. No authority
+   treats exactly that process-use record as already terminal, as it was under the accepted rules:
+   no authority is lost because the record is not rewritten and its terminal status stands (the
+   coordinator's existing fresh observation of already-terminal records is unchanged, now built
+   from V2 attestation and compared only with the V1 event's unit identity). No authority
    is gained: it authorizes nothing for any other record, unit, profile or generation; it is never
    a predecessor or an input to V2 evidence; and it does not satisfy a V2 requirement on any other
    record. A record that has no PROVEN_EMPTY event is settled only by a V2 event built from a fresh
