@@ -5959,8 +5959,39 @@ exercised by the failed installed-owner scenario. The experiment does not show a
 accepted recovery evidence. Its uncommitted source changes were discarded at the user's direction;
 the accepted turn-start acknowledgement-loss evidence remains in section 312.
 
-Next work, if resumed, should first decide whether this setup/turn boundary is a required P3 crash
-point and then write a test for the observed `PLANNED`/not-started contract without assuming
-`DISPATCHED`. Do not infer that recovery completes correctly from source inspection alone. No live
-provider, account, credential, model, paid action, or host configuration was used. Full P3 and M2
-remain open.
+The initial test stopped before killing the owner and is not recovery evidence. A separate completed
+installed-wheel test covers that recovery boundary in section 314. Its `NOT_STARTED` result is scoped
+to the Task-turn handoff: it does not establish whether a real provider created a session or incurred
+any provider-side resource or billing effect. No live provider, account, credential, model, paid
+action, or host configuration was used. Full P3 and M2 remain open.
+
+## 314. M2-P3 installed thread/start acknowledgement-loss recovery (2026-11-12)
+
+The installed-wheel fake AppServer recovery test extends the existing turn-start acknowledgement
+case to the earlier Codex setup boundary. In generation 1, the fake AppServer durably records
+`thread/start` and withholds its response. The retained Task Attempt is `PENDING`; its exact
+Invocation remains `PLANNED` with no receipt, and the first-generation fake process has not received
+`turn/start`. The test kills the owner after confirming the exact fake process identity and owner
+lock state.
+
+Retrying the same START creates generation 2. Recovery stops the original Task process-use unit and
+proves both exact Task and quota process-use records empty. The original Attempt is then `FAILED`
+with no start time or `AttemptReconciliation`; its same Invocation key and plan are `RECEIVED` with
+the runner-authored `FAILED` / `NOT_STARTED` receipt, `effects=NONE`, no start time and
+`provider_session_ref=None`. The Task remains `RUNNING`, with no Review or closure. Generation 2
+stops successfully with exit code 0 and the owner lock available.
+
+This proves the fake AppServer received a setup RPC before the Task-turn dispatch marker and that
+recovery retires the original Task turn only after process-use proof. `NOT_STARTED` means no
+`turn/start` Task request crossed the dispatch handoff; `effects=NONE` covers the absence of Task
+turn action effects. The missing `thread/start` acknowledgement does not prove whether a real
+provider created a session, whether that session can be found or cleaned up, or what billing/resource
+effects it has. This is offline fake evidence, not live Codex or real systemd/cgroup containment.
+
+The source-external Python 3.13.12 installed-wheel pair passed (2 passed, 42 deselected), covering
+both `turn/start` and `thread/start` acknowledgement loss. Scoped Ruff lint/format and
+`git diff --check` passed. Independent review approved the test and boundary clarification; it also
+confirmed that recovery reaches retained Attempt resolution after process-use proof without
+dispatching another Task turn.
+Full P3 recovery, refusal, cancellation and host containment acceptance remain open; M2 remains
+open.

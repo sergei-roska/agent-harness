@@ -3158,18 +3158,21 @@ class ProductRunner:
         *,
         admission: tuple[_ProcessUseLease, str] | None = None,
     ) -> _Next:
-        """Retire an Attempt that provably never ran as a runner-recorded "not started" result.
+        """Retire an Attempt whose Task turn provably never reached the dispatch handoff.
 
-        The external dispatch boundary is owned by the adapter handoff, so an invocation that
-        is absent or still PLANNED means the provider request was never submitted and no journal
-        row can exist (the journal refuses rows before the marker). The accepted stores offer no
-        "retire a planned invocation" path, so the runner uses the accepted ones in order:
-        register (when the crash came before it), mark dispatched, record the not-started
-        response, then the normal receipt projection. The result is FAILED, effects NONE, no
-        start time, not a model turn. The profile is not blamed: the next decision does not
-        exclude it. A crash between the marker and the response leaves the invocation DISPATCHED
-        without a receipt; that window is not distinguishable from a real dispatch and takes the
-        UNKNOWN path (fail closed), never a retry.
+        For owner-mediated Codex execution, the adapter can start and send setup RPCs such as
+        thread/start before the generation handoff records the Task-turn marker immediately before
+        turn/start. PLANNED therefore proves no Task turn was submitted, not that the adapter made
+        no provider request or that no provider-side session/resource effect occurred. A lost
+        thread/start acknowledgement may leave a session without a retained ID; its provider-side
+        billing/session result is not represented here. The synthetic result records no Task turn
+        or observed Task-action effects. The accepted stores offer no "retire a planned invocation"
+        path, so the runner uses the accepted ones in order: register (when the crash came before
+        it), mark dispatched, record the not-started response, then the normal receipt projection.
+        The result is FAILED, effects NONE, no start time, and no Task turn. The profile is not
+        blamed: the next decision does not exclude it. A crash between the turn marker and its
+        response leaves the invocation DISPATCHED without a receipt; that window is ambiguous and
+        takes the UNKNOWN path (fail closed), never a retry.
         """
 
         async def admitted(operation: Callable[[], Awaitable[T]]) -> T:

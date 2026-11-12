@@ -1029,8 +1029,10 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
                 candidate.process.wait(timeout=10)
 
 
-def test_installed_wheel_turn_start_ack_loss_recovers_without_replaying_invocation(
+def _exercise_installed_wheel_ack_loss_recovery(
     tmp_path: Path,
+    *,
+    method: Literal["thread/start", "turn/start"],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -1059,7 +1061,7 @@ def test_installed_wheel_turn_start_ack_loss_recovers_without_replaying_invocati
     shutil.copyfile(Path(sys.executable).resolve(), support_binary)
     support_binary.chmod(0o755)
     fake_codex = tmp_path / "offline-fake-codex"
-    prepare_fake_app_server(fake_codex, turn_start_ack_loss_test=True)
+    prepare_fake_app_server(fake_codex, turn_start_ack_loss_test=method == "turn/start")
     provider_digest, profiles_root = _configure_codex_capsule(
         root,
         role_id=fixture_role_id,
@@ -1081,11 +1083,11 @@ def test_installed_wheel_turn_start_ack_loss_recovers_without_replaying_invocati
         project_id=project_id,
         agent_ids=("agent.codex", "agent.fake"),
         global_instructions=GlobalInstructionBundle(
-            bundle_id="global.turn-start-ack-loss",
+            bundle_id=f"global.{method.replace('/', '-')}-ack-loss",
             revision=1,
             text="Run only the local fixed fake AppServer fixture.",
         ),
-        snapshot_id="snapshot.turn-start-ack-loss",
+        snapshot_id=f"snapshot.{method.replace('/', '-')}-ack-loss",
         created_at=datetime.now(UTC),
     )
     runner = next(
@@ -1094,16 +1096,16 @@ def test_installed_wheel_turn_start_ack_loss_recovers_without_replaying_invocati
     assert isinstance(runner, ProductRunner)
     task_key = asyncio.run(
         runner.submit(
-            task_id="task.turn-start-ack-loss",
+            task_id=f"task.{method.replace('/', '-')}-ack-loss",
             goal="Complete one local fake Codex Task.",
             acceptance_criteria=("The offline fake Task reaches its normal review state.",),
-            snapshot_id="snapshot.turn-start-ack-loss",
+            snapshot_id=f"snapshot.{method.replace('/', '-')}-ack-loss",
         )
     )
     resume_request = ProductTaskResumeRequest(
         project_id=project_id,
         task_id=task_key.task_id,
-        client_request_id="request.turn-start-ack-loss",
+        client_request_id=f"request.{method.replace('/', '-')}-ack-loss",
     )
     resources.task_resumes.register(resume_request.canonical_request_json.encode("ascii"))
 
@@ -1131,6 +1133,68 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]
 from agent_harness.runtime.product_offline_owner_process import main
 raise SystemExit(main())
 """
+    thread_start_bootstrap = r"""import json, os, sys, threading
+from pathlib import Path
+import agent_harness.runtime.product_fake_app_server as server
+home = Path(os.environ["CODEX_HOME"])
+marker = home / ".agent-harness-offline-thread-start-received"
+turn_marker = home / ".agent-harness-offline-thread-case-turn-start-received"
+original_handle = server._handle
+original_respond = server._respond
+hold = {"enabled": False}
+def handle(request):
+    if request.get("method") == "thread/start":
+        try:
+            descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            hold["enabled"] = False
+        else:
+            value = {"pid": os.getpid(), "request": request}
+            payload = (
+                json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+            )
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            directory_fd = os.open(home, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+            hold["enabled"] = True
+    elif request.get("method") == "turn/start":
+        try:
+            descriptor = os.open(turn_marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(b"turn/start received\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+    return original_handle(request)
+def respond(request_id, result):
+    if hold["enabled"] and isinstance(result, dict) and "thread" in result:
+        threading.Event().wait()
+    return original_respond(request_id, result)
+server._handle = handle
+server._respond = respond
+sys.argv = ["product_fake_app_server", *sys.argv[1:]]
+server.main()
+"""
+    if method == "thread/start":
+        ordered_identity_bootstrap = ordered_identity_bootstrap.replace(
+            'sys.argv = ["product_offline_owner_process", *sys.argv[2:]]',
+            f"""import subprocess
+original_popen = subprocess.Popen
+def intercept_fake_codex(args, *pargs, **kwargs):
+    if isinstance(args, (list, tuple)) and args and args[0] == {str(fake_codex)!r}:
+        args = [sys.executable, "-I", "-c", {thread_start_bootstrap!r}, *args[1:]]
+    return original_popen(args, *pargs, **kwargs)
+subprocess.Popen = intercept_fake_codex
+sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
+        )
     original_popen = subprocess.Popen
     injection = {"order_identities": False}
 
@@ -1154,7 +1218,20 @@ raise SystemExit(main())
 
     frozen_process: tuple[int, int] | None = None
     marker = (
-        profiles_root / "profile.codex" / "codex" / (".agent-harness-offline-turn-start-received")
+        profiles_root
+        / "profile.codex"
+        / "codex"
+        / (
+            ".agent-harness-offline-thread-start-received"
+            if method == "thread/start"
+            else ".agent-harness-offline-turn-start-received"
+        )
+    )
+    first_generation_turn_marker = (
+        profiles_root
+        / "profile.codex"
+        / "codex"
+        / ".agent-harness-offline-thread-case-turn-start-received"
     )
     try:
         subprocess.Popen = ordered_popen
@@ -1180,7 +1257,7 @@ raise SystemExit(main())
                     if (
                         isinstance(candidate_marker, dict)
                         and isinstance(candidate_marker.get("request"), dict)
-                        and candidate_marker["request"].get("method") == "turn/start"
+                        and candidate_marker["request"].get("method") == method
                         and type(candidate_marker.get("pid")) is int
                         and candidate_marker["pid"] > 0
                     ):
@@ -1189,8 +1266,8 @@ raise SystemExit(main())
                 pass
             if retained_marker is None:
                 time.sleep(0.05)
-        assert retained_marker is not None, "fake AppServer did not durably retain turn/start"
-        assert retained_marker["request"]["method"] == "turn/start"
+        assert retained_marker is not None, f"fake AppServer did not durably retain {method}"
+        assert retained_marker["request"]["method"] == method
         assert retained_marker["pid"] > 0
         inventory_directory = profiles_root / "profile.codex" / ".offline-process-use"
         inventory_deadline = time.monotonic() + 10
@@ -1227,7 +1304,11 @@ raise SystemExit(main())
             scope, original_attempt.attempt_id
         )
         assert original_invocation is not None
-        assert original_invocation.phase == "DISPATCHED"
+        assert original_invocation.phase == (
+            "PLANNED" if method == "thread/start" else "DISPATCHED"
+        )
+        if method == "thread/start":
+            assert not first_generation_turn_marker.exists()
         assert original_invocation.receipt is None
         original_key = original_invocation.key
         original_plan = original_invocation.plan
@@ -1285,7 +1366,9 @@ raise SystemExit(main())
             == original_invocation
         )
 
-        retry = _runtime_command("command.turn-start-ack-loss.recover", "START", 1, seconds=60)
+        retry = _runtime_command(
+            f"command.{method.replace('/', '-')}-ack-loss.recover", "START", 1, seconds=60
+        )
         recovered = controller.start(retry)
         assert recovered.wait_status == "RESOLVED", (
             recovered.wait_status,
@@ -1334,48 +1417,74 @@ raise SystemExit(main())
 
         recovered_run = resources.execution.get_run_bundle(scope)
         assert recovered_run is not None
-        unknown_revision_times = []
-        for revision in range(1, recovered_run.storage_revision + 1):
-            receipt = resources.execution.get_run_revision(scope, revision)
-            assert receipt is not None
-            historical = next(
-                (
-                    item
-                    for item in receipt.stored.bundle.attempts
-                    if item.attempt_id == original_attempt.attempt_id
-                ),
-                None,
-            )
-            if historical is not None and historical.outcome == "UNKNOWN":
-                unknown_revision_times.append(receipt.committed_at)
-        assert unknown_revision_times
-        assert min(unknown_revision_times) >= proof_time
+        if method == "turn/start":
+            unknown_revision_times = []
+            for revision in range(1, recovered_run.storage_revision + 1):
+                receipt = resources.execution.get_run_revision(scope, revision)
+                assert receipt is not None
+                historical = next(
+                    (
+                        item
+                        for item in receipt.stored.bundle.attempts
+                        if item.attempt_id == original_attempt.attempt_id
+                    ),
+                    None,
+                )
+                if historical is not None and historical.outcome == "UNKNOWN":
+                    unknown_revision_times.append(receipt.committed_at)
+            assert unknown_revision_times
+            assert min(unknown_revision_times) >= proof_time
 
         final_task = resources.tasks.get_task(task_key)
-        assert final_task is not None and final_task.task.state == "RUNNING"
+        assert final_task is not None
+        assert final_task.task.state == "RUNNING"
         assert final_task.closure is None
         assert final_task.review is None
         final_run = resources.execution.get_run_bundle(scope)
         assert final_run is not None
-        reconciled_original = next(
+        stored_original = next(
             item
             for item in final_run.bundle.attempts
             if item.attempt_id == original_attempt.attempt_id
         )
-        assert reconciled_original.outcome == "FAILED"
-        assert reconciled_original.reconciliation is not None
-        assert reconciled_original.reconciliation.actor_kind == "RUNNER"
-        assert reconciled_original.reconciliation.effects == "UNKNOWN"
+        assert (
+            sum(
+                item.attempt_id == original_attempt.attempt_id for item in final_run.bundle.attempts
+            )
+            == 1
+        )
+        assert stored_original.outcome == "FAILED"
+        if method == "thread/start":
+            assert stored_original.started_at is None
+            assert stored_original.reconciliation is None
+        else:
+            assert stored_original.reconciliation is not None
+            assert stored_original.reconciliation.actor_kind == "RUNNER"
+            assert stored_original.reconciliation.effects == "UNKNOWN"
         retained_original = resources.invocations.get_invocation_for_attempt(
             scope, original_attempt.attempt_id
         )
         assert retained_original is not None
         assert retained_original.key == original_key
         assert retained_original.plan == original_plan
-        assert retained_original.phase == "DISPATCHED"
-        assert retained_original.receipt is None
+        if method == "thread/start":
+            assert retained_original.phase == "RECEIVED"
+            retained_receipt = retained_original.receipt
+            assert retained_receipt is not None
+            result = retained_receipt.response.exchange.result
+            assert result is not None
+            assert result.outcome == "FAILED" and result.effects == "NONE"
+            assert result.process_terminated is True and result.started_at is None
+            assert result.provider_session_ref is None
+            assert result.error is not None and result.error.kind == "NOT_STARTED"
+            assert result.error.native_code == "NEVER_DISPATCHED"
+        else:
+            assert retained_original.phase == "DISPATCHED"
+            assert retained_original.receipt is None
 
-        stopped = controller.stop(_runtime_command("command.turn-start-ack-loss.stop", "STOP", 2))
+        stopped = controller.stop(
+            _runtime_command(f"command.{method.replace('/', '-')}-ack-loss.stop", "STOP", 2)
+        )
         assert stopped.wait_status == "RESOLVED"
         assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
         assert stopped.child_exit_code == 0
@@ -1408,12 +1517,24 @@ raise SystemExit(main())
                         time.sleep(0.01)
                 if offline_composition._process_status(process_pid, process_start_time) == "LIVE":
                     raise RuntimeError(
-                        "turn-start fake AppServer identity remained live after cleanup"
+                        f"{method} fake AppServer identity remained live after cleanup"
                     )
         for candidate in controller._candidates:
             if candidate.process.poll() is None:
                 candidate.process.terminate()
                 candidate.process.wait(timeout=10)
+
+
+def test_installed_wheel_turn_start_ack_loss_recovers_without_replaying_invocation(
+    tmp_path: Path,
+) -> None:
+    _exercise_installed_wheel_ack_loss_recovery(tmp_path, method="turn/start")
+
+
+def test_installed_wheel_thread_start_ack_loss_recovers_without_replaying_invocation(
+    tmp_path: Path,
+) -> None:
+    _exercise_installed_wheel_ack_loss_recovery(tmp_path, method="thread/start")
 
 
 @pytest.mark.parametrize(

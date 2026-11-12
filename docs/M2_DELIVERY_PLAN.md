@@ -1,6 +1,7 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `698c1f3`, 2026-11-11. M2 is open. This is the
+Planning baseline: `develop` at `2968c16`, 2026-11-12; refreshed through MASTER_PLAN section 314.
+M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
 govern behavior; MASTER_PLAN sections 12 onward preserve dated delivery evidence. Refresh this map
@@ -13,7 +14,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | M1 | [Accepted fixture milestone](M1_ACCEPTANCE.md) | No repeat of M1; its acceptance grants no product-provider authority |
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
-| Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222, 265, 312 | Ordinary startup remains fixed-fake; installed-wheel regressions cover active fake Task STOP/drain, interrupted-owner recovery with both `PROVEN_EMPTY` records, and recovery after a fake `turn/start` acknowledgement loss. A separate active-cancellation regression interrupts a held fake turn and verifies journal-derived Task outcome; its process-use records remain `OBSERVED`, so it is not P3 containment evidence. Full recovery, refusal, and end-to-end acceptance remain open |
+| Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222, 265, 312-314 | Ordinary startup remains `FIXED_FAKE_V1`; source-external installed-wheel fake-owner tests cover `turn/start` and `thread/start` acknowledgement loss with exact Task/quota process-use recovery. For `thread/start`, `NOT_STARTED` means no Task turn crossed the `turn/start` handoff; it does not prove absence of provider session or billing effects. Active cancellation also has a fake-turn regression whose process-use records remain `OBSERVED`, so it is not P3 containment evidence. Full recovery, refusal, and end-to-end acceptance remain open |
 | Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [Task-resume store](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), [cancellation store](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-265 | Standalone submission, resume, and cancellation stores and one-record submission reconciliation are independently accepted; tracked submission delivery with pristine partial-submission recovery is implemented offline. The current ten fixed Product Runtime resources are pinned under digest v4. Queue-only submission POST, bounded Task list GET, read-only Task detail GET, verified artifact-byte GET, Task resume POST, Task cancellation POST, and exact-result Task review POST are implemented. Resume delivery uses the recovery-first ProductRunner facade. Project cursors traverse bounded pages across terminal rows, incomplete scans block scheduler discovery, and STOP drains settled delivery results; prior `ADMITTED` claims still require `NO_DISPATCH` before a new delivery claim. Cancellation owner delivery interrupts and drains scheduler/resume visits, projects outcomes from retained journals, completes Project sweeps fairly, and waits through STOPPED/STOPPING until the next START. Independent implementation review approved the cancellation delivery slice. Three additional test-only sequences cover submission-to-owner response-loss/reconciliation, fake-backed report-to-review replay, and real ProductRunner/SQLite closure with moved-head refusal; complete end-to-end API Task delivery remains open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
@@ -1318,18 +1319,23 @@ stops cleanly. The focused source-external Python 3.13.12 installed-wheel select
 independent review reran it successfully. Scoped Ruff lint/format and `git diff --check` passed. This
 is offline fake evidence; it does not establish real-provider behavior or systemd/cgroup containment.
 Full P3 remains open. See [MASTER_PLAN section
-312](MASTER_PLAN.md#312-m2-p3-installed-recovery-after-turn-start-acknowledgement-loss-2026-11-11).
+312](MASTER_PLAN.md#312-m2-p3-installed-recovery-after-turnstart-acknowledgement-loss-2026-11-11).
 
 A follow-on installed-wheel experiment attempted the adjacent `thread/start` acknowledgement-loss
-point. The fake AppServer durably retained its request, but before owner termination the test found
-the original Invocation in `PLANNED`, not `DISPATCHED`, and stopped at that assertion. The owner was
-not killed and recovery was not exercised. The uncommitted implementation experiment was discarded;
-this is not accepted P3 evidence and does not establish a product defect. The adapter sends
-`thread/start` before `turn/start`, while the dispatch handoff marks the Invocation `DISPATCHED`
-before the turn request.
-Source review shows recovery routes a retained `PLANNED` Invocation through the not-started path, but
-that owner recovery path remains unverified for this scenario. See [MASTER_PLAN section
-313](MASTER_PLAN.md#313-m2-p3-thread-start-experiment-left-unaccepted-2026-11-11).
+point but stopped before owner termination when it found the Invocation in `PLANNED`. It did not
+test recovery and remains historical, unaccepted evidence; see [MASTER_PLAN section
+313](MASTER_PLAN.md#313-m2-p3-thread-start-experiment-left-unaccepted-2026-11-11). A separate
+completed test now exercises the full boundary. The fake AppServer persists `thread/start` before
+withholding its response; before owner death, the Attempt is PENDING, the Invocation is PLANNED and
+no `turn/start` was received by that first-generation fake process. Same-command recovery proves
+both exact process-use records empty. The original Invocation becomes RECEIVED with the runner's
+synthetic `NOT_STARTED` result, while its Attempt is FAILED with no start time or reconciliation.
+The Task remains RUNNING without Review or closure, and generation 2 stops cleanly. This classifies
+the Task-turn boundary only: the fake proves request receipt, not real provider session creation,
+session cleanup or billing. The source-external Python 3.13.12 installed-wheel pair passed 2 tests
+with 42 deselected; scoped Ruff/format and diff checks passed. Independent review and the current
+evidence are recorded in [MASTER_PLAN section
+314](MASTER_PLAN.md#314-m2-p3-installed-threadstart-acknowledgement-loss-recovery-2026-11-12).
 
 Partial current-host scope evidence: all 11 `requires_user_manager` tests in
 `tests/unit/test_codex_scope_launch.py` passed across three explicit locked-uv runs using the fake

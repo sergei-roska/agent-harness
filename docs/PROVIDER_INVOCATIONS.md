@@ -18,9 +18,13 @@ timestamps, including the current monotonic phase; any changed plan for the
 Attempt conflicts, even if it uses another request ID. A later Attempt has a
 separate identity.
 
-The phases are `PLANNED`, `DISPATCHED`, and `RECEIVED`. A dispatch marker is
-written before a caller invokes an adapter. It records ordering only; it does
-not prove a provider process or model started or that an action occurred.
+The phases are `PLANNED`, `DISPATCHED`, and `RECEIVED`. A caller writes the
+dispatch marker at its defined Task-execution handoff. In the owner-mediated
+Codex path, the adapter performs setup RPCs, including `thread/start`, before
+the marker is written at the `turn/start` handoff. Thus `PLANNED` proves only
+that this Task-turn handoff was not recorded; it does not prove that the adapter
+did not run or that the provider received no setup request. The marker records
+ordering only; it does not prove a model started or an action occurred.
 `mark_dispatched` is idempotent and never moves a record backward. A response
 cannot be stored until this marker exists.
 

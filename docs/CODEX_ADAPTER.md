@@ -84,7 +84,10 @@ an existing absolute directory. Then:
    [CODEX_LIVE_VERIFICATION](research/CODEX_LIVE_VERIFICATION.md) F1; the generated config sets them
    true since M2-01e). The schema default of an absent flag is `false`, so an absent or non-boolean
    flag is refused like a `false` one: `/tmp` and `$TMPDIR` must not be silently writable. The thread id becomes
-   `provider_session_ref` from this point on.
+   `provider_session_ref` from this point on. If `thread/start` reaches the provider but its
+   acknowledgement is lost, a provider-side session may exist without a retained ID. Recovery can
+   establish that no `turn/start` Task request was submitted, but it cannot infer session absence,
+   session cleanup or billing from the missing acknowledgement.
 6. `turn/start` with one fixed text item (`TURN_PROMPT`). The request contract has no separate
    prompt field, so the task text travels only as developer instructions.
 7. Consume notifications until `turn/completed`; close the client (stdin close, TERM and KILL on
@@ -198,10 +201,11 @@ or the cancellation event stops the run:
 no process was ever started; otherwise it is `None`, never False. A report without the scope unit
 (an unscoped observation) or with another unit's name never counts. Failures before `turn/start`
 (handshake, process exit, protocol violation, JSON-RPC error responses, a refused
-message) are `FAILED`/`PROVIDER_FAILURE` with effects `NONE`. After `turn/start` was sent, the
-same failures are `UNKNOWN`/`UNKNOWN_OUTCOME`, effects `UNKNOWN`, with
+message) are `FAILED`/`PROVIDER_FAILURE` with effects `NONE` for Task-turn effects. After
+`turn/start` was sent, the same failures are `UNKNOWN`/`UNKNOWN_OUTCOME`, effects `UNKNOWN`, with
 `provider_session_ref` kept. A JSON-RPC error answering `turn/start` or a policy refusal of it
-counts as not started.
+counts as not started. `effects=NONE` before `turn/start` does not establish absence of a provider-side
+session or billing/resource effect from an earlier setup RPC; those semantics remain unverified.
 
 ### Non-provider failures (the boundary)
 

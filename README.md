@@ -150,11 +150,19 @@ process-use units empty before reconciling the original Attempt as `FAILED` with
 The original Invocation remains `DISPATCHED` without a receipt, and the Task remains open and
 unreviewed; generation 2 starts and stops cleanly. This is offline fake evidence, not real-provider
 turn execution or systemd/cgroup containment. Full P3 and M2 remain open. See [MASTER_PLAN section
-312](docs/MASTER_PLAN.md#312-m2-p3-installed-recovery-after-turn-start-acknowledgement-loss-2026-11-11).
+312](docs/MASTER_PLAN.md#312-m2-p3-installed-recovery-after-turnstart-acknowledgement-loss-2026-11-11).
 
-An unaccepted follow-on experiment reached a fake `thread/start` request but stopped before killing
-the owner: the retained Invocation was still `PLANNED`, not `DISPATCHED`. It did not test recovery;
-see [MASTER_PLAN section 313](docs/MASTER_PLAN.md#313-m2-p3-thread-start-experiment-left-unaccepted-2026-11-11).
+An installed-wheel fake AppServer regression now covers owner death after it durably receives
+`thread/start` and withholds the acknowledgement. The retained Invocation is `PLANNED` before
+recovery; the same START proves the exact Task and quota process-use records empty, then retires the
+original Attempt with a runner-authored `NOT_STARTED` receipt and no start time or reconciliation.
+The Task remains RUNNING without review or closure, and generation 2 stops cleanly. Here,
+`NOT_STARTED` means no Task `turn/start` was submitted; it does not prove whether the provider
+created a server-side session or what billing/resource effects occurred. The paired turn-start and
+thread-start checks pass against the source-external installed wheel. This is fake-provider evidence,
+not live Codex, billing, or systemd/cgroup acceptance. Full P3 and M2 remain open. See
+[MASTER_PLAN section 314](docs/MASTER_PLAN.md#314-m2-p3-installed-threadstart-acknowledgement-loss-recovery-2026-11-12)
+and the historical [section 313](docs/MASTER_PLAN.md#313-m2-p3-thread-start-experiment-left-unaccepted-2026-11-11).
 
 The offline child-composition contract now also requires a complete code-owned set of fake process
 ports before abandoned recovery or ClaimStart: manager/anchor capture, exact-unit stop and

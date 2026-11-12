@@ -101,11 +101,16 @@ evidence produces `UNRESOLVED`; it never defaults to provider failure, fresh quo
 retry count. The owner must fence forward observation and dispatch and use the existing recovery or
 explicit-reconciliation path. Do not rewrite the Attempt to make the receipt fit.
 
-`NOT_STARTED` remains the runner-authored settled result for a request proven not to have crossed
-the provider send boundary. `QUOTA` requires the exact settled quota evidence and exact AccountBinding
-named by the round. `PROVIDER` requires a settled FAILED result that is neither NOT_STARTED nor
-verified quota. A successful Attempt, an older Attempt, or a failure from another Run cannot
-authorize the current round.
+`NOT_STARTED` remains the runner-authored settled result for a Task-turn request proven not to have
+crossed the configured Task-turn dispatch handoff. In the owner-mediated Codex path this handoff is
+the `turn/start` request; setup RPCs such as `thread/start` may precede it. A lost `thread/start`
+acknowledgement may leave a provider-side session without a retained session ID. `NOT_STARTED` and
+`effects=NONE` do not prove that no provider setup request, session, resource or billing effect
+occurred; those facts require separate provider evidence and are not established by an offline fake.
+This distinction does not grant authority to replay a provider Task turn. `QUOTA` requires the exact
+settled quota evidence and exact AccountBinding named by the round. `PROVIDER` requires a settled
+FAILED result that is neither NOT_STARTED nor verified quota. A successful Attempt, an older
+Attempt, or a failure from another Run cannot authorize the current round.
 
 An Attempt with an `AttemptReconciliation` uses the distinct `RECONCILED` evidence basis already
 implemented by `derive_product_attempt_evidence()`. It must satisfy that path's exact invocation,
