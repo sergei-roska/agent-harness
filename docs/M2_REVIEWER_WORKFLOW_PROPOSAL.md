@@ -192,3 +192,57 @@ Approved on 2026-11-10:
 
 The mandatory user review, read-only Reviewer/Tester snapshot and Role permission boundaries are
 already part of the individually approved v1 definition and are recorded here as binding inputs.
+
+## Implementation slices
+
+This section orders the implementation. It adds no behavior to the approved contract above. Each
+slice is offline, uses fake Role and provider fixtures, and is accepted on its own checks before
+the next starts. Durable storage and restart acceptance (slices 3 to 6) remain subject to the P3,
+R1 and T1 dependencies; live operation (slice 7) also needs S2 and each Role's separate activation.
+
+1. Pure round model (implemented, unwired). Boundary: `contracts/reviewer_workflow.py` (typed fact
+   values, fixed round policy) and `core/reviewer_workflow.py` (event-sourced state, legal
+   transition function, exact replay, cancellation/STOP handling, closure authorization). Result:
+   illegal transitions, a fourth round, a third rework return, a Reviewer-authored result and
+   closure without the stored user review are refused. Checks: table-driven transition tests,
+   replay versus conflict tests, a bounded exhaustive search and a seeded random walk over the
+   round bounds. No storage, graph, provider or Role activation.
+2. Canonical artifacts and identities. Boundary: canonical bytes, decoders and golden digests for
+   the review request, handoff, REVIEWER_ROLE report and diagnostic artifacts, plus deterministic
+   request, handoff and report identities as in "Durable facts and ordering" items 2, 4 and 7.
+   Result: a verified artifact decodes into the slice 1 fact values and a changed byte under the
+   same identity is refused. Depends on slice 1 and the passive Reviewer/Tester Role v1.
+3. State derivation and reconciliation. Boundary: a pure function that rebuilds the slice 1 state
+   only from loaded Task journal, Run bundle, pinned snapshot, invocation records and verified
+   artifacts, and rejects a checkpoint claim that is ahead of or disagrees with them. Result: each
+   crash point around request, Attempt, report, reference write and checkpoint maps to a
+   deterministic outcome (resume, replay or RECOVERING). Depends on slices 1 and 2, P3 and R1.
+4. Cross-Role handoff writer. Boundary: the single compare-and-swap Run-bundle write that appends
+   the handoff ArtifactRecord and exactly one PENDING target Step, with exact replay after a lost
+   acknowledgement and refusal of conflicting handoffs; the same-Role quota SWITCH is unchanged.
+   Result: no duplicate Step and no partial write under injected failure. Depends on slices 2 and 3.
+5. Graph-facing role-boundary outcome. Boundary: the Product runner outcome that defers the
+   WAITING_FOR_APPROVAL transition until the internal sequence ends, the user-review boundary
+   entry with the PRODUCT closure preconditions, and the dispatch refusal from WAITING_FOR_APPROVAL
+   until the exact TaskReviewDecision is stored. The single-Step runner stays reusable. Result:
+   a fake Developer then Reviewer/Tester run reaches user review in every boundary case of the
+   round table. Depends on slices 3 and 4 and T1.
+6. LangGraph workflow and checkpoint projection. Boundary: the product graph that sequences the
+   slice 5 outcomes, treats the checkpoint as a projection and names its single writer. Result:
+   crash-point, cancellation, STOP drain, revocation and restart tests show no duplicate dispatch
+   and no unbounded loop. Depends on slices 3 to 5.
+7. Live gating. Boundary: owner admission, process-use, authorization, quota and per-Role
+   activation gates for the Reviewer/Tester and Developer Attempts. Result: documented and
+   mechanically tested refusal until both Roles are separately activated; no calibration Task.
+   Depends on slice 6, S2 and the separate Role activations.
+
+Slice 1 reading of the contract (conservative where the text is silent):
+
+- A result counts as unchanged when both its head commit and digest equal an earlier reviewed
+  result; a result that equals an earlier one in only one of the two, or that reuses an artifact
+  identity for different content, is refused as contradictory (it belongs to RECOVERING).
+- A verdict that settles while STOP drains an admitted Attempt is recorded, but no review request
+  or rework handoff is authorized once STOP is observed. Cancellation is terminal. Neither
+  counts a round.
+- Reaching the user-review boundary needs only the facts above; the Task state write itself and
+  its PRODUCT closure preconditions are slice 5.
