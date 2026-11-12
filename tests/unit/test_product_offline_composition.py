@@ -217,7 +217,7 @@ def test_turn_start_ack_loss_fake_mode_records_first_request_and_replays_normall
     assert not emitted
     assert json.loads(marker.read_bytes()) == {"pid": original_getpid(), "request": first_request}
 
-    monkeypatch.setattr(product_fake_app_server.os, "getpid", lambda: original_getpid() + 1)
+    monkeypatch.setattr(os, "getpid", lambda: original_getpid() + 1)
     product_fake_app_server._handle(second_request)
     assert emitted[0]["id"] == 2
     assert emitted[0]["result"]["turn"]["status"] == "inProgress"

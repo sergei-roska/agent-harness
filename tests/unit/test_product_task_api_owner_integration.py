@@ -4,6 +4,7 @@ import asyncio
 import subprocess
 import sys
 import time
+from collections.abc import Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -17,7 +18,7 @@ from test_product_runtime_resource_factory import (
     _startup_root,
 )
 
-from agent_harness.contracts import GlobalInstructionBundle
+from agent_harness.contracts import GlobalInstructionBundle, RunScope
 from agent_harness.control_plane.app import create_app
 from agent_harness.control_plane.product_api import (
     PinnedProductTaskSnapshotSelector,
@@ -31,7 +32,7 @@ from agent_harness.providers import FakeProviderAdapter
 from agent_harness.runtime.local import LocalOwnerLock
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
 from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
-from agent_harness.state.tasks import RunScope, TaskKey
+from agent_harness.state.tasks import TaskKey
 
 
 def test_product_submission_survives_response_loss_and_reconciles_through_fixed_fake_owner(
@@ -40,7 +41,12 @@ def test_product_submission_survives_response_loss_and_reconciles_through_fixed_
 ) -> None:
     root, start_command = _startup_root(tmp_path, command_id="command.m2-t1a.start")
     resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
-    quota = asyncio.run(resources.bindings[0].runner._observer("profile.fake"))
+    quota = asyncio.run(
+        cast(
+            Coroutine[Any, Any, QuotaReading],
+            cast(ProductRunner, resources.bindings[0].runner)._observer("profile.fake"),
+        )
+    )
     assert quota.observation.availability == "UNKNOWN"
     project_id = PROJECTS[0]
     snapshot_id = "snapshot.m2-t1a"
@@ -148,6 +154,7 @@ def test_product_submission_survives_response_loss_and_reconciles_through_fixed_
         assert start_result.wait_status == "RESOLVED"
         assert start_result.command is not None
         assert start_result.command.outcome == "SUCCEEDED"
+        assert start_result.inspection.head is not None
         owner = start_result.inspection.head.owner
         assert owner is not None and owner.execution_basis == "FIXED_FAKE_V1"
 

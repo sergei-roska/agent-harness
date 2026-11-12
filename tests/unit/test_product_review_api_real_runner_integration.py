@@ -21,9 +21,9 @@ class _RealRunnerApiResources:
     def __init__(self, env: Any) -> None:
         self.configuration = env.configuration_store
         self.catalog = env.catalog
-        self.submissions = object()
-        self.task_resumes = object()
-        self.task_cancellations = object()
+        self.submissions: Any = object()
+        self.task_resumes: Any = object()
+        self.task_cancellations: Any = object()
         self.tasks = env.task_store
         self.execution = env.execution_store
         self.artifacts = env.content_store

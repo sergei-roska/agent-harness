@@ -1568,7 +1568,7 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
         / ".agent-harness-offline-thread-case-turn-start-received"
     )
     try:
-        subprocess.Popen = ordered_popen
+        subprocess.Popen = ordered_popen  # type: ignore[misc, assignment]
         injection["order_identities"] = True
         started = controller.start(
             _runtime_command("command.turn-start-ack-loss.start", "START", 0)
@@ -1825,7 +1825,7 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
         assert stopped.inspection.lock_status == "AVAILABLE"
     finally:
         injection["order_identities"] = False
-        subprocess.Popen = original_popen
+        subprocess.Popen = original_popen  # type: ignore[misc]
         if frozen_process is not None:
             process_pid, process_start_time = frozen_process
             if offline_composition._process_status(process_pid, process_start_time) == "LIVE":
@@ -2116,7 +2116,7 @@ raise SystemExit(main())
         assert second_process.wait(timeout=10) is not None
 
         retry = _runtime_command("command.installed-lost-proof-ack.recover", "START", 2)
-        subprocess.Popen = wrapped_popen
+        subprocess.Popen = wrapped_popen  # type: ignore[misc, assignment]
         injection["armed"] = True
         interrupted = controller.start(retry)
         assert interrupted.command is not None and interrupted.command.outcome == "PENDING"
@@ -2214,7 +2214,7 @@ raise SystemExit(main())
         assert final_stop.child_exit_code == 0
         assert final_stop.inspection.lock_status == "AVAILABLE"
     finally:
-        subprocess.Popen = original_popen
+        subprocess.Popen = original_popen  # type: ignore[misc]
         for candidate in controller._candidates:
             if candidate.process.poll() is None:
                 candidate.process.terminate()
@@ -2694,7 +2694,7 @@ raise SystemExit(main())
         ready_marker.unlink(missing_ok=True)
         assert not ready_marker.exists()
 
-        subprocess.Popen = wrapped_popen
+        subprocess.Popen = wrapped_popen  # type: ignore[misc, assignment]
         injection["order_identities"] = True
         second = controller.start(
             _runtime_command("command.installed-exact-stop-failure.start-two", "START", 1)
@@ -3069,7 +3069,7 @@ raise SystemExit(main())
         assert final_stop.child_exit_code == 0
         assert final_stop.inspection.lock_status == "AVAILABLE"
     finally:
-        subprocess.Popen = original_popen
+        subprocess.Popen = original_popen  # type: ignore[misc]
         ready_marker.unlink(missing_ok=True)
         if frozen_process is not None:
             try:
@@ -3591,6 +3591,7 @@ def test_installed_wheel_product_owner_rechecks_due_quota_wait_before_codex_disp
             )
             assert recovered.wait_status == "RESOLVED"
             assert recovered.command is not None and recovered.command.outcome == "SUCCEEDED"
+            assert recovered.inspection.head is not None
             recovered_owner = recovered.inspection.head.owner
             assert recovered_owner is not None
             assert recovered_owner.identity.generation == 2

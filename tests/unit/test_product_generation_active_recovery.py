@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal, cast
 
 import pytest
 from test_codex_process_use import _manager_root_identity, _observation_v2
@@ -23,6 +23,7 @@ from agent_harness.core.product_runner_types import (
 )
 from agent_harness.providers.codex.process_supervisor import ProcessScopeSupervisor
 from agent_harness.providers.codex.process_use import (
+    TaskAttemptProcessUseIntentV2,
     build_process_use_intent_v2,
     encode_observed_process_use_v2,
 )
@@ -53,7 +54,9 @@ from agent_harness.state.invocations import (
 from agent_harness.state.tasks import TaskKey
 
 
-def _event(intent: Any, sequence: int, kind: str) -> ProviderProcessUseEvent:
+def _event(
+    intent: Any, sequence: int, kind: Literal["OBSERVED", "PROVEN_EMPTY"]
+) -> ProviderProcessUseEvent:
     payload = f"{kind}:{sequence}".encode("ascii")
     return ProviderProcessUseEvent(
         process_use_id=intent.process_use_id,
@@ -77,14 +80,14 @@ async def test_active_task_recovery_issues_and_consumes_one_exact_candidate(
         attempt_id="attempt.active",
         request_id="request.active",
     )
-    root = (
+    user_service_root = (
         f"/user.slice/user-{pin.capsule.runtime_uid}.slice/user@{pin.capsule.runtime_uid}.service"
     )
     typed_intent, parent = build_process_use_intent_v2(
         pin.capsule,
         pin.profile_id,
-        root,
-        _manager_root_identity(pin.capsule, root),
+        user_service_root,
+        _manager_root_identity(pin.capsule, user_service_root),
         invocation_key=invocation_key,
         intent_at=datetime.now(UTC),
     )
@@ -93,9 +96,11 @@ async def test_active_task_recovery_issues_and_consumes_one_exact_candidate(
         intent_digest=hashlib.sha256(parent.intent_payload).hexdigest(),
         events=(_event(typed_intent, 1, "OBSERVED"), _event(typed_intent, 2, "PROVEN_EMPTY")),
     )
-    session_lock = SimpleNamespace(held=True, revalidate=lambda: None)
+    session_lock: Any = SimpleNamespace(held=True, revalidate=lambda: None)
     session = ProcessUseRecoverySession(
-        result=SimpleNamespace(), profile_lock=session_lock, journal_records=(record,)
+        result=cast(Any, SimpleNamespace()),
+        profile_lock=session_lock,
+        journal_records=(record,),
     )
     lifecycle: list[str] = []
     block_session = False
@@ -155,18 +160,18 @@ async def test_active_task_recovery_issues_and_consumes_one_exact_candidate(
         def _register_owner_visit_finalizer(self, *_args: Any) -> None:
             finalizers.append(_args[-1])
 
-    runtime = object.__new__(ProductRuntimeGeneration)
+    runtime: Any = object.__new__(ProductRuntimeGeneration)
     runtime.resources = resources
     runtime.owner_lock = owner_lock
     runtime.owner_identity = identity
     runtime._owner_operation_coordinator = Coordinator()
     runtime._active_boundary_candidates = {}
-    composition = _ProductRuntimeOwnerComposition(
+    composition = _ProductRuntimeOwnerComposition(  # type: ignore[call-arg]
         pins=pins,
-        launch_handler=lambda *_args: None,
-        resolution_handler=lambda *_args: None,
+        launch_handler=cast(Any, lambda *_args: None),
+        resolution_handler=cast(Any, lambda *_args: None),
         process_boundary_context=context,
-        runner_composition=SimpleNamespace(),
+        runner_composition=cast(Any, SimpleNamespace()),
         supervisors={},
     )
     request = ProcessBoundaryRequest(
@@ -248,7 +253,7 @@ async def test_active_task_recovery_refuses_when_stop_closes_admission(
             if gate.admission_closed:
                 raise ProductRuntimeGenerationError("owner admission closed")
 
-    runtime = object.__new__(ProductRuntimeGeneration)
+    runtime: Any = object.__new__(ProductRuntimeGeneration)
     runtime.resources = resources
     runtime.owner_lock = owner_lock
     runtime.owner_identity = identity
@@ -268,15 +273,15 @@ async def test_active_task_recovery_refuses_when_stop_closes_admission(
 
     from agent_harness.runtime import product_generation
 
-    original = product_generation.recover_profile_process_use_session
-    product_generation.recover_profile_process_use_session = unexpected_session
+    original = product_generation.recover_profile_process_use_session  # type: ignore[attr-defined]
+    product_generation.recover_profile_process_use_session = unexpected_session  # type: ignore[attr-defined]
     try:
-        composition = _ProductRuntimeOwnerComposition(
+        composition = _ProductRuntimeOwnerComposition(  # type: ignore[call-arg]
             pins=pins,
-            launch_handler=lambda *_args: None,
-            resolution_handler=lambda *_args: None,
+            launch_handler=cast(Any, lambda *_args: None),
+            resolution_handler=cast(Any, lambda *_args: None),
             process_boundary_context=context,
-            runner_composition=SimpleNamespace(),
+            runner_composition=cast(Any, SimpleNamespace()),
             supervisors={},
         )
         request = ProcessBoundaryRequest(
@@ -296,7 +301,7 @@ async def test_active_task_recovery_refuses_when_stop_closes_admission(
         assert session_entered is (failure == "stop_during_recovery")
         assert runtime._active_boundary_candidates == {}
     finally:
-        product_generation.recover_profile_process_use_session = original
+        product_generation.recover_profile_process_use_session = original  # type: ignore[attr-defined]
         owner_lock.close()
 
 
@@ -326,7 +331,7 @@ async def test_generation_source_allows_only_exact_active_recovery_append(
         invocation_key=invocation_key,
         intent_at=datetime.now(UTC),
     )
-    observed = _observation_v2(typed, pin.capsule)
+    observed = _observation_v2(cast(TaskAttemptProcessUseIntentV2, typed), pin.capsule)
     observed_payload = encode_observed_process_use_v2(observed, parent, typed, pin.capsule)
     resources.invocations.create_process_use_intent(parent)
     observed_event = resources.invocations.append_process_use_event(
@@ -361,9 +366,12 @@ async def test_generation_source_allows_only_exact_active_recovery_append(
         pins=pin,
         kind="TASK",
         operation=operation,
-        launch_evidence=SimpleNamespace(
-            process_use_record=original,
-            validate_for=lambda *_args: None,
+        launch_evidence=cast(
+            Any,
+            SimpleNamespace(
+                process_use_record=original,
+                validate_for=lambda *_args: None,
+            ),
         ),
     )
     source = _ProductGenerationOperationSource(resources, owner_lock, identity, asyncio.Event())
@@ -414,7 +422,7 @@ async def test_owner_coordinator_issues_and_claims_cleanup_witness_once(
         invocation_key=invocation_key,
         intent_at=datetime.now(UTC),
     )
-    observed = _observation_v2(typed, pin.capsule)
+    observed = _observation_v2(cast(TaskAttemptProcessUseIntentV2, typed), pin.capsule)
     observed_payload = encode_observed_process_use_v2(observed, parent, typed, pin.capsule)
     resources.invocations.create_process_use_intent(parent)
     observed_event = resources.invocations.append_process_use_event(
@@ -447,7 +455,7 @@ async def test_owner_coordinator_issues_and_claims_cleanup_witness_once(
     supervisor._process_waited = True
     supervisor._output_endpoints_finalized = True
     supervisor._lock = None
-    evidence = SimpleNamespace(
+    evidence: Any = SimpleNamespace(
         placement=SimpleNamespace(streams=streams),
         supervisor=supervisor,
         process_use_record=original,
@@ -462,9 +470,9 @@ async def test_owner_coordinator_issues_and_claims_cleanup_witness_once(
         pins=pin,
         kind="TASK",
         operation=operation,
-        profile_lock=SimpleNamespace(held=False),
+        profile_lock=cast(Any, SimpleNamespace(held=False)),
         launch_evidence=evidence,
-        session_join=receipt,
+        session_join=cast(Any, receipt),
         resolution_request=ProcessUseResolutionRequest(
             request_id="owner.request.witness",
             result_id="owner.result.witness",
@@ -479,13 +487,14 @@ async def test_owner_coordinator_issues_and_claims_cleanup_witness_once(
         scope_empty_proven=True,
         cleanup_guard=SimpleNamespace(),
     )
-    binding.cleanup_guard._binding = binding
+    cleanup_guard: Any = binding.cleanup_guard
+    cleanup_guard._binding = binding
     source = _ProductGenerationOperationSource(resources, owner_lock, identity, asyncio.Event())
     coordinator = ProductOwnerOperationCoordinator(
         str(identity.generation),
         pin,
-        lambda *_args: None,
-        lambda *_args: None,
+        cast(Any, lambda *_args: None),
+        cast(Any, lambda *_args: None),
         generation_source=source,
     )
     coordinator._remember_completed_task_cleanup(binding)

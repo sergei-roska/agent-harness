@@ -560,7 +560,8 @@ def test_product_review_decision_record_has_separate_storage_and_exact_body_roun
         )
     ]
     assert "harness-ui-product-review-decision-v1" in script
-    assert "harness-ui-product-submission-v1" != "harness-ui-product-review-decision-v1"
+    submission_marker: str = "harness-ui-product-submission-v1"
+    assert submission_marker != "harness-ui-product-review-decision-v1"
     assert "status: 'PENDING'" in create
     assert "run_id: ready.run_id" in create
     assert "head_commit_id: ready.head_commit_id" in create
