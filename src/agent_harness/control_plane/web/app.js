@@ -9,6 +9,7 @@
   const selector = document.getElementById('projectSelector');
   const pages = ['overview', 'configuration', 'tasks', 'task-detail', 'runtime', 'history'];
   const requestTimeout = 10000;
+  let focusPageHeadingAfterRouteChange = false;
   const productRequested = new URLSearchParams(location.search).get('mode') === 'product';
   const productSubmissionStorageKey = 'harness-ui-product-submission-v1';
   const productCancellationStorageKey = 'harness-ui-product-cancellation-v1';
@@ -134,14 +135,14 @@
     return el('button', { type: 'button', className: 'button ' + (style || ''), disabled, text: label, onclick: action });
   }
 
-  // Stable key for a control, so keyboard focus can return to the same logical control after a re-render.
+  // Stable key for an element, so keyboard focus can return to the same logical target after a re-render.
   function keyed(node, key) {
     node.setAttribute('data-focus-key', key);
     return node;
   }
 
   // Re-renders a region without moving keyboard focus. If focus was inside the region it returns to the
-  // control with the same key, else to the region's first enabled control, else to the page heading.
+  // element with the same key, else to the region's first enabled control, else to the page heading.
   // Focus is not moved when it was outside the region.
   function renderKeepingFocus(region, render) {
     const focused = document.activeElement;
@@ -150,7 +151,9 @@
     render();
     if (!inside) return;
     const enabled = Array.from(region.querySelectorAll('button, a[href], input, select, textarea')).filter(node => !node.disabled);
-    let target = enabled.find(node => key !== null && node.getAttribute('data-focus-key') === key) || enabled[0];
+    const keyedTarget = key === null ? null : Array.from(region.querySelectorAll('[data-focus-key]'))
+      .find(node => node.getAttribute('data-focus-key') === key && !node.disabled);
+    let target = keyedTarget || enabled[0];
     if (!target) {
       target = app.querySelector('h1');
       if (target) target.tabIndex = -1;
@@ -433,6 +436,13 @@
     }
   }
 
+  function focusCurrentPageHeading() {
+    const heading = app.querySelector('h1');
+    if (!heading) return;
+    heading.tabIndex = -1;
+    heading.focus();
+  }
+
   function invalidateProductRuntimePageRequest() {
     state.productRuntimeRequest += 1;
     state.productRuntimePageActive = false;
@@ -442,13 +452,22 @@
   }
 
   function navigate(route) {
+    const shouldFocusPageHeading =
+      app.contains(document.activeElement) || sidebar.contains(document.activeElement);
+    if (shouldFocusPageHeading) focusPageHeadingAfterRouteChange = true;
     closeMenu(false);
     invalidateProductReviewReport();
     if (state.productRuntimePageActive && route.split(/[/?]/)[0] !== 'runtime') {
       invalidateProductRuntimePageRequest();
     }
     if (location.hash !== '#' + route) location.hash = route;
-    else renderRoute();
+    else {
+      renderRoute();
+      if (shouldFocusPageHeading) {
+        focusPageHeadingAfterRouteChange = false;
+        focusCurrentPageHeading();
+      }
+    }
   }
 
   function renderRoute() {
@@ -580,7 +599,9 @@
   function heading(eyebrow, title, description, actions) {
     const wrap = el('div', { className: 'page-heading' });
     const copy = el('div');
-    copy.append(el('div', { className: 'eyebrow', text: eyebrow }), el('h1', { text: title }), el('p', { text: description }));
+    const titleHeading = keyed(el('h1', { text: title }), 'page-heading');
+    titleHeading.tabIndex = -1;
+    copy.append(el('div', { className: 'eyebrow', text: eyebrow }), titleHeading, el('p', { text: description }));
     wrap.append(copy);
     if (actions) wrap.append(actions);
     return wrap;
@@ -3731,14 +3752,21 @@
       else renderRoute();
     } catch (error) { setNotice(describeError(error), 'error'); }
   });
-  document.querySelectorAll('a[href^="#"]').forEach(link => link.addEventListener('click', () => {
-    if (link.hasAttribute('data-route')) closeMenu(false);
+  document.querySelectorAll('a[href^="#"]').forEach(link => link.addEventListener('click', event => {
+    if (link.hasAttribute('data-route') || link.classList.contains('brand')) {
+      event.preventDefault();
+      navigate(routeFromUrl(link.href));
+      return;
+    }
     if (state.productRuntimePageActive && routeFromUrl(link.href) !== 'runtime') {
       invalidateProductRuntimePageRequest();
     }
   }));
   if (!location.hash) history.replaceState(null, '', '#overview');
   window.addEventListener('hashchange', event => {
+    const shouldFocusPageHeading = focusPageHeadingAfterRouteChange ||
+      app.contains(document.activeElement) || sidebar.contains(document.activeElement);
+    focusPageHeadingAfterRouteChange = false;
     closeMenu(false);
     invalidateProductReviewReport();
     const oldRoute = routeFromUrl(event.oldURL);
@@ -3749,6 +3777,7 @@
       invalidateProductRuntimePageRequest();
     }
     renderRoute();
+    if (shouldFocusPageHeading) focusCurrentPageHeading();
   });
   setTheme(state.theme);
   renderRoute();
