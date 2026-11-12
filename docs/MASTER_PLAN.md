@@ -1,6 +1,6 @@
 # Agent Harness - Master Plan
 
-Status (2026-11-09; planning baseline `cc83665`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices, S1a auth-file metadata preflight, S1b refusal of unsupported credential references, the Task-side P2b-2q owner-mediated Codex adapter, and the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer. The private P2 composition now spans parent START registration, fixed child bootstrap, pre-recovery/pre-claim validation, generation launch, active cleanup and abandoned recovery; installed-wheel evidence includes one active Task STOP/recovery path and unknown profile-inventory refusal/retry (sections 222-224). Ordinary Product startup remains `FIXED_FAKE_V1`. Full P2/P3 acceptance, production Codex selection after S1/S2, integrated resume/profile switching, live admission, Product Task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
+Status (2026-11-12; planning baseline `afe3563`): M1 is accepted as an offline fake-provider milestone. M2 remains open. Accepted offline evidence includes Product owner infrastructure, fixed-fake P3 recovery/STOP slices, S1a auth-file metadata preflight, S1b refusal of unsupported credential references, the Task-side P2b-2q owner-mediated Codex adapter, the P2b-2v generation-derived adapter route through ProductRunner and the owner coordinator against the repository fake AppServer, and one installed fixed-fake owner/API/review closure path (section 315). The private P2 composition now spans parent START registration, fixed child bootstrap, pre-recovery/pre-claim validation, generation launch, active cleanup and abandoned recovery; installed-wheel evidence includes one active Task STOP/recovery path and unknown profile-inventory refusal/retry (sections 222-224). Ordinary Product startup remains `FIXED_FAKE_V1`. Full P2/P3 acceptance, production Codex selection after S1/S2, integrated resume/profile switching, live admission, complete Product Task/UI workflows, individually agreed Roles and final M2 acceptance remain open. M3-M7 are planned; M3 starts only after explicit M2 exit, and M7 migration is conditional on measured need.
 
 Current execution maps: [remaining M2](M2_DELIVERY_PLAN.md) and [M3-M7](POST_M2_DELIVERY_PLAN.md). These maps refine the backlog below without changing product requirements or accepting unimplemented behavior. Dated entries from section 11 onward preserve historical handoffs and evidence; their old next-step and quota status is not current operational authority.
 
@@ -5995,3 +5995,38 @@ confirmed that recovery reaches retained Attempt resolution after process-use pr
 dispatching another Task turn.
 Full P3 recovery, refusal, cancellation and host containment acceptance remain open; M2 remains
 open.
+
+## 315. M2-T1 installed fixed-fake API Task and review closure (2026-11-12)
+
+Source commit: `afe3563` (`fix: retry transient busy Product scheduler visits`) on
+`test/m2-t1-api-owner-e2e`. The source-external installed-wheel sequence starts with the default
+Product quota observer still returning UNKNOWN for availability and billing. A test-only child
+bootstrap supplies explicit `TEST_FIXTURE` AVAILABLE/SUBSCRIPTION_INCLUDED evidence for the fixed
+fake owner; it does not change production admission or ordinary startup.
+
+The protected Product Task API retains one exact submission. An exact retry returns the same
+receipt and Task ID. The installed `FIXED_FAKE_V1` owner reconciles it into one Task and `run.1`,
+executes one `agent.fake` Attempt through `FakeProviderAdapter`, and publishes the result artifact
+and review report. The API returns the exact report target and workspace head. Approval persists
+COMPLETED Task/Run state and journal-verified review/closure facts. Exact review replay leaves
+stored Task and Run unchanged; a changed artifact ID returns 409 without mutation. Before explicit
+STOP, the test observes the owner still running with no terminal marker. STOP succeeds with exit
+code 0 and the owner lock available.
+
+The sequence exposed a narrow concurrency failure: API review can hold the per-Task runner lock
+while the owner scheduler enters `ProductRunner.recover`, whose nonblocking lock reports
+`RunnerBusy`. The owner previously treated this transient contention as generation-wide
+uncertainty. `ProductRuntimeOwnerLoop` now catches only `RunnerBusy` from `scheduler.run_one` and
+returns an IDLE turn for a later durable-state reread. Other scheduler, queue, and fencing failures
+retain the existing fail-closed path. A deterministic owner-loop regression makes the first visit
+raise `RunnerBusy`, then proves the next visit and clean STOP.
+
+The source-external Python 3.13.12 wheel owner regression passed (1 passed, 192 deselected), and
+the full API-owner module passed (2 passed). Scoped Ruff lint/format and `git diff --check` passed.
+The three changed-file mypy run has only the same three pre-existing diagnostics; full repository
+mypy has 48 diagnostics, matching the unmodified baseline. Five broader owner-loop timeout tests
+also reproduce on baseline `d464511`, so this change does not claim to resolve them. Independent
+review approved the behavior, test isolation, exact closure and STOP evidence. This is offline fake
+provider evidence only; full T1, P3 recovery/refusal/cancellation and host containment, live Codex,
+and M2 remain open. No live provider, account, credential, model, paid action, or host configuration
+was used.

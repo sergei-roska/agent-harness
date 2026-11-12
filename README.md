@@ -237,8 +237,11 @@ resources open the queue at the fixed
 `product-task-resumes.sqlite` store is pinned by digest v3. Product cancellation intent storage is
 also included as the tenth explicitly provisioned fixed resource under digest v4. Its queue-only
 API route and offline owner delivery are implemented. The owner drains scheduler and resume visits,
-projects cancellation from retained journals, and defers requests across STOP. Full end-to-end API
-acceptance remains open. See the
+projects cancellation from retained journals, and defers requests across STOP. An installed-wheel
+fake-owner sequence now joins API submission through a FakeProvider result and report to exact
+review closure, replay/conflict checks, and clean STOP. This is one offline integration path; full
+T1 acceptance remains open. See [MASTER_PLAN section 315](docs/MASTER_PLAN.md#315-m2-t1-installed-fixed-fake-api-task-and-review-closure-2026-11-12)
+for the integration evidence. Cancellation delivery details are in the
 [Product cancellation storage protocol](docs/PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md) and
 [MASTER_PLAN section 264](docs/MASTER_PLAN.md#264-m2-t1-product-task-cancellation-owner-delivery-implemented-offline-2026-11-10).
 Eight protected Product Task routes are implemented in

@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `2968c16`, 2026-11-12; refreshed through MASTER_PLAN section 314.
+Planning baseline: `develop` at `afe3563`, 2026-11-12; refreshed through MASTER_PLAN section 315.
 M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
@@ -15,7 +15,7 @@ when a slice lands. No percentage or historical handoff authorizes milestone com
 | Codex and Developer | [Composition](CODEX_RUNNER.md), [mediated controls](DEVELOPER_CONTROL_HANDOFF.md), MASTER_PLAN 127 | Current-path isolation, billing and live acceptance; approved Developer v1 is not activated |
 | Task execution | [Product runner](PRODUCT_RUNNER.md), MASTER_PLAN 107-130 | Normal Product owner integration and integrated resume/switch evidence |
 | Product owner | MASTER_PLAN 123-128, 151-155, 160-161, 222, 265, 312-314 | Ordinary startup remains `FIXED_FAKE_V1`; source-external installed-wheel fake-owner tests cover `turn/start` and `thread/start` acknowledgement loss with exact Task/quota process-use recovery. For `thread/start`, `NOT_STARTED` means no Task turn crossed the `turn/start` handoff; it does not prove absence of provider session or billing effects. Active cancellation also has a fake-turn regression whose process-use records remain `OBSERVED`, so it is not P3 containment evidence. Full recovery, refusal, and end-to-end acceptance remain open |
-| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [Task-resume store](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), [cancellation store](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-265 | Standalone submission, resume, and cancellation stores and one-record submission reconciliation are independently accepted; tracked submission delivery with pristine partial-submission recovery is implemented offline. The current ten fixed Product Runtime resources are pinned under digest v4. Queue-only submission POST, bounded Task list GET, read-only Task detail GET, verified artifact-byte GET, Task resume POST, Task cancellation POST, and exact-result Task review POST are implemented. Resume delivery uses the recovery-first ProductRunner facade. Project cursors traverse bounded pages across terminal rows, incomplete scans block scheduler discovery, and STOP drains settled delivery results; prior `ADMITTED` claims still require `NO_DISPATCH` before a new delivery claim. Cancellation owner delivery interrupts and drains scheduler/resume visits, projects outcomes from retained journals, completes Project sweeps fairly, and waits through STOPPED/STOPPING until the next START. Independent implementation review approved the cancellation delivery slice. Three additional test-only sequences cover submission-to-owner response-loss/reconciliation, fake-backed report-to-review replay, and real ProductRunner/SQLite closure with moved-head refusal; complete end-to-end API Task delivery remains open |
+| Product Task API | [Accepted T1 behavior](M2_PRODUCT_TASK_API_PROPOSAL.md), [submission queue](PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), [Task-resume store](PRODUCT_TASK_RESUME_STORAGE_PROTOCOL.md), [cancellation store](PRODUCT_TASK_CANCELLATION_STORAGE_PROTOCOL.md), MASTER_PLAN 236-265, 307-309, 315 | Standalone submission, resume, and cancellation stores and one-record submission reconciliation are independently accepted; tracked submission delivery with pristine partial-submission recovery is implemented offline. The current ten fixed Product Runtime resources are pinned under digest v4. Queue-only submission POST, bounded Task list GET, read-only Task detail GET, verified artifact-byte GET, Task resume POST, Task cancellation POST, and exact-result Task review POST are implemented. Resume delivery uses the recovery-first ProductRunner facade. Project cursors traverse bounded pages across terminal rows, incomplete scans block scheduler discovery, and STOP drains settled delivery results; prior `ADMITTED` claims still require `NO_DISPATCH` before a new delivery claim. Cancellation owner delivery interrupts and drains scheduler/resume visits, projects outcomes from retained journals, completes Project sweeps fairly, and waits through STOPPED/STOPPING until the next START. Independent implementation review approved the cancellation delivery slice. Four test-only sequences now cover submission-to-owner response-loss/reconciliation, fake-backed report-to-review replay, real ProductRunner/SQLite closure with moved-head refusal, and installed fixed-fake owner execution through report and exact review closure. Full T1 acceptance remains open |
 | Process identity and recovery | MASTER_PLAN 132-161; standalone journaled launcher/coordinator, recovery gate and typed Task/Attempt binding are implemented offline | Shared child composition and installed restart acceptance |
 | Process-bound owner basis | MASTER_PLAN 158, 160-161 | `CODEX_PROCESS_BOUND_V1` has a durable contract and existing-owner recovery/Task binding; startup remains `FIXED_FAKE_V1` |
 | UI | [M1 UI integration](UI_INTEGRATION.md), [design brief](UI_DESIGN_BRIEF.md) | Product task/Runtime workflows and account connection; fixture UI is not live-product evidence. The Product Runtime page displays recorded journal facts without a process observation; its controls remain unavailable |
@@ -1893,6 +1893,49 @@ altered artifact ID with no mutation. Focused pytest passed (1 test), scoped Ruf
 test-only API resource wrapper and does not exercise the full Runtime resource factory or owner
 process, byte tampering, or restart after partial closure. This is offline evidence only; full T1 and
 P3 remain open. See [MASTER_PLAN section 309](MASTER_PLAN.md#309-m2-t1-real-productrunner-review-api-closure-and-moved-head-refusal-tested-offline-2026-11-11).
+
+#### M2-T1d. Exercise installed fixed-fake owner through exact review closure
+
+Status: Implemented as an offline test and owner-retry slice in `afe3563`; independently reviewed.
+This does not close M2-T1, P3, or live admission. Branch: `test/m2-t1-api-owner-e2e`.
+Boundary: `src/agent_harness/runtime/product_owner.py`,
+`tests/unit/test_product_runtime_resource_factory.py`,
+`tests/unit/test_product_task_api_owner_integration.py`, and this plan plus README/Master Plan
+status. No live provider, account, credential, model turn, paid
+action, or host process-containment claim is in scope.
+Result: an API submission is retained and retried idempotently, then delivered by the installed
+`FIXED_FAKE_V1` owner to one FakeProviderAdapter Attempt and published result/report. The API reads
+the exact report, approves its artifact ID and digest, and closes the SQLite-backed Task and Run.
+Exact review replay leaves retained facts unchanged; a changed result identity is refused. The owner
+remains running through review and stops cleanly.
+Accept: preserve the default UNKNOWN quota observation and inject AVAILABLE/SUBSCRIPTION_INCLUDED
+only through the test-only child bootstrap with `TEST_FIXTURE` evidence; verify one Task, Run and
+Attempt with exact snapshot/provider lineage; verify report target and workspace head; verify
+COMPLETED Task/Run/review/closure facts and exact replay/conflict behavior; then verify STOPPED,
+child exit code 0, and owner-lock release. A deterministic owner-loop regression verifies that a
+single `RunnerBusy` scheduler visit becomes IDLE and the next visit can stop normally. The owner
+catches only `RunnerBusy` around `scheduler.run_one`; queue, fencing and other scheduler errors
+retain their existing fail-closed path.
+Checks: source-external Python 3.13.12 installed-wheel owner regression (1 passed) and complete API
+owner module (2 passed); scoped Ruff lint/format; three-file mypy comparison against baseline; and
+`git diff --check`. The full repository mypy command retains 48 baseline diagnostics with no new
+diagnostics from this slice. Five broader owner-loop timeout tests also reproduce unchanged on
+baseline `d464511`; this slice does not resolve them.
+
+Evidence: before the child-only quota override, the default observer remains UNKNOWN for both
+availability and billing. The child uses `agent.fake`, `FakeProviderAdapter`, and an explicit
+test-only quota fixture. The Task API returns the retained QUEUED receipt, exact retries preserve
+the same Task ID, and the installed owner reconciles it into one Task with `run.1` and one successful
+Attempt. The test verifies the invocation receipt, result artifact digest, report head, persisted
+review and closure revisions, unchanged exact replay, and 409 refusal for a changed artifact ID.
+Before STOP, the owner process is observed alive and has no terminal record; STOP returns success,
+exit code 0, and an available owner lock. A traced earlier failure identified `RunnerBusy` from
+`ProductRunner.recover` during concurrent API review. The owner now returns IDLE for that precise
+transient scheduler contention so the next visit rereads durable state. The isolated wheel checks
+and independent review passed. Five wider owner-loop tests time out identically on the unchanged
+baseline, so they are not attributed to this change. This remains offline fake-provider evidence;
+full T1, P3 recovery/containment, live Codex, and M2 remain open.
+See [MASTER_PLAN section 315](MASTER_PLAN.md#315-m2-t1-installed-fixed-fake-api-task-and-review-closure-2026-11-12).
 
 ### M2-T2. Activate the approved Developer and run a real user Task
 
