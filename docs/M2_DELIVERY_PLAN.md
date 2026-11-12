@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `f0043f3`, 2026-11-12; refreshed through MASTER_PLAN section 317.
+Planning baseline: `develop` at `c2cd02a`, 2026-11-12; refreshed through MASTER_PLAN section 318.
 M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
@@ -1259,6 +1259,26 @@ test builds and installs the locked wheel in an external Python 3.13.12 environm
 review approved the source and assertions. The sandboxed 2026-11-09 recheck timed out and its
 diagnostic is not acceptance evidence. See [MASTER_PLAN section 210](MASTER_PLAN.md#210-m2-p3j-parent-crash-after-start-intent-before-child-spawn-implemented-offline-2026-11-08).
 
+#### M2-P3j1. Retry process-bound START after parent death before spawn
+
+Status: implemented and independently reviewed offline. A separate installed-wheel test selects
+`CODEX_PROCESS_BOUND_V1` over a disposable fake AppServer and profile. It injects `os._exit` at the
+process controller launch boundary after the exact START and its immutable launch/provider basis
+are durably registered, but before `Popen`. The parent verifies the exact command remains PENDING,
+generation 0 has no owner or process, the owner lock is available, and neither the process-use
+directory nor Task, Run and Invocation stores changed. The identical command is retried within its
+original deadline; bounded polling observes one launch attempt and the same candidate PID remains
+live while the command resolves. Generation 1 reaches RUNNING, and its `RecoveryCapsuleV2`, captured
+during successful child startup, is validated before a clean STOP.
+
+Verification: the source-external Python 3.13.12 installed-wheel selector
+`uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py -k
+process_bound_before_spawn` passed 1 test with 45 deselected. Scoped Ruff lint/format and
+`git diff --check` passed. Independent review reran the selector and approved the final assertions.
+This adds process-bound pre-spawn retry evidence only. It does not prove the host systemd/cgroup
+launch path, process-tree containment, cancellation, the full P3 matrix, or M2 acceptance. No live
+Codex, model, account, credential or paid operation was used. See [MASTER_PLAN section 318](MASTER_PLAN.md#318-m2-p3j1-process-bound-retry-after-pre-spawn-parent-crash-2026-11-12).
+
 ### M2-P3k. Recover parent death before START intent registration
 
 Status: implemented and independently reviewed offline. The installed-wheel fixed-fake fixture has a
@@ -1285,21 +1305,22 @@ app-server, with real disposable OS process containment where the supported host
 The bounded fixed-fake Task-closure STOP/drain probe in P3c, child-death-during-pending-STOP probe
 in P3d, delayed owner-lock gate in P3e, injected process-observation gate in P3f, injected
 owner-lock-observation gate in P3g, installed ClaimStart-before-READY recovery in P3h,
-pre-ClaimStart same-command retry in P3i, after-intent/before-spawn recovery in P3j, and
-before-intent same-command retry in P3k are partial evidence; they do not satisfy the full crash,
+pre-ClaimStart same-command retry in P3i, after-intent/before-spawn recovery in P3j,
+process-bound pre-spawn retry in P3j1, and before-intent same-command retry in P3k are partial
+evidence; they do not satisfy the full crash,
 refusal, cancellation, or process-containment requirements below. A separate T1 installed-wheel
 offline test now holds a fake Codex turn until active Task cancellation sends `turn/interrupt`, then
 verifies journal-derived cancellation and owner STOP. This is one cancellation scenario, not the P3
 failure matrix, real systemd containment, or host recovery acceptance; see
 [MASTER_PLAN section 265](MASTER_PLAN.md#265-m2-t1-active-owner-cancellation-interrupts-installed-fake-codex-turn-offline-2026-11-10).
 Accept crash points before intent commit; after intent and before spawn across the supported launch
-path (P3j and P3k are fixed-fake partial evidence); after scope creation before acknowledgement; after
-observation; at turn-start; during exact stop; during proof append, including a durable append whose
-acknowledgement is lost; during Task-page scan; and before/after fresh ClaimStart. Cover delayed
-inherited locks, STOP/cancellation drain and restart after a partial proof. Unknown units remain
-untouched; unknown effects park the Task; globally uncertain process evidence blocks the generation.
-Check exact durable facts, not just exit codes. Unsupported host facilities produce UNVERIFIED, not
-a containment claim.
+path (P3j/P3k fixed-fake and P3j1 process-bound tests are partial evidence); after scope creation
+before acknowledgement; after observation; at turn-start; during exact stop; during proof append,
+including a durable append whose acknowledgement is lost; during Task-page scan; and before/after
+fresh ClaimStart. Cover delayed inherited locks, STOP/cancellation drain and restart after a partial
+proof. Unknown units remain untouched; unknown effects park the Task; globally uncertain process
+evidence blocks the generation. Check exact durable facts, not just exit codes. Unsupported host
+facilities produce UNVERIFIED, not a containment claim.
 
 The host-independent recovery-helper suite covers a durable `PROVEN_EMPTY` append whose
 acknowledgement is lost, followed by recovery re-entry with fresh observations and no duplicate

@@ -6081,3 +6081,24 @@ descriptor and proves the owner-lock gate and exact retry only. It does not prov
 fork, process-tree containment, actual systemd/cgroup behavior or the complete P3 crash/refusal/
 cancellation matrix. No live provider, account, credential, model, paid action or host configuration
 was used. Full P3, R1, live admission and M2 remain open.
+
+## 318. M2-P3j1 process-bound retry after pre-spawn parent crash (2026-11-12)
+
+Source commit: `c2cd02a` (`test: cover process-bound pre-spawn recovery`). A source-external
+Python 3.13.12 installed-wheel regression selects `CODEX_PROCESS_BOUND_V1` over a disposable fake
+AppServer and profile. It hard-exits the controller after exact START registration and immutable
+launch/provider basis binding, but before `Popen`. The command remains PENDING at generation 0 with
+no owner or process; the owner lock is AVAILABLE; process-use state and Task, Run and Invocation
+database hashes are unchanged. The same command is retried within its original deadline. Bounded
+polling confirms exactly one `_launch` call and that its candidate PID remains live through
+resolution. Generation 1 reaches RUNNING. `RecoveryCapsuleV2` is captured during the successful
+child startup and validated after retry, then the owner reaches STOPPED with the lock AVAILABLE.
+
+Verification: `uv run --locked pytest -q tests/unit/test_product_process_controller_recovery.py
+-k process_bound_before_spawn` passed 1 test with 45 deselected in the independent review run.
+Scoped Ruff lint/format and `git diff --check` passed. Independent review approved the final test
+and reran the selector. This is process-bound pre-spawn fake evidence only; it does not prove
+systemd/cgroup launch behavior, process-tree containment, cancellation or the complete P3 matrix.
+The V2 capsule does not pre-exist the crash; the successful child captures it and the parent then
+validates the retained capsule. No live Codex, model, account, credential, paid action or host
+configuration was used. Full P3, R1, live admission and M2 remain open.

@@ -170,6 +170,13 @@ new child while the inherited descriptor holds the lock, then the same START rec
 and stops cleanly after release. This does not establish Product-created fork behavior or
 process-tree containment; see [MASTER_PLAN section 317](docs/MASTER_PLAN.md#317-m2-p3e-retry-waits-for-inherited-runtime-owner-lock-descriptor-2026-11-12).
 
+A separate source-external installed-wheel regression now covers `CODEX_PROCESS_BOUND_V1` parent
+death after the exact START and launch basis are durable but before `Popen`. The exact retry reaches
+generation 1 and stops cleanly; `RecoveryCapsuleV2` is captured during successful child startup
+and validated afterwards. This adds offline pre-spawn evidence only and does not prove the host
+systemd/cgroup launch path, process-tree containment, the full P3 matrix or M2 acceptance. See
+[MASTER_PLAN section 318](docs/MASTER_PLAN.md#318-m2-p3j1-process-bound-retry-after-pre-spawn-parent-crash-2026-11-12).
+
 The offline child-composition contract now also requires a complete code-owned set of fake process
 ports before abandoned recovery or ClaimStart: manager/anchor capture, exact-unit stop and
 observation, subtree and inventory observation, and fake AppServer spawn. The concrete supervisor,
