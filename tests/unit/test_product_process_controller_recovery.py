@@ -840,6 +840,383 @@ finally:
     }
 
 
+def test_installed_wheel_process_bound_parent_exit_after_spawn_keeps_owner(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed-wheel interpreter")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    root = _valid_root(tmp_path)
+    LocalOwnerLock(root).acquire().close()
+    command = _runtime_command("command.p3j2.after-spawn", "START", 0, seconds=120)
+    stop_command = _runtime_command("command.p3j2.stop", "STOP", 1, seconds=60)
+    wheel_dir = tmp_path / "wheel"
+    wheel_dir.mkdir()
+    venv_dir = tmp_path / "external-venv"
+    requirements = tmp_path / "requirements.txt"
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    environment.pop("PYTHONHOME", None)
+    subprocess.run(
+        ["uv", "build", "--wheel", "--out-dir", str(wheel_dir)],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        [
+            "uv",
+            "export",
+            "--locked",
+            "--no-dev",
+            "--no-emit-project",
+            "--format",
+            "requirements.txt",
+            "--output-file",
+            str(requirements),
+        ],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["uv", "venv", "--python", "3.13.12", str(venv_dir)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    external_python = venv_dir / "bin" / "python"
+    subprocess.run(
+        ["uv", "pip", "sync", "--python", str(external_python), str(requirements)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheel = next(wheel_dir.glob("agent_harness-*.whl"))
+    subprocess.run(
+        ["uv", "pip", "install", "--python", str(external_python), "--no-deps", str(wheel)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(external_python, support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-fake-codex"
+    subprocess.run(
+        [
+            str(external_python),
+            "-I",
+            "-c",
+            "from pathlib import Path; import sys; from "
+            "agent_harness.runtime.product_offline_composition import "
+            "prepare_fake_app_server; prepare_fake_app_server(Path(sys.argv[1]))",
+            str(fake_codex),
+        ],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    provider_digest, _profiles_root = _configure_codex_capsule(
+        root,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+
+    crash_script = r"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import agent_harness
+from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+
+root = Path(sys.argv[1])
+checkout = Path(sys.argv[2]).resolve()
+command = RuntimeCommand.model_validate_json(sys.argv[3])
+provider_digest = sys.argv[4]
+assert checkout not in Path(agent_harness.__file__).resolve().parents
+assert Path(sys.prefix).resolve() in Path(agent_harness.__file__).resolve().parents
+controller = ProductRuntimeProcessController(
+    root, command.runtime_id, _offline_composition=ProductOfflineComposition()
+)
+launch = controller._launch
+
+def spawn_then_exit(start_command, binding, command_end):
+    candidate = launch(start_command, binding, command_end)
+    deadline = min(command_end, time.monotonic() + 40)
+    try:
+        while time.monotonic() < deadline:
+            inspection = controller.inspect(command.command_id)
+            head = inspection.head
+            owner = None if head is None else head.owner
+            if (
+                inspection.status == "KNOWN"
+                and inspection.command is not None
+                and inspection.command.outcome == "SUCCEEDED"
+                and head is not None
+                and head.last_generation == 1
+                and owner is not None
+                and owner.state == "RUNNING"
+                and owner.process.pid == candidate.pid
+                and owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+                and inspection.process is not None
+                and inspection.process.status == "MATCH"
+                and inspection.process.observed_identity == owner.process
+                and inspection.lock_status == "CONTENDED"
+            ):
+                print(
+                    "OWNER_READY="
+                    + json.dumps(owner.process.model_dump(mode="json"), sort_keys=True),
+                    flush=True,
+                )
+                os._exit(87)
+            if candidate.poll() is not None:
+                break
+            time.sleep(0.01)
+    except Exception:
+        if candidate.poll() is None:
+            candidate.kill()
+        candidate.wait(timeout=5)
+        print("OWNER_OBSERVATION_FAILED", flush=True)
+        os._exit(89)
+    if candidate.poll() is None:
+        candidate.kill()
+    candidate.wait(timeout=5)
+    print("OWNER_DID_NOT_REACH_READY", flush=True)
+    os._exit(88)
+
+controller._launch = spawn_then_exit
+controller.start(command)
+raise SystemExit("injected parent failure did not exit after spawn")
+"""
+    crash_parent_path = tmp_path / "crash_parent.py"
+    crash_parent_path.write_text(crash_script, encoding="ascii")
+    guardian_script = r"""
+import ctypes
+import json
+import os
+import subprocess
+import sys
+
+python, crash_path, root, checkout, command_json, provider_digest = sys.argv[1:]
+libc = ctypes.CDLL(None, use_errno=True)
+prctl = libc.prctl
+prctl.restype = ctypes.c_int
+if prctl(36, ctypes.c_ulong(1), ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0)) != 0:
+    raise OSError(ctypes.get_errno(), "PR_SET_CHILD_SUBREAPER failed")
+crash = subprocess.Popen(
+    [python, "-I", crash_path, root, checkout, command_json, provider_digest],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
+    text=True,
+)
+assert crash.stdout is not None
+ready_line = crash.stdout.readline().strip()
+parent_exit = crash.wait(timeout=90)
+if not ready_line.startswith("OWNER_READY=") or parent_exit != 87:
+    print(
+        "CRASH_PARENT_FAILED="
+        + json.dumps({"line": ready_line, "exit": parent_exit}),
+        flush=True,
+    )
+    raise SystemExit(1)
+identity = json.loads(ready_line.removeprefix("OWNER_READY="))
+print("PARENT_EXITED=" + json.dumps(identity, sort_keys=True), flush=True)
+pid, status = os.waitpid(identity["pid"], 0)
+exit_code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else None
+print(
+    "OWNER_EXITED="
+    + json.dumps({"pid": pid, "status": status, "exit_code": exit_code}, sort_keys=True),
+    flush=True,
+)
+if pid != identity["pid"] or not os.WIFEXITED(status) or exit_code != 0:
+    raise SystemExit(2)
+"""
+    guardian = subprocess.Popen(
+        [
+            str(external_python),
+            "-I",
+            "-c",
+            guardian_script,
+            str(external_python),
+            str(crash_parent_path),
+            str(root),
+            str(checkout),
+            command.model_dump_json(),
+            provider_digest,
+        ],
+        cwd=tmp_path,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert guardian.stdout is not None
+    owner_identity: dict[str, Any] | None = None
+    try:
+        parent_line = guardian.stdout.readline().strip()
+        assert parent_line.startswith("PARENT_EXITED="), (parent_line, guardian.poll())
+        owner_identity = json.loads(parent_line.removeprefix("PARENT_EXITED="))
+        assert guardian.poll() is None, "owner exited before fresh-controller retry"
+        retry_script = r"""
+import json
+import sys
+from pathlib import Path
+
+import agent_harness
+from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+
+root = Path(sys.argv[1])
+checkout = Path(sys.argv[2]).resolve()
+command = RuntimeCommand.model_validate_json(sys.argv[3])
+stop_command = RuntimeCommand.model_validate_json(sys.argv[4])
+expected_identity = json.loads(sys.argv[5])
+assert checkout not in Path(agent_harness.__file__).resolve().parents
+assert Path(sys.prefix).resolve() in Path(agent_harness.__file__).resolve().parents
+controller = ProductRuntimeProcessController(
+    root, command.runtime_id, _offline_composition=ProductOfflineComposition()
+)
+before = controller.inspect(command.command_id)
+assert before.status == "KNOWN"
+assert before.command is not None and before.command.outcome == "SUCCEEDED"
+assert before.head is not None and before.head.last_generation == 1
+owner = before.head.owner
+assert owner is not None and owner.identity.generation == 1 and owner.state == "RUNNING"
+assert owner.process.model_dump(mode="json") == expected_identity
+assert before.process is not None and before.process.status == "MATCH"
+assert before.process.observed_identity == owner.process
+assert before.lock_status == "CONTENDED"
+launch_calls = []
+
+def refuse_duplicate(*args):
+    launch_calls.append(args)
+    raise AssertionError("exact START retry attempted a duplicate child launch")
+
+controller._launch = refuse_duplicate
+started = controller.start(command)
+assert not launch_calls
+assert not started.spawned_candidate
+assert started.wait_status == "RESOLVED"
+assert started.command is not None and started.command.outcome == "SUCCEEDED"
+assert started.inspection.head is not None and started.inspection.head.last_generation == 1
+assert started.inspection.head.owner is not None
+assert started.inspection.head.owner.process == owner.process
+assert started.inspection.process is not None and started.inspection.process.status == "MATCH"
+assert started.inspection.lock_status == "CONTENDED"
+stopped = controller.stop(stop_command)
+assert stopped.wait_status == "RESOLVED"
+assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+assert stopped.command.runtime_state == "STOPPED"
+assert stopped.inspection.head is not None and stopped.inspection.head.last_generation == 1
+assert stopped.inspection.head.owner is not None
+assert stopped.inspection.head.owner.process == owner.process
+assert stopped.inspection.process is not None and stopped.inspection.process.status == "ABSENT"
+assert stopped.inspection.lock_status == "AVAILABLE"
+print(json.dumps({"generation": 1, "same_owner": True, "stopped": True}, sort_keys=True))
+"""
+        retry = subprocess.run(
+            [
+                str(external_python),
+                "-I",
+                "-c",
+                retry_script,
+                str(root),
+                str(checkout),
+                command.model_dump_json(),
+                stop_command.model_dump_json(),
+                json.dumps(owner_identity, sort_keys=True),
+            ],
+            cwd=tmp_path,
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        assert retry.returncode == 0, (retry.stdout, retry.stderr)
+        assert json.loads(retry.stdout) == {
+            "generation": 1,
+            "same_owner": True,
+            "stopped": True,
+        }
+        owner_exit_line = guardian.stdout.readline().strip()
+        assert owner_exit_line.startswith("OWNER_EXITED="), (owner_exit_line, guardian.poll())
+        owner_exit = json.loads(owner_exit_line.removeprefix("OWNER_EXITED="))
+        assert owner_exit == {"pid": owner_identity["pid"], "status": 0, "exit_code": 0}
+        assert guardian.wait(timeout=10) == 0
+    finally:
+        if guardian.poll() is None and owner_identity is not None:
+            cleanup_script = r"""
+import sys
+from pathlib import Path
+from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+root = Path(sys.argv[1])
+stop_command = RuntimeCommand.model_validate_json(sys.argv[2])
+controller = ProductRuntimeProcessController(
+    root, stop_command.runtime_id, _offline_composition=ProductOfflineComposition()
+)
+result = controller.stop(stop_command)
+if result.command is None or result.command.outcome != "SUCCEEDED":
+    raise SystemExit(1)
+"""
+            subprocess.run(
+                [
+                    str(external_python),
+                    "-I",
+                    "-c",
+                    cleanup_script,
+                    str(root),
+                    stop_command.model_dump_json(),
+                ],
+                cwd=tmp_path,
+                env=environment,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=70,
+            )
+            try:
+                guardian.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                from agent_harness.contracts.runtime import LocalProcessIdentity
+                from agent_harness.runtime.local import observe_process
+
+                identity = LocalProcessIdentity.model_validate(owner_identity)
+                observation = observe_process(identity)
+                if observation.status == "MATCH":
+                    os.kill(identity.pid, signal.SIGKILL)
+                guardian.wait(timeout=5)
+        if guardian.stdout is not None:
+            guardian.stdout.close()
+        if guardian.stderr is not None:
+            guardian.stderr.close()
+
+
 def test_systemd_test_start_persists_distinct_basis_and_refuses_fake_mode_before_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
