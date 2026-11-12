@@ -1017,7 +1017,10 @@ def test_ui_poll_rerender_keeps_the_mobile_navigation_state() -> None:
         script.index("function renderRoute() {") : script.index("function updateSelector() {")
     ]
     assert "closeMenu" not in render_route
-    assert "function navigate(route) {\n    closeMenu(false);" in script
+    navigate_route = script[
+        script.index("function navigate(route) {") : script.index("function renderRoute() {")
+    ]
+    assert "    closeMenu(false);\n" in navigate_route
     hashchange = script[
         script.index("window.addEventListener('hashchange'") : script.index("setTheme(state.theme)")
     ]

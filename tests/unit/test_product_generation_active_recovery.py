@@ -34,6 +34,7 @@ from agent_harness.runtime.product_generation import (
     _ProductGenerationOperationSource,
     _ProductRuntimeOwnerComposition,
 )
+from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
 from agent_harness.runtime.product_owner_operation import (
     ProductOwnerOperationCoordinator,
     ProductOwnerOperationError,
@@ -166,13 +167,14 @@ async def test_active_task_recovery_issues_and_consumes_one_exact_candidate(
     runtime.owner_identity = identity
     runtime._owner_operation_coordinator = Coordinator()
     runtime._active_boundary_candidates = {}
-    composition = _ProductRuntimeOwnerComposition(  # type: ignore[call-arg]
+    composition = _ProductRuntimeOwnerComposition(
         pins=pins,
         launch_handler=cast(Any, lambda *_args: None),
         resolution_handler=cast(Any, lambda *_args: None),
         process_boundary_context=context,
         runner_composition=cast(Any, SimpleNamespace()),
         supervisors={},
+        offline_composition=ProductOfflineComposition(),
     )
     request = ProcessBoundaryRequest(
         context=context,
@@ -276,13 +278,14 @@ async def test_active_task_recovery_refuses_when_stop_closes_admission(
     original = product_generation.recover_profile_process_use_session  # type: ignore[attr-defined]
     product_generation.recover_profile_process_use_session = unexpected_session  # type: ignore[attr-defined]
     try:
-        composition = _ProductRuntimeOwnerComposition(  # type: ignore[call-arg]
+        composition = _ProductRuntimeOwnerComposition(
             pins=pins,
             launch_handler=cast(Any, lambda *_args: None),
             resolution_handler=cast(Any, lambda *_args: None),
             process_boundary_context=context,
             runner_composition=cast(Any, SimpleNamespace()),
             supervisors={},
+            offline_composition=ProductOfflineComposition(),
         )
         request = ProcessBoundaryRequest(
             context=context,
