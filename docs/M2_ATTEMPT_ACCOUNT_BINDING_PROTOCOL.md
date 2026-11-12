@@ -38,6 +38,11 @@ foreign, newer, or incompatible versions. Product Runtime pins that store versio
 
 ## Proposed persisted schema
 
+Note 2026-11-12: the binding model below is unchanged, but for R1 it is persisted as a row of the
+same-file companion table `attempt_bindings`, written in the same transaction as the bundle
+revision that first contains the Attempt, not as an optional `AttemptRecord` field. See the
+proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md), pending independent review.
+
 Add an optional, omitted-when-absent `account_binding: AttemptAccountBinding | None` to
 `AttemptRecord`. A nested binding is required for every newly created PRODUCT Attempt. Absence is
 permitted only when decoding legacy Attempts and fixture-only data. It is never permission to infer
@@ -185,6 +190,12 @@ the launch boundary; a persisted binding never preserves revoked permission.
 
 ## Legacy data and storage version
 
+Note 2026-11-12: for R1 the proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md) supersedes the placement and version proposal in this
+section: no `AttemptRecord` field is added and bundle JSON is unchanged; the format is bumped to
+version 2 for the two companion tables by an explicit single-transaction upgrade that does not
+require the maintenance fence. Legacy Attempts remain unbound and cannot take part in
+cross-profile failover.
+
 `AttemptRecord` inherits schema version 1 and `extra="forbid"`. A new optional field with default
 null can decode historical JSON. Omitting null from serialization can preserve old fixture bundle
 bytes, but new non-null bindings change Attempt, bundle, request and receipt JSON and old code will
@@ -253,5 +264,7 @@ Attempts with omitted null binding so fixed-fixture records and digests remain b
 - ExecutionStore v1 has no migration API, while Product fixed-resource startup rejects a version
   mismatch. The proposed v2 migration requires its own accepted upgrade protocol and implementation
   before any write of the new field.
+  Note 2026-11-12: the proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md) specifies that upgrade path (explicit upgrade command,
+  old/new binary refusal points); it is pending independent review and grants no authority.
 - Full atomicity between Catalog read, Run CAS, TaskStore state, invocation registration and child
   provider launch does not exist. Rechecks narrow the race; they do not prove a cross-store lock.

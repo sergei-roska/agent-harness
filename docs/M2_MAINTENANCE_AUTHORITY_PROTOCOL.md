@@ -6,6 +6,11 @@ command is implemented. This document grants no migration permission and does no
 or Runtime dispatch. Manager capabilities, key custody, enrollment, OS enforcement and lease
 recovery remain separate implementation gates.
 
+Note 2026-11-12: R1 no longer depends on this authority. The proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md) specifies a
+narrower upgrade (stopped owner, owner lock, absent process, no active Run) that does not provide
+the fence described here and does not claim protection against non-cooperating same-UID writers.
+This direction is not weakened and remains the route for any future migration that must exclude them.
+
 ## Current enforcement boundary
 
 `LocalOwnerLock` uses a no-follow, non-inheritable advisory flock on `runtime-owner.lock`. The

@@ -63,6 +63,12 @@ may remain identical across this in-place format upgrade.
 
 ## Preconditions and owner fence
 
+Note 2026-11-12: for R1 the proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md) replaces this section's maintenance-state
+requirement with a narrower offline upgrade: verified STOPPED control head, the owner lock held
+non-blocking, recorded owner process absent, rollback journal mode and no nonterminal Run. It does
+not claim to stop raw SQLite writers or already-open old API processes. This section remains the
+reference for a future fence-protected migration.
+
 Only a dedicated, explicit offline migration operation may write v2. Store construction, normal
 startup, recovery, and open-existing resource paths must never migrate or repair the database. The
 current owner flock is not a maintenance fence: it does not prevent unrelated API clients or
@@ -157,6 +163,10 @@ authenticate coordinated raw database edits.
 
 ## Atomic database change
 
+Note 2026-11-12: the statement below that v2 keeps the v1 DDL is superseded for R1. The proposed
+[ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md) adds the same-file tables `run_failover` and `attempt_bindings` in the same single
+transaction as the marker update and `user_version=2`. Payload rows are still never rewritten.
+
 The v2 DDL remains exactly the v1 DDL in this proposal. AccountBinding and observation-round fields
 are in serialized Run bundle payloads; no table, index, or receipt-row rewrite is needed. Version 2
 changes only the format version markers:
@@ -244,6 +254,10 @@ observation/dispatch until it can read and reconcile the exact durable facts.
 
 ## Required acceptance evidence before implementation approval
 
+Note 2026-11-12: for R1 the durable authenticated baseline, maintenance-persistence and
+maintenance-admission cases below do not apply; the upgrade and refusal cases are specified by
+slice a of the proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md).
+
 - Exact v1 and v2 header, metadata, DDL, object-set, application-ID and `user_version` tests;
   explicit refusal for empty, missing, v2, future, mixed, malformed and foreign databases.
 - Clean STOPPED owner succeeds; running, missing, abandoned, recovery-required, uncertain drain,
@@ -274,6 +288,13 @@ observation/dispatch until it can read and reconcile the exact durable facts.
   credentials, model turn, real account, network, or paid action.
 
 ## Open implementation gates
+
+Note 2026-11-12: for R1, gates 1, 2 and 4 are not required by the proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md); gate 3
+(rollback-journal atomicity, WAL refused) is narrowed there: the current stores' journal mode is
+recorded and crash atomicity is a slice a test; gate 5
+(reconciling active Runs) is replaced by refusing the upgrade while any Run is nonterminal; gate 6
+keeps its position (no rollback after v2 writes); gate 7 is split as stated in the history
+protocol note.
 
 1. The current code has no migration command, lock-held migration API, global all-scope validator,
    durable maintenance state, or cross-process/API admission fence. Those are required before

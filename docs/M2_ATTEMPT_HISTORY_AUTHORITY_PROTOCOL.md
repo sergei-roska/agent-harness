@@ -45,6 +45,12 @@ Attempts are recovered before forward selection.
 
 ## Bounded current-head access
 
+Note 2026-11-12: the bounded current-head read model below is not enabled by the proposed
+[ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md). v2-lite keeps the existing full-history validation for failover decisions (two full Run
+loads per classified visit) and does not claim bounded reads or an authenticated historical
+baseline. The canonical genesis rule is enforced at write time for new v2 Runs; legacy Runs have no
+genesis marker and block failover. The text below remains the direction for a later bounded-read slice.
+
 After a v1-to-v2 migration has fully validated and certified a Run history, normal v2 decisions may
 read the current `run_heads` entry and its one named `write_receipts` row. The receipt must decode,
 match its SQL scope, revision and write ID, pass the local bundle and receipt validators, and name
@@ -143,6 +149,11 @@ to invent historical account identity.
 
 ## Required acceptance evidence
 
+Note 2026-11-12: the migration crash and baseline cases below are replaced for R1 by the upgrade
+crash and ownership cases of the proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md); bounded-read cases apply only if a later
+slice enables bounded reads. The invocation cases apply to the pure settled-invocation
+classifier of v2-lite slice d.
+
 - Pure validator cases cover canonical Product genesis, nonempty legacy genesis refusal, ordered
   Step/Attempt sequences, per-Step numbering, prefix removal/reorder, identity rewrite, legal
   lifecycle transitions, and terminal immutability.
@@ -162,6 +173,11 @@ to invent historical account identity.
   live provider, account, model, credential, or paid action is part of acceptance.
 
 ## Implementation order and open gate
+
+Note 2026-11-12: for R1, steps 2 to 4 below are re-sequenced by the proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md)
+(slices a to e): upgrade command and schema, attempt_bindings, run_failover genesis and round
+compare-and-swap, settled classifier, then the scheduled RUNNING visit. The maintenance fence and
+durable migration baseline named here are not required by that sequence.
 
 1. Independently review this history and invocation authority contract against the accepted
    AccountBinding and observation-round protocols.

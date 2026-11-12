@@ -4,6 +4,13 @@ Status: the bounded protocol direction passed independent review on 2026-11-10. 
 binding, storage compatibility, and provider enforcement contracts and implementation remain open.
 This document does not establish live-provider execution or M2 acceptance.
 
+Note 2026-11-12 (scope of storage statements): for R1 the round marker, its genesis and the
+Attempt account binding are stored in the same-file companion tables `run_failover` and
+`attempt_bindings` of the proposed [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md),
+not as `ExecutionBundle` fields. Wherever this document says "in the ExecutionBundle" or "the
+Run CAS", read the v2-lite mechanics (store-built genesis row, round compare-and-swap, bundle-write
+companion). The v2-lite document is pending independent review and grants no authority.
+
 ## Problem and scope
 
 The accepted quota-wait protocol handles failed quota observations for Tasks already in
@@ -137,6 +144,11 @@ no implementation or dispatch authority. This finding does not authorize a migra
 an authenticated historical baseline. Current live-use restrictions remain in force.
 
 ## Retry round state
+
+Note 2026-11-12: the round is persisted in `run_failover.round_json` with its own `round_version`
+compare-and-swap; round-only updates create no bundle revision, and a transition that settles or
+creates an Attempt rides the bundle write. See the v2-lite "Round compare-and-swap" and "Writer
+rules" sections. The round fields and lifecycle below are unchanged.
 
 Store failover round state in a versioned `QuotaObservationRound` field in the per-Run
 ExecutionBundle, updated with the existing Run compare-and-swap. Do not use a separate file as the
@@ -338,6 +350,11 @@ or turn an approval/recovery/cancellation state into runnable work.
 
 ## Write ordering and crash boundaries
 
+Note 2026-11-12: Run creation already writes the ExecutionStore genesis before the TaskStore
+RUNNING publication (`ProductRunner.submit`, verified in the v2-lite document). The v2-lite crash
+and lost-ack matrix refines the boundaries below for the same-file companion rows; the cross-store
+rows of this table are unchanged.
+
 TaskStore, ExecutionStore, invocation history and quota-wait records are separate durable stores.
 There is no cross-store transaction. A write order alone cannot make them atomic. The safe design
 must use an idempotent reservation tied to the exact Run/Attempt and reconcile all stores before
@@ -389,6 +406,10 @@ database.
 
 ## Acceptance tests
 
+Note 2026-11-12: case 10 and the storage-compatibility cases are specified by the v2-lite
+slices a to e (explicit upgrade command, old/new binary refusal, installed-wheel matrix). Cases
+about the round and binding persistence run against the v2 store.
+
 Focused deterministic fake tests must prove:
 
 1. Initial selection observation failure leaves Task RUNNING, no Attempt/Invocation/QuotaWait, a
@@ -434,6 +455,11 @@ Focused deterministic fake tests must prove:
    account identity prevents `turn/start`; no live provider or model action is used.
 
 ## Implementation slices and open decisions
+
+Note 2026-11-12: the open questions at the end of this section are answered by the proposed
+v2-lite protocol, pending its independent review: the binding is a same-transaction companion
+record, the format is bumped to 2 by an explicit single-transaction upgrade, and the failover
+timer question remains open. Slices 2 and 3 below map to v2-lite slices a to c.
 
 1. Independently review the AccountBinding schema and its source: which selector result is the exact
    observed account bucket, how Catalog settings revision is pinned, and how to handle a changed or
