@@ -11,7 +11,15 @@ from pathlib import Path
 
 import pytest
 
-from agent_harness.providers.codex.manager_context import _open_pidfd
+from agent_harness.providers.codex.cgroup_v2 import _parse_mountinfo
+from agent_harness.providers.codex.manager_context import (
+    ManagerContextUnavailableError,
+    _open_namespace_fd,
+    _open_pidfd,
+    _probe_namespace_fd,
+    _read_proc_file,
+    _require_initial_cgroup_namespace,
+)
 
 _RUNTIME = f"/run/user/{os.getuid()}"
 _ENV = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": _RUNTIME}
@@ -94,22 +102,27 @@ def _probe_manager_context() -> bool:
     main_pid = int(main_pid_text)
     if main_pid > 2**31 - 1:
         return False
+    # The unprivileged manager-root attestation prerequisites; /proc/<pid>/ns is never opened.
     pidfd = -1
-    namespace_fds: list[int] = []
+    namespace_fd = -1
     try:
         pidfd = _open_pidfd(main_pid)
         if os.get_inheritable(pidfd):
             return False
-        for namespace in ("cgroup", "mnt"):
-            namespace_fds.append(
-                os.open(f"/proc/{main_pid}/ns/{namespace}", os.O_RDONLY | os.O_CLOEXEC)
-            )
-        return True
-    except (OSError, RuntimeError, ValueError):
+        namespace_fd = _open_namespace_fd("cgroup")
+        _require_initial_cgroup_namespace(_probe_namespace_fd(namespace_fd))
+        if not _read_proc_file(f"/proc/{main_pid}/cgroup", 64 * 1024).startswith(b"0::/"):
+            return False
+        manager_mounts = _parse_mountinfo(_read_proc_file(f"/proc/{main_pid}/mountinfo", 4 << 20))
+        harness_mounts = _parse_mountinfo(_read_proc_file("/proc/self/mountinfo", 4 << 20))
+        return {entry.mount_id for entry in manager_mounts} == {
+            entry.mount_id for entry in harness_mounts
+        }
+    except (ManagerContextUnavailableError, OSError, RuntimeError, ValueError):
         return False
     finally:
-        for fd in namespace_fds:
-            os.close(fd)
+        if namespace_fd >= 0:
+            os.close(namespace_fd)
         if pidfd >= 0:
             os.close(pidfd)
 

@@ -1082,17 +1082,10 @@ def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
         drained = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
         assert drained.next_cursor is None and len(drained.records) == 2
         for record in drained.records:
-            assert [event.event_kind for event in record.events] == ["OBSERVED", "PROVEN_EMPTY"]
-            proof = json.loads(record.events[-1].event_payload)
-            intent = json.loads(record.intent.intent_payload)
-            unit_after = proof["unit_observation_after"]
-            subtree = proof["subtree_result"]
-            assert unit_after["unit_name"] == record.intent.unit_name
-            assert unit_after["status"] in ("ABSENT", "PRESENT_STOPPED", "PRESENT_STOPPED_PRUNED")
-            assert subtree["status"] in ("ABSENT", "POPULATED")
-            if subtree["status"] == "POPULATED":
-                assert subtree["control_group"] == intent["expected_control_group"]
-                assert subtree["populated"] == 0
+            # A clean STOP appends no PROVEN_EMPTY: the accepted protocol keeps that event for
+            # prior-generation recovery and the active Task-boundary pass. The real-host V2
+            # PROVEN_EMPTY evidence is asserted in test_systemd_manager_attestation_host.py.
+            assert [event.event_kind for event in record.events] == ["OBSERVED"]
 
         restarted = controller.start(
             _runtime_command("command.installed-systemd-test.restart", "START", 1)

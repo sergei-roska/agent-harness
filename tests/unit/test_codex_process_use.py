@@ -14,11 +14,13 @@ from test_codex_recovery_capsule import _make_capsule, _make_v2_capsule
 
 from agent_harness.contracts import RunScope
 from agent_harness.providers.codex.process_use import (
+    INITIAL_CGROUP_NAMESPACE_INODE,
     CgroupSubtreePopulatedEmpty,
     CodexManagerNamespace,
     CodexObservedProcessUse,
     CodexObservedProcessUseV2,
     CodexProvenEmptyProcessUse,
+    CodexProvenEmptyProcessUseV2,
     NamespaceDeviceInode,
     QuotaObservationProcessUseIntent,
     QuotaObservationProcessUseIntentV2,
@@ -275,13 +277,12 @@ def _pruned_unit_observation(
     return UnitPresentStoppedPrunedObservation.model_validate(base)
 
 
-def _empty_evidence(
+def _empty_evidence_base(
     intent: TaskAttemptProcessUseIntentV2,
     capsule: RecoveryCapsule,
     *,
     previous_observed: CodexObservedProcessUseV2 | None = None,
-    **updates: object,
-) -> CodexProvenEmptyProcessUse:
+) -> dict[str, object]:
     before = NOW
     check_start = NOW + timedelta(seconds=1)
     check_end = NOW + timedelta(seconds=2)
@@ -322,10 +323,6 @@ def _empty_evidence(
         "main_pid_start_time_before": 98765,
         "main_pid_start_time_after": 98765,
         "proc_main_pid_cgroup": f"{root}/init.scope",
-        "manager_cgroup_namespace": NamespaceDeviceInode(device=4, inode=4026531837),
-        "observer_cgroup_namespace": NamespaceDeviceInode(device=4, inode=4026531837),
-        "manager_mount_namespace": NamespaceDeviceInode(device=4, inode=4026531840),
-        "observer_mount_namespace": NamespaceDeviceInode(device=4, inode=4026531840),
         "cgroup2_filesystem": "cgroup2",
         "cgroup2_mount_root": "/",
         "cgroup2_mount_id": 72,
@@ -349,6 +346,57 @@ def _empty_evidence(
             previous_observed.control_group if previous_observed is not None else None
         ),
     }
+    return base
+
+
+def _empty_evidence(
+    intent: TaskAttemptProcessUseIntentV2,
+    capsule: RecoveryCapsule,
+    *,
+    previous_observed: CodexObservedProcessUseV2 | None = None,
+    **updates: object,
+) -> CodexProvenEmptyProcessUseV2:
+    """V2 evidence from the unprivileged manager-root attestation (the only writable version)."""
+    base = _empty_evidence_base(intent, capsule, previous_observed=previous_observed)
+    base.update(
+        {
+            "evidence_version": 2,
+            "attestation_version": 1,
+            "observer_cgroup_namespace": NamespaceDeviceInode(
+                device=4, inode=INITIAL_CGROUP_NAMESPACE_INODE
+            ),
+            "observer_mount_namespace": NamespaceDeviceInode(device=4, inode=4026531840),
+            "user_manager_init_scope_control_group": (
+                f"{intent.manager_control_group_root}/init.scope"
+            ),
+            "mount_id_set_sha256": hashlib.sha256(b"1\n2\n").hexdigest(),
+            "mount_count": 2,
+            "mountinfo_attempts": 1,
+            "attested_cgroup2_mount_id": 72,
+            "manager_peer_binding": "NONE",
+        }
+    )
+    base.update(updates)
+    return CodexProvenEmptyProcessUseV2.model_validate(base)
+
+
+def _empty_evidence_v1(
+    intent: TaskAttemptProcessUseIntentV2,
+    capsule: RecoveryCapsule,
+    *,
+    previous_observed: CodexObservedProcessUseV2 | None = None,
+    **updates: object,
+) -> CodexProvenEmptyProcessUse:
+    """Frozen V1 evidence, constructible only to exercise read-only compatibility."""
+    base = _empty_evidence_base(intent, capsule, previous_observed=previous_observed)
+    base.update(
+        {
+            "manager_cgroup_namespace": NamespaceDeviceInode(device=4, inode=4026531837),
+            "observer_cgroup_namespace": NamespaceDeviceInode(device=4, inode=4026531837),
+            "manager_mount_namespace": NamespaceDeviceInode(device=4, inode=4026531840),
+            "observer_mount_namespace": NamespaceDeviceInode(device=4, inode=4026531840),
+        }
+    )
     base.update(updates)
     return CodexProvenEmptyProcessUse.model_validate(base)
 
@@ -885,7 +933,7 @@ def test_proven_empty_model_rejects_active_observation_directly(tmp_path: Path, 
     data[field] = active
 
     with pytest.raises(ValidationError, match="active unit observations"):
-        CodexProvenEmptyProcessUse.model_validate(data)
+        CodexProvenEmptyProcessUseV2.model_validate(data)
 
 
 @pytest.mark.parametrize(
@@ -944,7 +992,6 @@ def test_observed_v2_rejects_wrong_slice_or_expected_control_group(tmp_path: Pat
             "observer_cgroup_namespace",
             NamespaceDeviceInode(device=4, inode=4026531900),
         ),
-        ("observer_mount_namespace", NamespaceDeviceInode(device=4, inode=4026531901)),
         ("pinned_cgroup_root_identity", "wrong-pinned-root"),
         ("cgroup2_mount_root", "/sys/fs/cgroup"),
         ("main_pid_after", 4321),
@@ -1778,3 +1825,160 @@ def test_unit_identity_uses_random_token_and_existing_launch_naming_contract() -
     assert first.unit_name == f"agent-harness-alpha-{first.launch_token}.scope"
     assert second.process_use_id.endswith(second.launch_token)
     assert second.unit_name == f"agent-harness-alpha-{second.launch_token}.scope"
+
+
+GOLDEN_V1_PATH = Path(__file__).with_name("golden_proven_empty_v1.json")
+GOLDEN_V1_SHA256 = "d71048b93ecb7ab809d9e3570b3a135ce4f438c33787b7902b5831ccf90f316a"
+
+
+def test_golden_v1_payload_decodes_byte_identically_and_is_never_accepted_as_v2() -> None:
+    from agent_harness.providers.codex.process_use import (
+        _PROVEN_EMPTY_V1_ADAPTER,
+        _PROVEN_EMPTY_V2_ADAPTER,
+        _decode_proven_empty_evidence,
+        _encode_model,
+    )
+
+    golden = GOLDEN_V1_PATH.read_bytes().rstrip(b"\n")
+    assert hashlib.sha256(golden).hexdigest() == GOLDEN_V1_SHA256
+    decoded = json.loads(golden)
+    assert decoded["evidence_version"] == 1
+    v1 = _PROVEN_EMPTY_V1_ADAPTER.validate_python(decoded)
+    assert type(v1) is CodexProvenEmptyProcessUse
+    assert _encode_model(v1) == golden
+    assert type(_decode_proven_empty_evidence(decoded)) is CodexProvenEmptyProcessUse
+    with pytest.raises(ValidationError):
+        _PROVEN_EMPTY_V2_ADAPTER.validate_python(decoded)
+    upgraded = {**decoded, "evidence_version": 2}
+    with pytest.raises(ValidationError):
+        _PROVEN_EMPTY_V2_ADAPTER.validate_python(upgraded)
+    with pytest.raises(ValidationError):
+        _PROVEN_EMPTY_V1_ADAPTER.validate_python({**decoded, "evidence_version": 2})
+
+
+def test_v2_evidence_round_trips_and_is_distinct_from_v1(tmp_path: Path) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    v2 = _empty_evidence(intent, capsule)
+    assert type(v2) is CodexProvenEmptyProcessUseV2
+    assert v2.evidence_version == 2 and v2.attestation_version == 1
+    assert v2.manager_peer_binding == "NONE"
+    for forbidden in ("manager_cgroup_namespace", "manager_mount_namespace"):
+        assert forbidden not in type(v2).model_fields
+    encoded = encode_proven_empty_process_use(v2, parent, intent, capsule, None)
+    decoded = decode_proven_empty_process_use(encoded, parent, intent, capsule, None)
+    assert type(decoded) is CodexProvenEmptyProcessUseV2
+    assert json.loads(encoded)["evidence_version"] == 2
+
+
+def test_v1_evidence_is_read_only_and_never_written(tmp_path: Path) -> None:
+    capsule = _make_v2_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    v1 = _empty_evidence_v1(intent, capsule)
+    with pytest.raises(TypeError, match="exactly CodexProvenEmptyProcessUseV2"):
+        encode_proven_empty_process_use(cast(Any, v1), parent, intent, capsule, None)
+    with pytest.raises(TypeError, match="exactly CodexProvenEmptyProcessUseV2"):
+        proven_empty_event_input(
+            _process_use_record(parent), parent, intent, capsule, cast(Any, v1), NOW
+        )
+    # V1 still validates, and its canonical bytes still decode as V1, for reading history only.
+    assert validate_proven_empty_process_use(v1, parent, intent, capsule, None) == v1
+    from agent_harness.providers.codex.process_use import _encode_model
+
+    stored = _encode_model(v1)
+    decoded = decode_proven_empty_process_use(stored, parent, intent, capsule, None)
+    assert type(decoded) is CodexProvenEmptyProcessUse
+    assert _encode_model(decoded) == stored
+
+
+def test_v1_and_v2_field_sets_cannot_be_mixed(tmp_path: Path) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    v2_data = _empty_evidence(intent, capsule).model_dump(mode="python")
+    v1_data = _empty_evidence_v1(intent, capsule).model_dump(mode="python")
+    with pytest.raises(ValidationError):
+        CodexProvenEmptyProcessUseV2.model_validate(
+            {**v2_data, "manager_cgroup_namespace": v1_data["manager_cgroup_namespace"]}
+        )
+    with pytest.raises(ValidationError):
+        CodexProvenEmptyProcessUse.model_validate(
+            {**v1_data, "mount_id_set_sha256": v2_data["mount_id_set_sha256"]}
+        )
+    with pytest.raises(ValidationError):
+        CodexProvenEmptyProcessUseV2.model_validate({**v2_data, "evidence_version": 1})
+    with pytest.raises(ValidationError):
+        CodexProvenEmptyProcessUse.model_validate({**v1_data, "evidence_version": 2})
+
+
+@pytest.mark.parametrize("version", [0, 3, "2", True, 2.0, None, "v2"])
+def test_decode_rejects_unknown_or_coerced_evidence_versions(
+    tmp_path: Path, version: object
+) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    payload = json.loads(
+        encode_proven_empty_process_use(
+            _empty_evidence(intent, capsule), parent, intent, capsule, None
+        )
+    )
+    payload["evidence_version"] = version
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
+    with pytest.raises(ValueError):
+        decode_proven_empty_process_use(encoded, parent, intent, capsule, None)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("observer_cgroup_namespace", NamespaceDeviceInode(device=4, inode=4026531900)),
+        ("user_manager_init_scope_control_group", "/wrong/init.scope"),
+        ("attested_cgroup2_mount_id", 73),
+        ("mountinfo_attempts", 4),
+        ("mountinfo_attempts", 0),
+        ("manager_peer_binding", "SO_PEERPIDFD"),
+        ("mount_id_set_sha256", "xyz"),
+        ("mount_count", 0),
+        ("attestation_version", 2),
+    ],
+)
+def test_v2_attestation_fields_are_validated(tmp_path: Path, field: str, value: object) -> None:
+    capsule = _make_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    data = _empty_evidence(intent, capsule).model_dump(mode="python")
+    data[field] = value
+    with pytest.raises(ValidationError):
+        CodexProvenEmptyProcessUseV2.model_validate(data)
+
+
+def test_stored_v1_proven_empty_event_is_terminal_history_and_blocks_new_evidence(
+    tmp_path: Path,
+) -> None:
+    from agent_harness.providers.codex.process_use import _encode_model
+
+    capsule = _make_v2_capsule(tmp_path)
+    intent = _typed_intent_v2(capsule)
+    parent = _parent_v2(intent)
+    v1 = _empty_evidence_v1(intent, capsule)
+    payload = _encode_model(v1)
+    event = ProviderProcessUseEventInput(
+        process_use_id=intent.process_use_id,
+        sequence=1,
+        event_kind="PROVEN_EMPTY",
+        event_payload=payload,
+        recorded_at=NOW + timedelta(seconds=4),
+    )
+    record = _process_use_record(parent, (_stored_process_use_event(event),))
+    with pytest.raises(ValueError, match="terminal or unsupported"):
+        proven_empty_event_input(
+            record,
+            parent,
+            intent,
+            capsule,
+            _empty_evidence(intent, capsule),
+            NOW + timedelta(seconds=9),
+        )
+    stored = decode_proven_empty_process_use(payload, parent, intent, capsule, None)
+    assert type(stored) is CodexProvenEmptyProcessUse

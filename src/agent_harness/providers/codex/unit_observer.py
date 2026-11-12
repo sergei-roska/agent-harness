@@ -170,8 +170,21 @@ def _notification_socket() -> tuple[socket.socket, str]:
     return endpoint, "@" + address[1:]
 
 
-def _read_notification(endpoint: socket.socket, child_pid: int) -> str | None:
+_NOTIFY_DECIMAL = re.compile(r"^(?:0|[1-9][0-9]{0,3})$")
+
+
+def _read_notification(
+    endpoint: socket.socket, child_pid: int, exit_status: int | None = None
+) -> str | None:
+    """Read the child's sd_notify datagrams and return its single BUSERROR name, if any.
+
+    systemd 259 busctl also reports `ERRNO=` and `EXIT_STATUS=` on exit. Those two keys are
+    accepted only as bounded decimals, at most once each, and `EXIT_STATUS` must equal the observed
+    process exit status when it is supplied; every other key remains a refusal.
+    """
     notifications: list[str] = []
+    errno_values: list[int] = []
+    exit_values: list[int] = []
     while True:
         try:
             payload, ancillary, flags, _address = endpoint.recvmsg(
@@ -195,14 +208,30 @@ def _read_notification(endpoint: socket.socket, child_pid: int) -> str | None:
         except UnicodeDecodeError as error:
             raise _fail("busctl notification is malformed", error)
         entries = text.split("\n")
-        if not entries or any(not entry.startswith("BUSERROR=") for entry in entries):
+        if not entries or any(
+            not entry.startswith(("BUSERROR=", "ERRNO=", "EXIT_STATUS=")) for entry in entries
+        ):
             raise _fail("busctl sent an unexpected notification")
-        names = [entry.removeprefix("BUSERROR=") for entry in entries]
+        names: list[str] = []
+        for entry in entries:
+            key, _separator, value = entry.partition("=")
+            if key == "BUSERROR":
+                names.append(value)
+            elif not _NOTIFY_DECIMAL.fullmatch(value):
+                raise _fail("busctl sent a malformed numeric notification")
+            elif key == "ERRNO":
+                errno_values.append(int(value))
+            else:
+                exit_values.append(int(value))
         if any(len(name) > 255 or not _BUS_ERROR_NAME.fullmatch(name) for name in names):
             raise _fail("busctl sent a malformed BUSERROR name")
         notifications.extend(names)
     if len(notifications) > 1 or (notifications and not notifications[0]):
         raise _fail("busctl sent duplicate or malformed BUSERROR notifications")
+    if len(errno_values) > 1 or len(exit_values) > 1:
+        raise _fail("busctl sent duplicate numeric notifications")
+    if exit_status is not None and exit_values and exit_values[0] != exit_status:
+        raise _fail("busctl EXIT_STATUS notification differs from the process exit status")
     return notifications[0] if notifications else None
 
 
@@ -312,7 +341,7 @@ async def _invoke(
             raise asyncio.CancelledError from error
         raise _fail("pinned busctl query timed out or failed", error)
     try:
-        bus_error = _read_notification(endpoint, process.pid)
+        bus_error = _read_notification(endpoint, process.pid, code)
     finally:
         endpoint.close()
     if code != 0:
@@ -435,19 +464,21 @@ async def observe_exact_unit(
         path = paths[0]
         if type(path) is not str or path != _unit_object_path(checked.unit_name):
             raise _fail("GetUnit returned an unexpected object path")
+        # systemd 259 exposes Slice and ControlGroup only on the Scope interface of a scope unit;
+        # the exact units observed here are always scopes.
         signatures = {
-            "Id": "s",
-            "Description": "s",
-            "Slice": "s",
-            "InvocationID": "ay",
-            "LoadState": "s",
-            "ActiveState": "s",
-            "SubState": "s",
-            "Job": "(uo)",
-            "ControlGroup": "s",
+            "Id": ("org.freedesktop.systemd1.Unit", "s"),
+            "Description": ("org.freedesktop.systemd1.Unit", "s"),
+            "Slice": ("org.freedesktop.systemd1.Scope", "s"),
+            "InvocationID": ("org.freedesktop.systemd1.Unit", "ay"),
+            "LoadState": ("org.freedesktop.systemd1.Unit", "s"),
+            "ActiveState": ("org.freedesktop.systemd1.Unit", "s"),
+            "SubState": ("org.freedesktop.systemd1.Unit", "s"),
+            "Job": ("org.freedesktop.systemd1.Unit", "(uo)"),
+            "ControlGroup": ("org.freedesktop.systemd1.Scope", "s"),
         }
         properties: dict[str, Any] = {}
-        for name, signature in signatures.items():
+        for name, (interface, signature) in signatures.items():
             output, error_name = await _invoke(
                 fd,
                 capsule,
@@ -457,7 +488,7 @@ async def observe_exact_unit(
                     "org.freedesktop.DBus.Properties",
                     "Get",
                     "ss",
-                    "org.freedesktop.systemd1.Unit",
+                    interface,
                     name,
                 ),
             )
