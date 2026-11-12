@@ -507,9 +507,12 @@ def test_installed_wheel_private_process_bound_child_starts_and_drains_stop(
     assert stopped.inspection.lock_status == "AVAILABLE"
 
 
-# This covers process-bound before-spawn recovery only, not process-scope containment or full P3.
+# This covers process-bound parent crashes before START registration and before spawn only, not
+# process-scope containment or the full P3 matrix.
+@pytest.mark.parametrize("crash_point", ("before_spawn", "before_intent"))
 def test_installed_wheel_process_bound_before_spawn_crash_retries_exact_start(
     tmp_path: Path,
+    crash_point: Literal["before_spawn", "before_intent"],
 ) -> None:
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
@@ -520,7 +523,7 @@ def test_installed_wheel_process_bound_before_spawn_crash_retries_exact_start(
 
     root = _valid_root(tmp_path)
     LocalOwnerLock(root).acquire().close()
-    command = _runtime_command("command.p3j.before-spawn", "START", 0, seconds=120)
+    command = _runtime_command(f"command.p3j.{crash_point}", "START", 0, seconds=120)
 
     wheel_dir = tmp_path / "wheel"
     wheel_dir.mkdir()
@@ -629,12 +632,25 @@ root = Path(sys.argv[1])
 checkout = Path(sys.argv[2]).resolve()
 command = RuntimeCommand.model_validate_json(sys.argv[3])
 provider_digest = sys.argv[4]
+crash_point = sys.argv[5]
 assert checkout not in Path(agent_harness.__file__).resolve().parents
 assert Path(sys.prefix).resolve() in Path(agent_harness.__file__).resolve().parents
 service = ProductRuntimeCommandService(root, command.runtime_id)
 controller = ProductRuntimeProcessController(
     root, command.runtime_id, _offline_composition=ProductOfflineComposition()
 )
+
+def exit_before_intent(_command, _registration_end):
+    assert service.get_command(command.command_id) is None
+    inspection = controller.inspect(command.command_id)
+    assert inspection.command is None
+    assert inspection.head is not None and inspection.head.last_generation == 0
+    assert inspection.head.owner is None
+    assert inspection.head.start_command is None and inspection.head.stop_command is None
+    assert inspection.process is None
+    assert inspection.lock_status == "AVAILABLE"
+    os.write(1, b"PROCESS_BOUND_BEFORE_INTENT\n")
+    os._exit(84)
 
 def exit_before_spawn(start_command, binding, _command_end):
     assert start_command.command_id == command.command_id
@@ -658,9 +674,12 @@ def exit_before_spawn(start_command, binding, _command_end):
     os.write(1, b"PROCESS_BOUND_PRE_SPAWN\n")
     os._exit(87)
 
-controller._launch = exit_before_spawn
+if crash_point == "before_intent":
+    controller._register = exit_before_intent
+else:
+    controller._launch = exit_before_spawn
 controller.start(command)
-raise SystemExit("injected parent failure did not exit before process spawn")
+raise SystemExit("injected parent failure did not exit at the selected crash point")
 """
     crash = subprocess.run(
         [
@@ -672,6 +691,7 @@ raise SystemExit("injected parent failure did not exit before process spawn")
             str(checkout),
             command.model_dump_json(),
             provider_digest,
+            crash_point,
         ],
         cwd=tmp_path,
         env=environment,
@@ -680,16 +700,26 @@ raise SystemExit("injected parent failure did not exit before process spawn")
         text=True,
         timeout=60,
     )
-    assert crash.returncode == 87, (crash.stdout, crash.stderr)
-    assert crash.stdout == "PROCESS_BOUND_PRE_SPAWN\n"
+    if crash_point == "before_intent":
+        assert crash.returncode == 84, (crash.stdout, crash.stderr)
+        assert crash.stdout == "PROCESS_BOUND_BEFORE_INTENT\n"
+    else:
+        assert crash.returncode == 87, (crash.stdout, crash.stderr)
+        assert crash.stdout == "PROCESS_BOUND_PRE_SPAWN\n"
 
     service = ProductRuntimeCommandService(root, RUNTIME)
     pending = service.get_command(command.command_id)
-    assert pending is not None and pending.outcome == "PENDING"
-    assert pending.command.execution_basis == "CODEX_PROCESS_BOUND_V1"
-    assert pending.command.model_dump(exclude={"execution_basis"}) == command.model_dump(
-        exclude={"execution_basis"}
-    )
+    if crash_point == "before_intent":
+        # The crash precedes the durable START registration: no command, binding or capsule.
+        assert pending is None
+        head_after_crash = service.get_head()
+        assert head_after_crash.start_command is None and head_after_crash.stop_command is None
+    else:
+        assert pending is not None and pending.outcome == "PENDING"
+        assert pending.command.execution_basis == "CODEX_PROCESS_BOUND_V1"
+        assert pending.command.model_dump(exclude={"execution_basis"}) == command.model_dump(
+            exclude={"execution_basis"}
+        )
     assert service.get_head().last_generation == 0
     assert service.get_head().owner is None
     inspection = ProductRuntimeProcessController(
@@ -700,9 +730,10 @@ raise SystemExit("injected parent failure did not exit before process spawn")
     assert inspection.process is None
     assert inspection.lock_status == "AVAILABLE"
     assert not process_use_root.exists()
-    binding_after_crash = service.pin_launch_binding(start_command_id=command.command_id)
-    assert binding_after_crash.execution_basis == "CODEX_PROCESS_BOUND_V1"
-    assert binding_after_crash.provider_runtime_digest == provider_digest
+    if crash_point == "before_spawn":
+        binding_after_crash = service.pin_launch_binding(start_command_id=command.command_id)
+        assert binding_after_crash.execution_basis == "CODEX_PROCESS_BOUND_V1"
+        assert binding_after_crash.provider_runtime_digest == provider_digest
     assert {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in store_paths
     } == store_digests
@@ -725,6 +756,7 @@ root = Path(sys.argv[1])
 checkout = Path(sys.argv[2]).resolve()
 command = RuntimeCommand.model_validate_json(sys.argv[3])
 provider_digest = sys.argv[4]
+crash_point = sys.argv[5]
 assert checkout not in Path(agent_harness.__file__).resolve().parents
 assert Path(sys.prefix).resolve() in Path(agent_harness.__file__).resolve().parents
 composition = ProductOfflineComposition()
@@ -733,10 +765,13 @@ controller = ProductRuntimeProcessController(
 )
 service = ProductRuntimeCommandService(root, command.runtime_id)
 pending = service.get_command(command.command_id)
-assert pending is not None and pending.outcome == "PENDING"
-assert pending.command.execution_basis == "CODEX_PROCESS_BOUND_V1"
-binding = service.pin_launch_binding(start_command_id=command.command_id)
-assert binding.provider_runtime_digest == provider_digest
+if crash_point == "before_intent":
+    assert pending is None
+else:
+    assert pending is not None and pending.outcome == "PENDING"
+    assert pending.command.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    binding = service.pin_launch_binding(start_command_id=command.command_id)
+    assert binding.provider_runtime_digest == provider_digest
 launch_calls = []
 original_launch = controller._launch
 def count_launches(start_command, launch_binding, command_end):
@@ -794,7 +829,7 @@ try:
     ).open_existing()
     resources.validate_provider_recovery_capsule(1, owner.provider_recovery_capsule_digest)
     stop = RuntimeCommand(
-        command_id="command.p3j.before-spawn-stop",
+        command_id=f"command.p3j.{crash_point}-stop",
         runtime_id=command.runtime_id,
         actor_ref="user.owner",
         operation="STOP",
@@ -824,6 +859,7 @@ finally:
             str(checkout),
             command.model_dump_json(),
             provider_digest,
+            crash_point,
         ],
         cwd=tmp_path,
         env=environment,
@@ -1366,8 +1402,13 @@ def test_installed_wheel_private_active_task_stop_and_interrupted_recovery(
 def _exercise_installed_wheel_ack_loss_recovery(
     tmp_path: Path,
     *,
-    method: Literal["thread/start", "turn/start"],
+    method: Literal["thread/start", "turn/start", "authorized-action", "unknown-unit"],
 ) -> None:
+    # "authorized-action" is a turn/start whose in-flight Attempt also holds one journaled ALLOW
+    # decision with no settled outcome; the generation 1 owner dies while the fake AppServer holds.
+    # "unknown-unit" is the turn/start case plus a live inventory row that no retained
+    # process-use intent names, present while the first recovery START runs.
+    request_method = "thread/start" if method == "thread/start" else "turn/start"
     checkout = Path(__file__).resolve().parents[2]
     package_path = Path(agent_harness.__file__).resolve()
     if package_path.is_relative_to(checkout / "src"):
@@ -1395,7 +1436,9 @@ def _exercise_installed_wheel_ack_loss_recovery(
     shutil.copyfile(Path(sys.executable).resolve(), support_binary)
     support_binary.chmod(0o755)
     fake_codex = tmp_path / "offline-fake-codex"
-    prepare_fake_app_server(fake_codex, turn_start_ack_loss_test=method == "turn/start")
+    prepare_fake_app_server(
+        fake_codex, turn_start_ack_loss_test=method in ("turn/start", "unknown-unit")
+    )
     provider_digest, profiles_root = _configure_codex_capsule(
         root,
         role_id=fixture_role_id,
@@ -1517,24 +1560,108 @@ server._respond = respond
 sys.argv = ["product_fake_app_server", *sys.argv[1:]]
 server.main()
 """
-    if method == "thread/start":
+    action_hold_bootstrap = r"""import json, os, sys, threading
+from pathlib import Path
+import agent_harness.runtime.product_fake_app_server as server
+home = Path(os.environ["CODEX_HOME"])
+marker = home / ".agent-harness-offline-turn-start-received"
+request_log = home / ".agent-harness-offline-turn-start-log"
+original_handle = server._handle
+def append_durably(path, payload, flags):
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | flags, 0o600)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+def handle(request):
+    if request.get("method") != "turn/start":
+        return original_handle(request)
+    value = {"pid": os.getpid(), "request": request}
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+    append_durably(request_log, payload, os.O_APPEND)
+    try:
+        append_durably(marker, payload, os.O_EXCL)
+    except FileExistsError:
+        pass
+    server._respond(
+        request.get("id"),
+        {"turn": {"id": server._TURN_ID, "items": [], "status": "inProgress"}},
+    )
+    server._emit(
+        {
+            "id": "server-approval-1",
+            "method": "item/commandExecution/requestApproval",
+            "params": {
+                "threadId": server._THREAD_ID,
+                "turnId": server._TURN_ID,
+                "itemId": "item-offline-command",
+                "command": "make test",
+                "cwd": request["params"].get("cwd"),
+                "kind": "command",
+            },
+        }
+    )
+    threading.Event().wait()
+server._handle = handle
+sys.argv = ["product_fake_app_server", *sys.argv[1:]]
+server.main()
+"""
+    action_authorizer_bootstrap = r"""from agent_harness.core.product_runner import ProductRunner
+from agent_harness.providers import ActionPolicyDecision
+original_runner_init = ProductRunner.__init__
+async def allow_fixture_action(_intent):
+    return ActionPolicyDecision(allowed=True, reason="installed unknown-effect fixture")
+def authorized_runner_init(self, *args, **kwargs):
+    if kwargs.get("authorizer") is None:
+        kwargs["authorizer"] = allow_fixture_action
+    original_runner_init(self, *args, **kwargs)
+ProductRunner.__init__ = authorized_runner_init
+"""
+    if method in ("thread/start", "authorized-action"):
         ordered_identity_bootstrap = ordered_identity_bootstrap.replace(
             'sys.argv = ["product_offline_owner_process", *sys.argv[2:]]',
             f"""import subprocess
 original_popen = subprocess.Popen
 def intercept_fake_codex(args, *pargs, **kwargs):
     if isinstance(args, (list, tuple)) and args and args[0] == {str(fake_codex)!r}:
-        args = [sys.executable, "-I", "-c", {thread_start_bootstrap!r}, *args[1:]]
+        args = [
+            sys.executable, "-I", "-c",
+            {(thread_start_bootstrap if method == "thread/start" else action_hold_bootstrap)!r},
+            *args[1:],
+        ]
     return original_popen(args, *pargs, **kwargs)
 subprocess.Popen = intercept_fake_codex
+{action_authorizer_bootstrap if method == "authorized-action" else ""}
 sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
         )
+    unit_call_log = tmp_path / "exact-unit-calls.jsonl"
+    unit_call_bootstrap = f"""import json, sys
+from pathlib import Path
+from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+log = Path({str(unit_call_log)!r})
+def record(call, intent):
+    with log.open("a", encoding="ascii") as stream:
+        stream.write(json.dumps({{"call": call, "unit_name": intent.unit_name}}) + "\\n")
+original_stop = ProductOfflineComposition.stop_exact_unit
+original_observe = ProductOfflineComposition.observe_exact_unit
+async def logged_stop(self, intent, *rest):
+    record("stop", intent)
+    return await original_stop(self, intent, *rest)
+async def logged_observe(self, intent, *rest):
+    record("observe", intent)
+    return await original_observe(self, intent, *rest)
+ProductOfflineComposition.stop_exact_unit = logged_stop
+ProductOfflineComposition.observe_exact_unit = logged_observe
+sys.argv = ["product_offline_owner_process", *sys.argv[2:]]
+from agent_harness.runtime.product_offline_owner_process import main
+raise SystemExit(main())
+"""
     original_popen = subprocess.Popen
-    injection = {"order_identities": False}
+    injection = {"order_identities": False, "log_unit_calls": False}
 
     def ordered_popen(args: Any, *pargs: Any, **kwargs: Any) -> subprocess.Popen[Any]:
         if (
-            injection["order_identities"]
+            (injection["order_identities"] or injection["log_unit_calls"])
             and isinstance(args, (list, tuple))
             and len(args) > 3
             and list(args[1:4])
@@ -1544,7 +1671,7 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
                 sys.executable,
                 "-I",
                 "-c",
-                ordered_identity_bootstrap,
+                unit_call_bootstrap if injection["log_unit_calls"] else ordered_identity_bootstrap,
                 str(profiles_root),
                 *args[4:],
             ]
@@ -1567,6 +1694,7 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
         / "codex"
         / ".agent-harness-offline-thread-case-turn-start-received"
     )
+    unknown_process: subprocess.Popen[bytes] | None = None
     try:
         subprocess.Popen = ordered_popen  # type: ignore[misc, assignment]
         injection["order_identities"] = True
@@ -1591,7 +1719,7 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
                     if (
                         isinstance(candidate_marker, dict)
                         and isinstance(candidate_marker.get("request"), dict)
-                        and candidate_marker["request"].get("method") == method
+                        and candidate_marker["request"].get("method") == request_method
                         and type(candidate_marker.get("pid")) is int
                         and candidate_marker["pid"] > 0
                     ):
@@ -1601,7 +1729,7 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
             if retained_marker is None:
                 time.sleep(0.05)
         assert retained_marker is not None, f"fake AppServer did not durably retain {method}"
-        assert retained_marker["request"]["method"] == method
+        assert retained_marker["request"]["method"] == request_method
         assert retained_marker["pid"] > 0
         inventory_directory = profiles_root / "profile.codex" / ".offline-process-use"
         inventory_deadline = time.monotonic() + 10
@@ -1634,6 +1762,26 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
         assert before_run is not None and len(before_run.bundle.attempts) == 1
         original_attempt = before_run.bundle.attempts[0]
         assert original_attempt.outcome == "PENDING"
+        if method == "authorized-action":
+            authorized_entries: tuple[Any, ...] = ()
+            action_deadline = time.monotonic() + 30
+            while time.monotonic() < action_deadline:
+                authorized_entries = resources.invocations.get_live_actions_for_attempt(
+                    scope, original_attempt.attempt_id
+                )
+                if any(
+                    item.kind == "DECISION"
+                    and item.decision is not None
+                    and item.decision.allowed is True
+                    for item in authorized_entries
+                ):
+                    break
+                time.sleep(0.05)
+            assert [item.kind for item in authorized_entries] == ["INTENT", "DECISION"]
+            authorized_action_id = authorized_entries[0].intent.action_id
+            assert authorized_entries[1].intent.action_id == authorized_action_id
+            assert authorized_entries[1].decision is not None
+            assert authorized_entries[1].decision.allowed is True
         original_invocation = resources.invocations.get_invocation_for_attempt(
             scope, original_attempt.attempt_id
         )
@@ -1703,6 +1851,79 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
         retry = _runtime_command(
             f"command.{method.replace('/', '-')}-ack-loss.recover", "START", 1, seconds=60
         )
+        if method == "unknown-unit":
+            # A live fixture unit that no retained process-use intent names: Harness-prefixed and
+            # valid for this capsule, but never journaled by this Runtime.
+            from agent_harness.providers.codex.process_use import new_process_use_unit_identity
+
+            stranger = new_process_use_unit_identity("profile.codex")
+            unknown_process = subprocess.Popen(
+                ["sleep", "600"], start_new_session=True, close_fds=True
+            )
+            unknown_start_ticks = offline_composition._process_start_time(unknown_process.pid)
+            unknown_row = dict(inventory_row)
+            unknown_row.update(
+                {
+                    "unit_name": stranger.unit_name,
+                    "process_use_id": stranger.process_use_id,
+                    "launch_token": stranger.launch_token,
+                    "pid": unknown_process.pid,
+                    "start_time_ticks": unknown_start_ticks,
+                    "invocation_id": hashlib.sha256(
+                        f"{stranger.process_use_id}:{unknown_process.pid}".encode("ascii")
+                    ).hexdigest()[:32],
+                    "control_group": inventory_row["control_group"].replace(
+                        old_task_use.intent.unit_name, stranger.unit_name
+                    ),
+                }
+            )
+            unknown_entry = inventory_directory / f"{stranger.unit_name}.json"
+            unknown_entry.write_bytes(
+                json.dumps(unknown_row, sort_keys=True, separators=(",", ":")).encode("ascii")
+            )
+            unknown_bytes = unknown_entry.read_bytes()
+            assert stranger.process_use_id not in {
+                record.intent.process_use_id for record in before_process_use_records
+            }
+            injection["log_unit_calls"] = True
+            refused = controller.start(retry)
+            injection["log_unit_calls"] = False
+            assert refused.command is not None and refused.command.outcome == "PENDING"
+            assert refused.wait_status != "RESOLVED"
+            refused_head = refused.inspection.head
+            assert refused_head is not None and refused_head.owner is not None
+            assert refused_head.owner.state == "RECOVERY_REQUIRED"
+            assert refused_head.owner.identity.generation == 1
+            assert refused_head.last_generation == 1
+            assert refused.inspection.lock_status == "AVAILABLE"
+            # The unknown unit is neither observed as owned nor stopped, and stays live.
+            assert unknown_entry.read_bytes() == unknown_bytes
+            assert unknown_process.poll() is None
+            assert (
+                offline_composition._process_status(unknown_process.pid, unknown_start_ticks)
+                == "LIVE"
+            )
+            calls = [
+                json.loads(line) for line in unit_call_log.read_text(encoding="ascii").splitlines()
+            ]
+            assert {item["unit_name"] for item in calls} == {old_task_use.intent.unit_name}
+            assert [item["unit_name"] for item in calls if item["call"] == "stop"] == [
+                old_task_use.intent.unit_name
+            ]
+            assert all(item["unit_name"] != stranger.unit_name for item in calls)
+            assert offline_composition._process_status(*frozen_process) == "ABSENT"
+            # No process-use proof, Task, Run or Invocation fact changes while fenced.
+            fenced_page = resources.invocations.list_process_uses(RUNTIME, 1, limit=16)
+            assert fenced_page.records == before_process_use_records
+            assert resources.tasks.get_task(task_key) == before_task
+            assert resources.execution.get_run_bundle(scope) == before_run
+            assert (
+                resources.invocations.get_invocation_for_attempt(scope, original_attempt.attempt_id)
+                == original_invocation
+            )
+            unknown_process.kill()
+            unknown_process.wait(timeout=10)
+            unknown_entry.unlink()
         recovered = controller.start(retry)
         assert recovered.wait_status == "RESOLVED", (
             recovered.wait_status,
@@ -1751,7 +1972,7 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
 
         recovered_run = resources.execution.get_run_bundle(scope)
         assert recovered_run is not None
-        if method == "turn/start":
+        if request_method == "turn/start":
             unknown_revision_times = []
             for revision in range(1, recovered_run.storage_revision + 1):
                 receipt = resources.execution.get_run_revision(scope, revision)
@@ -1771,7 +1992,10 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
 
         final_task = resources.tasks.get_task(task_key)
         assert final_task is not None
-        assert final_task.task.state == "RUNNING"
+        # An authorized action with an unknown outcome parks the Task for the user.
+        assert final_task.task.state == (
+            "RECOVERING" if method == "authorized-action" else "RUNNING"
+        )
         assert final_task.closure is None
         assert final_task.review is None
         final_run = resources.execution.get_run_bundle(scope)
@@ -1787,11 +2011,27 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
             )
             == 1
         )
-        assert stored_original.outcome == "FAILED"
+        if method == "authorized-action":
+            assert stored_original.outcome == "UNKNOWN"
+            assert stored_original.reconciliation is None
+            assert len(final_run.bundle.attempts) == 1
+            assert [
+                (item.intent.action_id, item.outcome)
+                for item in final_run.bundle.actions
+                if item.intent.attempt_id == original_attempt.attempt_id
+            ] == [(authorized_action_id, "UNKNOWN")]
+            assert (
+                resources.invocations.get_live_actions_for_attempt(
+                    scope, original_attempt.attempt_id
+                )
+                == authorized_entries
+            )
+        else:
+            assert stored_original.outcome == "FAILED"
         if method == "thread/start":
             assert stored_original.started_at is None
             assert stored_original.reconciliation is None
-        else:
+        elif method in ("turn/start", "unknown-unit"):
             assert stored_original.reconciliation is not None
             assert stored_original.reconciliation.actor_kind == "RUNNER"
             assert stored_original.reconciliation.effects == "UNKNOWN"
@@ -1823,9 +2063,34 @@ sys.argv = ["product_offline_owner_process", *sys.argv[2:]]""",
         assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
         assert stopped.child_exit_code == 0
         assert stopped.inspection.lock_status == "AVAILABLE"
+        if method == "authorized-action":
+            # The provider call is never replayed: one turn/start in total, no second Attempt.
+            requests = [
+                json.loads(line)
+                for line in (
+                    profiles_root
+                    / "profile.codex"
+                    / "codex"
+                    / ".agent-harness-offline-turn-start-log"
+                )
+                .read_bytes()
+                .splitlines()
+            ]
+            assert [item["request"]["method"] for item in requests] == ["turn/start"]
+            assert requests[0]["pid"] == retained_marker["pid"]
+            parked = resources.tasks.get_task(task_key)
+            assert parked is not None and parked.task.state == "RECOVERING"
+            assert parked.closure is None and parked.review is None
+            parked_run = resources.execution.get_run_bundle(scope)
+            assert parked_run is not None and len(parked_run.bundle.attempts) == 1
+            assert parked_run.bundle.attempts[0].outcome == "UNKNOWN"
     finally:
         injection["order_identities"] = False
+        injection["log_unit_calls"] = False
         subprocess.Popen = original_popen  # type: ignore[misc]
+        if unknown_process is not None and unknown_process.poll() is None:
+            unknown_process.kill()
+            unknown_process.wait(timeout=10)
         if frozen_process is not None:
             process_pid, process_start_time = frozen_process
             if offline_composition._process_status(process_pid, process_start_time) == "LIVE":
@@ -1869,6 +2134,18 @@ def test_installed_wheel_thread_start_ack_loss_recovers_without_replaying_invoca
     tmp_path: Path,
 ) -> None:
     _exercise_installed_wheel_ack_loss_recovery(tmp_path, method="thread/start")
+
+
+def test_installed_wheel_unknown_inventory_unit_is_never_stopped_and_fences_recovery(
+    tmp_path: Path,
+) -> None:
+    _exercise_installed_wheel_ack_loss_recovery(tmp_path, method="unknown-unit")
+
+
+def test_installed_wheel_unknown_authorized_action_parks_task_without_replay(
+    tmp_path: Path,
+) -> None:
+    _exercise_installed_wheel_ack_loss_recovery(tmp_path, method="authorized-action")
 
 
 @pytest.mark.parametrize(

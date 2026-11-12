@@ -1226,6 +1226,35 @@ Implement in this order:
 - Installed fake-only child restart tests show no provider/model/account/paid operation and make no
   claim of live provider safety or M2 completion.
 
+### P3 installed-wheel matrix
+
+The installed-wheel P3 tests need a source-external interpreter: under `uv run` the package resolves
+to `src/` and each test skips with "requires the source-external installed-wheel interpreter". Run
+them serially, in one process, from the checkout root against a Python 3.13.12 environment that has
+the locked dependencies and only the built wheel:
+
+```sh
+work=$(mktemp -d /tmp/agent-harness-p3.XXXXXX)
+uv build --wheel --out-dir "$work/wheel"
+uv export --locked --format requirements.txt --no-emit-project --output-file "$work/requirements.txt"
+uv venv --python 3.13.12 "$work/venv"
+uv pip sync --python "$work/venv/bin/python" "$work/requirements.txt"
+uv pip install --python "$work/venv/bin/python" --no-deps "$work"/wheel/agent_harness-*.whl
+env -u PYTHONPATH -u PYTHONHOME "$work/venv/bin/python" -m pytest -p no:cacheprovider -rs -q \
+  tests/unit/test_product_process_controller_recovery.py -k installed_wheel
+```
+
+The selector `installed_wheel` covers every P3 installed-wheel test in that module, including the
+process-bound before-intent and before-spawn retry, the exact Task-unit stop retries, the
+turn-start and thread-start acknowledgement-loss cases, the unknown inventory unit and unknown
+authorized action cases, and the host-gated systemd test. Always pass `-rs`. A skipped test is not
+evidence: record each skip reason, and treat a host-gated skip as UNVERIFIED rather than passed. The
+matrix is complete only when the summary shows zero failures and every skip is individually
+explained. The START and registration deadlines are wall-clock bounds: run the matrix on an idle
+host, and reproduce a timeout-shaped failure alone with a narrower `-k` selector before treating it
+as a regression. Rebuild the wheel after any `src/` change; the wheel under test must match the commit
+that is reported.
+
 ## Exact user-unit observation slice
 
 The offline Codex exact-unit observer accepts only a concrete locator-bearing V2 process-use intent,
