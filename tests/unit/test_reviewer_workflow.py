@@ -22,8 +22,10 @@ from agent_harness.contracts.reviewer_workflow import (
     WorkflowFact,
 )
 from agent_harness.core.reviewer_workflow import (
+    ContradictoryEvidenceError,
     FactConflictError,
     IllegalTransitionError,
+    WorkflowError,
     WorkflowState,
     apply_fact,
     authorize_closure,
@@ -68,12 +70,12 @@ def dev_result(
     )
 
 
-def same_result(source: int, label: str) -> DeveloperResultFact:
-    """A new Developer Step that republishes the bytes and commit of an earlier result."""
+def same_result(source: int, label: str, rework: int) -> DeveloperResultFact:
+    """The handoff target Step of rework `rework` republishes an earlier result's commit."""
     return DeveloperResultFact(
         scope=SCOPE,
         result=result(source).model_copy(update={"artifact": aref(f"result.{label}")}),
-        step=step(f"dev-{label}"),
+        step=step(f"dev{rework}"),
         author_role="DEVELOPER",
     )
 
@@ -124,7 +126,7 @@ def handoff(round_number: int) -> ReworkHandoffFact:
         rejected_result=reviewed.result,
         source=reviewed.step,
         target_agent_id="agent.developer",
-        target_step_id=f"step.rework{round_number}",
+        target_step_id=f"step.dev{round_number}",
     )
 
 
@@ -338,7 +340,7 @@ ILLEGAL_CASES: list[tuple[str, list[WorkflowFact], WorkflowFact, str]] = [
     (
         "fact after the user review",
         [dev_result(0), request(1), verdict(1, "APPROVE"), user_review()],
-        halt("STOP"),
+        halt("CANCELLED"),
         "no further facts",
     ),
 ]
@@ -387,12 +389,7 @@ def test_embedded_artifact_scope_must_match_the_fact_scope() -> None:
 
 def test_unchanged_result_after_reject_enters_user_review_without_another_round() -> None:
     state = build(dev_result(0), request(1), verdict(1), handoff(1))
-    same = DeveloperResultFact(
-        scope=SCOPE,
-        result=result(0).model_copy(update={"artifact": aref("result.same")}),
-        step=step("dev-same"),
-        author_role="DEVELOPER",
-    )
+    same = same_result(0, "same", 1)
     final = apply_fact(state, same).state
     assert (final.phase, final.boundary_reason) == ("USER_REVIEW_BOUNDARY", "UNCHANGED_RESULT")
     assert final.completed_rounds == 1 and final.latest_result == same.result
@@ -400,19 +397,25 @@ def test_unchanged_result_after_reject_enters_user_review_without_another_round(
         apply_fact(final, request(2, 0))
 
 
-@pytest.mark.parametrize(
-    ("update", "message"),
-    [
-        ({"head_commit": commit(1)}, "disagree"),
-        ({"sha256": digest("r0")}, "disagree"),
-    ],
-)
-def test_partially_changed_result_is_not_treated_as_changed(
-    update: dict[str, object], message: str
-) -> None:
+def test_same_commit_with_a_different_digest_is_the_unchanged_boundary() -> None:
+    """The digest covers the report text, so an equal commit is the normal no-code-change case."""
     state = build(dev_result(0), request(1), verdict(1), handoff(1))
-    fact = dev_result(1).model_copy(update={"result": result(1).model_copy(update=update)})
-    with pytest.raises(IllegalTransitionError, match=message):
+    fact = dev_result(1).model_copy(
+        update={"result": result(1).model_copy(update={"head_commit": result(0).head_commit})}
+    )
+    final = apply_fact(state, fact).state
+    assert (final.phase, final.boundary_reason) == ("USER_REVIEW_BOUNDARY", "UNCHANGED_RESULT")
+    assert final.latest_result == fact.result and final.completed_rounds == 1
+    assert final.next_action == "ENTER_USER_REVIEW"
+    assert apply_fact(final, user_review("REJECTED", 0).model_copy(update={"result": fact.result}))
+
+
+def test_equal_digest_with_a_different_commit_is_contradictory() -> None:
+    state = build(dev_result(0), request(1), verdict(1), handoff(1))
+    fact = dev_result(1).model_copy(
+        update={"result": result(1).model_copy(update={"sha256": digest("r0")})}
+    )
+    with pytest.raises(ContradictoryEvidenceError, match="digest matches"):
         apply_fact(state, fact)
 
 
@@ -421,14 +424,14 @@ def test_reusing_an_artifact_id_for_new_content_is_refused() -> None:
     clash = dev_result(1).model_copy(
         update={"result": result(1).model_copy(update={"artifact": aref("result.0")})}
     )
-    with pytest.raises(IllegalTransitionError, match="artifact identity was reused"):
+    with pytest.raises(ContradictoryEvidenceError, match="artifact identity was reused"):
         apply_fact(state, clash)
 
 
 def test_reverting_to_an_earlier_reviewed_result_is_unchanged() -> None:
     state = build(*reject_path(2)[:-1])  # the second REJECT is handed back, no result yet
     revert = DeveloperResultFact(
-        scope=SCOPE, result=result(0), step=step("dev-revert"), author_role="DEVELOPER"
+        scope=SCOPE, result=result(0), step=step("dev2"), author_role="DEVELOPER"
     )
     # reverting to a result that was already reviewed must not buy another review round
     assert apply_fact(state, revert).state.boundary_reason == "UNCHANGED_RESULT"
@@ -459,7 +462,7 @@ def test_invalid_report_after_a_rework_round_binds_the_current_result() -> None:
         [dev_result(0), request(1), verdict(1, "APPROVE")],
         reject_path(3),
         [dev_result(0), request(1), invalid(1)],
-        [*reject_path(1)[:-1], same_result(0, "same")],
+        [*reject_path(1)[:-1], same_result(0, "same", 1)],
     ],
 )
 def test_user_review_completes_only_from_the_boundary_with_a_stored_decision(
@@ -551,6 +554,18 @@ def test_cancellation_at_the_user_review_boundary_does_not_need_a_review_fact() 
         apply_fact(state, user_review())
 
 
+def test_stop_after_the_stored_user_review_is_a_recorded_drain_signal() -> None:
+    state = build(dev_result(0), request(1), verdict(1, "APPROVE"), user_review())
+    stopped = apply_fact(state, halt("STOP")).state
+    assert (stopped.phase, stopped.lifecycle) == ("USER_REVIEWED", "STOPPING")
+    assert stopped.next_action == "CLOSE_TASK" and authorize_closure(stopped) == "COMPLETED"
+    assert apply_fact(stopped, halt("STOP")).replayed is True
+    with pytest.raises(IllegalTransitionError, match="no further facts"):
+        apply_fact(stopped, halt("CANCELLED"))
+    with pytest.raises(IllegalTransitionError, match="no further facts"):
+        apply_fact(stopped, request(2, 0))
+
+
 def test_cancellation_after_the_stored_user_review_is_refused() -> None:
     state = build(dev_result(0), request(1), verdict(1, "APPROVE"), user_review())
     with pytest.raises(IllegalTransitionError, match="no further facts"):
@@ -602,6 +617,82 @@ def test_state_rejects_facts_that_do_not_replay_legally() -> None:
     assert roundtrip == build(*reject_path(3))
 
 
+def test_rework_result_must_come_from_the_handoff_target_step() -> None:
+    state = build(dev_result(0), request(1), verdict(1), handoff(1))
+    wrong_step = dev_result(1).model_copy(update={"step": step("other")})
+    with pytest.raises(IllegalTransitionError, match="handoff target Step"):
+        apply_fact(state, wrong_step)
+    reviewer_step = dev_result(1).model_copy(update={"step": verdict(1).step})
+    with pytest.raises(IllegalTransitionError, match="handoff target Step"):
+        apply_fact(state, reviewer_step)
+    assert apply_fact(state, dev_result(1)).state.phase == "AWAITING_REVIEW_REQUEST"
+
+
+def test_step_identities_are_never_shared_between_the_developer_and_the_reviewer() -> None:
+    state = build(dev_result(0), request(1))
+    reused_step = verdict(1).model_copy(update={"step": step("dev0")})
+    with pytest.raises(ContradictoryEvidenceError, match="Step or Attempt"):
+        apply_fact(state, reused_step)
+    reused_attempt = verdict(1).model_copy(
+        update={"step": StepEvidence(**{**step("rev1").model_dump(), "attempt_id": "attempt.dev0"})}
+    )
+    with pytest.raises(ContradictoryEvidenceError, match="Step or Attempt"):
+        apply_fact(state, reused_attempt)
+    reviewer_step_as_target = handoff(1).model_copy(update={"target_step_id": "step.rev1"})
+    with pytest.raises(ContradictoryEvidenceError, match="target Step"):
+        apply_fact(build(dev_result(0), request(1), verdict(1)), reviewer_step_as_target)
+    with pytest.raises(ContradictoryEvidenceError, match="Step or Attempt"):
+        apply_fact(state, invalid(1).model_copy(update={"step": step("dev0")}))
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"reviewer_role_revision": 2},
+        {"reviewer_agent_revision": 2},
+        {"reviewer_role_id": "role.other"},
+        {"reviewer_agent_id": "agent.other"},
+        {"task_input_sha256": digest("changed")},
+    ],
+)
+def test_later_requests_keep_the_round_one_role_agent_and_input_pins(
+    update: dict[str, object],
+) -> None:
+    state = build(*reject_path(1))
+    with pytest.raises(ContradictoryEvidenceError, match="round 1"):
+        apply_fact(state, request(2).model_copy(update=update))
+    assert apply_fact(state, request(2)).state.phase == "REVIEW_PENDING"
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["request_as_result", "report_as_result", "report_as_request", "handoff_as_report"],
+)
+def test_one_artifact_id_never_names_two_kinds_or_contents(case: str) -> None:
+    if case == "request_as_result":
+        state = build(dev_result(0))
+        fact: WorkflowFact = request(1).model_copy(update={"request_artifact": aref("result.0")})
+    elif case == "report_as_result":
+        state = build(dev_result(0), request(1))
+        fact = verdict(1).model_copy(update={"report_artifact": aref("result.0")})
+    elif case == "report_as_request":
+        state = build(dev_result(0), request(1))
+        fact = verdict(1).model_copy(update={"report_artifact": aref("request.1")})
+    else:
+        state = build(dev_result(0), request(1), verdict(1))
+        fact = handoff(1).model_copy(update={"handoff_artifact": aref("report.1")})
+    with pytest.raises(ContradictoryEvidenceError, match="artifact identity"):
+        apply_fact(state, fact)
+
+
+def test_ordinary_illegal_sequences_are_not_contradictions() -> None:
+    state = build(dev_result(0))
+    with pytest.raises(IllegalTransitionError) as caught:
+        apply_fact(state, verdict(1))
+    assert not isinstance(caught.value, ContradictoryEvidenceError)
+    assert not issubclass(FactConflictError, IllegalTransitionError)
+
+
 def expected_next(state: WorkflowState, rng: random.Random) -> WorkflowFact | None:
     done = state.completed_rounds
     phase = state.phase
@@ -614,7 +705,11 @@ def expected_next(state: WorkflowState, rng: random.Random) -> WorkflowFact | No
     if phase == "REWORK_HANDOFF_DUE":
         return handoff(done)
     if phase == "REWORK_PENDING":
-        return dev_result(done) if rng.random() < 0.85 else same_result(rng.randrange(0, done), "s")
+        return (
+            dev_result(done)
+            if rng.random() < 0.85
+            else same_result(rng.randrange(0, done), "s", done)
+        )
     return None
 
 
@@ -675,7 +770,7 @@ def test_no_input_sequence_exceeds_the_round_bounds() -> None:
             fact = candidate_fact(state, rng)
             try:
                 outcome = apply_fact(state, fact)
-            except (IllegalTransitionError, FactConflictError):
+            except WorkflowError:
                 continue
             assert outcome.state.facts[: len(state.facts)] == state.facts
             state = outcome.state
@@ -704,7 +799,7 @@ def test_exhaustive_short_sequences_respect_the_bounds() -> None:
             for fact in alphabet:
                 try:
                     candidate = apply_fact(state, fact).state
-                except (IllegalTransitionError, FactConflictError):
+                except WorkflowError:
                     continue
                 if candidate.facts in seen:
                     continue

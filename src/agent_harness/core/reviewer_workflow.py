@@ -84,6 +84,10 @@ class IllegalTransitionError(WorkflowError):
     """The fact is not legal in the current state."""
 
 
+class ContradictoryEvidenceError(IllegalTransitionError):
+    """Durable identities contradict each other; slice 3 maps this to RECOVERING, not a retry."""
+
+
 class FactConflictError(WorkflowError):
     """A different fact already occupies the same durable identity slot."""
 
@@ -102,6 +106,9 @@ class _View:
     stop: HaltFact | None = None
     cancel: HaltFact | None = None
     boundary_reason: BoundaryReason | None = None
+    steps: dict[str, str] = field(default_factory=dict)
+    attempts: dict[str, str] = field(default_factory=dict)
+    artifacts: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     @property
     def latest_result(self) -> ResultRef:
@@ -127,6 +134,25 @@ def _illegal(message: str) -> IllegalTransitionError:
     return IllegalTransitionError(message)
 
 
+def _contradiction(message: str) -> ContradictoryEvidenceError:
+    return ContradictoryEvidenceError(message)
+
+
+def _claim_step(view: _View, step: StepEvidence, owner: str) -> None:
+    """A Step or Attempt identity belongs to exactly one Role side for the whole workflow."""
+    for registry, identity in ((view.steps, step.step_id), (view.attempts, step.attempt_id)):
+        if registry.setdefault(identity, owner) != owner:
+            raise _contradiction(
+                "a Step or Attempt identity is shared by the Developer and Reviewer"
+            )
+
+
+def _claim_artifact(view: _View, artifact_id: str, kind: str, sha256: str) -> None:
+    """One artifact ID names one kind and one byte digest across the whole workflow."""
+    if view.artifacts.setdefault(artifact_id, (kind, sha256)) != (kind, sha256):
+        raise _contradiction("an artifact identity is reused for a different kind or content")
+
+
 def _require_settled(step: StepEvidence, label: str) -> None:
     if not step.settled_successfully:
         raise _illegal(f"{label} requires a COMPLETED Step with every Attempt terminal")
@@ -141,7 +167,9 @@ def _apply(view: _View, fact: WorkflowFact) -> None:
     """Apply one new fact to the view or raise; replay and slot conflicts are handled earlier."""
     if view.cancel is not None:
         raise _illegal("the workflow is cancelled and accepts no further facts")
-    if view.phase == "USER_REVIEWED":
+    if view.phase == "USER_REVIEWED" and not (
+        isinstance(fact, HaltFact) and fact.halt_kind == "STOP"
+    ):
         raise _illegal("the user review is stored and the workflow accepts no further facts")
     if isinstance(fact, HaltFact):
         if fact.halt_kind == "CANCELLED":
@@ -170,20 +198,30 @@ def _apply_developer_result(view: _View, fact: DeveloperResultFact) -> None:
         raise _illegal("only the Developer can publish a result; the Reviewer/Tester cannot")
     _require_settled(fact.step, "a Developer result")
     if view.phase == "AWAITING_DEVELOPER_RESULT":
+        _claim_step(view, fact.step, "DEVELOPER")
+        _claim_artifact(view, fact.result.artifact.artifact_id, "RESULT", fact.result.sha256)
         view.results.append(fact)
         view.phase = "AWAITING_REVIEW_REQUEST"
         return
     _require_phase(view, "REWORK_PENDING", "a Developer result")
+    target = view.handoffs[len(view.handoffs)].target_step_id
+    if fact.step.step_id != target:
+        raise _illegal("the rework result does not come from the handoff target Step")
+    _claim_step(view, fact.step, "DEVELOPER")
     unchanged = False
     for prior in view.results:
-        same_commit = prior.result.head_commit == fact.result.head_commit
-        same_digest = prior.result.sha256 == fact.result.sha256
-        if same_commit != same_digest:
-            raise _illegal("the result head commit and digest disagree with an earlier result")
-        if same_commit:
-            unchanged = True
-        elif prior.result.artifact == fact.result.artifact:
-            raise _illegal("the result artifact identity was reused for different content")
+        prior_ref = prior.result
+        if prior_ref.artifact == fact.result.artifact and (
+            prior_ref.sha256 != fact.result.sha256
+            or prior_ref.head_commit != fact.result.head_commit
+        ):
+            raise _contradiction("the result artifact identity was reused for different content")
+        same_commit = prior_ref.head_commit == fact.result.head_commit
+        if prior_ref.sha256 == fact.result.sha256 and not same_commit:
+            raise _contradiction("the result digest matches an earlier result with another commit")
+        # The digest covers the report text too, so an equal commit is unchanged whatever it is.
+        unchanged = unchanged or same_commit
+    _claim_artifact(view, fact.result.artifact.artifact_id, "RESULT", fact.result.sha256)
     view.results.append(fact)
     if unchanged:
         view.phase = "USER_REVIEW_BOUNDARY"
@@ -200,6 +238,27 @@ def _apply_request(view: _View, fact: ReviewRequestFact) -> None:
         raise _illegal("the review request round is not the next round")
     if fact.result != view.latest_result:
         raise _illegal("the review request does not bind the latest Developer result")
+    first = view.requests.get(1)
+    if first is not None and (
+        (
+            fact.reviewer_role_id,
+            fact.reviewer_role_revision,
+            fact.reviewer_agent_id,
+            fact.reviewer_agent_revision,
+            fact.task_input_sha256,
+            fact.workflow_version,
+        )
+        != (
+            first.reviewer_role_id,
+            first.reviewer_role_revision,
+            first.reviewer_agent_id,
+            first.reviewer_agent_revision,
+            first.task_input_sha256,
+            first.workflow_version,
+        )
+    ):
+        raise _contradiction("the request changes the Role, Agent, input or version of round 1")
+    _claim_artifact(view, fact.request_artifact.artifact_id, "REQUEST", fact.request_sha256)
     view.requests[fact.round_number] = fact
     view.phase = "REVIEW_PENDING"
 
@@ -222,6 +281,8 @@ def _apply_verdict(view: _View, fact: ReviewVerdictFact) -> None:
     ):
         raise _illegal("the verdict does not bind the pending request and Developer result")
     _require_settled(fact.step, "a verdict")
+    _claim_step(view, fact.step, "REVIEWER")
+    _claim_artifact(view, fact.report_artifact.artifact_id, "REPORT", fact.report_sha256)
     view.verdicts[fact.round_number] = fact
     reason = _POLICY.boundary_reason(fact.verdict, fact.round_number)
     if reason is None:
@@ -247,6 +308,10 @@ def _apply_handoff(view: _View, fact: ReworkHandoffFact) -> None:
     ):
         raise _illegal("the rework handoff does not bind the REJECT report and result")
     _require_settled(fact.source, "a rework handoff source")
+    if fact.target_step_id in view.steps:
+        raise _contradiction("the handoff target Step identity is already used")
+    view.steps[fact.target_step_id] = "DEVELOPER"
+    _claim_artifact(view, fact.handoff_artifact.artifact_id, "HANDOFF", fact.handoff_sha256)
     view.handoffs[fact.round_number] = fact
     view.phase = "REWORK_PENDING"
 
@@ -260,6 +325,10 @@ def _apply_invalid_report(view: _View, fact: InvalidReportFact) -> None:
     ):
         raise _illegal("the diagnostic does not bind the pending request and Developer result")
     _require_settled(fact.step, "an invalid report diagnostic")
+    _claim_step(view, fact.step, "REVIEWER")
+    _claim_artifact(
+        view, fact.diagnostic_artifact.artifact_id, "DIAGNOSTIC", fact.diagnostic_sha256
+    )
     view.invalid_report = fact
     view.phase = "USER_REVIEW_BOUNDARY"
     view.boundary_reason = "INVALID_REPORT"

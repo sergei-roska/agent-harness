@@ -216,7 +216,10 @@ R1 and T1 dependencies; live operation (slice 7) also needs S2 and each Role's s
    only from loaded Task journal, Run bundle, pinned snapshot, invocation records and verified
    artifacts, and rejects a checkpoint claim that is ahead of or disagrees with them. Result: each
    crash point around request, Attempt, report, reference write and checkpoint maps to a
-   deterministic outcome (resume, replay or RECOVERING). Depends on slices 1 and 2, P3 and R1.
+   deterministic outcome (resume, replay or RECOVERING). It maps the slice 1
+   `ContradictoryEvidenceError` to RECOVERING and enforces the Step-identity author guard: the
+   author of a result or verdict is the pinned Agent of the stored Step, never the self-declared
+   `author_role` of a fact. Depends on slices 1 and 2, P3 and R1.
 4. Cross-Role handoff writer. Boundary: the single compare-and-swap Run-bundle write that appends
    the handoff ArtifactRecord and exactly one PENDING target Step, with exact replay after a lost
    acknowledgement and refusal of conflicting handoffs; the same-Role quota SWITCH is unchanged.
@@ -238,11 +241,16 @@ R1 and T1 dependencies; live operation (slice 7) also needs S2 and each Role's s
 
 Slice 1 reading of the contract (conservative where the text is silent):
 
-- A result counts as unchanged when both its head commit and digest equal an earlier reviewed
-  result; a result that equals an earlier one in only one of the two, or that reuses an artifact
-  identity for different content, is refused as contradictory (it belongs to RECOVERING).
+- A result with the same head commit as any earlier reviewed result is unchanged, whatever its
+  digest: the digest covers the report text, so this is the normal no-code-change case, and it
+  enters the user-review boundary. An equal digest with a different commit, or an artifact
+  identity reused for a different kind or content, is contradictory (RECOVERING territory). A
+  rework result must come from the handoff's target Step, and Step, Attempt and artifact
+  identities are never shared between kinds or between the Developer and Reviewer sides. Later
+  requests keep the Role, Agent, input digest and version of round 1.
 - A verdict that settles while STOP drains an admitted Attempt is recorded, but no review request
-  or rework handoff is authorized once STOP is observed. Cancellation is terminal. Neither
-  counts a round.
+  or rework handoff is authorized once STOP is observed. STOP after the stored user review is a
+  recorded drain signal. Cancellation is terminal and is refused after the stored user review.
+  Neither counts a round.
 - Reaching the user-review boundary needs only the facts above; the Task state write itself and
   its PRODUCT closure preconditions are slice 5.
