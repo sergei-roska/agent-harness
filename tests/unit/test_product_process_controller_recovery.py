@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -1018,6 +1019,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 python, crash_path, root, checkout, command_json, provider_digest = sys.argv[1:]
 libc = ctypes.CDLL(None, use_errno=True)
@@ -1031,10 +1033,28 @@ crash = subprocess.Popen(
     stderr=subprocess.DEVNULL,
     text=True,
 )
-assert crash.stdout is not None
-ready_line = crash.stdout.readline().strip()
-parent_exit = crash.wait(timeout=90)
-if not ready_line.startswith("OWNER_READY=") or parent_exit != 87:
+try:
+    crash_output, _ = crash.communicate(timeout=55)
+except subprocess.TimeoutExpired as error:
+    partial = error.stdout or ""
+    if isinstance(partial, bytes):
+        partial = partial.decode("ascii", errors="replace")
+    crash.kill()
+    tail, _ = crash.communicate(timeout=5)
+    print(
+        "CRASH_PARENT_TIMEOUT="
+        + json.dumps({"partial": partial, "tail": tail, "exit": crash.returncode}),
+        flush=True,
+    )
+    raise SystemExit(1)
+parent_exit = crash.returncode
+ready_lines = crash_output.splitlines()
+ready_line = ready_lines[0] if ready_lines else ""
+if (
+    len(ready_lines) != 1
+    or not ready_line.startswith("OWNER_READY=")
+    or parent_exit != 87
+):
     print(
         "CRASH_PARENT_FAILED="
         + json.dumps({"line": ready_line, "exit": parent_exit}),
@@ -1074,8 +1094,36 @@ if pid != identity["pid"] or not os.WIFEXITED(status) or exit_code != 0:
     )
     assert guardian.stdout is not None
     owner_identity: dict[str, Any] | None = None
+    marker_buffer = bytearray()
+
+    def read_marker(timeout_seconds: float) -> str:
+        deadline = time.monotonic() + timeout_seconds
+        while b"\n" not in marker_buffer:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                partial = marker_buffer.decode("ascii", errors="replace")
+                raise TimeoutError(
+                    f"guardian marker timed out; partial={partial!r}; exit={guardian.poll()}"
+                )
+            readable, _, _ = select.select([guardian.stdout.fileno()], [], [], remaining)
+            if not readable:
+                partial = marker_buffer.decode("ascii", errors="replace")
+                raise TimeoutError(
+                    f"guardian marker timed out; partial={partial!r}; exit={guardian.poll()}"
+                )
+            chunk = os.read(guardian.stdout.fileno(), 4096)
+            if not chunk:
+                partial = marker_buffer.decode("ascii", errors="replace")
+                raise RuntimeError(
+                    f"guardian closed marker stream; partial={partial!r}; exit={guardian.poll()}"
+                )
+            marker_buffer.extend(chunk)
+        line, _, remainder = marker_buffer.partition(b"\n")
+        marker_buffer[:] = remainder
+        return line.decode("ascii")
+
     try:
-        parent_line = guardian.stdout.readline().strip()
+        parent_line = read_marker(60)
         assert parent_line.startswith("PARENT_EXITED="), (parent_line, guardian.poll())
         owner_identity = json.loads(parent_line.removeprefix("PARENT_EXITED="))
         assert guardian.poll() is None, "owner exited before fresh-controller retry"
@@ -1162,14 +1210,15 @@ print(json.dumps({"generation": 1, "same_owner": True, "stopped": True}, sort_ke
             "same_owner": True,
             "stopped": True,
         }
-        owner_exit_line = guardian.stdout.readline().strip()
+        owner_exit_line = read_marker(15)
         assert owner_exit_line.startswith("OWNER_EXITED="), (owner_exit_line, guardian.poll())
         owner_exit = json.loads(owner_exit_line.removeprefix("OWNER_EXITED="))
         assert owner_exit == {"pid": owner_identity["pid"], "status": 0, "exit_code": 0}
         assert guardian.wait(timeout=10) == 0
     finally:
-        if guardian.poll() is None and owner_identity is not None:
-            cleanup_script = r"""
+        try:
+            if guardian.poll() is None and owner_identity is not None:
+                cleanup_script = r"""
 import sys
 from pathlib import Path
 from agent_harness.contracts.runtime import RuntimeCommand
@@ -1184,37 +1233,48 @@ result = controller.stop(stop_command)
 if result.command is None or result.command.outcome != "SUCCEEDED":
     raise SystemExit(1)
 """
-            subprocess.run(
-                [
-                    str(external_python),
-                    "-I",
-                    "-c",
-                    cleanup_script,
-                    str(root),
-                    stop_command.model_dump_json(),
-                ],
-                cwd=tmp_path,
-                env=environment,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=70,
-            )
-            try:
-                guardian.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                from agent_harness.contracts.runtime import LocalProcessIdentity
-                from agent_harness.runtime.local import observe_process
-
-                identity = LocalProcessIdentity.model_validate(owner_identity)
-                observation = observe_process(identity)
-                if observation.status == "MATCH":
-                    os.kill(identity.pid, signal.SIGKILL)
-                guardian.wait(timeout=5)
-        if guardian.stdout is not None:
-            guardian.stdout.close()
-        if guardian.stderr is not None:
-            guardian.stderr.close()
+                try:
+                    subprocess.run(
+                        [
+                            str(external_python),
+                            "-I",
+                            "-c",
+                            cleanup_script,
+                            str(root),
+                            stop_command.model_dump_json(),
+                        ],
+                        cwd=tmp_path,
+                        env=environment,
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=70,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+        finally:
+            if guardian.poll() is None:
+                try:
+                    guardian.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    if owner_identity is not None:
+                        try:
+                            offline_composition._signal_exact_process(
+                                owner_identity["pid"],
+                                owner_identity["start_time_ticks"],
+                                signal.SIGKILL,
+                            )
+                        except Exception:
+                            pass
+                    try:
+                        guardian.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        guardian.kill()
+                        guardian.wait(timeout=5)
+            if guardian.stdout is not None:
+                guardian.stdout.close()
+            if guardian.stderr is not None:
+                guardian.stderr.close()
 
 
 def test_systemd_test_start_persists_distinct_basis_and_refuses_fake_mode_before_recovery(
