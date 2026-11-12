@@ -4780,6 +4780,326 @@ print(json.dumps({
     assert report["final_owner_state"] == "STOPPED"
 
 
+def test_installed_wheel_inherited_owner_lock_blocks_same_start_retry(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    root, _first = _startup_root(tmp_path, command_id="command.p3e.inherited-lock.first")
+    wheel_dir = tmp_path / "wheel"
+    wheel_dir.mkdir()
+    venv_dir = tmp_path / "external-venv"
+    requirements = tmp_path / "requirements.txt"
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    environment.pop("PYTHONHOME", None)
+
+    subprocess.run(
+        ["uv", "build", "--wheel", "--out-dir", str(wheel_dir)],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        [
+            "uv",
+            "export",
+            "--locked",
+            "--no-dev",
+            "--no-emit-project",
+            "--format",
+            "requirements.txt",
+            "--output-file",
+            str(requirements),
+        ],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["uv", "venv", "--python", "3.13.12", str(venv_dir)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    external_python = venv_dir / "bin" / "python"
+    subprocess.run(
+        ["uv", "pip", "sync", "--python", str(external_python), str(requirements)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheel = next(wheel_dir.glob("agent_harness-*.whl"))
+    subprocess.run(
+        ["uv", "pip", "install", "--python", str(external_python), "--no-deps", str(wheel)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    script = r"""
+import os
+import select
+import signal
+import subprocess
+import sys
+import atexit
+import time
+from datetime import UTC, datetime, timedelta
+from importlib.metadata import distribution
+from pathlib import Path
+
+import agent_harness
+import agent_harness.runtime.product_process_controller as process_controller_module
+from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.runtime.local import LocalOwnerLock
+from agent_harness.runtime.product_control import ProductRuntimeCommandService
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+from agent_harness.state.runtime_control import BeginStop, RuntimeControlWriteRequest
+from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
+
+root = Path(sys.argv[1])
+checkout = Path(sys.argv[2]).resolve()
+package_path = Path(agent_harness.__file__).resolve()
+distribution_path = Path(distribution("agent-harness").locate_file("agent_harness")).resolve()
+external_root = Path(sys.prefix).resolve()
+assert sys.version_info[:3] == (3, 13, 12)
+assert external_root in package_path.parents
+assert external_root in distribution_path.parents
+assert checkout not in package_path.parents
+
+runtime_id = "runtime.local"
+service = ProductRuntimeCommandService(root, runtime_id)
+first_record = service.get_command("command.p3e.inherited-lock.first")
+assert first_record is not None and first_record.command.operation == "START"
+controller = ProductRuntimeProcessController(root, runtime_id)
+def kill_candidates():
+    for candidate in controller._candidates:
+        if candidate.process.poll() is None:
+            candidate.process.send_signal(signal.SIGKILL)
+            candidate.process.wait(timeout=10)
+
+atexit.register(kill_candidates)
+first_result = controller.start(first_record.command)
+assert first_result.command is not None
+assert first_result.command.outcome == "SUCCEEDED"
+assert first_result.command.runtime_state == "RUNNING"
+assert first_result.command.acknowledged_by is not None
+assert first_result.command.acknowledged_by.generation == 1
+old_child = controller._candidates[-1].process
+assert old_child.poll() is None
+
+running = controller.inspect(first_record.command.command_id)
+assert running.head is not None and running.head.owner is not None
+owner_identity = running.head.owner.identity
+owner_process = running.head.owner.process
+assert owner_identity.generation == 1
+assert running.process is not None and running.process.status == "MATCH"
+assert running.process.requested_identity == owner_process
+assert running.process.observed_identity == owner_process
+old_child.send_signal(signal.SIGSTOP)
+stop_deadline = time.monotonic() + 10
+stopped_owner = None
+while time.monotonic() < stop_deadline:
+    observation = controller.inspect(first_record.command.command_id)
+    if (
+        observation.process is not None
+        and observation.process.status == "MATCH"
+        and observation.process.requested_identity == owner_process
+        and observation.process.observed_identity == owner_process
+        and observation.process.process_state == "T"
+    ):
+        stopped_owner = observation
+        break
+    time.sleep(0.05)
+assert stopped_owner is not None, "exact generation-1 owner did not enter stopped state"
+assert stopped_owner.head is not None and stopped_owner.head.owner is not None
+assert stopped_owner.head.owner.identity == owner_identity
+assert stopped_owner.head.owner.state == "RUNNING"
+assert stopped_owner.lock_status == "CONTENDED"
+
+stop_id = "command.p3e.inherited-lock.old-stop"
+now = datetime.now(UTC)
+old_stop = RuntimeCommand(
+    command_id=stop_id,
+    runtime_id=runtime_id,
+    actor_ref="user.owner",
+    operation="STOP",
+    target_generation=1,
+    requested_at=now,
+    deadline=now + timedelta(hours=1),
+)
+service.register(old_stop)
+control = SQLiteRuntimeControlStore(
+    root / "runtime-control.sqlite",
+    runtime_id,
+    mode="PRODUCT_DISPATCH",
+    existing_only=True,
+)
+head = control.get_head()
+assert head.owner is not None and head.owner.state == "RUNNING"
+assert head.owner.identity == owner_identity
+assert head.owner.process == owner_process
+control.apply(
+    RuntimeControlWriteRequest(
+        write_id="write.p3e.inherited-lock.begin-stop",
+        runtime_id=runtime_id,
+        expected_revision=head.revision,
+        operation=BeginStop(command_id=stop_id, owner_identity=head.owner.identity),
+    )
+)
+
+old_child.kill()
+assert old_child.wait(timeout=10) is not None
+after_death = controller.inspect(stop_id)
+assert after_death.process is not None and after_death.process.status == "ABSENT"
+assert after_death.process.requested_identity == owner_process
+assert after_death.lock_status == "AVAILABLE"
+assert after_death.command is not None and after_death.command.outcome == "PENDING"
+assert after_death.head is not None and after_death.head.owner is not None
+assert after_death.head.owner.identity == owner_identity
+assert after_death.head.owner.process == owner_process
+assert after_death.head.owner.state == "STOPPING"
+assert after_death.head.stop_command is not None
+assert after_death.head.stop_command.command.command_id == stop_id
+assert after_death.head.stop_command.outcome == "PENDING"
+
+retry = RuntimeCommand(
+    command_id="command.p3e.inherited-lock.retry",
+    runtime_id=runtime_id,
+    actor_ref="user.owner",
+    operation="START",
+    target_generation=1,
+    requested_at=datetime.now(UTC),
+    deadline=datetime.now(UTC) + timedelta(hours=1),
+)
+
+# This helper simulates an inherited duplicate of one open flock description that outlives the
+# original lease. It does not prove that Product creates such a fork or establish process-tree
+# containment.
+holder_code = (
+    "import os,sys; fd=int(sys.argv[1]); os.fstat(fd); "
+    "sys.stdout.write('ready\\n'); sys.stdout.flush(); "
+    "sys.stdin.readline(); os.close(fd)"
+)
+lease = LocalOwnerLock(root).acquire()
+assert lease._lock_fd is not None
+holder_fd = os.dup(lease._lock_fd)
+holder = subprocess.Popen(
+    [sys.executable, "-I", "-c", holder_code, str(holder_fd)],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+    close_fds=True,
+    pass_fds=(holder_fd,),
+)
+os.close(holder_fd)
+try:
+    ready, _, _ = select.select([holder.stdout], [], [], 10)
+    assert ready, "inherited lock holder did not become ready"
+    assert holder.stdout is not None and holder.stdout.readline().strip() == "ready"
+    lease.close()
+
+    prior_budget = process_controller_module._COMMAND_SECONDS
+    process_controller_module._COMMAND_SECONDS = 0.1
+    try:
+        blocked = controller.start(retry)
+    finally:
+        process_controller_module._COMMAND_SECONDS = prior_budget
+    assert blocked.wait_status == "TIMED_OUT"
+    assert not blocked.spawned_candidate
+    assert blocked.command is not None and blocked.command.outcome == "PENDING"
+    assert blocked.command.command.command_id == retry.command_id
+    assert blocked.inspection.status == "KNOWN"
+    assert blocked.inspection.head is not None
+    assert blocked.inspection.head.owner is not None
+    assert blocked.inspection.head.owner.state == "STOPPING"
+    assert blocked.inspection.head.stop_command is not None
+    assert blocked.inspection.head.stop_command.command.command_id == stop_id
+    assert blocked.inspection.head.stop_command.outcome == "PENDING"
+    assert blocked.inspection.process is not None
+    assert blocked.inspection.process.status == "ABSENT"
+    assert blocked.inspection.lock_status == "CONTENDED"
+    assert controller._candidates == []
+    assert service.get_command(stop_id).outcome == "PENDING"
+
+    assert holder.stdin is not None
+    holder.stdin.write("release\n")
+    holder.stdin.flush()
+    assert holder.wait(timeout=10) == 0
+    holder.stdout.close()
+    holder.stdin.close()
+    holder.stderr.close()
+    released = controller.inspect(retry.command_id)
+    assert released.lock_status == "AVAILABLE"
+
+    recovered = controller.start(retry)
+    assert recovered.command is not None
+    assert recovered.command.outcome == "SUCCEEDED"
+    assert recovered.command.runtime_state == "RUNNING"
+    assert recovered.command.acknowledged_by is not None
+    assert recovered.command.acknowledged_by.generation == 2
+    assert service.get_command(stop_id).outcome == "UNKNOWN"
+
+    final_stop = RuntimeCommand(
+        command_id="command.p3e.inherited-lock.final-stop",
+        runtime_id=runtime_id,
+        actor_ref="user.owner",
+        operation="STOP",
+        target_generation=2,
+        requested_at=datetime.now(UTC),
+        deadline=datetime.now(UTC) + timedelta(hours=1),
+    )
+    stopped = controller.stop(final_stop)
+    assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+    assert stopped.command.runtime_state == "STOPPED"
+    assert stopped.inspection.lock_status == "AVAILABLE"
+finally:
+    if lease._lock_fd is not None:
+        lease.close()
+    if holder.poll() is None:
+        if holder.stdin is not None:
+            holder.stdin.write("release\n")
+            holder.stdin.flush()
+        try:
+            holder.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait(timeout=10)
+    if holder.stdout is not None:
+        holder.stdout.close()
+    if holder.stdin is not None:
+        holder.stdin.close()
+    if holder.stderr is not None:
+        holder.stderr.close()
+    for candidate in controller._candidates:
+        if candidate.process.poll() is None:
+            candidate.process.send_signal(signal.SIGKILL)
+            candidate.process.wait(timeout=10)
+"""
+    completed = subprocess.run(
+        [str(external_python), "-I", "-c", script, str(root), str(checkout)],
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert completed.returncode == 0, f"{completed.stdout}\n{completed.stderr}"
+    assert completed.stderr == ""
+
+
 def test_installed_wheel_claim_failures_recover_with_durable_facts(
     tmp_path: Path,
 ) -> None:
