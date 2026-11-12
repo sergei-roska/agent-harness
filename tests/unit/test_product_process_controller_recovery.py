@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -504,6 +505,339 @@ def test_installed_wheel_private_process_bound_child_starts_and_drains_stop(
     assert stopped.command.runtime_state == "STOPPED"
     assert stopped.child_exit_code == 0
     assert stopped.inspection.lock_status == "AVAILABLE"
+
+
+# This covers process-bound before-spawn recovery only, not process-scope containment or full P3.
+def test_installed_wheel_process_bound_before_spawn_crash_retries_exact_start(
+    tmp_path: Path,
+) -> None:
+    checkout = Path(__file__).resolve().parents[2]
+    package_path = Path(agent_harness.__file__).resolve()
+    if package_path.is_relative_to(checkout / "src"):
+        pytest.skip("requires the source-external installed-wheel interpreter")
+    assert package_path.is_relative_to(Path(sys.prefix).resolve())
+    assert not any(str(checkout / "src") in entry for entry in sys.path)
+
+    root = _valid_root(tmp_path)
+    LocalOwnerLock(root).acquire().close()
+    command = _runtime_command("command.p3j.before-spawn", "START", 0, seconds=120)
+
+    wheel_dir = tmp_path / "wheel"
+    wheel_dir.mkdir()
+    venv_dir = tmp_path / "external-venv"
+    requirements = tmp_path / "requirements.txt"
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    environment.pop("PYTHONHOME", None)
+    subprocess.run(
+        ["uv", "build", "--wheel", "--out-dir", str(wheel_dir)],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        [
+            "uv",
+            "export",
+            "--locked",
+            "--no-dev",
+            "--no-emit-project",
+            "--format",
+            "requirements.txt",
+            "--output-file",
+            str(requirements),
+        ],
+        cwd=checkout,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["uv", "venv", "--python", "3.13.12", str(venv_dir)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    external_python = venv_dir / "bin" / "python"
+    subprocess.run(
+        ["uv", "pip", "sync", "--python", str(external_python), str(requirements)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheel = next(wheel_dir.glob("agent_harness-*.whl"))
+    subprocess.run(
+        ["uv", "pip", "install", "--python", str(external_python), "--no-deps", str(wheel)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    support_binary = tmp_path / "fake-owner-python"
+    shutil.copyfile(external_python, support_binary)
+    support_binary.chmod(0o755)
+    fake_codex = tmp_path / "offline-fake-codex"
+    prepare_script = """
+import sys
+from pathlib import Path
+from agent_harness.runtime.product_offline_composition import prepare_fake_app_server
+prepare_fake_app_server(Path(sys.argv[1]))
+"""
+    subprocess.run(
+        [str(external_python), "-I", "-c", prepare_script, str(fake_codex)],
+        cwd=tmp_path,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    provider_digest, profiles_root = _configure_codex_capsule(
+        root,
+        codex_binary=str(fake_codex),
+        support_binary=str(support_binary),
+    )
+    process_use_root = profiles_root / "profile.codex" / ".offline-process-use"
+    assert not process_use_root.exists()
+    store_paths = tuple(
+        root / name for name in ("tasks.sqlite", "execution.sqlite", "invocations.sqlite")
+    )
+    store_digests = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in store_paths
+    }
+
+    crash_script = r"""
+import os
+import sys
+from pathlib import Path
+
+import agent_harness
+from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.runtime.local import LocalOwnerLock
+from agent_harness.runtime.product_control import ProductRuntimeCommandService
+from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+
+root = Path(sys.argv[1])
+checkout = Path(sys.argv[2]).resolve()
+command = RuntimeCommand.model_validate_json(sys.argv[3])
+provider_digest = sys.argv[4]
+assert checkout not in Path(agent_harness.__file__).resolve().parents
+assert Path(sys.prefix).resolve() in Path(agent_harness.__file__).resolve().parents
+service = ProductRuntimeCommandService(root, command.runtime_id)
+controller = ProductRuntimeProcessController(
+    root, command.runtime_id, _offline_composition=ProductOfflineComposition()
+)
+
+def exit_before_spawn(start_command, binding, _command_end):
+    assert start_command.command_id == command.command_id
+    assert start_command.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    assert binding.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    assert binding.provider_runtime_digest == provider_digest
+    record = service.get_command(command.command_id)
+    assert record is not None and record.outcome == "PENDING"
+    assert record.command.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    assert record.command.model_dump(exclude={"execution_basis"}) == command.model_dump(
+        exclude={"execution_basis"}
+    )
+    inspection = controller.inspect(command.command_id)
+    assert inspection.status == "KNOWN"
+    assert inspection.command is not None and inspection.command.outcome == "PENDING"
+    assert inspection.head is not None and inspection.head.last_generation == 0
+    assert inspection.head.owner is None
+    assert inspection.head.start_command is None
+    assert inspection.process is None
+    assert inspection.lock_status == "AVAILABLE"
+    os.write(1, b"PROCESS_BOUND_PRE_SPAWN\n")
+    os._exit(87)
+
+controller._launch = exit_before_spawn
+controller.start(command)
+raise SystemExit("injected parent failure did not exit before process spawn")
+"""
+    crash = subprocess.run(
+        [
+            str(external_python),
+            "-I",
+            "-c",
+            crash_script,
+            str(root),
+            str(checkout),
+            command.model_dump_json(),
+            provider_digest,
+        ],
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert crash.returncode == 87, (crash.stdout, crash.stderr)
+    assert crash.stdout == "PROCESS_BOUND_PRE_SPAWN\n"
+
+    service = ProductRuntimeCommandService(root, RUNTIME)
+    pending = service.get_command(command.command_id)
+    assert pending is not None and pending.outcome == "PENDING"
+    assert pending.command.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    assert pending.command.model_dump(exclude={"execution_basis"}) == command.model_dump(
+        exclude={"execution_basis"}
+    )
+    assert service.get_head().last_generation == 0
+    assert service.get_head().owner is None
+    inspection = ProductRuntimeProcessController(
+        root, RUNTIME, _offline_composition=ProductOfflineComposition()
+    ).inspect(command.command_id)
+    assert inspection.head is not None and inspection.head.last_generation == 0
+    assert inspection.head.owner is None
+    assert inspection.process is None
+    assert inspection.lock_status == "AVAILABLE"
+    assert not process_use_root.exists()
+    binding_after_crash = service.pin_launch_binding(start_command_id=command.command_id)
+    assert binding_after_crash.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    assert binding_after_crash.provider_runtime_digest == provider_digest
+    assert {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in store_paths
+    } == store_digests
+
+    retry_script = r"""
+import json
+import sys
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import agent_harness
+from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.runtime.product_control import ProductRuntimeCommandService
+from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
+from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+
+root = Path(sys.argv[1])
+checkout = Path(sys.argv[2]).resolve()
+command = RuntimeCommand.model_validate_json(sys.argv[3])
+provider_digest = sys.argv[4]
+assert checkout not in Path(agent_harness.__file__).resolve().parents
+assert Path(sys.prefix).resolve() in Path(agent_harness.__file__).resolve().parents
+composition = ProductOfflineComposition()
+controller = ProductRuntimeProcessController(
+    root, command.runtime_id, _offline_composition=composition
+)
+service = ProductRuntimeCommandService(root, command.runtime_id)
+pending = service.get_command(command.command_id)
+assert pending is not None and pending.outcome == "PENDING"
+assert pending.command.execution_basis == "CODEX_PROCESS_BOUND_V1"
+binding = service.pin_launch_binding(start_command_id=command.command_id)
+assert binding.provider_runtime_digest == provider_digest
+launch_calls = []
+original_launch = controller._launch
+def count_launches(start_command, launch_binding, command_end):
+    launch_calls.append(start_command.command_id)
+    if len(launch_calls) > 1:
+        raise AssertionError("identical START attempted a second candidate launch")
+    return original_launch(start_command, launch_binding, command_end)
+controller._launch = count_launches
+started = controller.start(command)
+try:
+    assert started.spawned_candidate
+    assert launch_calls == [command.command_id]
+    candidate_count = len(controller._candidates)
+    candidate_pids = tuple(candidate.process.pid for candidate in controller._candidates)
+    assert candidate_pids
+    assert all(candidate.process.poll() is None for candidate in controller._candidates)
+    recovery_deadline = time.monotonic() + max(
+        0.0, (command.deadline - datetime.now(UTC)).total_seconds()
+    )
+    while (
+        started.command is not None
+        and started.command.outcome == "PENDING"
+        and time.monotonic() < recovery_deadline
+    ):
+        started = controller.start(command)
+        assert len(controller._candidates) == candidate_count
+        assert (
+            tuple(candidate.process.pid for candidate in controller._candidates)
+            == candidate_pids
+        )
+        assert all(candidate.process.poll() is None for candidate in controller._candidates)
+        assert launch_calls == [command.command_id]
+    assert started.command is not None and started.command.outcome == "SUCCEEDED", {
+        "wait_status": started.wait_status,
+        "command": started.command,
+        "head": started.inspection.head,
+        "process": started.inspection.process,
+        "lock_status": started.inspection.lock_status,
+    }
+    assert launch_calls == [command.command_id]
+    assert started.command.command.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    assert started.command.command.model_dump(exclude={"execution_basis"}) == command.model_dump(
+        exclude={"execution_basis"}
+    )
+    assert started.inspection.head is not None and started.inspection.head.owner is not None
+    owner = started.inspection.head.owner
+    assert started.inspection.head.last_generation == 1
+    assert owner.identity.generation == 1 and owner.state == "RUNNING"
+    assert owner.execution_basis == "CODEX_PROCESS_BOUND_V1"
+    assert owner.provider_recovery_capsule_digest is not None
+    resources = ProductRuntimeResourceFactory(
+        root,
+        command.runtime_id,
+        expected_provider_runtime_digest=provider_digest,
+    ).open_existing()
+    resources.validate_provider_recovery_capsule(1, owner.provider_recovery_capsule_digest)
+    stop = RuntimeCommand(
+        command_id="command.p3j.before-spawn-stop",
+        runtime_id=command.runtime_id,
+        actor_ref="user.owner",
+        operation="STOP",
+        target_generation=1,
+        requested_at=datetime.now(UTC),
+        deadline=datetime.now(UTC) + timedelta(seconds=20),
+    )
+    stopped = controller.stop(stop)
+    assert stopped.command is not None and stopped.command.outcome == "SUCCEEDED"
+    assert stopped.command.runtime_state == "STOPPED"
+    assert stopped.child_exit_code == 0
+    assert stopped.inspection.lock_status == "AVAILABLE"
+    print(json.dumps({"generation": 1, "basis": owner.execution_basis, "stopped": True}))
+finally:
+    for candidate in controller._candidates:
+        if candidate.process.poll() is None:
+            candidate.process.kill()
+        candidate.process.wait(timeout=5)
+"""
+    retry = subprocess.run(
+        [
+            str(external_python),
+            "-I",
+            "-c",
+            retry_script,
+            str(root),
+            str(checkout),
+            command.model_dump_json(),
+            provider_digest,
+        ],
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert retry.returncode == 0, (retry.stdout, retry.stderr)
+    assert json.loads(retry.stdout) == {
+        "generation": 1,
+        "basis": "CODEX_PROCESS_BOUND_V1",
+        "stopped": True,
+    }
 
 
 def test_systemd_test_start_persists_distinct_basis_and_refuses_fake_mode_before_recovery(
