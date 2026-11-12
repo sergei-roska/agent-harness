@@ -162,6 +162,7 @@ from agent_harness.runtime.product_resources import (
     ProductRuntimeResourceFactory,
     ProductRuntimeResources,
 )
+from agent_harness.runtime.product_scheduler import ProductSchedulerTurn
 from agent_harness.runtime.product_startup import (
     ProductRuntimeStartupError,
     start_product_runtime,
@@ -5294,6 +5295,60 @@ async def test_owner_loop_delays_between_fast_empty_visits(
     result = await asyncio.wait_for(owner_task, timeout=2)
     assert result.status == "STOPPED"
     assert 4 <= run_calls <= 8
+
+
+@pytest.mark.asyncio
+async def test_owner_loop_retries_scheduler_visit_after_runner_busy(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, resources, _, _, generation = running_generation
+    second_visit_started = asyncio.Event()
+    release_second_visit = asyncio.Event()
+
+    class BusyOnceScheduler:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            self.calls = 0
+
+        async def run_one(self, *_args: object, **_kwargs: object) -> object:
+            self.calls += 1
+            if self.calls == 1:
+                raise RunnerBusy("another runner call owns this Task")
+            second_visit_started.set()
+            await release_second_visit.wait()
+            return ProductSchedulerTurn(status="IDLE")
+
+    scheduler: BusyOnceScheduler | None = None
+
+    def make_scheduler(*args: object, **kwargs: object) -> BusyOnceScheduler:
+        nonlocal scheduler
+        scheduler = BusyOnceScheduler(*args, **kwargs)
+        return scheduler
+
+    monkeypatch.setattr(product_owner, "ProductRuntimeScheduler", make_scheduler)
+    owner_task = asyncio.create_task(
+        product_owner.ProductRuntimeOwnerLoop(
+            generation, poll_interval_seconds=0.01
+        ).run_until_stopped()
+    )
+    await asyncio.wait_for(second_visit_started.wait(), timeout=2)
+    _register_stop(resources.control)
+    release_second_visit.set()
+    result = await asyncio.wait_for(owner_task, timeout=2)
+
+    assert result.status == "STOPPED"
+    assert result.stop_command_id == "command.stop"
+    assert scheduler is not None and scheduler.calls == 2
+    head = resources.control.get_head()
+    stop = resources.control.get_command("command.stop")
+    assert head.owner is not None and head.owner.state == "STOPPED"
+    assert stop is not None and stop.outcome == "SUCCEEDED"
 
 
 def test_owner_loop_scans_bounded_pages_and_restarts_cursor_from_first_page(

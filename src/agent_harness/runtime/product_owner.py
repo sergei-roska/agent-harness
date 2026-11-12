@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
+from agent_harness.core.product_runner_types import RunnerBusy
 from agent_harness.runtime.local import read_current_process_identity
 from agent_harness.runtime.product_generation import ProductRuntimeGeneration
 from agent_harness.runtime.product_scheduler import (
@@ -222,11 +223,14 @@ class ProductRuntimeOwnerLoop:
                 resume_outcome = await self._reconcile_resume_queue()
                 if resume_outcome is not None:
                     return resume_outcome
-        return await self._scheduler.run_one(
-            datetime.now(UTC),
-            cancellation=self._generation.cancellation,
-            owner_task_visit=self._run_task_visit_with_cancellation,
-        )
+        try:
+            return await self._scheduler.run_one(
+                datetime.now(UTC),
+                cancellation=self._generation.cancellation,
+                owner_task_visit=self._run_task_visit_with_cancellation,
+            )
+        except RunnerBusy:
+            return ProductSchedulerTurn(status="IDLE")
 
     async def _reconcile_cancellation_queue(
         self,
