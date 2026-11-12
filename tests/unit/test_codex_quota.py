@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from codex_credential_support import GATE_CASES, GATE_REASONS, break_eligibility, seed_eligible
 from scope_support import profile_units_cleanup, requires_user_manager
 from test_codex_recovery_capsule import _make_v2_capsule
 
@@ -32,6 +33,7 @@ from agent_harness.providers.codex.client import (
     TerminationReport,
     external_session_join_receipt_matches,
 )
+from agent_harness.providers.codex.credential_store import CodexCredentialStore
 from agent_harness.providers.codex.launch import (
     ProfileBusy,
     ScopeSettings,
@@ -44,10 +46,13 @@ from agent_harness.providers.codex.profile_home import (
     CodexLaunchSpec,
     CodexProfileHomeIntegrityError,
     CodexProfileHomeInvalidInput,
+    inspect_auth_file_identity,
     prepare_launch,
+    prepare_profile_home,
 )
 from agent_harness.providers.codex.quota import (
     CodexQuotaBoundaryError,
+    CodexQuotaCredentialNotEligibleError,
     CodexQuotaError,
     CodexQuotaProcessError,
     CodexQuotaProfileBusyError,
@@ -112,12 +117,17 @@ def body(snap: dict[str, Any] | None = None, **over: Any) -> dict[str, Any]:
 
 
 class Rig:
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, *, seeded: bool = True) -> None:
         self.tmp = tmp_path
         self.root = tmp_path / "profiles"
         self.root.mkdir()
+        if seeded:
+            seed_eligible(self.root, "p1")
         self.log = tmp_path / "received.log"
         self.pid_file = tmp_path / "pid"
+
+    def seed(self, profile_id: str) -> None:
+        seed_eligible(self.root, profile_id)
 
     def settings(self, scenario: dict[str, Any]) -> CodexQuotaSettings:
         scenario_path = self.tmp / "scenario.json"
@@ -207,7 +217,7 @@ async def test_auth_file_replacement_after_preflight_prevents_quota_spawn(
     ) -> CodexLaunchSpec:
         launch = original_prepare(root, profile_id, codex_binary, **kwargs)
         auth_file = launch.layout.codex_home / "auth.json"
-        auth_file.write_text("non-secret test marker", encoding="ascii")
+        auth_file.write_text("non-secret test marker (replaced)", encoding="ascii")
         auth_file.chmod(0o600)
         return launch
 
@@ -702,6 +712,7 @@ async def test_scoped_observation_runs_under_the_lock_in_a_scope(
     tmp_path: Path, profile: str
 ) -> None:
     rig = Rig(tmp_path)
+    rig.seed(profile)
     settings = scoped_settings(rig, {"account": CHATGPT, "rateLimits": body()})
     result = await observe_codex_quota(settings, profile, clock=lambda: NOW)
     assert result.observation.availability == "AVAILABLE"
@@ -717,6 +728,7 @@ async def test_busy_profile_is_not_observed_and_its_config_is_not_regenerated(
     tmp_path: Path, profile: str
 ) -> None:
     rig = Rig(tmp_path)
+    rig.seed(profile)
     holder = try_lock_profile(rig.root, profile)
     assert holder is not None
     settings = scoped_settings(rig, {"account": CHATGPT, "rateLimits": body()})
@@ -748,6 +760,7 @@ async def test_scoped_cancellation_empties_the_scope_and_releases_the_lock(
     tmp_path: Path, profile: str
 ) -> None:
     rig = Rig(tmp_path)
+    rig.seed(profile)
     limits = ClientLimits(default_call_timeout=30.0, close_grace=0.3, term_wait=0.5, kill_wait=3.0)
     settings = scoped_settings(
         rig,
@@ -786,6 +799,7 @@ async def test_scoped_unverified_containment_keeps_the_boundary_code(
 
     monkeypatch.setattr(AppServerClient, "close", close_unverified)
     rig = Rig(tmp_path)
+    rig.seed(profile)
     settings = scoped_settings(rig, {"account": CHATGPT, "rateLimits": body()})
     with pytest.raises(CodexQuotaBoundaryError, match="containment") as info:
         await observe_codex_quota(settings, profile, clock=lambda: NOW)
@@ -900,7 +914,7 @@ async def test_quota_observer_defensively_rejects_unscoped_journal_context(
 async def test_scoped_entry_point_refuses_unscoped_settings_before_touching_anything(
     tmp_path: Path,
 ) -> None:
-    rig = Rig(tmp_path)
+    rig = Rig(tmp_path, seeded=False)
     unscoped = rig.settings({"account": CHATGPT, "rateLimits": body()})
     assert unscoped.scope is None
     with pytest.raises(CodexQuotaUnscopedError):
@@ -914,6 +928,7 @@ async def test_scoped_entry_point_refuses_unscoped_settings_before_touching_anyt
 @requires_user_manager
 async def test_scoped_entry_point_observes_in_a_scope(tmp_path: Path, profile: str) -> None:
     rig = Rig(tmp_path)
+    rig.seed(profile)
     base = rig.settings({"account": CHATGPT, "rateLimits": body()})
     settings = scoped_quota_settings(base.codex_binary, base.profiles_root, base.path, limits=FAST)
     result = await observe_codex_quota_scoped(settings, profile, clock=lambda: NOW)
@@ -1025,6 +1040,10 @@ def _install_owner_preflight_fakes(
     assert capsule is not None
     profile = next(item for item in capsule.profiles if item.profile_id == "alpha")
     codex = next(item for item in capsule.executables if item.name == "codex")
+    seed_eligible(settings.profiles_root, "alpha")
+    auth_identity = inspect_auth_file_identity(
+        prepare_profile_home(settings.profiles_root, "alpha")
+    )
     launch = SimpleNamespace(
         argv=(codex.identity.physical.path, "app-server"),
         env={"PATH": "/usr/bin:/bin"},
@@ -1032,7 +1051,7 @@ def _install_owner_preflight_fakes(
             home=Path(profile.home.path),
             config_path=Path(profile.codex_home.path) / "config.toml",
         ),
-        auth_file_identity=object(),
+        auth_file_identity=auth_identity,
     )
     monkeypatch.setattr(quota_module, "prepare_launch", lambda *_args, **_kwargs: launch)
 
@@ -1369,3 +1388,44 @@ async def test_owner_quota_subclass_sentinels_after_launch_entry_retain_lock(
     assert port.lock is not None and port.lock.held
     assert port.resolutions == []
     port.lock.release()
+
+
+# ---- credential eligibility gate ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", GATE_CASES)
+async def test_ineligible_credential_refuses_quota_before_any_process_or_quota_call(
+    tmp_path: Path, case: str
+) -> None:
+    rig = Rig(tmp_path)
+    settings = rig.settings({"account": CHATGPT, "rateLimits": body()})
+    break_eligibility(rig.root, "p1", case)
+    with pytest.raises(CodexQuotaCredentialNotEligibleError) as info:
+        await observe_codex_quota(settings, "p1", clock=lambda: NOW)
+    error = info.value
+    assert isinstance(error, CodexQuotaError)
+    assert not isinstance(error, (CodexQuotaProcessError, CodexQuotaProtocolError))
+    assert error.reason == GATE_REASONS[case] and error.profile_id == "p1"
+    assert str(error) == "Codex credential is not eligible"
+    assert not rig.pid_file.exists() and not rig.log.exists()
+
+
+async def test_quota_refusal_under_the_profile_lock_releases_it(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    settings = replace(
+        rig.settings({"account": CHATGPT, "rateLimits": body()}), scope=ScopeSettings()
+    )
+    break_eligibility(rig.root, "p1", "QUARANTINED")
+    with pytest.raises(CodexQuotaCredentialNotEligibleError):
+        await observe_codex_quota_scoped(settings, "p1", clock=lambda: NOW)
+    lock = try_lock_profile(rig.root, "p1")
+    assert lock is not None
+    lock.release()
+    assert not rig.pid_file.exists() and not rig.log.exists()
+
+
+async def test_quota_observation_never_changes_a_healthy_eligible_record(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    before = CodexCredentialStore.open_existing(rig.root / "p1", "p1").read()
+    await rig.observe({"account": CHATGPT, "rateLimits": body()})
+    assert CodexCredentialStore.open_existing(rig.root / "p1", "p1").read() == before

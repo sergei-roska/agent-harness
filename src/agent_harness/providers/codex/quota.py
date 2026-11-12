@@ -36,6 +36,12 @@ from agent_harness.providers.codex.client import (
     TerminationReport,
     external_session_join_receipt_matches,
 )
+from agent_harness.providers.codex.credential_eligibility import (
+    CredentialNotEligibleError,
+    EligibleCredentialGrant,
+    confirm_launch_identity,
+    require_eligible_credential,
+)
 from agent_harness.providers.codex.identity import PROVIDER_ID
 from agent_harness.providers.codex.jsonrpc import JsonRpcError
 from agent_harness.providers.codex.launch import (
@@ -52,6 +58,7 @@ from agent_harness.providers.codex.launch import (
 from agent_harness.providers.codex.method_policy import check_outgoing
 from agent_harness.providers.codex.process_use_launch import new_quota_launch_context
 from agent_harness.providers.codex.profile_home import (
+    CodexAuthFileIdentity,
     CodexProfileLayout,
     prepare_launch,
     validate_config_read_layers,
@@ -124,6 +131,19 @@ class CodexQuotaProfileBusyError(CodexQuotaError):
         super().__init__("profile is busy")
         self.profile_id = profile_id
         self.holder = holder
+
+
+class CodexQuotaCredentialNotEligibleError(CodexQuotaError):
+    """The profile's credential is not ELIGIBLE with its pinned auth-file identity.
+
+    Raised before any process start. It is not a quota or provider observation: no availability
+    is inferred from it. `reason` is a fixed code and nothing else is exposed.
+    """
+
+    def __init__(self, profile_id: str, reason: str) -> None:
+        super().__init__("Codex credential is not eligible")
+        self.profile_id = profile_id
+        self.reason = reason
 
 
 class CodexQuotaUnscopedError(CodexQuotaError):
@@ -711,9 +731,11 @@ async def observe_codex_quota_owner(
     resolved = False
     client: ExternalAppServerClient | None = None
     try:
+        grant = _require_quota_credential(settings.profiles_root, profile_id)
         launch = prepare_launch(
             settings.profiles_root, profile_id, settings.codex_binary, path=settings.path
         )
+        _confirm_quota_credential(grant, launch.auth_file_identity)
         profile = next(item for item in capsule.profiles if item.profile_id == profile_id)
         lock_stat = os.fstat(lock.fd)
         lock_identity = HeldProfileLockIdentity(
@@ -851,15 +873,33 @@ async def _quota_cleanup(
     return receipt, cancelled
 
 
+def _require_quota_credential(profiles_root: Path, profile_id: str) -> EligibleCredentialGrant:
+    try:
+        return require_eligible_credential(profiles_root, profile_id, operation="QUOTA")
+    except CredentialNotEligibleError as refusal:
+        raise CodexQuotaCredentialNotEligibleError(profile_id, refusal.code) from None
+
+
+def _confirm_quota_credential(
+    grant: EligibleCredentialGrant, launch_identity: CodexAuthFileIdentity | None
+) -> None:
+    try:
+        confirm_launch_identity(grant, launch_identity)
+    except CredentialNotEligibleError as refusal:
+        raise CodexQuotaCredentialNotEligibleError(grant.profile_id, refusal.code) from None
+
+
 async def _observe_locked(
     settings: CodexQuotaSettings,
     profile_id: str,
     clock: Callable[[], datetime] | None,
     lock: ProfileLock | None,
 ) -> CodexQuotaResult:
+    grant = _require_quota_credential(settings.profiles_root, profile_id)
     launch = prepare_launch(
         settings.profiles_root, profile_id, settings.codex_binary, path=settings.path
     )
+    _confirm_quota_credential(grant, launch.auth_file_identity)
     verify_auth_file_identity(launch.layout, launch.auth_file_identity)
     scope = None
     if lock is not None and settings.scope is not None:

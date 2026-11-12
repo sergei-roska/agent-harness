@@ -90,9 +90,11 @@ def build_codex_env(
     state_root.mkdir(mode=0o700)
     profiles_root = base / "profiles"
     profiles_root.mkdir(mode=0o700)
+    from codex_credential_support import seed_eligible
     from scope_support import new_profile_id
 
     profile_id = new_profile_id()
+    seed_eligible(profiles_root, profile_id)
     catalog = SQLiteProductCatalog(base / "catalog.sqlite", test_only_opt_in=True)
     role = role_definition or RoleDefinition(
         role_id=role_id,
