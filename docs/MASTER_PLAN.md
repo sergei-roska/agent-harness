@@ -6102,3 +6102,23 @@ systemd/cgroup launch behavior, process-tree containment, cancellation or the co
 The V2 capsule does not pre-exist the crash; the successful child captures it and the parent then
 validates the retained capsule. No live Codex, model, account, credential, paid action or host
 configuration was used. Full P3, R1, live admission and M2 remain open.
+
+## 319. M2-P3j2 parent exit after READY before START acknowledgement (2026-11-12)
+
+Topic-branch commits: `581bf63` (`test: cover process-bound parent exit after spawn`) and
+`fc7e2e2` (`fix: bound parent-exit test cleanup`). The source-external Python 3.13.12 installed-wheel
+test uses `CODEX_PROCESS_BOUND_V1`, `ProductOfflineComposition`, and a disposable fake AppServer.
+The parent launches the child, waits until generation 1 is durably RUNNING with exact process
+observation MATCH and owner lock CONTENDED, then exits via `os._exit` before its public START call
+returns. A subreaper confirms that exact parent exit and adopts the owner. A fresh controller
+observes the same owner and resolves an exact START retry without a duplicate launch. STOP reaches
+STOPPED, the child exits with status 0, and the owner lock becomes AVAILABLE.
+
+The focused installed-wheel selector passed 1 test with 46 deselected after the cleanup fix.
+Scoped Ruff lint/format, ASCII and `git diff --check` also passed. The first independent review
+rejected the earlier revision because marker reads were unbounded and cleanup exceptions could skip
+reaping. The fix added bounded marker reads and nested owner/guardian cleanup, but has not yet been
+independently reviewed. This is post-READY parent acknowledgement-loss evidence only; it does not
+cover earlier child-startup crashes, systemd/cgroup containment, abandoned-generation recovery,
+full P3 or M2. No live provider, model, account, credential, paid action or host configuration was
+used. Full P3, R1, live admission and M2 remain open.

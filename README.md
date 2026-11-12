@@ -177,6 +177,13 @@ and validated afterwards. This adds offline pre-spawn evidence only and does not
 systemd/cgroup launch path, process-tree containment, the full P3 matrix or M2 acceptance. See
 [MASTER_PLAN section 318](docs/MASTER_PLAN.md#318-m2-p3j1-process-bound-retry-after-pre-spawn-parent-crash-2026-11-12).
 
+The current topic branch also covers parent exit after a process-bound child reaches RUNNING but
+before the public START call returns. The exact retry reuses the same owner without another launch,
+then STOP exits the child cleanly. The focused installed-wheel selector passed after bounded cleanup
+was added; independent review of that cleanup revision is pending. This test-only evidence does not
+close host systemd/cgroup containment, full P3 or M2. See [MASTER_PLAN section
+319](docs/MASTER_PLAN.md#319-m2-p3j2-parent-exit-after-ready-before-start-acknowledgement-2026-11-12).
+
 The offline child-composition contract now also requires a complete code-owned set of fake process
 ports before abandoned recovery or ClaimStart: manager/anchor capture, exact-unit stop and
 observation, subtree and inventory observation, and fake AppServer spawn. The concrete supervisor,

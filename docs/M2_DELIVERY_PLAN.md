@@ -1279,6 +1279,25 @@ This adds process-bound pre-spawn retry evidence only. It does not prove the hos
 launch path, process-tree containment, cancellation, the full P3 matrix, or M2 acceptance. No live
 Codex, model, account, credential or paid operation was used. See [MASTER_PLAN section 318](MASTER_PLAN.md#318-m2-p3j1-process-bound-retry-after-pre-spawn-parent-crash-2026-11-12).
 
+#### M2-P3j2. Preserve a process-bound owner after parent exit before START acknowledgement
+
+Status: implemented on the topic branch; final independent review is pending. An isolated
+source-external installed-wheel test injects `os._exit` in the parent after the process-bound child
+has durably reached generation 1 RUNNING, its exact PID is observed as MATCH, and the owner lock is
+CONTENDED, but before the public START call can return. A dedicated subreaper confirms the parent
+exited and adopts the owner child. A fresh controller observes the same owner, retries the exact
+START without invoking `_launch`, and STOPs that owner. The owner exits with status 0 and the lock
+becomes AVAILABLE.
+
+The focused `process_bound_parent_exit_after_spawn` selector passed 1 test with 46 deselected in a
+locked Python 3.13.12 source-external installed-wheel environment after bounded marker reads and
+failure cleanup were added. An earlier independent review found the original cleanup could hang
+or bypass reaping; commits `581bf63` and `fc7e2e2` contain the test and its fix. The fixed revision
+has not yet received independent review. This covers post-READY parent acknowledgement loss only;
+it does not prove child survival at earlier startup points, host systemd/cgroup containment,
+process-tree cleanup, abandoned-generation recovery, full P3 or M2. No live provider, account,
+model, credential, paid action or host configuration was used. See [MASTER_PLAN section 319](MASTER_PLAN.md#319-m2-p3j2-parent-exit-after-ready-before-start-acknowledgement).
+
 ### M2-P3k. Recover parent death before START intent registration
 
 Status: implemented and independently reviewed offline. The installed-wheel fixed-fake fixture has a
@@ -1306,8 +1325,8 @@ The bounded fixed-fake Task-closure STOP/drain probe in P3c, child-death-during-
 in P3d, delayed owner-lock gate in P3e, injected process-observation gate in P3f, injected
 owner-lock-observation gate in P3g, installed ClaimStart-before-READY recovery in P3h,
 pre-ClaimStart same-command retry in P3i, after-intent/before-spawn recovery in P3j,
-process-bound pre-spawn retry in P3j1, and before-intent same-command retry in P3k are partial
-evidence; they do not satisfy the full crash,
+process-bound pre-spawn retry in P3j1, post-READY parent acknowledgement-loss retry in P3j2, and
+before-intent same-command retry in P3k are partial evidence; they do not satisfy the full crash,
 refusal, cancellation, or process-containment requirements below. A separate T1 installed-wheel
 offline test now holds a fake Codex turn until active Task cancellation sends `turn/interrupt`, then
 verifies journal-derived cancellation and owner STOP. This is one cancellation scenario, not the P3
