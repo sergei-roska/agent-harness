@@ -913,6 +913,13 @@ ordering in Recovery ordering steps 3-4 and use revalidation before relying on f
 
 ## Exact process-scope journal
 
+> Proposed amendment (2026-11-12): the statements in this section and in the read-only
+> manager/process anchor section that require matching manager and observer cgroup and mount
+> namespace identities, and the V1 `CodexProvenEmptyProcessUse` evidence fields that record them,
+> are superseded for new evidence by the
+> [unprivileged manager-root attestation amendment](#unprivileged-manager-root-attestation-amendment-proposed-2026-11-12)
+> once it is accepted. The text below is retained as accepted history.
+
 ### Current standalone Codex implementation status (2026-11-07)
 
 The standalone Codex runner and quota composition can be explicitly supplied a validated V2
@@ -1094,6 +1101,12 @@ supplies structural inputs required by `CodexProvenEmptyProcessUse`; evidence co
 validation, lock ordering, event append, and `PROVEN_EMPTY` composition remain separate and open.
 
 ## Read-only manager/process anchor
+
+> Proposed amendment (2026-11-12): the manager namespace descriptor comparison and reopen checks
+> in this section cannot succeed for an unprivileged process on the supported host and are
+> superseded by the
+> [unprivileged manager-root attestation amendment](#unprivileged-manager-root-attestation-amendment-proposed-2026-11-12)
+> once accepted. The text below is retained as accepted history.
 
 The offline `pinned_manager_anchor` verifies the capsule-pinned `systemctl` bytes, copies them into
 an immutable sealed executable snapshot, and runs that snapshot through `/proc/self/fd` with a
@@ -1609,3 +1622,279 @@ Independent design review must confirm the basis-to-composition checks and failu
 implementation. The design review approved this proposal on 2026-11-09. Separate code review and
 failure-path tests are required before this path contributes P3 acceptance; see [MASTER_PLAN section
 231](MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09).
+
+## Unprivileged manager-root attestation amendment (proposed 2026-11-12)
+
+Status: proposed contract amendment; not reviewed, not accepted, and not implemented. Until it is
+accepted and implemented, the accepted text above (the manager/process anchor, the
+`CodexProvenEmptyProcessUse` evidence and the recovery ordering) describes the code as it is. When
+accepted, this section supersedes only the namespace-descriptor statements marked with a pointer to
+it; every other accepted guarantee is retained. No source, test, MASTER_PLAN, M2 delivery plan or
+README change is part of this proposal.
+
+### Problem and host evidence
+
+The accepted anchor and the `PROVEN_EMPTY` evidence require the Harness to open
+`/proc/<MainPID>/ns/cgroup` and `/proc/<MainPID>/ns/mnt` of the systemd user manager and compare
+their device/inode identities with the Harness's own. On the supported host this cannot succeed for
+an unprivileged Harness process:
+
+- The user manager (MainPID of `user@<uid>.service`) has `CapPrm=CapEff=cap_wake_alarm`; Harness
+  processes have `CapPrm=0`.
+- Opening `/proc/<pid>/ns/*` requires the kernel ptrace access check (`PTRACE_MODE_READ_FSCREDS`).
+  That check denies the open with EACCES when the target's permitted capabilities are not a subset
+  of the caller's, so the check fails for every unprivileged caller whose target holds any
+  capability.
+- Reading `/proc/<MainPID>/cgroup`, `/proc/<MainPID>/stat` and `/proc/<MainPID>/mountinfo` is
+  permitted on the same host, and the two mountinfo files list identical mount-ID sets.
+
+This is a structural property of current systemd user managers, not of a sandbox or execution
+environment; the earlier attribution in MASTER_PLAN section 240 to the execution environment is
+incorrect and must be corrected when this amendment is accepted. Consequences today: the test
+helper `_probe_manager_context()` in `tests/unit/scope_support.py` returns False, so the installed
+systemd fake-owner test is skipped, and every production `CODEX_PROCESS_BOUND_V1` path that needs a
+manager anchor fails closed on this host: the pre-launch manager root (`prelaunch_manager_root`),
+active exact-unit stop, exact-unit observation and abandoned-generation recovery (all reach
+`pinned_manager_anchor`). The failure is safe but total; no process-bound launch, stop or recovery
+can succeed.
+
+### Replacement: attestation without access to the manager's namespace links
+
+The Harness proves, using only data an unprivileged process can read, the two facts the namespace
+descriptors were protecting: (a) the manager's ControlGroup strings mean the same cgroups as the
+Harness's cgroup filesystem paths, and (b) the manager sees the same cgroup2 mount the Harness
+observes. The attestation is performed by every manager-anchor capture (pre-launch capture, anchor
+open, and every revalidation) in the order below. Failure at any step is a refusal of the whole
+capture; no partial result is returned.
+
+1. Harness cgroup namespace is the initial one. Open `/proc/self/ns/cgroup` (read-only,
+   close-on-exec). Require `fstatfs` `f_type` equal to the nsfs magic `0x6e736673` and `fstat`
+   `st_ino` equal to `0xEFFFFFFB` (4026531835, the initial cgroup namespace). Any other value,
+   including an unreadable or non-nsfs link, is a refusal. The Harness also opens
+   `/proc/self/ns/mnt` and retains both descriptors (retained check 4 below). This step runs first
+   because it needs no manager query and makes every later path absolute: with the Harness in the
+   initial cgroup namespace, a path in `/proc/<pid>/cgroup` read by the Harness is relative to the
+   real cgroup root.
+2. Manager queries, using the existing pinned, sealed `systemctl` snapshot with a scrubbed
+   environment and the existing Runtime-directory bracketing. Three values are read:
+   `S`, the system manager's `ControlGroup` for `user@<uid>.service` (with its existing Id,
+   LoadState, ActiveState and MainPID checks); `M`, the user manager's own `ControlGroup` property
+   (the existing user-manager query); and `I`, the user manager's `ControlGroup` for its
+   `init.scope` unit (one added user-manager `show` query).
+3. Path equation. `M`, `S` and the expected root from the locator-bearing intent (or, before the
+   intent exists, the pre-launch capture) must be exactly equal strings, and `I` must equal `S`
+   followed by `/init.scope`. All values use the existing canonical cgroup path form: absolute, no
+   empty or `.` or `..` component, no trailing slash except the root itself, ASCII, no NUL, no
+   deleted marker. The user manager derives `M` and `I` from its own view and the system manager
+   derives `S` from the initial namespace; because the Harness is in the initial namespace (step 1)
+   and `S` is absolute, exact equality shows that the user manager's cgroup namespace root is `/`,
+   so its strings denote the same cgroups as the Harness's paths. The path-prefix case is
+   included: any manager string that differs from `S` by a prefix, suffix or encoding is a refusal.
+4. Manager root physical identity. The existing no-follow descriptor-relative open of the manager
+   ControlGroup root under the capsule-pinned cgroup root, with equality to the intent's
+   `manager_control_group_root_identity`, is unchanged.
+5. MainPID pin and cgroup line. `pidfd_open(MainPID)` (close-on-exec), liveness check, then a strict
+   read of `/proc/<MainPID>/stat` (state and start time) and `/proc/<MainPID>/cgroup`. The cgroup
+   file must be ASCII, end in one LF, and contain exactly one line of the form `0::<path>`; the
+   path must be canonical (step 3 form) and equal `S` followed by `/init.scope`. A hybrid or v1
+   line, extra lines, a `..` component, a relative path, or a trailing ` (deleted)` marker is a
+   refusal.
+6. Mount view. Starting after step 5 and while the pidfd is held, read `/proc/<MainPID>/mountinfo`
+   and `/proc/self/mountinfo` (manager first, Harness second), then read both again in the same
+   order. Each file is read to EOF with a 1 MiB bound. Parsing is strict: ASCII with octal escapes
+   decoded only in path fields, LF-terminated lines, the single ` - ` separator, decimal mount and
+   parent IDs, no duplicate mount IDs, no NUL. The following must hold: the set of mount IDs is
+   identical for the manager and the Harness in both reads; each file contains exactly one entry
+   with filesystem type `cgroup2`; that entry's mount point equals the capsule-pinned cgroup root
+   path (`/sys/fs/cgroup` on the supported host) and its mount root is `/`; its mount ID, parent ID,
+   device, root, mount point, filesystem type and source are identical across both processes and
+   both reads; and no other mount in either file lies below that mount point. Mount IDs are
+   allocated from a kernel-global counter and every mount namespace copy receives fresh IDs, so
+   identical ID sets mean the manager and the Harness see the same mounts. A mismatch within one
+   attempt, or between the two reads, discards that attempt. At most three attempts are made inside
+   one capture; each passing attempt must itself consist of two matching read pairs. Exhaustion is
+   a refusal.
+7. pidfd bracket close. After the last mountinfo read, recheck pidfd liveness, and require the
+   `/proc/<MainPID>/stat` start time and the `/proc/<MainPID>/cgroup` result to equal those of step
+   5. An exited, reused or changed process is a refusal.
+8. Retained checks (existing, kept). The Harness's own cgroup and mount namespace descriptors,
+   the Runtime-directory chain, the manager-root chain and the pinned `systemctl` snapshot are
+   rechecked, and both managers are re-queried (`S`, `M`, `I` again equal their first values) at
+   normal exit and at every revalidation. At revalidation the Harness reopens `/proc/self/ns/cgroup`
+   and `/proc/self/ns/mnt` and requires the same device/inode as the held descriptors, and
+   repeats the step 1 magic and inode check.
+
+The unprivileged attestation never opens, needs, or compares any `/proc/<MainPID>/ns/*` link.
+
+### Optional strengthening: endpoint peer binding
+
+Binding the manager endpoint to the pinned MainPID (SO_PEERCRED or SO_PEERPIDFD on
+`/run/user/<uid>/systemd/private`, or `GetConnectionUnixProcessID` on the user bus) is optional and
+is not part of this amendment's required checks or evidence. Reason: the pinned `systemctl` opens
+its own connection, so a separate Harness probe connection would not bind the answers it reads
+(time-of-check to time-of-use), and the only adversary it would add against is a same-UID process
+that already controls the Harness's own files and processes, which the accepted design treats as
+out of scope. The accepted assumption therefore stands: trusted local system and user-manager
+endpoints; matching strings do not authenticate the bus peer. V2 evidence records the fixed value
+`manager_peer_binding = "NONE"`; a later peer-binding implementation requires a new evidence
+version (never a silent change of V2 meaning).
+
+### Guarantees retained and lost
+
+Retained unchanged: unit identity and the intent/OBSERVED binding (resolver version 1,
+`codex.slice`, exact unit component, `InvocationID`, Description token); exact `user@<uid>.service`
+and ControlGroup equality; MainPID pidfd pinning with start-time stability and the `/init.scope`
+cgroup line; unified cgroup2 mount with root `/`, one such mount, no nested mount below it, and the
+capsule-pinned physical root identity; manager-root physical identity before and after; the
+exact-unit observation bracket; profile-lock ordering; and every fail-closed outcome. The
+Harness's own cgroup and mount namespace identities are still held and rechecked for stability.
+
+Replaced, with an explicit weakening:
+
+- Kernel-object identity of the manager's cgroup namespace is replaced by the path equation. The
+  guarantee needed for containment is that the manager's strings and the Harness's paths denote the
+  same cgroups, and exact equality plus the initial Harness namespace proves it. It no longer proves
+  that the manager is in the same namespace object (a distinct namespace whose root is also `/`
+  would be indistinguishable, which is semantically equivalent for every path used here).
+- Kernel-object identity of the manager's mount namespace is replaced by mount-ID set equality and
+  an identical single cgroup2 mount entry across two reads. Residual window: the four reads are not
+  atomic. A manager that replaced or entered a different mount namespace (needing a user namespace
+  or privilege the supported manager does not use) after the last read, or between two attempts, is
+  detected only at the next capture or revalidation, not at the instant of replacement. Within one
+  capture a replacement between reads changes the ID set and is refused. Namespace descriptors had
+  the same time-of-use limit between reopen checks; the new check is weaker only in that a replaced
+  namespace is inferred from content rather than from object identity.
+- The retained owner-side anchor identity no longer includes any manager namespace inode (see
+  schema section); it includes the stable attested facts instead.
+
+No other guarantee is lost. The accepted limits (trusted manager endpoint, `/init.scope` layout,
+no authentication of the bus peer) are unchanged.
+
+### Refusal type and consequences
+
+All failures raise one refusal type: a new `ManagerAttestationError`, a subclass of the existing
+`ManagerContextUnavailableError`, carrying a closed `reason` enumeration so existing handlers
+(including the `unit_observer` handler that maps the base class to an unresolved observation) keep
+failing closed. The reasons are: `HARNESS_CGROUPNS_NOT_INITIAL` (step 1, including unreadable link,
+wrong magic or wrong inode), `MANAGER_ROOT_MISMATCH` (step 3, any of `S`, `M`, `I` or the expected
+root differ), `PROC_CGROUP_MALFORMED` (step 5 parse failures, `..`, relative or deleted path),
+`PROC_CGROUP_MISMATCH` (valid line that differs from `S` plus `/init.scope`),
+`MANAGER_PROCESS_UNSTABLE` (pidfd exit, PID reuse, start-time change, step 5 or 7),
+`MOUNTINFO_MALFORMED`, `MOUNT_VIEW_MISMATCH` (ID sets or cgroup2 entry differ between the manager
+and the Harness), `MOUNT_VIEW_UNSTABLE` (differs between reads, attempts exhausted), and
+`NAMESPACE_CHANGED` (a retained Harness descriptor changed). A refusal has these effects, with no
+retry-by-fallback to any other evidence form:
+
+- Pre-launch (`prelaunch_manager_root`, product generation startup): no process-use intent is
+  written, no `systemd-run` is invoked, the owner start fails.
+- Active stop (`unit_stopper`): no stop is issued and no PROVEN_EMPTY facts are produced; the Task
+  or owner cleanup remains unresolved and keeps its fence.
+- Exact-unit observation and recovery: the record stays unresolved, no `PROVEN_EMPTY` event is
+  appended, the generation stays fenced, no Project/Task scan runs and no ClaimStart is made.
+- Any refusal grants no launch, stop or recovery authority and never downgrades to V1 evidence.
+
+### Evidence schema and version rules
+
+Only the PROVEN_EMPTY event payload and the in-memory anchor snapshot carry namespace identities.
+Process-use intents and OBSERVED payloads (payload version 2, resolver version 1) contain none, so
+they and the format-4 journal tables are unchanged; no store migration is needed.
+
+1. `CodexProvenEmptyProcessUse` (evidence_version 1) is frozen as the V1 model. It is validated
+   read-only and is never constructed for a new event. Its field names and equations are unchanged.
+2. A new `CodexProvenEmptyProcessUseV2` has `evidence_version` equal to 2. Relative to V1 it removes
+   `manager_cgroup_namespace` and `manager_mount_namespace`, keeps `observer_cgroup_namespace` and
+   `observer_mount_namespace` (the Harness's own descriptors; the cgroup one must have inode
+   `0xEFFFFFFB`), and adds `attestation_version` (fixed 1), `user_manager_init_scope_control_group`
+   (`I`), `mount_id_set_sha256` (SHA-256 over the ascending decimal mount IDs, each followed by LF),
+   `mount_count`, `mountinfo_attempts` (1 through 3), and `manager_peer_binding` (fixed `"NONE"`).
+   The existing MainPID before/after and start-time fields, `proc_main_pid_cgroup`, cgroup2 mount
+   facts (mount ID, root `/`, pinned physical root identity), exact-unit observations and filesystem
+   check timestamps are kept, and the cgroup2 mount ID must equal the attested mount view entry.
+   Its validator enforces the step 3 and 5 equations (`manager_control_group`,
+   `user_service_control_group` and the manager root equal; `I` and `proc_main_pid_cgroup` equal the
+   root plus `/init.scope`).
+3. Extra fields are forbidden by the contract base class, so a V2 payload carrying a V1 namespace
+   field, or a V1 payload carrying a V2 field, fails validation. The version discriminates the
+   union; an unknown version is rejected. The writer helper `proven_empty_event_input()` accepts
+   only V2 evidence from this amendment on; given V1 evidence it refuses. No code path converts,
+   upgrades or rewrites a V1 payload into V2 or the reverse, and no check treats V1 and V2 evidence
+   as interchangeable.
+4. Owner-side retained anchor identity (`ManagerAnchorSnapshot`, held only in owner memory and
+   compared with `model_dump(exclude={"observed_at"})` at stop and operation time) becomes a V2
+   snapshot with its own `attestation_version` field. It drops the manager namespace inodes and
+   holds: `S`/`M`/`I`/MainPID cgroup path, MainPID and start time, the manager root physical
+   identity, the cgroup2 mount ID and mount point, and the Harness's own cgroup/mnt descriptors.
+   `mount_id_set_sha256` is recorded in the snapshot for audit but is excluded from the retained
+   identity comparison, because the unrelated mount set legitimately changes over an owner's
+   lifetime; the equality that matters is enforced inside each capture (step 6). A V1 snapshot
+   object cannot exist across processes (it is never persisted), so an upgraded owner always
+   captures a V2 snapshot; a snapshot of a different class or version is a type refusal.
+5. Meaning of an existing stored V1 PROVEN_EMPTY event after upgrade. The event is immutable and
+   journal events are append-only. Recovery reads it with the V1 validator (unchanged logic) and
+   treats exactly that process-use record as already settled, as it was under the accepted rules:
+   no authority is lost because the record is not re-opened, re-proven or rewritten. No authority
+   is gained: it authorizes nothing for any other record, unit, profile or generation; it is never
+   a predecessor or an input to V2 evidence; and it does not satisfy a V2 requirement on any other
+   record. A record that has no PROVEN_EMPTY event is settled only by a V2 event built from a fresh
+   attestation. A generation may therefore contain V1-settled and V2-settled records; each record
+   is judged by the version of its own event, and a record never has two PROVEN_EMPTY events (the
+   existing monotonic rule). Whatever else recovery requires of a settled record (profile-unit
+   inventory, profile lock, Project/Task scan) is unchanged. On the supported host no V1
+   PROVEN_EMPTY event can exist, because the V1 evidence cannot be obtained there.
+
+### Code paths that change (implementation phase)
+
+`providers/codex/manager_context.py`: remove `_open_namespace_fd` use for the manager and the
+manager entries of `_NAMESPACE_NAMES`, `_open_namespace_set` and `_reopen_and_check_namespaces`;
+keep the Harness's own descriptors; add the step 1 check, the `I` query in `_query_argv` and
+`_query_manager_pair`, the `S`/`M`/`I` equation, strict mountinfo parsing and the pidfd-bracketed
+mount view; `_capture_stable_snapshot`, `_snapshot` and `ManagerAnchorSnapshot`;
+`pinned_manager_anchor` and `prelaunch_manager_root` (same signatures); the new
+`ManagerAttestationError`. `providers/codex/process_use.py`: freeze V1 evidence, add the V2 model
+and union, V2-only `proven_empty_event_input()`. `providers/codex/process_use_recovery.py`:
+`_same_manager` and the evidence assembly. `providers/codex/unit_stopper.py`,
+`providers/codex/unit_observer.py`, `providers/codex/process_use_launch.py`,
+`runtime/product_generation.py`, `runtime/product_owner_operation.py`: use the V2 snapshot and the
+retained-identity comparison; keep ordering and fail-closed behavior.
+`runtime/product_offline_composition.py`: the synthetic snapshot builder produces V2 snapshots.
+`tests/unit/scope_support.py`: `_probe_manager_context()` probes the new attestation.
+
+### Offline tests
+
+Using injected `/proc` readers, systemctl runner, namespace opener and pidfd opener, no host
+systemd:
+
+- Success: matching `S`/`M`/`I`, one cgroup line, equal mountinfo reads; V2 snapshot and evidence
+  round-trip; V2 retained identity ignores the mount-set digest and `observed_at`.
+- Harness namespace refusals: link not on nsfs (wrong `f_type`), initial-namespace inode mismatch,
+  unreadable `/proc/self/ns/cgroup`, and a held descriptor that changes at revalidation.
+- Manager ControlGroup refusals: `M` differs from `S`; `S` differs from the intent root by a
+  prefix; `I` is not `S` plus `/init.scope`; missing `init.scope` unit.
+- `/proc/<MainPID>/cgroup` refusals: contains `..`, relative path, deleted marker, v1 or hybrid
+  line, extra lines, missing LF, NUL, non-ASCII, mismatched path.
+- Mount view refusals: ID set differs between manager and Harness; changes between the two reads;
+  duplicate mount ID; missing or duplicate cgroup2 entry; cgroup2 root not `/`; mount point not the
+  pinned root; nested mount below it; malformed line, missing separator, oversized file; three
+  unstable attempts exhaust the budget while a stable second attempt passes.
+- pidfd refusals: process exits during the mount reads; PID reuse (changed start time); changed
+  cgroup line after the reads.
+- Failure effects: each refusal leaves no intent (pre-launch), issues no stop, appends no
+  PROVEN_EMPTY event and keeps the generation fenced.
+- Version rules: V2 evidence with V1 namespace fields, V1 evidence with V2 fields, an unknown
+  `evidence_version`, `proven_empty_event_input()` given V1 evidence, a V1 payload resubmitted as
+  V2 and a V2 payload decoded as V1 are all rejected; a stored V1 PROVEN_EMPTY event is read as
+  settled for its own record only, supplies no input to a V2 event and leaves a second record
+  unsettled; a cross-class snapshot comparison is refused; intent and OBSERVED payload bytes and
+  digests for existing records are unchanged (cross-version digest pin).
+
+### Host test
+
+On the supported host with a reachable user manager and pidfd support,
+`test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop` must run instead of
+skipping: `_probe_manager_context()` is changed to the new attestation prerequisites (initial cgroup
+namespace, readable manager cgroup and mountinfo, no `/proc/<pid>/ns` access), and the installed
+wheel test exercises launch, exact-unit observation, STOP/drain and restart recovery through the
+real V2 attestation. A host where the attestation refuses (for example a non-initial cgroup
+namespace) remains a skip with the refusal reason recorded as UNVERIFIED. The existing 82 scope-layer
+tests (`test_codex_scope_launch.py`, `test_codex_product_runner.py`,
+`test_codex_manager_context.py`) must continue to pass.
