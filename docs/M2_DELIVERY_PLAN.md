@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `a06641c`, 2026-11-12; refreshed through MASTER_PLAN section 316.
+Planning baseline: `develop` at `f0043f3`, 2026-11-12; refreshed through MASTER_PLAN section 317.
 M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
@@ -1131,6 +1131,25 @@ Ruff lint, format and `git diff --check` passed; independent read-only review ap
 claims. The lock is held by a separate parent-owned lease; this does not prove an inherited file
 descriptor, process-tree containment, or the remaining crash matrix. No live provider, account,
 model or paid operation ran. See [MASTER_PLAN section 203](MASTER_PLAN.md#203-m2-p3e-delayed-owner-lock-recovery-gate-accepted-offline-2026-11-08).
+
+#### M2-P3e1. Retry while an inherited owner-lock descriptor remains open
+
+Source commit: `f0043f3` (`test: cover inherited Product owner lock on retry`). A separate
+source-external installed-wheel test starts the fixed-fake owner, confirms its exact process
+identity, and SIGSTOPs it before registering the old STOP. After confirming process state `T`, the
+test kills the child with STOP still pending. A helper then holds a duplicate of the same open
+`runtime-owner.lock` flock description after the parent lease closes. The exact recovery START stays
+PENDING with no candidate spawned while the owner process is ABSENT and the lock is CONTENDED; the
+old STOP remains PENDING. Releasing and joining the helper allows the identical START to recover
+generation 2; the old STOP resolves UNKNOWN, and the new generation stops cleanly with the owner
+lock AVAILABLE.
+
+The focused selector passed 1 test with 44 deselected. Scoped Ruff lint/format and
+`git diff --check` passed, and independent review reran the selector, including a scheduling-delay
+probe after STOP registration. This simulates inherited descriptor retention; it does not prove
+Product-created fork behavior, process-tree containment, real systemd behavior or the remaining P3
+matrix. No provider, account, credential, model, paid action or host configuration was used. See
+[MASTER_PLAN section 317](MASTER_PLAN.md#317-m2-p3e-retry-waits-for-inherited-runtime-owner-lock-descriptor-2026-11-12).
 
 ### M2-P3f. Refuse recovery under unknown process observation
 

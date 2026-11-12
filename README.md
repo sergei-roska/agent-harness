@@ -164,6 +164,12 @@ not live Codex, billing, or systemd/cgroup acceptance. Full P3 and M2 remain ope
 [MASTER_PLAN section 314](docs/MASTER_PLAN.md#314-m2-p3-installed-threadstart-acknowledgement-loss-recovery-2026-11-12)
 and the historical [section 313](docs/MASTER_PLAN.md#313-m2-p3-thread-start-experiment-left-unaccepted-2026-11-11).
 
+An installed-wheel fixed-fake P3e regression also simulates a duplicate `runtime-owner.lock`
+descriptor held past the original owner's death. The exact recovery START remains pending without a
+new child while the inherited descriptor holds the lock, then the same START recovers generation 2
+and stops cleanly after release. This does not establish Product-created fork behavior or
+process-tree containment; see [MASTER_PLAN section 317](docs/MASTER_PLAN.md#317-m2-p3e-retry-waits-for-inherited-runtime-owner-lock-descriptor-2026-11-12).
+
 The offline child-composition contract now also requires a complete code-owned set of fake process
 ports before abandoned recovery or ClaimStart: manager/anchor capture, exact-unit stop and
 observation, subtree and inventory observation, and fake AppServer spawn. The concrete supervisor,

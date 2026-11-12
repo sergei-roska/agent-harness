@@ -6056,3 +6056,28 @@ contrast pairs were separately checked against the current tokens: light body 12
 7.22:1, active navigation 4.79:1, error 5.99:1 and disabled 6.86:1. This is partial keyboard and
 narrow-layout evidence. M2-U1, full T1, P3, R1, live admission, and M2 remain open. No live
 provider, account, credential, model, paid action, or host configuration was used.
+
+## 317. M2-P3e retry waits for inherited Runtime owner-lock descriptor (2026-11-12)
+
+Source commit: `f0043f3` (`test: cover inherited Product owner lock on retry`). The existing P3e
+installed-wheel gate held a separate parent-owned `LocalOwnerLock`; this follow-on covers an
+inherited duplicate of the exact open `runtime-owner.lock` flock description. It uses a disposable
+fixed-fake owner and external installed wheel, with no production source changes.
+
+The test starts generation 1 and confirms the retained process identity. It SIGSTOPs the exact child
+and waits until bounded process observation reports state `T` before registering STOP, removing the
+idle-owner race. It then kills the child with STOP PENDING and confirms that exact owner process is
+ABSENT and the owner lock AVAILABLE. A helper process receives an `os.dup` of the held lock
+descriptor through explicit `pass_fds`; after the parent closes its lease, the helper keeps the
+same flock open description alive. Retrying the exact START while the helper holds it returns
+TIMED_OUT with the START and old STOP still PENDING, process ABSENT, lock CONTENDED, and no child
+candidate. After the helper is released and joined, the same START recovers generation 2, the old
+STOP resolves UNKNOWN, and a new STOP reaches STOPPED with lock AVAILABLE.
+
+The source-external Python 3.13.12 installed-wheel selector passed 1 test with 44 deselected.
+Scoped Ruff lint/format and `git diff --check` passed. Independent review reran the selector and a
+one-second scheduling-delay probe after STOP registration; both passed. This simulates an inherited
+descriptor and proves the owner-lock gate and exact retry only. It does not prove Product creates a
+fork, process-tree containment, actual systemd/cgroup behavior or the complete P3 crash/refusal/
+cancellation matrix. No live provider, account, credential, model, paid action or host configuration
+was used. Full P3, R1, live admission and M2 remain open.
