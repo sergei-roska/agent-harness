@@ -77,6 +77,11 @@ from agent_harness.providers.codex.client import (
     TerminationReport,
     external_session_join_receipt_matches,
 )
+from agent_harness.providers.codex.credential_eligibility import (
+    CredentialNotEligibleError,
+    confirm_launch_identity,
+    require_eligible_credential,
+)
 from agent_harness.providers.codex.developer import (
     DeveloperControlSettings,
     selected_developer_policy,
@@ -232,6 +237,22 @@ class CodexLaunchBoundaryError(CodexNonProviderError):
     def __init__(self, profile_id: str, *, contained: bool = True) -> None:
         super().__init__("the process boundary is unavailable", profile_id)
         self.contained = contained
+
+
+class CodexCredentialNotEligibleError(CodexNonProviderError):
+    """The profile's credential is not ELIGIBLE with its pinned auth-file identity.
+
+    Raised before any process start, so nothing is a provider or quota failure. `reason` is a
+    fixed code; no path, identity, account data or credential bytes are ever included.
+    """
+
+    code = "CREDENTIAL_NOT_ELIGIBLE"
+
+    def __init__(self, profile_id: str, reason: str) -> None:
+        super().__init__("Codex credential is not eligible", profile_id)
+        self.reason = reason
+        self.contained = True
+        self.process_started = False
 
 
 class CodexLeftoverUnitError(CodexNonProviderError):
@@ -940,6 +961,16 @@ class CodexAppServerAdapter:
         settings = self._settings
         # The profile lock comes first; config regeneration and every launch run under it.
         lock = await self._acquire_profile(session)
+        # Credential eligibility gate: ELIGIBLE with an unchanged auth file, before any launch
+        # specification exists and therefore before any process can start.
+        try:
+            grant = require_eligible_credential(
+                settings.profiles_root, request.profile_id, operation="TASK"
+            )
+        except CredentialNotEligibleError as refusal:
+            raise CodexCredentialNotEligibleError(request.profile_id, refusal.code) from None
+        except (CodexProfileHomeError, OSError) as error:
+            raise self._profile_refusal(error) from None
         try:
             launch = prepare_launch(
                 settings.profiles_root,
@@ -950,6 +981,10 @@ class CodexAppServerAdapter:
             )
         except (CodexProfileHomeError, OSError) as error:
             raise self._profile_refusal(error) from None
+        try:
+            confirm_launch_identity(grant, launch.auth_file_identity)
+        except CredentialNotEligibleError as refusal:
+            raise CodexCredentialNotEligibleError(request.profile_id, refusal.code) from None
         if session.owner_port is not None:
             capsule = settings.process_use_capsule
             if capsule is None or capsule.provider_runtime_digest is None:

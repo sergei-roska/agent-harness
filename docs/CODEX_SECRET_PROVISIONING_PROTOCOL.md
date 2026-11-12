@@ -6,6 +6,50 @@ offline refusal for non-null Codex credential references; it does not resolve
 references or establish authentication. No live authentication evidence, account
 mutation, or permission to use credentials is established here. M2-S1 remains open.
 
+## Implementation status (M2-S1c, offline)
+
+Implemented and tested offline only (fake verifier; no provider call, login or auth.json read):
+
+- Durable per-profile eligibility record in
+  [`credential_store.py`](../src/agent_harness/providers/codex/credential_store.py): one SQLite
+  file, `<profiles_root>/<profile_id>/credential-eligibility.sqlite3` (mode 0600, existing-only
+  open plus explicit initialize, append-only history, revision compare-and-set, triggers that
+  refuse revision skips and deletion). It stores the opaque profile ID, lifecycle state, a fixed
+  reason code and the auth-file metadata identity only. This slice models four states: `ABSENT`,
+  `PRESENT_UNVERIFIED`, `ELIGIBLE`, `QUARANTINED`. `PROVISIONING` and `LOCAL_REMOVED` belong to
+  the unimplemented provisioning and removal operations and are not representable yet.
+- Transitions: `ELIGIBLE` is reachable only through the private promotion used by
+  `verify_authentication` (from `PRESENT_UNVERIFIED`, bound to the same identity). Public
+  transitions are `ABSENT` to `PRESENT_UNVERIFIED` or `QUARANTINED`; `PRESENT_UNVERIFIED` to itself
+  (identity rebind), `ABSENT` or `QUARANTINED`; `ELIGIBLE` to `PRESENT_UNVERIFIED` (same identity)
+  or `QUARANTINED`; `QUARANTINED` to `ABSENT` or `PRESENT_UNVERIFIED` only.
+- Authentication verification in
+  [`credential_eligibility.py`](../src/agent_harness/providers/codex/credential_eligibility.py)
+  behind an injected `CredentialVerifier` port, under the held profile lock: from `ELIGIBLE` it
+  durably invalidates to `PRESENT_UNVERIFIED` before the verifier is called, re-observes the file
+  identity, and sets `ELIGIBLE` only on a fixed `SUCCESS` outcome with the identity unchanged.
+  Unauthorized, malformed, billing-unknown, ambiguous, unrecognized or raising results, and a
+  file change, quarantine; `FAILED`, `UNSUPPORTED` and cancellation leave `PRESENT_UNVERIFIED`.
+  No real verifier exists.
+- Task and quota gate: `CodexAppServerAdapter` and the Codex quota observation (direct, scoped and
+  owner-mediated entry points) call `require_eligible_credential` under the profile lock before
+  the launch specification is built, then `confirm_launch_identity` against the identity pinned
+  by `prepare_launch`. Every state other than `ELIGIBLE`, a missing, corrupt, busy or
+  other-profile record, and an auth file that is missing, unsafe or different from the recorded
+  identity refuse with `CodexCredentialNotEligibleError` (a `CodexNonProviderError`, recorded as
+  not started) or `CodexQuotaCredentialNotEligibleError`. A changed, missing or unsafe file under
+  an `ELIGIBLE` record durably moves the profile to `QUARANTINED` first.
+- `observe_auth_file` is the explicit local observation/recovery operation (never produces
+  `ELIGIBLE`). No command, API or UI invokes it, and no provisioning, rotation or removal
+  operation exists.
+
+Known limits: the gate is client-side (adapter and quota observer); the owner process-use launch
+does not re-check eligibility. The record binds the profile ID, not a profile revision. Provider
+side token refresh that rewrites `auth.json` changes its metadata identity and therefore
+invalidates eligibility until re-verified. If persisting an invalidation fails, the verification
+is refused and the stored record is left unchanged; fail-closed behavior until storage recovers
+holds only where reads also fail. This does not close M2-S1.
+
 ## Evidence and scope
 
 Implemented facts in the current repository:

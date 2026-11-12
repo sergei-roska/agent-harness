@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from codex_credential_support import seed_eligible
 from test_codex_process_use import _manager_root_identity, _observation_v2
 from test_codex_process_use_recovery import _manager_snapshot
 from test_product_runtime_resource_factory import (
@@ -145,6 +146,7 @@ async def _exercise_generation_codex_task(root: Path, codex_binary: Path, connec
     )
     project_id, profile_id = pins.entries[0][:2]
     assert project_id in PROJECTS
+    seed_eligible(Path(pins.resolve(project_id, profile_id).capsule.profiles_root.path), profile_id)
     build_product_snapshot(
         resources.catalog,
         resources.configuration,

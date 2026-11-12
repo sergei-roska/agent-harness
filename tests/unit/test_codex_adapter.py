@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from codex_credential_support import GATE_CASES, GATE_REASONS, break_eligibility, seed_eligible
 from pydantic import ValidationError
 from receipt_digest_fixture import build_pinned_receipt
 from scope_support import USER_MANAGER_AVAILABLE, stop_units, unit_loaded
@@ -60,6 +61,7 @@ from agent_harness.providers.codex import method_policy
 from agent_harness.providers.codex.adapter import (
     CodexAdapterSettings,
     CodexAppServerAdapter,
+    CodexCredentialNotEligibleError,
     CodexLaunchBoundaryError,
     CodexLeftoverUnitError,
     CodexNonProviderError,
@@ -253,6 +255,7 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(
     )
     codex_path.chmod(codex_path.stat().st_mode | stat.S_IXUSR)
     capsule = _recapture_v2(capsule, provider_runtime_digest="a" * 64)
+    seed_eligible(Path(capsule.profiles_root.path), "alpha")
     executable_paths = {
         item.name: Path(item.identity.physical.path) for item in capsule.executables
     }
@@ -359,7 +362,7 @@ async def test_owner_mode_launches_only_through_typed_fake_owner_port(
         ) -> CodexLaunchSpec:
             launch_spec = original_prepare(root, profile_id, codex_binary, **kwargs)
             auth_file = launch_spec.layout.codex_home / "auth.json"
-            auth_file.write_text("non-secret test marker", encoding="ascii")
+            auth_file.write_text("non-secret test marker (replaced)", encoding="ascii")
             auth_file.chmod(0o600)
             return launch_spec
 
@@ -773,6 +776,7 @@ class Rig:
         self.workspace.mkdir()
         self.profiles = tmp_path / "profiles"
         self.profiles.mkdir()
+        seed_eligible(self.profiles, "profile.fixture")
         self.log = tmp_path / "received.log"
         self.pidfile = tmp_path / "server.pid"
         self.scenario_path = tmp_path / "scenario.json"
@@ -1195,7 +1199,7 @@ async def test_auth_file_replacement_after_preflight_prevents_adapter_spawn(
     ) -> CodexLaunchSpec:
         launch = original_prepare(root, profile_id, codex_binary, **kwargs)
         auth_file = launch.layout.codex_home / "auth.json"
-        auth_file.write_text("non-secret test marker", encoding="ascii")
+        auth_file.write_text("non-secret test marker (replaced)", encoding="ascii")
         auth_file.chmod(0o600)
         return launch
 
@@ -3514,3 +3518,44 @@ async def test_other_app_server_errors_are_still_provider_failures(
     assert result.outcome == "FAILED" and result.error is not None
     assert result.error.kind == "PROVIDER_FAILURE"
     assert result.error.native_code == "codex.app_server_failure"
+
+
+# ---- credential eligibility gate ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", GATE_CASES)
+async def test_ineligible_credential_refuses_before_any_process_and_is_not_a_provider_failure(
+    rig: Rig, case: str
+) -> None:
+    rig.scenario()
+    break_eligibility(rig.profiles, "profile.fixture", case)
+    with pytest.raises(CodexCredentialNotEligibleError) as info:
+        await rig.run()
+    error = info.value
+    assert isinstance(error, CodexNonProviderError)
+    assert error.reason == GATE_REASONS[case]
+    assert error.code == "CREDENTIAL_NOT_ELIGIBLE"
+    assert error.contained is True and error.process_started is False
+    assert str(error) == "Codex credential is not eligible"
+    assert str(rig.profiles) not in repr(vars(error))
+    assert not rig.pidfile.exists() and not rig.log.exists()
+
+
+async def test_changed_auth_file_quarantines_the_profile_and_stays_refused(rig: Rig) -> None:
+    rig.scenario()
+    break_eligibility(rig.profiles, "profile.fixture", "CHANGED")
+    for expected in ("AUTH_FILE_CHANGED", "STATE_QUARANTINED"):
+        with pytest.raises(CodexCredentialNotEligibleError) as info:
+            await rig.run()
+        assert info.value.reason == expected
+    assert not rig.pidfile.exists() and not rig.log.exists()
+
+
+async def test_credential_refusal_releases_the_profile_lock(rig: Rig) -> None:
+    rig.scenario()
+    break_eligibility(rig.profiles, "profile.fixture", "PRESENT_UNVERIFIED")
+    with pytest.raises(CodexCredentialNotEligibleError):
+        await rig.run()
+    lock = try_lock_profile(rig.profiles, "profile.fixture")
+    assert lock is not None
+    lock.release()
