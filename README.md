@@ -64,6 +64,24 @@ The next owner preserves the waiting Task and dispatches only after a fresh avai
 the original same-generation path also passes. This fake-provider evidence does not establish live
 Codex behavior or OS process containment. See [MASTER_PLAN section 269](docs/MASTER_PLAN.md#269-m2-r1-quota-wait-owner-recovery-tested-offline-2026-11-10).
 
+Progress on 2026-11-12 (offline only; M2 remains open):
+- `uv run --locked mypy src tests` is clean again and four stale tests were repaired
+  ([MASTER_PLAN section 319](docs/MASTER_PLAN.md#319-m2-static-check-baseline-repaired-2026-11-12)).
+  A clean full-suite run on an idle host is still outstanding.
+- The supported host cannot open `/proc/<user-manager>/ns/*` without privilege, so production
+  `CODEX_PROCESS_BOUND_V1` launch, stop and recovery currently fail closed there. An unprivileged
+  manager-root attestation amendment passed independent security review; its implementation is
+  tracked in [MASTER_PLAN sections 320 and 324](docs/MASTER_PLAN.md#320-m2-p3-host-finding-user-manager-namespaces-are-not-readable-unprivileged-2026-11-12).
+- M2-R1 now follows the accepted [ExecutionStore v2-lite protocol](docs/M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md)
+  instead of waiting for an OS-level maintenance fence; no v2-lite code exists yet
+  ([section 322](docs/MASTER_PLAN.md#322-m2-r1-executionstore-v2-lite-protocol-accepted-2026-11-12)).
+- M2-W2 has a reviewed pure, unwired round model
+  ([section 321](docs/MASTER_PLAN.md#321-m2-w2-slice-1-pure-reviewer-workflow-round-model-2026-11-12));
+  M2-P3 gained unknown-unit, unknown-effect and process-bound before-intent installed regressions
+  ([section 323](docs/MASTER_PLAN.md#323-m2-p3-unknown-unit-unknown-effect-and-process-bound-before-intent-coverage-2026-11-12)).
+- A Codex credential eligibility gate (M2-S1c) is implemented on a branch and awaits independent
+  review ([section 325](docs/MASTER_PLAN.md#325-m2-s1c-codex-credential-eligibility-gate-implemented-pending-review-2026-11-12)).
+
 For the remaining delivery sequence, start with the [M2 execution map](docs/M2_DELIVERY_PLAN.md)
 and the [M3-M7 execution map](docs/POST_M2_DELIVERY_PLAN.md). They identify dependencies, implementation
 boundaries, failure evidence and user decisions. They are planning documents; product support and

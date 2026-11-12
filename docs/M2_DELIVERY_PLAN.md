@@ -1,6 +1,6 @@
 # Remaining M2 delivery plan
 
-Planning baseline: `develop` at `c2cd02a`, 2026-11-12; refreshed through MASTER_PLAN section 318.
+Planning baseline: `develop` at `b152e4c`, 2026-11-12; refreshed through MASTER_PLAN section 325.
 M2 is open. This is the
 current execution map for [MASTER_PLAN section 7](MASTER_PLAN.md#7-m2---one-real-provider-and-the-basic-release-candidate),
 not new product requirements or implementation evidence. The specification and accepted protocols
@@ -1533,6 +1533,18 @@ critic run. Ruff lint/format and `git diff --check` passed. Evidence remains off
 live-provider or real systemd/cgroup behavior. Full P3 remains open. See [MASTER_PLAN section
 306](MASTER_PLAN.md#306-m2-p3-installed-owner-retries-completed-recovery-before-claim-child-exit-2026-11-11).
 
+Update 2026-11-12: three installed-wheel regressions cover a live unknown inventory unit that is
+never observed or stopped and fences recovery, an authorized action with an UNKNOWN outcome that
+parks the Task without replay, and a process-bound crash before START registration. The serial
+installed-wheel matrix command is now documented in the process-boundary protocol; a clean run on
+an idle host is still required. The host cannot open `/proc/<user-manager>/ns/*` unprivileged
+(`cap_wake_alarm` on the user manager), so production `CODEX_PROCESS_BOUND_V1` launch, stop and
+recovery fail closed and the installed systemd owner test skips. An unprivileged manager-root
+attestation amendment passed independent security review. See [MASTER_PLAN sections
+320](MASTER_PLAN.md#320-m2-p3-host-finding-user-manager-namespaces-are-not-readable-unprivileged-2026-11-12),
+[323](MASTER_PLAN.md#323-m2-p3-unknown-unit-unknown-effect-and-process-bound-before-intent-coverage-2026-11-12)
+and [324](MASTER_PLAN.md#324-m2-p3-manager-root-attestation-implementation-status-2026-11-12).
+
 Checks: documented serial installed-wheel matrix; no provider account, model or paid operation.
 
 ### M2-S1. Close live-admission contracts, enforcement and evidence gaps
@@ -1618,6 +1630,14 @@ approved the source and tests, accepting the lead's recorded test evidence after
 pytest attempt stalled. This remains a narrow offline selection guard and does not close S1 or live
 admission.
 
+#### M2-S1c. Gate Codex use on credential eligibility
+
+Status: implemented on branch `feat/m2-s1-credential-eligibility` (`bb6f8d6`); independent security
+review and merge pending. Durable per-profile eligibility states and a Task/quota preflight gate
+refuse every non-ELIGIBLE or changed-identity case before spawn. Provisioning and verification
+flows, owner process-use re-checks and live admission remain open. See [MASTER_PLAN section
+325](MASTER_PLAN.md#325-m2-s1c-codex-credential-eligibility-gate-implemented-pending-review-2026-11-12).
+
 ### M2-S2. Obtain bounded current-path live evidence
 
 Depends on: S1 and P3 for process/restart claims. Boundary: explicit feasibility report and opt-in
@@ -1679,6 +1699,13 @@ It retains the distinct-account switch case. See [MASTER_PLAN section 270](MASTE
 An installed-wheel fake-owner test now also covers owner death during `WAITING_FOR_QUOTA`, recovery
 to the next generation, and a fresh available observation before the one successful dispatch. The
 same-generation case remains covered. See [MASTER_PLAN section 269](MASTER_PLAN.md#269-m2-r1-quota-wait-owner-recovery-tested-offline-2026-11-10). This does not close R1, P3, or live admission.
+
+Update 2026-11-12: the [ExecutionStore v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md)
+is accepted after independent review and recheck. R1 no longer waits for the OS-level maintenance
+fence or the full v2 migration; it needs v2-lite slices a-e in order (schema and test-only upgrade
+command; v2 writer core with bindings and round envelope; round contract, Product format switch and
+operator upgrade entry; settled-invocation classifier; Task-locked RUNNING visit and installed
+matrix). No slice is implemented yet. See [MASTER_PLAN section 322](MASTER_PLAN.md#322-m2-r1-executionstore-v2-lite-protocol-accepted-2026-11-12).
 
 Depends on: P3; offline fake-server work can precede S2. Boundary: ProductRunner selection/waits,
 owner scheduler/generation and their existing tests.
@@ -2008,6 +2035,9 @@ Status: the [workflow contract](M2_REVIEWER_WORKFLOW_PROPOSAL.md) passed indepen
 was user-approved on 2026-11-10. It sets three completed Reviewer/Tester rounds, at most two
 Developer rework returns, and a user-review boundary after exhaustion. No workflow implementation
 or Role activation is claimed. See [MASTER_PLAN section 260](MASTER_PLAN.md#260-m2-w2-bounded-reviewer-workflow-contract-approved-offline-2026-11-10).
+Slice 1 of the recorded seven-slice plan, a pure unwired round model, is independently reviewed and
+merged (`8f2f309`); storage, graph wiring and activation remain open. See [MASTER_PLAN section
+321](MASTER_PLAN.md#321-m2-w2-slice-1-pure-reviewer-workflow-round-model-2026-11-12).
 Depends on: accepted W1 definition and role enforcement, R1 and T1; live operation also needs S2
 and each Role's separate activation. Boundary: proposed product LangGraph workflow, Task/Run
 projection and checkpoint reconciliation; existing single-Step runner remains a reusable component.

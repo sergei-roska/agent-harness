@@ -6102,3 +6102,152 @@ systemd/cgroup launch behavior, process-tree containment, cancellation or the co
 The V2 capsule does not pre-exist the crash; the successful child captures it and the parent then
 validates the retained capsule. No live Codex, model, account, credential, paid action or host
 configuration was used. Full P3, R1, live admission and M2 remain open.
+
+## 319. M2 static-check baseline repaired (2026-11-12)
+
+Source commits: `9e81fcd` (`test: fix mypy diagnostics in Product owner tests`) and `346bc75`
+(`test: repair stale Product owner and UI shell tests`). Full `uv run --locked mypy src tests` had
+48 errors in six test files; it now reports no issues. No `src/` file changed. Eleven narrow
+`type: ignore` comments with exact codes remain for `subprocess.Popen` and non-exported module
+attribute patches in installed-wheel tests. Two stale tests failed on unchanged develop: three
+active-recovery cases constructed `_ProductRuntimeOwnerComposition` without the required
+`offline_composition` field added in `3d66e46`, and one UI source assertion pinned pre-`a06641c`
+text. The tests now pass `ProductOfflineComposition()` as the production fixed-fake path does, and
+the UI assertion checks `closeMenu(false)` inside `navigate()`. Checks: mypy clean on 313 files,
+Ruff lint/format, `git diff --check`, `test_product_generation_active_recovery.py` (5 passed),
+`test_ui_shell.py` (68 passed). Lead diff inspection accepted the slice.
+
+A full-suite run on `2851971` was not a valid baseline: it ran while several agents ran suites on
+the same host, showed timeout-shaped failures near 70 percent, then stalled and was stopped. Under
+`uv run`, installed-wheel tests skip with "requires the source-external installed-wheel
+interpreter"; they run only through the external venv command in section 323. Known develop
+failures reported by implementers: eight tests in `test_product_runtime_resource_factory.py`, and
+`test_generation_operation_source_reads_codex_running_head_and_rejects_unverified_stop`, which fails
+or hangs. A clean full-suite run on an idle host remains required before M2-A1.
+
+## 320. M2-P3 host finding: user-manager namespaces are not readable unprivileged (2026-11-12)
+
+Section 240 attributed the `PermissionError` on `/proc/<manager-pid>/ns/cgroup` to the agent
+execution environment. That attribution is wrong. On the supported host, the `systemd --user`
+process of `user@1000.service` holds `CapPrm=CapEff=cap_wake_alarm`, while Harness processes have
+`CapPrm=0`; the kernel ptrace access check for `/proc/<pid>/ns/*` therefore returns `EACCES` for
+every unprivileged same-UID caller. This is structural for current user managers. Consequently the
+production `CODEX_PROCESS_BOUND_V1` launch (`prelaunch_manager_root`), exact stop, observation and
+recovery (`pinned_manager_anchor`) all fail closed on this host before any provider effect, and
+`tests/unit/scope_support.py` skips the installed systemd owner test. Real scope-layer tests
+(`test_codex_scope_launch.py`, `test_codex_product_runner.py`, `test_codex_manager_context.py`)
+passed 82 tests on the host on 2026-11-12.
+
+An Opus advisory analysis and an independent Opus security review (PASS, four non-blocking text
+fixes) accepted an unprivileged replacement: the Harness must be in the initial cgroup namespace
+(nsfs inode `0xEFFFFFFB`); exact equality of the system-manager, user-manager and init.scope
+ControlGroup paths with the Harness's strict read of `/proc/<MainPID>/cgroup` proves equal
+namespace roots; pidfd-bracketed mount-ID-set equality of manager and Harness `mountinfo`, read
+twice, replaces manager mount-namespace object identity with a stated residual window; durable
+PROVEN_EMPTY evidence moves to a new V2 variant while V1 stays read-only. See the amendment section
+"Unprivileged manager-root attestation amendment" in
+[PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md](PRODUCT_RUNTIME_PROCESS_BOUNDARY_PROTOCOL.md)
+(commits `dde6ebd` and `b152e4c`). Implementation status is recorded in section 324.
+No host configuration, provider, model, account or paid action was used.
+
+## 321. M2-W2 slice 1: pure Reviewer workflow round model (2026-11-12)
+
+Source commits: `ebaf67c` (`feat: add pure Reviewer workflow round model`) and `8f2f309`
+(`fix: tighten Reviewer workflow round identities`). New unwired modules
+`contracts/reviewer_workflow.py` and `core/reviewer_workflow.py` implement typed workflow facts, the
+fixed policy of three completed Reviewer/Tester rounds and two Developer rework returns, an
+event-sourced transition function with exact replay, `FactConflictError` for a changed fact in the
+same slot, `ContradictoryEvidenceError` for evidence that belongs to RECOVERING, and
+`authorize_closure`, which requires the stored user review. An equal head commit after REJECT
+enters the user-review boundary as UNCHANGED_RESULT; Reviewer-authored results, cross-side
+Step/Attempt reuse, changed round-1 pins and cross-kind artifact reuse are refused. The proposal now
+records slices 2-7 (canonical bytes, journal-derived state, handoff writer, user-review boundary,
+LangGraph workflow, live gating). Checks: 69 focused tests including a seeded random walk and an
+exhaustive search over a fixed fact alphabet; Ruff; mypy clean. Independent Sonnet review returned
+REWORK with one blocking finding (same commit with a different report digest wedged the model),
+then PASS on recheck. No storage, graph, provider or Role activation is claimed; W2 remains open.
+
+## 322. M2-R1 ExecutionStore v2-lite protocol accepted (2026-11-12)
+
+Source commits: `2ebf758`, `9494b91` and `242e1d4`. The new
+[v2-lite protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md) lets R1 proceed without the OS-level
+maintenance fence: an explicit single-transaction ExecutionStore format bump (format_version and
+`user_version` 2) adds same-file companion tables `attempt_bindings`, `run_failover` and
+`write_companions`; old binaries already refuse v2 at Product preflight, construct, every connection
+and post-lock write checks; an explicit upgrade command requires a verified STOPPED head, the owner
+lock, absent process observation, rollback journal mode, a hot-journal recovery open and full-history
+validation. Attempt creation consumes an IN_PROGRESS round by CAS on the same head; every
+open-to-terminal Attempt write carries a round transition; round-only updates cannot install a
+non-RESOLVED round while an Attempt is open; a pure settled-invocation classifier returns
+UNRESOLVED for missing, unsettled or mismatched evidence. Non-cooperating same-UID writers, bounded
+head reads, an authenticated baseline and cross-store atomicity stay unclaimed. Pointer notes scope
+the earlier quota-observation, account-binding, history-authority, v2-migration and maintenance
+directions without deleting reviewed text. Independent Opus review returned REWORK (one high and
+two medium findings), then REWORK on two narrow round-only update and sequencing gaps, then the
+lead verified the final fixes. The protocol grants implementation authority for slices a-e in order;
+the upgrade command is test-only until slice c. No implementation exists yet; R1 remains open.
+
+## 323. M2-P3 unknown unit, unknown effect and process-bound before-intent coverage (2026-11-12)
+
+Source commit: `6772dde`. Three installed-wheel fake-owner regressions extend the P3 matrix:
+(1) a live Harness-prefixed inventory unit that no retained process-use intent names leaves the
+retry START PENDING with the owner RECOVERY_REQUIRED, is never observed or stopped (logged exact-unit
+calls name only the journaled Task unit), keeps its process live, and leaves process-use, Task, Run
+and Invocation facts unchanged; after its removal the same START recovers; (2) an authorized action
+whose outcome is UNKNOWN at owner death leaves the Task RECOVERING with one UNKNOWN Attempt and one
+UNKNOWN action, the append-only fake AppServer log shows exactly one `turn/start`, and STOP succeeds;
+(3) the process-bound pre-spawn test is parametrized with a crash before START registration. The
+protocol now documents the serial installed-wheel matrix command (external Python 3.13.12 venv with
+the built wheel; `-rs` required; a skip is not evidence). The new tests passed in the external venv
+(6 passed with the ack-loss tests). Two matrix runs were taken on a loaded host: the second gave 30
+passed, 1 failed, 1 skipped; the failure (`inherited_owner_lock_blocks_same_start_retry`, untouched
+by this change) passed alone, and the skip is the host-gated systemd owner test (section 320).
+Accepted by lead diff inspection; a clean matrix run on an idle host remains required. Full P3
+remains open.
+
+## 324. M2-P3 manager-root attestation implementation status (2026-11-12)
+
+The accepted amendment from section 320 is implemented on branch
+`feat/m2-p3-manager-root-attestation` (commits `b4e3230` and `cb7b72b` on top of the amendment
+commits) and is not merged: independent implementation review is pending. The branch replaces the
+manager namespace descriptors with the eight-step attestation, adds `ManagerAttestationError` with
+closed reasons, writes only `CodexProvenEmptyProcessUseV2` (V1 frozen read-only, golden V1 bytes
+pinned, mixing refused), routes all eight retained-identity comparisons through one helper, and
+never opens `/proc/<pid>/ns/*` of another process. Real-host runs exposed four more defects that
+the branch fixes and documents: nsfs mountinfo roots, manager scheduler state in the compared
+identity, extra systemd 259 `busctl` fields, and Slice/ControlGroup on the Scope interface. The
+existing installed systemd owner test asserted PROVEN_EMPTY after a clean STOP, which no code path
+writes; the branch changes that expectation to OBSERVED, and the reviewer must confirm it against
+the protocol. A new host test kills the owner and recovers the prior generation through the real
+attestation with V2 evidence.
+
+Implementer evidence: Ruff lint/format and mypy clean; focused suites pass (manager_context 98,
+retained identity 10, scope launch 33, unit stopper 10, unit observer 46, process_use 149, launch
+31, recovery 25, cgroup_v2 43 and others). In a source-external wheel venv on the real host,
+`-k systemd` across the two installed modules passed 4 and `-k systemd_fake_owner` passed 1. Under
+`uv run` the installed test skips by design. The implementer also reports 19 failing tests in
+`test_product_runtime_recovery.py` and six failures plus one hang in
+`test_product_runtime_resource_factory.py` that fail identically on `346bc75`; these pre-existing
+failures are not yet diagnosed. Not run: full suite and the source-external wheel smoke. This is
+the first passing real systemd/cgroup owner evidence, but it is unreviewed and does not close P3.
+
+## 325. M2-S1c Codex credential eligibility gate implemented, pending review (2026-11-12)
+
+Branch `feat/m2-s1-credential-eligibility` (commit `bb6f8d6`, not merged) implements the lifecycle
+states ABSENT, PRESENT_UNVERIFIED, ELIGIBLE and QUARANTINED from the
+[credential protocol](CODEX_SECRET_PROVISIONING_PROTOCOL.md) as a per-profile SQLite record
+(`<profiles_root>/<profile_id>/credential-eligibility.sqlite3`, mode 0600, revision CAS,
+append-only history, metadata identity only). No public transition reaches ELIGIBLE; only
+`verify_authentication` under the held profile lock with an injected verifier can promote it, and
+from ELIGIBLE it first durably invalidates. The gate runs under the profile lock before the Codex
+Task adapter launch and before every quota observation path, and refuses ABSENT, PRESENT_UNVERIFIED,
+QUARANTINED, missing or corrupt records, profile mismatch and changed, missing or unsafe auth files
+(quarantining an ELIGIBLE record first) before any spawn; Task refusals are recorded as not
+started. A synthetic secret marker never appears in refusals, records or store bytes. Implementer
+evidence: 85 new tests plus Codex adapter 206, quota 136, profile home 75 and related suites;
+Ruff and mypy without new errors. No real login, provider call or credential bytes were used.
+
+Limits: the owner process-use launch does not re-check eligibility; Codex token refresh rewrites
+`auth.json` and will quarantine an ELIGIBLE profile until re-verification; live tests now refuse
+until a supported verification flow exists; no provisioning or verification flow is implemented.
+Independent security review is required before merge. S1 remains open.
