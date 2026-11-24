@@ -6307,3 +6307,9 @@ into its fail-closed retention. A second, real defect surfaced as an order-depen
 busy-spun when the finished active task's discard callback had not yet run, because `asyncio.gather`
 over only-finished tasks does not yield; it now drops finished tasks before waiting. No test was
 weakened, skipped or removed.
+
+## 328. Work-cycle handoff (2026-11-24)
+
+- Inspected local branches and worktrees against develop `d8dc8295226c32a69c65873c107c1448cdac6a42`. The Reviewer/Tester draft branch `2a750a8390d9eda5b29c3bc2024851509aef65a6` is superseded by develop commits `f4bbf57840cca420614950e4a2db92cea40ec7ea` and `e20cab9` and must not overwrite the approved definition.
+- Open unmerged branches: incomplete spending guard `de9bceaaf774c5da4f99ef9020ebe01560fa6428`; historical fixture publication design `7d1f3239d140fc4438b2044b6d2eb86330ad7149`; resume switch `29c01ce32fa129dd74feca50c781b0d348481d2a`, which touches the excluded Codex adapter; and parent-exit evidence `8d1f350cf66f7b6c10f2a83cc0884628f3ab9030`, whose final fix remains unreviewed. None was integrated in this cycle. Product live admission, S1 recovery, R1 and M2 remain open.
+- Checks: inspected branch histories, worktree list, status, the Reviewer/Tester draft and current Role history. Documentation-only handoff: `git diff --check` and ASCII check passed. No application tests or live provider actions were run. Untracked `.worktrees/` and `docs/RUNTIME_DIAGNOSTIC.md` were preserved. No blocking issue for this handoff; the excluded adapter blocks changes to the resume branch in this cycle.
