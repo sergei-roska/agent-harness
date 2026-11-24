@@ -22,6 +22,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter,
 from agent_harness.contracts.common import OpaqueId
 from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
 from agent_harness.contracts.runtime import RuntimeExecutionBasis
+from agent_harness.core.developer_tools import DeveloperToolError, DeveloperToolPolicy
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import QuotaReading
 from agent_harness.core.workspaces import WorkspaceManager, WorkspaceSettings
@@ -369,6 +370,7 @@ class ProductProviderRuntimeSettings:
     busctl_binary: Path
     scope: ScopeSettings
     client_limits: ClientLimits
+    developer_policies: tuple[DeveloperToolPolicy, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -395,6 +397,7 @@ _PROVIDER_RUNTIME_SETTING_KEYS = {
     "scope",
     "client_limits",
 }
+_MAX_DEVELOPER_POLICIES = 32
 _SCOPE_PATH_KEYS = ("systemd_run", "systemctl", "env_binary", "runtime_dir", "cgroup_root")
 _SCOPE_STRING_KEYS = ("launcher_path",)
 _SCOPE_DURATION_KEYS = (
@@ -470,7 +473,16 @@ def _configuration_settings(value: object) -> ProductProviderRuntimeSettings:
     )
     if top["format"] != _PROVIDER_RUNTIME_FORMAT or top["provider_id"] != PROVIDER_ID:
         raise ProductProviderRuntimeConfigurationError("provider-runtime identity is invalid")
-    raw = _exact_object(top["settings"], _PROVIDER_RUNTIME_SETTING_KEYS, "settings")
+    settings_value = top["settings"]
+    if type(settings_value) is not dict:
+        raise ProductProviderRuntimeConfigurationError("settings must be an object")
+    settings_keys = set(cast(dict[str, object], settings_value))
+    if settings_keys not in (
+        _PROVIDER_RUNTIME_SETTING_KEYS,
+        _PROVIDER_RUNTIME_SETTING_KEYS | {"developer_policies"},
+    ):
+        raise ProductProviderRuntimeConfigurationError("settings fields are invalid")
+    raw = cast(dict[str, object], settings_value)
     cli_version = _bounded_text(raw["cli_version"], "CLI version")
     if cli_version != PROVIDER_VERSION:
         raise ProductProviderRuntimeConfigurationError("Codex CLI version is unsupported")
@@ -547,6 +559,7 @@ def _configuration_settings(value: object) -> ProductProviderRuntimeSettings:
         )
     except (TypeError, ValueError) as error:
         raise ProductProviderRuntimeConfigurationError("client limits are invalid") from error
+    developer_policies = _developer_policies(raw.get("developer_policies", []))
     return ProductProviderRuntimeSettings(
         cli_version=cli_version,
         codex_binary=codex_binary,
@@ -555,7 +568,35 @@ def _configuration_settings(value: object) -> ProductProviderRuntimeSettings:
         busctl_binary=busctl_binary,
         scope=scope,
         client_limits=client_limits,
+        developer_policies=developer_policies,
     )
+
+
+def _developer_policies(value: object) -> tuple[DeveloperToolPolicy, ...]:
+    if type(value) is not list or len(value) > _MAX_DEVELOPER_POLICIES:
+        raise ProductProviderRuntimeConfigurationError("Developer policy list is outside its bounds")
+    policies: list[DeveloperToolPolicy] = []
+    for entry in value:
+        if type(entry) is not dict:
+            raise ProductProviderRuntimeConfigurationError("Developer policy entry is invalid")
+        try:
+            policy_json = json.dumps(
+                entry,
+                ensure_ascii=True,
+                allow_nan=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            )
+            policy = DeveloperToolPolicy.from_policy_json(policy_json)
+        except (DeveloperToolError, TypeError, ValueError) as error:
+            raise ProductProviderRuntimeConfigurationError(
+                "Developer policy entry is invalid"
+            ) from error
+        policies.append(policy)
+    keys = tuple((policy.project_id, policy.snapshot_id) for policy in policies)
+    if len(keys) != len(set(keys)):
+        raise ProductProviderRuntimeConfigurationError("Developer policy entries are duplicated")
+    return tuple(policies)
 
 
 def _provider_file_identity(info: os.stat_result) -> tuple[int, int, int, int, int, int, int, int]:

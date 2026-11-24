@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Final, Protocol
+from typing import Final, Protocol, cast
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -137,6 +137,116 @@ class DeveloperToolPolicy:
     @property
     def sha256(self) -> str:
         return hashlib.sha256(self.policy_json.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def from_policy_json(cls, policy_json: str) -> DeveloperToolPolicy:
+        """Decode exactly the canonical version-1 policy encoding without scalar coercion."""
+        if (
+            not isinstance(policy_json, str)
+            or not policy_json.isascii()
+            or len(policy_json.encode("ascii")) > 1_048_576
+        ):
+            raise ValueError("policy JSON is outside its supported bounds")
+        try:
+            raw = json.loads(
+                policy_json,
+                object_pairs_hook=_policy_object_without_duplicates,
+                parse_constant=_reject_policy_constant,
+            )
+        except (json.JSONDecodeError, RecursionError, TypeError, ValueError):
+            raise ValueError("policy JSON is malformed") from None
+        if type(raw) is not dict:
+            raise ValueError("policy JSON must describe an object")
+        try:
+            canonical = _canonical_json(raw)
+        except DeveloperToolError:
+            raise ValueError("policy JSON contains unsupported data") from None
+        if canonical != policy_json:
+            raise ValueError("policy JSON must use its exact canonical encoding")
+        fields = _policy_object(
+            raw,
+            {
+                "commands",
+                "files",
+                "developer_write_protection_version",
+                "policy_version",
+                "project_id",
+                "snapshot_id",
+            },
+            "policy",
+        )
+        if (
+            type(fields["policy_version"]) is not int
+            or fields["policy_version"] != 1
+            or type(fields["developer_write_protection_version"]) is not int
+            or fields["developer_write_protection_version"] != 1
+        ):
+            raise ValueError("policy versions are unsupported")
+        file_values = _policy_object(
+            fields["files"],
+            {
+                "denied_read_paths",
+                "protected_write_paths",
+                "read_prefixes",
+                "write_prefixes",
+            },
+            "file policy",
+        )
+        files = WorkspaceFilePolicy(
+            read_prefixes=_policy_string_tuple(file_values["read_prefixes"], "read_prefixes"),
+            write_prefixes=_policy_string_tuple(
+                file_values["write_prefixes"], "write_prefixes"
+            ),
+            denied_read_paths=_policy_string_tuple(
+                file_values["denied_read_paths"], "denied_read_paths"
+            ),
+            protected_write_paths=_policy_string_tuple(
+                file_values["protected_write_paths"], "protected_write_paths"
+            ),
+        )
+        raw_commands = fields["commands"]
+        if type(raw_commands) is not list:
+            raise ValueError("commands must be an array")
+        commands: list[CommandSpec] = []
+        for raw_command in raw_commands:
+            command = _policy_object(
+                raw_command,
+                {
+                    "arguments",
+                    "command_id",
+                    "executable",
+                    "output_limit_bytes",
+                    "runtime_roots",
+                    "timeout_seconds",
+                    "working_directory",
+                },
+                "command",
+            )
+            arguments = _policy_string_tuple(command["arguments"], "arguments")
+            roots = _policy_string_tuple(command["runtime_roots"], "runtime_roots")
+            timeout = command["timeout_seconds"]
+            output_limit = command["output_limit_bytes"]
+            if type(timeout) not in (int, float) or type(output_limit) is not int:
+                raise ValueError("command numeric values are invalid")
+            commands.append(
+                CommandSpec(
+                    command_id=_policy_string(command["command_id"], "command_id"),
+                    executable=Path(_policy_string(command["executable"], "executable")),
+                    arguments=arguments,
+                    working_directory=Path(
+                        _policy_string(command["working_directory"], "working_directory")
+                    ),
+                    timeout_seconds=timeout,
+                    output_limit_bytes=output_limit,
+                    runtime_roots=tuple(Path(root) for root in roots),
+                )
+            )
+        return cls(
+            project_id=_policy_string(fields["project_id"], "project_id"),
+            snapshot_id=_policy_string(fields["snapshot_id"], "snapshot_id"),
+            files=files,
+            commands=tuple(commands),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -714,6 +824,40 @@ def _canonical_json(value: object) -> str:
         )
     except (TypeError, ValueError, RecursionError):
         raise DeveloperToolError("tool data is outside the supported JSON boundary") from None
+
+
+def _policy_object_without_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("policy JSON contains a duplicate key")
+        result[key] = value
+    return result
+
+
+def _reject_policy_constant(value: str) -> object:
+    raise ValueError(f"unsupported JSON constant: {value}")
+
+
+def _policy_object(value: object, expected: set[str], label: str) -> dict[str, object]:
+    if type(value) is not dict:
+        raise ValueError(f"{label} must be an object")
+    result = cast(dict[str, object], value)
+    if set(result) != expected:
+        raise ValueError(f"{label} fields are invalid")
+    return result
+
+
+def _policy_string(value: object, label: str) -> str:
+    if type(value) is not str:
+        raise ValueError(f"{label} must be a string")
+    return value
+
+
+def _policy_string_tuple(value: object, label: str) -> tuple[str, ...]:
+    if type(value) is not list or any(type(item) is not str for item in value):
+        raise ValueError(f"{label} must be an array of strings")
+    return tuple(cast(list[str], value))
 
 
 def _developer_protected_write(path: str) -> bool:
