@@ -6,7 +6,7 @@ Status: this register preserves accepted constraints and the decision status of 
 
 | ID | Decision | Consequence |
 | --- | --- | --- |
-| A01 | Python, LangGraph from the first version, FastAPI Control Plane, initial SQLite | Provider behavior and business policy remain outside LangGraph; M0-01 versions are recorded below, while future compatibility remains subject to evidence |
+| A01 | Python, LangGraph from the first version, FastAPI Control Plane, initial SQLite | Provider behavior and business policy remain outside LangGraph; M0-01 versions are recorded below, while future compatibility remains subject to evidence. Amended 2026-11-24 (lead engineering decision, owner delegated technical decisions): the Product Developer to Reviewer/Tester workflow is driven by the ProductRunner loop and derives state from the stores on each visit; LangGraph remains used by the fixture and offline paths only, and a Product graph (M2-W2 slice 6) is not built unless a later need justifies it |
 | A02 | One provider-neutral Harness for multiple independently configured projects | Project-specific roles/extensions/instructions do not require another orchestration core |
 | A03 | Harness owns all Runtime configuration, instructions, roles, tools and state | No automatic inheritance from Codex/Claude homes, native repository instructions, hooks, MCP, skills, credentials, histories or billing fallback; unsupported isolation blocks the adapter |
 | A04 | Registered Agent, Role, Provider and Account Profile are distinct | Agent count does not multiply account quota; delegation assigns registered capabilities |
