@@ -1143,13 +1143,14 @@ States: ABSENT (no auth file), PRESENT_UNVERIFIED (file observed, not verified),
 
 ### Owner START, STOP and recovery
 
-- Operator: `uv run --locked python -I -m agent_harness.control_plane.operator --state-root <absolute owned root> --runtime-id runtime.main <operation> [--input request.json]`. Operations: `project-save`, `project-read`, `project-latest`, `snapshot-save`, `snapshot-read`, `runtime-start`, `runtime-stop`, `runtime-inspect`. Exit codes are listed in [docs/LOCAL_OPERATOR.md](docs/LOCAL_OPERATOR.md).
+- Operator: `uv run --locked python -I -m agent_harness.control_plane.operator --state-root <absolute owned root> --runtime-id runtime.main <operation> [--input request.json]`. Configuration and empty-owner operations are `project-save`, `project-read`, `project-latest`, `snapshot-save`, `snapshot-read`, `runtime-start`, `runtime-stop`, and `runtime-inspect`. Product owner operations are `product-runtime-start`, `product-runtime-stop`, and `product-runtime-inspect`. Exit codes are listed in [docs/LOCAL_OPERATOR.md](docs/LOCAL_OPERATOR.md).
 - `runtime-start` and `runtime-stop` take `--input` with `{"command": ...}`, a RuntimeCommand carrying `command_id`, `runtime_id`, `actor_ref`, `operation`, `target_generation`, `requested_at` and `deadline`. START uses the current last generation (0 on a new root); the owner becomes last + 1. STOP uses the owner's generation.
 - A failed or absent response does not prove the command did not persist. Retry only with the same immutable request. An unresolved START can launch an owner candidate on retry.
 - `runtime-inspect` is a non-atomic observation of owner, process, lock and `recovery_only`.
-- These commands start and stop only the empty owner (`agent_harness.runtime.empty_owner`), which executes no Task. A scratch-root round trip with no provider call gave owner generation 1 RUNNING, then STOPPED with the lock AVAILABLE.
+- `runtime-start` and `runtime-stop` operate only the empty owner (`agent_harness.runtime.empty_owner`), which executes no Task. A scratch-root round trip with no provider call gave owner generation 1 RUNNING, then STOPPED with the lock AVAILABLE.
+- `product-runtime-start`, `product-runtime-stop`, and `product-runtime-inspect` operate the existing Product Runtime resources. Product START defaults to `FIXED_FAKE_V1`; only `product-runtime-start --live-codex` selects the pinned Codex binary and `CODEX_PROCESS_BOUND_V1`. Product START/STOP require an immutable RuntimeCommand request. Inspect first to obtain `last_generation` for START or the current owner generation for STOP. If a command response is absent or unresolved, retry only the exact same request and selector. This provides an operator path; it does not grant live-use authorization or establish recovery acceptance.
 - Fixture owner: with `--fixture-root`, `POST /api/v1/runtime/start` and `/stop` launch the test-only fixture owner with the fake provider. Scenarios are SUCCESS, HOLD, UNSAFE_ACTION and PROVIDER_AUTH_ERROR. Output is fixture data, not product evidence.
-- Pinned live composition: `ProductLiveCodexComposition` (`src/agent_harness/runtime/product_live_composition.py`) is selected only by passing the object to the Product process controller in code. No flag, environment variable, CLI command or UI control selects it, so it is not selectable from the CLI yet.
+- Pinned live composition: `product-runtime-start --live-codex` is an explicit operator selection of `ProductLiveCodexComposition` (`src/agent_harness/runtime/product_live_composition.py`). It accepts only the pinned 0.166.0 release binary and retained provider settings. Live START remains separately gated by live-admission and authorization requirements.
 - Product START and STOP in the UI or API: not available yet. The Product Runtime page and `GET /api/v1/product/runtime/status` are read-only.
 - Recovery: no operator or API command clears `recovery_only` or reconciles an earlier generation. If `recovery_only` is `true`, do not treat the Runtime as clean.
 
@@ -1163,7 +1164,7 @@ Product routes under `/api/v1/product`:
 - `GET .../tasks/{task_id}/review-report?run_id=&artifact_id=&sha256=` and `GET .../tasks/{task_id}/artifacts/{artifact_id}` return verified content only.
 - `POST .../tasks/{task_id}/review` records APPROVED or REJECTED for one exact result (artifact ID and SHA-256) and returns after closure is verified. It never dispatches. A rejected review closes the Task as FAILED.
 
-The Tasks page in `/ui/?mode=product` offers the same actions, including the review report and approve or reject. No CLI, UI or API route starts the Product owner, so a queued submission is not executed on this path yet. Fixture Tasks (`POST /api/v1/projects/{project_id}/tasks` with a `scenario`) need an explicit fixture START and use only the fake provider.
+The Tasks page in `/ui/?mode=product` offers the same actions, including the review report and approve or reject. A queued Product submission is not dispatched until an operator explicitly starts the Product owner. Fixture Tasks (`POST /api/v1/projects/{project_id}/tasks` with a `scenario`) need an explicit fixture START and use only the fake provider.
 
 ### Unknown effects and RECOVERING
 

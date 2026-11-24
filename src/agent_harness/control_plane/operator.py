@@ -26,6 +26,11 @@ from agent_harness.runtime.empty_owner import (
     EmptyOwnerSpawnError,
     EmptyOwnerStorageError,
 )
+from agent_harness.runtime.product_process_controller import (
+    ProductRuntimeProcessController,
+    ProductRuntimeProcessControllerError,
+    ProductRuntimeProcessControllerInvalidInput,
+)
 from agent_harness.state.interfaces import (
     ProjectRevisionConflict,
     ProjectRevisionMissing,
@@ -46,6 +51,9 @@ _OPERATIONS = (
     "runtime-start",
     "runtime-stop",
     "runtime-inspect",
+    "product-runtime-start",
+    "product-runtime-stop",
+    "product-runtime-inspect",
 )
 _ID = TypeAdapter(OpaqueId)
 
@@ -93,6 +101,11 @@ def _parser() -> _Parser:
     parser.add_argument("--runtime-id", required=True)
     parser.add_argument("operation", choices=_OPERATIONS)
     parser.add_argument("--input", action="append")
+    parser.add_argument(
+        "--live-codex",
+        action="store_true",
+        help="explicitly select the pinned live Codex Product composition for Product START",
+    )
     return parser
 
 
@@ -196,12 +209,21 @@ def _validated_request(operation: str, raw: dict[str, Any], runtime_id: str) -> 
         "snapshot-read": _SnapshotRead,
         "runtime-start": _RuntimeCommandRequest,
         "runtime-stop": _RuntimeCommandRequest,
+        "product-runtime-start": _RuntimeCommandRequest,
+        "product-runtime-stop": _RuntimeCommandRequest,
     }
     model = request_types[operation].model_validate(raw)
-    if operation in ("runtime-start", "runtime-stop"):
+    if operation in (
+        "runtime-start",
+        "runtime-stop",
+        "product-runtime-start",
+        "product-runtime-stop",
+    ):
         request = model
         assert isinstance(request, _RuntimeCommandRequest)
-        expected_operation = "START" if operation == "runtime-start" else "STOP"
+        expected_operation = (
+            "START" if operation in ("runtime-start", "product-runtime-start") else "STOP"
+        )
         if (
             request.command.operation != expected_operation
             or request.command.runtime_id != runtime_id
@@ -261,13 +283,13 @@ def _inspection(value: Any) -> dict[str, Any]:
     return {
         "observed_at": value.observed_at.isoformat().replace("+00:00", "Z"),
         "observation_atomic": False,
-        "runtime_id": head.runtime_id,
-        "storage_revision": head.revision,
-        "last_generation": head.last_generation,
-        "recovery_only": head.recovery_only,
-        "owner": _owner(head.owner),
-        "start_command": _command(head.start_command),
-        "stop_command": _command(head.stop_command),
+        "runtime_id": None if head is None else head.runtime_id,
+        "storage_revision": None if head is None else head.revision,
+        "last_generation": None if head is None else head.last_generation,
+        "recovery_only": None if head is None else head.recovery_only,
+        "owner": None if head is None else _owner(head.owner),
+        "start_command": None if head is None else _command(head.start_command),
+        "stop_command": None if head is None else _command(head.stop_command),
         "process": (
             None
             if process is None
@@ -345,6 +367,41 @@ def _data_for(
     raise AssertionError("unhandled operation")
 
 
+def _product_data_for(
+    operation: str, controller: ProductRuntimeProcessController, model: ContractModel | None
+) -> tuple[str, Any, int]:
+    if operation == "product-runtime-inspect":
+        return "OK", _inspection(controller.inspect()), 0
+    assert isinstance(model, _RuntimeCommandRequest)
+    if operation == "product-runtime-start":
+        result = controller.start(model.command)
+    else:
+        result = controller.stop(model.command)
+    record = result.command
+    outcome = "UNKNOWN" if record is None else record.outcome
+    status, code = {
+        "SUCCEEDED": ("OK", 0),
+        "PENDING": ("UNRESOLVED", 6),
+        "UNKNOWN": ("UNRESOLVED", 6),
+        "REJECTED": ("COMMAND_FAILED", 7),
+        "FAILED": ("COMMAND_FAILED", 7),
+    }[outcome]
+    return (
+        status,
+        {
+            "command": None if record is None else _command(record),
+            "registration_receipt": (
+                None if result.registration_receipt is None else _json(result.registration_receipt)
+            ),
+            "inspection": _inspection(result.inspection),
+            "wait_status": result.wait_status,
+            "spawned_candidate": result.spawned_candidate,
+            "child_exit_code": result.child_exit_code,
+        },
+        code,
+    )
+
+
 _MESSAGES = {
     "INVALID_REQUEST": "The request is invalid.",
     "INPUT_IO": "The input could not be read safely.",
@@ -356,6 +413,7 @@ _MESSAGES = {
     "UNSUPPORTED_STORAGE": "The configuration store format is unsupported.",
     "CONTROL_STORAGE": "The Runtime control store is unavailable.",
     "SPAWN_FAILED": "The Runtime owner could not be spawned.",
+    "PRODUCT_RUNTIME_CONTROL": "The Product Runtime command could not be completed safely.",
     "OUTPUT_LIMIT": "The response exceeds the output limit.",
     "INTERNAL_ERROR": "The operation failed unexpectedly.",
 }
@@ -364,6 +422,10 @@ _MESSAGES = {
 def _error_code(error: Exception) -> str:
     if isinstance(error, (LocalControlServicePathError, EmptyOwnerPathError)):
         return "UNSAFE_STATE"
+    if isinstance(error, ProductRuntimeProcessControllerInvalidInput):
+        return "INVALID_REQUEST"
+    if isinstance(error, ProductRuntimeProcessControllerError):
+        return "PRODUCT_RUNTIME_CONTROL"
     if isinstance(
         error,
         (
@@ -452,18 +514,32 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv)
         operation = args.operation
+        if args.live_codex and operation != "product-runtime-start":
+            raise _InputError("INVALID_REQUEST")
         _ID.validate_python(args.runtime_id, strict=True)
         input_paths = args.input or []
-        if (operation == "runtime-inspect" and input_paths) or (
-            operation != "runtime-inspect" and len(input_paths) != 1
-        ):
+        inspect_operation = operation in ("runtime-inspect", "product-runtime-inspect")
+        if (inspect_operation and input_paths) or (not inspect_operation and len(input_paths) != 1):
             raise _InputError("INVALID_REQUEST")
         request: ContractModel | None = None
         if input_paths:
             raw = _read_input(input_paths[0])
             request = _validated_request(operation, raw, args.runtime_id)
-        service = LocalControlService(Path(args.state_root), args.runtime_id)
-        status, data, exit_code = _data_for(operation, service, request)
+        if operation.startswith("product-runtime-"):
+            composition = None
+            if args.live_codex:
+                from agent_harness.runtime.product_live_composition import (
+                    ProductLiveCodexComposition,
+                )
+
+                composition = ProductLiveCodexComposition()
+            controller = ProductRuntimeProcessController(
+                Path(args.state_root), args.runtime_id, _offline_composition=composition
+            )
+            status, data, exit_code = _product_data_for(operation, controller, request)
+        else:
+            service = LocalControlService(Path(args.state_root), args.runtime_id)
+            status, data, exit_code = _data_for(operation, service, request)
         envelope = _envelope(operation, status, data, None)
         encoded_size = len(
             json.dumps(envelope, ensure_ascii=True, separators=(",", ":")).encode("ascii")

@@ -26,6 +26,7 @@ from agent_harness.contracts.runtime import (
 from agent_harness.control_plane import operator
 from agent_harness.runtime.empty_owner import EmptyOwnerCommandResult, EmptyOwnerInspection
 from agent_harness.runtime.local import ProcessObservation
+from agent_harness.runtime.product_process_controller import ProductRuntimeProcessInspection
 from agent_harness.state.runtime_control import RuntimeControlHead
 
 
@@ -686,3 +687,71 @@ def test_command_outcome_exit_categories_through_main(
     assert envelope["status"] == status
     assert envelope["data"]["command"]["outcome"] == outcome
     assert "private retained reason" not in output.buffer.value.decode("ascii")
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_product_owner_start_selects_fake_by_default_and_live_only_explicitly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], live: bool
+) -> None:
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    request_path = tmp_path / "request.json"
+    request_path.write_text(
+        json.dumps({"command": encoded(command("command.operator.product", "START", 0))}),
+        encoding="utf-8",
+    )
+    constructions: list[object | None] = []
+
+    class FakeController:
+        def __init__(
+            self, state_root: Path, runtime_id: str, *, _offline_composition: object | None
+        ) -> None:
+            assert state_root == root
+            assert runtime_id == "runtime.operator"
+            constructions.append(_offline_composition)
+
+    monkeypatch.setattr(operator, "ProductRuntimeProcessController", FakeController)
+    monkeypatch.setattr(
+        operator,
+        "_product_data_for",
+        lambda operation, controller, model: ("OK", {"operation": operation}, 0),
+    )
+    argv = [
+        "--state-root",
+        str(root),
+        "--runtime-id",
+        "runtime.operator",
+        "product-runtime-start",
+        "--input",
+        str(request_path),
+    ]
+    if live:
+        argv.append("--live-codex")
+
+    assert operator.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "OK"
+    assert len(constructions) == 1
+    if live:
+        from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
+
+        assert type(constructions[0]) is ProductLiveCodexComposition
+    else:
+        assert constructions[0] is None
+
+
+def test_product_inspection_projection_preserves_unknown_head() -> None:
+    inspection = ProductRuntimeProcessInspection(
+        observed_at=datetime.now(UTC),
+        status="UNKNOWN",
+        head=None,
+        command=None,
+        process=None,
+        lock_status="UNKNOWN",
+    )
+
+    projected = operator._inspection(inspection)
+
+    assert projected["runtime_id"] is None
+    assert projected["storage_revision"] is None
+    assert projected["owner"] is None
+    assert projected["lock_status"] == "UNKNOWN"

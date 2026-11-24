@@ -2111,9 +2111,12 @@ API/browser flows, then separately authorized supported account actions; no nati
 
 ### M2-U3. Complete Product workflows and operating documentation
 
-Status: operating documentation minimum only in README "Operating the Product runtime"; see
+Status: operating documentation minimum is in README "Operating the Product runtime"; see
 [MASTER_PLAN section 333](MASTER_PLAN.md#333-m2-u3-operating-documentation-minimum-2026-11-24).
-The workflow UI acceptance, a Product owner start path, and unknown-effect reconciliation remain open.
+The supported Product owner CLI START/STOP path now defaults to `FIXED_FAKE_V1`, with an explicit
+pinned live Codex selector; see [MASTER_PLAN section 335](MASTER_PLAN.md#335-m2-u3-product-owner-operator-start-stop-path-2026-11-24).
+This does not establish live authorization, recovery acceptance, workflow UI acceptance, or
+unknown-effect reconciliation; those remain open.
 
 Depends on: T1, W2 and U1-U2 contracts; live controls remain gated by S2/T2.
 Boundary: existing `control_plane/web/` tokens/components and Product API integration, README and
