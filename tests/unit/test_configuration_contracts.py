@@ -335,8 +335,12 @@ def test_overrides_and_extension_pins_must_be_complete_and_resolvable(
 
 def test_machine_schema_exposes_versioned_snapshot_and_global_instructions() -> None:
     schema = ConfigurationSnapshot.model_json_schema()
+    serialization_schema = ConfigurationSnapshot.model_json_schema(mode="serialization")
 
     assert schema["properties"]["schema_version"]["const"] == 1
     assert "global_instructions" in schema["properties"]
+    assert serialization_schema["type"] == "object"
+    assert "global_instructions" in serialization_schema["properties"]
+    assert "developer_tool_policy_sha256" in serialization_schema["properties"]
     assert "schema_version" in schema["$defs"]["GlobalInstructionBundle"]["properties"]
     assert "revision" in schema["$defs"]["GlobalInstructionBundle"]["properties"]
