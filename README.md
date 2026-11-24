@@ -1179,7 +1179,7 @@ The Tasks page in `/ui/?mode=product` offers the same actions, including the rev
 - The Developer and Reviewer/Tester Roles are not activated in a product catalog. The Reviewer workflow runs offline with fake Roles only ([MASTER_PLAN section 332](docs/MASTER_PLAN.md#332-m2-w2-offline-workflow-wiring-slices-2-5-collapsed-no-graph-2026-11-24)).
 - Quota: no observation is stored, so quota and billing class are shown as UNKNOWN.
 - Credit use is off. `allow_credit_use` is displayed, but its control is disabled; the spending guard is not implemented.
-- Runner limits: `max_steps_per_run` defaults to 4. A full three-round Reviewer workflow needs at least 6 Steps (the source comment in `core/product_runner_workflow.py` also mentions turns; the default `max_model_turns_per_task` is 8, which already covers 6). Limits are Project catalog settings; no supported command changes them yet.
+- Runner limits: `max_steps_per_run` defaults to 4. A Task whose pinned snapshot contains a Reviewer/Tester Agent gets effective minimums of 6 Steps and 8 model turns for the bounded workflow; the stored Project settings are unchanged. Tasks without that Agent keep their configured limits.
 - Further reading: [M2 delivery plan, card M2-U3](docs/M2_DELIVERY_PLAN.md), [Codex credential provisioning protocol](docs/CODEX_SECRET_PROVISIONING_PROTOCOL.md), [Reviewer/Tester role](docs/roles/reviewer-tester.md), [Developer control handoff](docs/DEVELOPER_CONTROL_HANDOFF.md).
 
 ## Keep this README current

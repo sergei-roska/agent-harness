@@ -122,6 +122,22 @@ async def test_exhausted_rounds_and_unchanged_result_reach_user_review(tmp_path:
     assert len(unchanged.bundle().steps) == 3
 
 
+async def test_reviewer_snapshot_gets_minimum_effective_run_limits(tmp_path: Path) -> None:
+    env = make_env(tmp_path, limits=(3, 4, 4), reviewer=True)
+    await submit(env)
+    limits = await env.runner._effective_run_limits(env.bundle())
+    assert limits.max_steps_per_run == 6
+    assert limits.max_model_turns_per_task == 8
+    assert env.catalog.get_limits(env.key().project_id).max_steps_per_run == 4
+
+    for version in (1, 2, 3):
+        developer(env, version)
+        reviewer(env, "REJECT")
+    assert (await env.runner.run(env.key())).status == "WAITING_FOR_APPROVAL"
+    assert len(env.bundle().steps) == 6
+    assert len(env.bundle().attempts) == 6
+
+
 class LostAck(Exception):
     pass
 

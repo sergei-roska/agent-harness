@@ -2580,7 +2580,7 @@ class ProductRunner(ReviewerWorkflowMixin):
         if isinstance(other, NoEligibleAgent):
             return _Next(outcome=await self._wait_for_quota(head, other.reset_hint))
         scope = bundle.run.scope
-        limits = await self._call(self._catalog.get_limits, self._project_id)
+        limits = await self._effective_run_limits(bundle)
         if len(bundle.steps) >= limits.max_steps_per_run:
             target = with_retired_empty_step(
                 bundle, step_id=step.step_id, end_reason="LIMIT_REACHED", now=self._now()
@@ -2628,7 +2628,7 @@ class ProductRunner(ReviewerWorkflowMixin):
             raise RunnerBlocked("the failed Attempt has no settled invocation evidence")
         klass = failure_class(invocation)
         quota_until = await self._quota_exclusions(bundle)
-        limits = await self._call(self._catalog.get_limits, self._project_id)
+        limits = await self._effective_run_limits(bundle)
         check = LimitCheck(
             attempts_in_step=len(attempts),
             steps=len(bundle.steps),

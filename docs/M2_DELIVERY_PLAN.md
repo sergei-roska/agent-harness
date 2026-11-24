@@ -2052,6 +2052,7 @@ in the Product runner loop) are implemented offline with fake Roles, collapsed i
 driven by the runner loop without a graph; slice 6 (graph) and slice 7 (live dispatch, Role
 activation) stay open. See [MASTER_PLAN section
 332](MASTER_PLAN.md#332-m2-w2-offline-workflow-wiring-slices-2-5-collapsed-no-graph-2026-11-24).
+Pinned snapshots containing a Reviewer/Tester Agent get effective minimum limits of 6 Steps and 8 model turns; stored Project settings and other Tasks' limits are unchanged.
 Depends on: accepted W1 definition and role enforcement, R1 and T1; live operation also needs S2
 and each Role's separate activation. Boundary: proposed product LangGraph workflow, Task/Run
 projection and checkpoint reconciliation; existing single-Step runner remains a reusable component.

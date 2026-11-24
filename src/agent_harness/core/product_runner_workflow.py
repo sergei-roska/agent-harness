@@ -276,13 +276,25 @@ class ReviewerWorkflowMixin:
         raise RunnerRefused("the Reviewer/Tester Role is not active; no Reviewer Step is created")
 
     async def _require_capacity(self, bundle: ExecutionBundle) -> None:
-        """The workflow does not enlarge the Run limits (three rounds need six Steps and turns)."""
-        limits = await self._call(self._catalog.get_limits, self._project_id)
+        """Check the pinned Task's effective Run limits before creating a Role Step."""
+        limits = await self._effective_run_limits(bundle)
         if (
             len(bundle.steps) >= limits.max_steps_per_run
             or await self._model_turns(bundle) >= limits.max_model_turns_per_task
         ):
             raise RunnerBlocked("a Run limit prevents the next Role Step")
+
+    async def _effective_run_limits(self, bundle: ExecutionBundle) -> Any:
+        """Give pinned Reviewer/Tester Tasks the capacity for their bounded workflow."""
+        limits = await self._call(self._catalog.get_limits, self._project_id)
+        if not reviewer_workflow_enabled(bundle.snapshot):
+            return limits
+        return limits.model_copy(
+            update={
+                "max_steps_per_run": max(limits.max_steps_per_run, 6),
+                "max_model_turns_per_task": max(limits.max_model_turns_per_task, 8),
+            }
+        )
 
     @staticmethod
     def _latest(derivation: Derivation) -> _Latest:
