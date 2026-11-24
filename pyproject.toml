@@ -24,6 +24,7 @@ dev = [
     "mypy>=1.15,<2",
     "pytest>=8.3,<9",
     "pytest-asyncio>=1,<2",
+    "pytest-timeout>=2.3,<3",
     "ruff>=0.11,<1",
 ]
 
@@ -45,3 +46,4 @@ mypy_path = "src"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+timeout = 120

@@ -6382,3 +6382,7 @@ Branch `feat/m2-product-reconcile-operator`. The local operator adds `product-at
 ## 337. M2-W2 effective limits for pinned Reviewer/Tester Tasks (2026-11-24)
 
 Reviewer workflow Tasks whose pinned snapshot contains a `role.reviewer_tester` Agent now get effective minimums of 6 Steps and 8 model turns. Project catalog settings remain unchanged; Tasks without that Agent keep their configured limits. A focused fake workflow check completes all three Reviewer rounds from stored limits of 4 Steps and 4 turns. No live provider or Task was used.
+
+## 338. Pytest per-test timeout (2026-11-24)
+
+Added `pytest-timeout` 2.4.0 to the dev group and locked it. Pytest now enforces 120 seconds per test; the combined full three-round and unchanged-result Reviewer workflow test has a justified 180-second override because it exercises two complete Task paths. Checks: `uv sync --locked`; the marked test passed (1 test, 145.64 seconds); scoped Ruff lint/format and `git diff --check` passed. No live provider or Product Task.

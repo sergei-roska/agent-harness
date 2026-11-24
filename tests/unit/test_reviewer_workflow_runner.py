@@ -100,6 +100,8 @@ async def test_reject_rework_approve_reaches_user_review_once(tmp_path: Path) ->
     assert closed.status == "CLOSED" and closed.task_state == "COMPLETED"
 
 
+# Exercises a full three-round workflow and a separate unchanged-result workflow.
+@pytest.mark.timeout(180)
 async def test_exhausted_rounds_and_unchanged_result_reach_user_review(tmp_path: Path) -> None:
     env = make_env(tmp_path / "rounds", limits=LIMITS, reviewer=True)
     await submit(env)
