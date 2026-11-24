@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Literal, TypedDict, cast
 
 import pytest
+from codex_credential_support import seed_eligible
 from product_runner_support import reading
 from test_codex_process_use import _manager_root_identity, _observation_v2
 from test_codex_process_use_recovery import _manager_snapshot
@@ -2485,6 +2486,7 @@ async def _exercise_private_generation_task_owner_child(
             self.request = request
             self.attempt = attempt
             selected = pins.resolve(request.scope.project_id, request.profile_id)
+            seed_eligible(Path(selected.capsule.profiles_root.path), request.profile_id)
             lock = acquire_profile_lock_only(
                 Path(selected.capsule.profiles_root.path), request.profile_id
             )
@@ -4125,7 +4127,8 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
     final_anchor_change: str,
 ) -> None:
     root = _valid_root(tmp_path)
-    provider_digest, _profiles_root = _configure_codex_capsule(root)
+    provider_digest, profiles_root = _configure_codex_capsule(root)
+    seed_eligible(profiles_root, "profile.codex")
     resources = ProductRuntimeResourceFactory(
         root, RUNTIME, expected_provider_runtime_digest=provider_digest
     ).open_existing()
