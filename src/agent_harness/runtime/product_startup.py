@@ -44,12 +44,13 @@ class ProductRuntimeStartupError(Exception):
 def _composition_basis(composition: object | None) -> str | None:
     if composition is None:
         return None
+    from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
     from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
     from agent_harness.runtime.product_systemd_fake_composition import (
         ProductSystemdFakeComposition,
     )
 
-    if type(composition) is ProductOfflineComposition:
+    if type(composition) in (ProductOfflineComposition, ProductLiveCodexComposition):
         return "CODEX_PROCESS_BOUND_V1"
     if type(composition) is ProductSystemdFakeComposition:
         return "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
@@ -86,6 +87,9 @@ def start_product_runtime(
             "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
         )
         if process_bound:
+            from agent_harness.runtime.product_live_composition import (
+                ProductLiveCodexComposition,
+            )
             from agent_harness.runtime.product_offline_composition import (
                 ProductOfflineComposition,
             )
@@ -93,12 +97,12 @@ def start_product_runtime(
                 ProductSystemdFakeComposition,
             )
 
-            expected_composition = (
-                ProductSystemdFakeComposition
+            expected_compositions = (
+                (ProductSystemdFakeComposition,)
                 if expected_launch_binding.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
-                else ProductOfflineComposition
+                else (ProductOfflineComposition, ProductLiveCodexComposition)
             )
-            if type(_offline_composition) is not expected_composition:
+            if type(_offline_composition) not in expected_compositions:
                 raise ProductRuntimeStartupError(
                     "process-bound START requires its exact private composition"
                 )
@@ -111,6 +115,9 @@ def start_product_runtime(
                     "manager capture alone cannot select process-bound START"
                 )
         if _offline_composition is not None:
+            from agent_harness.runtime.product_live_composition import (
+                ProductLiveCodexComposition,
+            )
             from agent_harness.runtime.product_offline_composition import (
                 ProductOfflineComposition,
             )
@@ -121,6 +128,7 @@ def start_product_runtime(
             if type(_offline_composition) not in (
                 ProductOfflineComposition,
                 ProductSystemdFakeComposition,
+                ProductLiveCodexComposition,
             ):
                 raise ProductRuntimeStartupError("private offline composition is invalid")
             if _composition_basis(_offline_composition) != expected_launch_binding.execution_basis:

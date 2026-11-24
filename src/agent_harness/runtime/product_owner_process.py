@@ -136,6 +136,13 @@ def _systemd_test_main(argv: Sequence[str] | None = None) -> int:
     return _main(argv, offline_composition=ProductSystemdFakeComposition())
 
 
+def _live_main(argv: Sequence[str] | None = None) -> int:
+    """Explicit live child bootstrap: pinned real Codex binary, never the default."""
+    from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
+
+    return _main(argv, offline_composition=ProductLiveCodexComposition())
+
+
 def _main(argv: Sequence[str] | None, *, offline_composition: object | None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)

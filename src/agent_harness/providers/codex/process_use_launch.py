@@ -269,6 +269,7 @@ async def journaled_spawn_scoped(
     fake_composition_selected = False
     offline_test_composition: ProductOfflineComposition | None = None
     if offline_composition is not None:
+        from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
         from agent_harness.runtime.product_offline_composition import (
             ProductOfflineComposition,
         )
@@ -292,6 +293,8 @@ async def journaled_spawn_scoped(
             _unit_observer = offline_composition.observe_exact_unit
             _spawn = offline_composition.spawn_fake_app_server
         elif type(offline_composition) is ProductSystemdFakeComposition:
+            offline_composition.validate_process_use(scope, argv, env, cwd)
+        elif type(offline_composition) is ProductLiveCodexComposition:
             offline_composition.validate_process_use(scope, argv, env, cwd)
         else:
             raise LaunchBoundaryUnavailableError("offline process-use composition is invalid")

@@ -42,15 +42,22 @@ _MAX_CHILD_CANDIDATES = 16
 _ID = TypeAdapter(OpaqueId)
 
 
+def _is_live_composition(composition: object | None) -> bool:
+    from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
+
+    return type(composition) is ProductLiveCodexComposition
+
+
 def _selected_execution_basis(composition: object | None) -> str:
     if composition is None:
         return "FIXED_FAKE_V1"
+    from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
     from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
     from agent_harness.runtime.product_systemd_fake_composition import (
         ProductSystemdFakeComposition,
     )
 
-    if type(composition) is ProductOfflineComposition:
+    if type(composition) in (ProductOfflineComposition, ProductLiveCodexComposition):
         return "CODEX_PROCESS_BOUND_V1"
     if type(composition) is ProductSystemdFakeComposition:
         return "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
@@ -115,6 +122,9 @@ class ProductRuntimeProcessController:
             raise ProductRuntimeProcessControllerInvalidInput("state_root must be a pathlib.Path")
         try:
             if _offline_composition is not None:
+                from agent_harness.runtime.product_live_composition import (
+                    ProductLiveCodexComposition,
+                )
                 from agent_harness.runtime.product_offline_composition import (
                     ProductOfflineComposition,
                 )
@@ -125,6 +135,7 @@ class ProductRuntimeProcessController:
                 if type(_offline_composition) not in (
                     ProductOfflineComposition,
                     ProductSystemdFakeComposition,
+                    ProductLiveCodexComposition,
                 ):
                     raise ValueError("offline test composition is invalid")
             valid_runtime_id = _ID.validate_python(runtime_id)
@@ -313,6 +324,10 @@ class ProductRuntimeProcessController:
                 receipt = self._service.register_systemd_test_start(
                     command, composition=self._offline_composition
                 )
+            elif _is_live_composition(self._offline_composition):
+                receipt = self._service.register_live_start(
+                    command, composition=self._offline_composition
+                )
             else:
                 receipt = self._service.register_offline_test_start(
                     command, composition=self._offline_composition
@@ -394,7 +409,11 @@ class ProductRuntimeProcessController:
             else (
                 "agent_harness.runtime.product_systemd_test_owner_process"
                 if binding.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
-                else "agent_harness.runtime.product_offline_owner_process"
+                else (
+                    "agent_harness.runtime.product_live_owner_process"
+                    if _is_live_composition(self._offline_composition)
+                    else "agent_harness.runtime.product_offline_owner_process"
+                )
             )
         )
         if binding.execution_basis in (

@@ -604,6 +604,7 @@ class ProductRuntimeGeneration:
         _offline_composition: Any = None,
     ) -> ProductRuntimeGeneration:
         """Prepare code-owned process-bound runners for an already RUNNING owner."""
+        from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
         from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
         from agent_harness.runtime.product_systemd_fake_composition import (
             ProductSystemdFakeComposition,
@@ -612,6 +613,7 @@ class ProductRuntimeGeneration:
         if type(_offline_composition) not in (
             ProductOfflineComposition,
             ProductSystemdFakeComposition,
+            ProductLiveCodexComposition,
         ):
             raise ProductRuntimeGenerationError(
                 "process-bound owner requires the complete private offline composition"
@@ -622,7 +624,8 @@ class ProductRuntimeGeneration:
             )
         selected_basis = (
             "CODEX_PROCESS_BOUND_V1"
-            if type(_offline_composition) is ProductOfflineComposition
+            if type(_offline_composition)
+            in (ProductOfflineComposition, ProductLiveCodexComposition)
             else "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
         )
         retained_owner = resources.control.get_head().owner
@@ -811,12 +814,13 @@ class ProductRuntimeGeneration:
         ProcessBoundaryContext,
         CodexRunnerComposition,
     ]:
+        from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
         from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
         from agent_harness.runtime.product_systemd_fake_composition import (
             ProductSystemdFakeComposition,
         )
 
-        if type(offline_composition) is ProductOfflineComposition:
+        if type(offline_composition) in (ProductOfflineComposition, ProductLiveCodexComposition):
             selected_basis = "CODEX_PROCESS_BOUND_V1"
         elif type(offline_composition) is ProductSystemdFakeComposition:
             selected_basis = "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"

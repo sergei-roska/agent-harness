@@ -8,7 +8,7 @@ import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal, cast
 
 from agent_harness.contracts import ConfigurationSnapshot
 from agent_harness.contracts.evaluation import UserReviewPlan, product_task_input_sha256
@@ -253,17 +253,18 @@ def recover_abandoned_product_generation(
         )
     process_bound_capsule: RecoveryCapsuleV2 | None = None
     if owner.execution_basis in _PROCESS_BOUND_EXECUTION_BASES:
+        from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
         from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
         from agent_harness.runtime.product_systemd_fake_composition import (
             ProductSystemdFakeComposition,
         )
 
-        expected_composition = (
-            ProductSystemdFakeComposition
+        expected_compositions = (
+            (ProductSystemdFakeComposition,)
             if owner.execution_basis == "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
-            else ProductOfflineComposition
+            else (ProductOfflineComposition, ProductLiveCodexComposition)
         )
-        if type(offline_composition) is not expected_composition:
+        if type(offline_composition) not in expected_compositions:
             return ProductRecoveryAssessment(
                 "GLOBAL_UNSAFE", detail="owner execution basis and composition differ"
             )
@@ -279,7 +280,7 @@ def recover_abandoned_product_generation(
                 "GLOBAL_UNSAFE", detail="process-bound capsule or journal is unavailable"
             )
         try:
-            offline_composition.validate_capsule(process_bound_capsule)
+            cast(Any, offline_composition).validate_capsule(process_bound_capsule)
         except Exception:
             return ProductRecoveryAssessment(
                 "GLOBAL_UNSAFE", detail="retained fake AppServer identity changed"

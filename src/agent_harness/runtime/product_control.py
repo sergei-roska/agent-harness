@@ -148,6 +148,29 @@ class ProductRuntimeCommandService:
             command.model_copy(update={"execution_basis": "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"})
         )
 
+    def register_live_start(
+        self, command: RuntimeCommand, *, composition: object
+    ) -> RuntimeControlReceipt:
+        """Register an explicitly owner-selected live START for the pinned Codex binary."""
+        from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
+
+        if type(composition) is not ProductLiveCodexComposition:
+            raise ProductRuntimeCommandError("live composition is invalid")
+        if (
+            not isinstance(command, RuntimeCommand)
+            or command.operation != "START"
+            or command.runtime_id != self._runtime_id
+            or command.execution_basis not in (None, "CODEX_PROCESS_BOUND_V1")
+        ):
+            raise ProductRuntimeCommandError("live START input is invalid")
+        try:
+            composition.validate_service(self, command)
+        except Exception as error:
+            raise ProductRuntimeCommandError("live composition pins are invalid") from error
+        return self._register_validated(
+            command.model_copy(update={"execution_basis": "CODEX_PROCESS_BOUND_V1"})
+        )
+
     def _register_validated(self, command: RuntimeCommand) -> RuntimeControlReceipt:
         """Persist a command whose execution basis was selected by an allowed private path."""
 

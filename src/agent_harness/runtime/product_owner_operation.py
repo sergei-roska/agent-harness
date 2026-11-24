@@ -577,6 +577,9 @@ class ProductOwnerOperationCoordinator:
                 raise ProductOwnerOperationError("generation source differs from coordinator")
         self._generation_source = generation_source
         if offline_composition is not None:
+            from agent_harness.runtime.product_live_composition import (
+                ProductLiveCodexComposition,
+            )
             from agent_harness.runtime.product_offline_composition import (
                 ProductOfflineComposition,
             )
@@ -587,6 +590,7 @@ class ProductOwnerOperationCoordinator:
             if type(offline_composition) not in (
                 ProductOfflineComposition,
                 ProductSystemdFakeComposition,
+                ProductLiveCodexComposition,
             ):
                 raise ProductOwnerOperationError("offline process-use composition is invalid")
         self._offline_composition = offline_composition
@@ -598,9 +602,9 @@ class ProductOwnerOperationCoordinator:
         self._fake_composition_selected = self._fake_composition is not None
         if offline_composition is not None:
             expected_basis = (
-                "CODEX_PROCESS_BOUND_V1"
-                if self._fake_composition_selected
-                else "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+                "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1"
+                if type(offline_composition) is ProductSystemdFakeComposition
+                else "CODEX_PROCESS_BOUND_V1"
             )
             pins_to_check = pins.entries if type(pins) is ProductOwnerOperationPinSet else ()
             selected_pins = (

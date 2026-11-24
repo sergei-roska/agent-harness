@@ -6269,3 +6269,28 @@ final pre-spawn identity recheck refuses but quarantines only at the next gate c
 invalidation-persistence failure leaves an ELIGIBLE record usable while reads work (deviation from
 the protocol, owner decision pending); a same-uid process in the child's parent directory could
 forge the store, so it is not tamper-evident. S1 remains open.
+
+## 326. M2 live Codex composition for CODEX_PROCESS_BOUND_V1 (2026-11-24)
+
+Branch `feat/m2-live-composition`. `ProductLiveCodexComposition`
+(`runtime/product_live_composition.py`) is the owner-selected live composition: real systemd and
+process-use ports (as in the systemd test composition), `CODEX_PROCESS_BOUND_V1` basis, and
+`validate_binary` accepts only
+`/home/sr/.codex/packages/standalone/releases/0.166.0-x86_64-unknown-linux-musl/bin/codex` (exact
+path, no symlinks, regular file, owned by the running user, not group/world-writable, user-executable;
+settings `cli_version` must equal the 0.166.0 pin; the capsule content digest is checked by the
+existing physical-identity verification). It never executes the binary. Fake binaries and any other
+path are refused. Fake-specific argv checks (fake wrapper bytes, fixture `HOME`/cwd layout) live in
+`ProductOfflineComposition.validate_process_use` and are untouched; the live composition applies the
+real equivalents (argv[0] equals the capsule Codex path and the pin, `HOME == cwd` inside the
+capsule profile root).
+
+Selection is explicit only: the controller must be given a `ProductLiveCodexComposition` (registers
+via `register_live_start`, launches `runtime/product_live_owner_process`, no flag or environment
+fallback). `product_owner_process.main` and ordinary Product START stay `FIXED_FAKE_V1`. Startup,
+recovery, generation, owner operation and process-use launch accept the new type for basis V1.
+Tradeoff: V1 now has two accepted composition types (fake and live); each refuses the other's binary.
+No live run, no spawn, no credential use; the binary is not exercised. Offline tests: refusal of
+fake and unpinned paths, default selection unchanged. Pre-existing 19 failures in
+`test_product_runtime_recovery.py` (missing `submissions` attribute) were seen on develop and are
+unrelated.
