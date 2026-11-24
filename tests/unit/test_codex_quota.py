@@ -231,6 +231,27 @@ async def test_auth_file_replacement_after_preflight_prevents_quota_spawn(
     assert not rig.log.exists()
 
 
+async def test_quota_launch_identity_change_after_eligibility_check_refuses_before_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = Rig(tmp_path)
+    settings = rig.settings({"account": CHATGPT, "rateLimits": body()})
+    require_credential = quota_module._require_quota_credential
+
+    def require_then_replace_auth(root: Path, profile_id: str) -> Any:
+        grant = require_credential(root, profile_id)
+        auth_file = prepare_profile_home(root, profile_id).codex_home / "auth.json"
+        auth_file.unlink()
+        auth_file.write_text("offline replacement marker", encoding="ascii")
+        auth_file.chmod(0o600)
+        return grant
+
+    monkeypatch.setattr(quota_module, "_require_quota_credential", require_then_replace_auth)
+    with pytest.raises(CodexQuotaCredentialNotEligibleError):
+        await observe_codex_quota(settings, "p1", clock=lambda: NOW)
+    assert not rig.pid_file.exists() and not rig.log.exists()
+
+
 async def test_exhausted_by_reached_type_uses_latest_full_window_reset(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     snap = snapshot(
@@ -1340,6 +1361,26 @@ async def test_owner_quota_mismatches_refuse_before_lock_or_launch(
         )
     assert port.launches == []
     assert port.resolutions == []
+
+
+async def test_owner_quota_ineligible_credential_refuses_before_launch_or_quota_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, _capsule = _owner_quota_settings(tmp_path)
+    port = _QuotaPort(_owner_streams())
+    seed_eligible(settings.profiles_root, "alpha")
+    break_eligibility(settings.profiles_root, "alpha", "QUARANTINED")
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("ineligible credential must refuse before launch preparation")
+
+    monkeypatch.setattr(quota_module, "prepare_launch", forbidden)
+    with pytest.raises(CodexQuotaCredentialNotEligibleError):
+        await observe_codex_quota_owner(
+            settings, "alpha", "quota.observation.ineligible", cast(OwnerProcessUsePort, port)
+        )
+    assert port.launches == [] and port.resolutions == []
+    assert port.auth_checked == []
 
 
 async def test_owner_quota_typed_prelaunch_refusal_releases_lock(

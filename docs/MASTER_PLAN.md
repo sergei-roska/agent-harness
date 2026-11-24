@@ -6394,3 +6394,10 @@ Three closure tests attempted to rewrite terminal Run or Attempt facts after per
 ## 340. Consolidate Reviewer workflow runner coverage (2026-11-24)
 
 Removed the duplicate three-round Task from the combined regression. The minimum-limits runner test verifies six Steps/Attempts and WAITING_FOR_APPROVAL. The separate unchanged-result runner test verifies that the runner creates no extra round and that a user REJECTED decision closes the Task as FAILED. The existing reject/rework/approve runner test still verifies closure as COMPLETED. The 180-second override is no longer needed. The two focused tests passed together under the 120-second per-test default (2 passed in 83.02 seconds); scoped Ruff, format, mypy and diff checks passed. No live provider or Task was used.
+
+## 341. M2-S1c offline credential boundary regressions (2026-11-24)
+
+Added focused fake/disposable tests proving the owner quota eligibility gate and the Task and quota
+launch-identity confirmations refuse before provider spawn or quota use. Checks: the three focused
+tests passed; touched-file Ruff lint/format and mypy passed. No live provider, model turn, or Task was
+used. M2-S1 live admission remains open.

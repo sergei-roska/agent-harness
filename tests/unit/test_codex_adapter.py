@@ -81,6 +81,7 @@ from agent_harness.providers.codex.client import (
     TerminationReport,
     external_session_join_receipt_matches,
 )
+from agent_harness.providers.codex.credential_eligibility import require_eligible_credential
 from agent_harness.providers.codex.identity import IDENTITY
 from agent_harness.providers.codex.launch import (
     ProfileHolder,
@@ -91,7 +92,11 @@ from agent_harness.providers.codex.launch import (
     stop_unit_and_prove_empty,
     try_lock_profile,
 )
-from agent_harness.providers.codex.profile_home import CodexLaunchSpec, prepare_launch
+from agent_harness.providers.codex.profile_home import (
+    CodexLaunchSpec,
+    prepare_launch,
+    prepare_profile_home,
+)
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2, capsule_sha256
 from agent_harness.runtime.product_process_use_pump import (
     ProductProcessUseRequestCancelled,
@@ -3548,6 +3553,27 @@ async def test_changed_auth_file_quarantines_the_profile_and_stays_refused(rig: 
         with pytest.raises(CodexCredentialNotEligibleError) as info:
             await rig.run()
         assert info.value.reason == expected
+    assert not rig.pidfile.exists() and not rig.log.exists()
+
+
+async def test_launch_identity_change_after_eligibility_check_refuses_before_spawn(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.scenario()
+
+    def require_then_replace_auth(*args: Any, **kwargs: Any) -> Any:
+        grant = require_eligible_credential(*args, **kwargs)
+        auth_file = prepare_profile_home(rig.profiles, "profile.fixture").codex_home / "auth.json"
+        auth_file.write_text("offline replacement marker", encoding="ascii")
+        auth_file.chmod(0o600)
+        return grant
+
+    monkeypatch.setattr(
+        "agent_harness.providers.codex.adapter.require_eligible_credential",
+        require_then_replace_auth,
+    )
+    with pytest.raises(CodexCredentialNotEligibleError):
+        await rig.run()
     assert not rig.pidfile.exists() and not rig.log.exists()
 
 
