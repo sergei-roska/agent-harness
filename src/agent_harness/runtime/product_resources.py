@@ -1216,6 +1216,7 @@ class ProductRuntimeResourceFactory:
         *,
         expected_provider_runtime_digest: str = "ABSENT",
         execution_basis: RuntimeExecutionBasis | None = None,
+        allow_queue_only_agent_bindings: bool = False,
         allow_invocation_migrations: bool = True,
     ) -> None:
         self._state_root = state_root
@@ -1241,6 +1242,9 @@ class ProductRuntimeResourceFactory:
         ):
             raise ValueError("execution_basis is unsupported")
         self._execution_basis = execution_basis
+        if type(allow_queue_only_agent_bindings) is not bool:
+            raise ValueError("allow_queue_only_agent_bindings must be a bool")
+        self._allow_queue_only_agent_bindings = allow_queue_only_agent_bindings
         if type(allow_invocation_migrations) is not bool:
             raise ValueError("allow_invocation_migrations must be a bool")
         self._allow_invocation_migrations = allow_invocation_migrations
@@ -1316,6 +1320,8 @@ class ProductRuntimeResourceFactory:
                 execution_basis = self._execution_basis
             elif control_head.owner is not None:
                 execution_basis = control_head.owner.execution_basis or "FIXED_FAKE_V1"
+            elif self._allow_queue_only_agent_bindings:
+                execution_basis = None
             else:
                 execution_basis = "FIXED_FAKE_V1"
             bindings_data = self._validate_bindings(
@@ -1462,17 +1468,18 @@ class ProductRuntimeResourceFactory:
         configuration: SQLiteConfigurationStore,
         catalog: SQLiteProductCatalog,
         *,
-        execution_basis: RuntimeExecutionBasis,
+        execution_basis: RuntimeExecutionBasis | None,
     ) -> tuple[tuple[str, str, ProjectRepositoryRecord], ...]:
         if catalog.test_only_opt_in:
             raise ProductResourceBindingError("TEST_ONLY catalog opt-in is forbidden")
         stored_roles = catalog.list_roles()
         stored_agents = catalog.list_agents()
-        provider_id = (
-            FakeProviderAdapter.identity.provider_id
-            if execution_basis == "FIXED_FAKE_V1"
-            else PROVIDER_ID
-        )
+        if execution_basis == "FIXED_FAKE_V1":
+            provider_ids = {FakeProviderAdapter.identity.provider_id}
+        elif execution_basis is None:
+            provider_ids = {FakeProviderAdapter.identity.provider_id, PROVIDER_ID}
+        else:
+            provider_ids = {PROVIDER_ID}
         validated: list[tuple[str, str, ProjectRepositoryRecord]] = []
         for requested in observation.manifest.projects:
             project = configuration.get_latest_project(requested.project_id)
@@ -1499,7 +1506,7 @@ class ProductRuntimeResourceFactory:
                 and item.status == "PRODUCT"
                 and item.agent.role_id == requested.role_id
                 and item.agent.role_revision == role.definition.role.revision
-                and item.agent.provider_id == provider_id
+                and item.agent.provider_id in provider_ids
             )
             if not agent_ids:
                 raise ProductResourceBindingError("Project has no eligible Agent for Runtime basis")

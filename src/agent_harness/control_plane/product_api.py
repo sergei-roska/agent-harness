@@ -1394,6 +1394,7 @@ def open_existing_product_task_submission_service(
             state_root,
             runtime_id,
             expected_provider_runtime_digest=before.provider_runtime_digest,
+            allow_queue_only_agent_bindings=True,
             allow_invocation_migrations=False,
         ).open_existing()
         resources.validate()

@@ -14,8 +14,10 @@ from fastapi.testclient import TestClient
 from test_product_runtime_resource_factory import (
     PROJECTS,
     RUNTIME,
+    _configure_codex_capsule,
     _runtime_command,
     _startup_root,
+    _valid_root,
 )
 
 from agent_harness.contracts import GlobalInstructionBundle, RunScope
@@ -26,13 +28,62 @@ from agent_harness.control_plane.product_api import (
     open_existing_product_task_submission_service,
 )
 from agent_harness.core.product_runner import ProductRunner
-from agent_harness.core.product_runner_types import QuotaReading
+from agent_harness.core.product_runner_types import AdapterContext, QuotaReading
 from agent_harness.core.product_snapshot import build_product_snapshot
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.runtime.local import LocalOwnerLock
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessController
-from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+from agent_harness.runtime.product_resources import (
+    ProductRuntimeResourceFactory,
+    ProductRuntimeResources,
+)
+from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
 from agent_harness.state.tasks import TaskKey
+
+
+def test_product_api_composes_codex_only_catalog_before_first_owner(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path, invocation_version=4)
+    owner_lock = LocalOwnerLock(root).acquire()
+    owner_lock.close()
+    provider_digest, _profiles_root = _configure_codex_capsule(root, selected=False)
+    configuration = SQLiteConfigurationStore(root / "configuration.sqlite")
+    project_id = PROJECTS[0]
+    previous = configuration.get_latest_project(project_id)
+    assert previous is not None
+    configuration.save_project_revision(
+        previous.model_copy(
+            update={
+                "config_revision": previous.config_revision + 1,
+                "enabled_agent_ids": ("agent.codex",),
+            }
+        ),
+        previous.config_revision,
+    )
+
+    service = open_existing_product_task_submission_service(
+        root,
+        RUNTIME,
+        snapshot_selector=PinnedProductTaskSnapshotSelector(
+            (ProductTaskSnapshotBinding(project_id, 2, "snapshot.codex-only"),)
+        ),
+    )
+
+    resources = cast(ProductRuntimeResources, service._resources)
+    assert resources.provider_runtime_observation.digest == provider_digest
+    runner = cast(ProductRunner, resources.bindings[0].runner)
+    catalog = resources.catalog
+    agent = catalog.get_agent("agent.codex")
+    profile = catalog.get_profile("profile.codex")
+    assert agent is not None and profile is not None
+    adapter = runner._adapter_factory(
+        AdapterContext(
+            task_key=TaskKey(project_id=project_id, task_id="task.codex-only"),
+            agent=agent.agent,
+            profile=profile.profile,
+            workspace_resolver=lambda _reference: root,
+        )
+    )
+    assert isinstance(adapter, FakeProviderAdapter)
 
 
 def test_product_submission_survives_response_loss_and_reconciles_through_fixed_fake_owner(

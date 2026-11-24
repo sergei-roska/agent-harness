@@ -98,12 +98,14 @@ def test_existing_composition_uses_pinned_resources_without_migration_or_start(
             runtime_id: str,
             *,
             expected_provider_runtime_digest: str,
+            allow_queue_only_agent_bindings: bool,
             allow_invocation_migrations: bool,
         ) -> None:
             calls["factory"] = (
                 state_root,
                 runtime_id,
                 expected_provider_runtime_digest,
+                allow_queue_only_agent_bindings,
                 allow_invocation_migrations,
             )
 
@@ -131,7 +133,7 @@ def test_existing_composition_uses_pinned_resources_without_migration_or_start(
     assert service._runtime_head_reader is calls["command_service"]
     assert service._expected_runtime_id == "runtime.local"
     assert calls["command"] == (tmp_path, "runtime.local")
-    assert calls["factory"] == (tmp_path, "runtime.local", "a" * 64, False)
+    assert calls["factory"] == (tmp_path, "runtime.local", "a" * 64, True, False)
     assert calls["pin_count"] == 2
     assert calls["open_count"] == 1
     assert calls.get("head_reads", 0) == 0
