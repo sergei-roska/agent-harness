@@ -6385,8 +6385,12 @@ Reviewer workflow Tasks whose pinned snapshot contains a `role.reviewer_tester` 
 
 ## 338. Pytest per-test timeout (2026-11-24)
 
-Added `pytest-timeout` 2.4.0 to the dev group and locked it. Pytest now enforces 120 seconds per test; the combined full three-round and unchanged-result Reviewer workflow test has a justified 180-second override because it exercises two complete Task paths. Checks: `uv sync --locked`; the marked test passed (1 test, 145.64 seconds); scoped Ruff lint/format and `git diff --check` passed. No live provider or Product Task.
+Added `pytest-timeout` 2.4.0 to the dev group and locked it. Pytest enforces 120 seconds per test. The 180-second override for the combined three-round and unchanged-result workflow test was later removed after test consolidation; see section 340. The marked combined test passed before consolidation (1 test, 145.64 seconds). No live provider or Product Task.
 
 ## 339. Repair stale closure and publication race fixtures (2026-11-24)
 
 Three closure tests attempted to rewrite terminal Run or Attempt facts after persistence; the ExecutionStore preservation contract now rejects those writes first, so the cases assert that conflict instead. Two artifact-publication F1-window fixtures attempted to append a PENDING Step and Attempt in one write; they now perform the valid Step write followed by the Attempt write and retain the intended race. `uv run --locked pytest -q tests/unit/test_product_closure.py` passed 59 tests and `uv run --locked pytest -q tests/unit/test_artifact_publication.py` passed 77 tests. Ruff lint/format, mypy on both test files, `git diff --check`, and ASCII diff checks passed. No source behavior changed or live action occurred.
+
+## 340. Consolidate Reviewer workflow runner coverage (2026-11-24)
+
+Removed the duplicate three-round Task from the combined regression. The minimum-limits runner test verifies six Steps/Attempts and WAITING_FOR_APPROVAL. The separate unchanged-result runner test verifies that the runner creates no extra round and that a user REJECTED decision closes the Task as FAILED. The existing reject/rework/approve runner test still verifies closure as COMPLETED. The 180-second override is no longer needed. The two focused tests passed together under the 120-second per-test default (2 passed in 83.02 seconds); scoped Ruff, format, mypy and diff checks passed. No live provider or Task was used.

@@ -100,28 +100,20 @@ async def test_reject_rework_approve_reaches_user_review_once(tmp_path: Path) ->
     assert closed.status == "CLOSED" and closed.task_state == "COMPLETED"
 
 
-# Exercises a full three-round workflow and a separate unchanged-result workflow.
-@pytest.mark.timeout(180)
-async def test_exhausted_rounds_and_unchanged_result_reach_user_review(tmp_path: Path) -> None:
-    env = make_env(tmp_path / "rounds", limits=LIMITS, reviewer=True)
-    await submit(env)
-    for version in (1, 2, 3):
-        developer(env, version)
-        reviewer(env, "REJECT")
-    outcome = await env.runner.run(env.key())
-    assert outcome.status == "WAITING_FOR_APPROVAL"
-    assert len(env.bundle().steps) == 6  # three rounds, two rework returns, no fourth Developer
-    assert env.head().task.state == "WAITING_FOR_APPROVAL"
-    closed = await env.runner.record_review(env.key(), decision="REJECTED", actor_id="user.owner")
-    assert closed.task_state == "FAILED"
-
-    unchanged = make_env(tmp_path / "unchanged", limits=LIMITS, reviewer=True)
+async def test_unchanged_result_reaches_user_review_without_another_round(
+    tmp_path: Path,
+) -> None:
+    unchanged = make_env(tmp_path, limits=LIMITS, reviewer=True)
     await submit(unchanged)
     developer(unchanged, 1)
     reviewer(unchanged, "REJECT")
     developer(unchanged, 1)  # same bytes: no new commit, so no further review round
     assert (await unchanged.runner.run(unchanged.key())).status == "WAITING_FOR_APPROVAL"
     assert len(unchanged.bundle().steps) == 3
+    closed = await unchanged.runner.record_review(
+        unchanged.key(), decision="REJECTED", actor_id="user.owner"
+    )
+    assert closed.status == "CLOSED" and closed.task_state == "FAILED"
 
 
 async def test_reviewer_snapshot_gets_minimum_effective_run_limits(tmp_path: Path) -> None:

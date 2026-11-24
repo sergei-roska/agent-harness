@@ -976,7 +976,7 @@ The Control Plane remains available while Runtime is stopped. It manages configu
 | Verification | `pytest`, fake-provider/process fixtures, relevant failure-path and UI checks |
 | Later scaling | PostgreSQL or multiple workers only when justified by operational needs |
 
-The lock currently resolves FastAPI 0.161.1, Uvicorn 0.54.0, Pydantic 2.14.1, LangGraph 1.2.16, and `langgraph-checkpoint-sqlite` 3.1.2. LangSmith 0.14.12 is a direct pinned runtime dependency for scoped tracing suppression in the offline bridge. HTTPX 0.28.1, langchain-core 1.7.0, Ruff 0.17.2, mypy 1.20.2, pytest 8.4.2, pytest-asyncio 1.4.0, and pytest-timeout 2.4.0 are in the development group. Pytest has a 120-second per-test timeout; the combined three-round Reviewer workflow test has a 180-second override. `uv.lock` fixes transitive versions. These versions have compatibility evidence only for the focused checks below; provider support and product behavior remain unverified. The host Python 3.14 interpreter is not used by this project.
+The lock currently resolves FastAPI 0.161.1, Uvicorn 0.54.0, Pydantic 2.14.1, LangGraph 1.2.16, and `langgraph-checkpoint-sqlite` 3.1.2. LangSmith 0.14.12 is a direct pinned runtime dependency for scoped tracing suppression in the offline bridge. HTTPX 0.28.1, langchain-core 1.7.0, Ruff 0.17.2, mypy 1.20.2, pytest 8.4.2, pytest-asyncio 1.4.0, and pytest-timeout 2.4.0 are in the development group. Pytest enforces a 120-second per-test timeout. `uv.lock` fixes transitive versions. These versions have compatibility evidence only for the focused checks below; provider support and product behavior remain unverified. The host Python 3.14 interpreter is not used by this project.
 
 ## First release and later work
 

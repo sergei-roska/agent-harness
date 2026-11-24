@@ -2054,8 +2054,9 @@ activation) stay open. See [MASTER_PLAN section
 332](MASTER_PLAN.md#332-m2-w2-offline-workflow-wiring-slices-2-5-collapsed-no-graph-2026-11-24).
 Pinned snapshots containing a Reviewer/Tester Agent get effective minimum limits of 6 Steps and 8
 model turns; stored Project settings and other Tasks' limits are unchanged.
-The development test setup now enforces a 120-second per-test timeout; the combined three-round and
-unchanged-result runner case uses a 180-second marker because it executes two workflow paths.
+The development test setup enforces a 120-second per-test timeout. The three-round minimum-limits
+and unchanged-result plus rejected-review runner checks now run as separate tests under that default;
+see MASTER_PLAN section 340.
 Stale focused fixtures were repaired: closure cases now expect the ExecutionStore to reject forged
 terminal-history rewrites, and publication race fixtures append a Step and its Attempt in separate
 valid writes. `test_product_closure.py` passes 59 tests and `test_artifact_publication.py` passes 77.
