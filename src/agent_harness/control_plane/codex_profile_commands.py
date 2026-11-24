@@ -44,8 +44,8 @@ Provisioning (the Harness never logs in; run this yourself in a terminal):
      home; the pinned binary is the 0.166.0 release path)
   2. codex-profile observe <profile>   (QUARANTINED/ABSENT -> PRESENT_UNVERIFIED)
   3. codex-profile verify <profile>    (PRESENT_UNVERIFIED -> ELIGIBLE; live provider call, no turn)
-A token refresh during verify rewrites auth.json and quarantines the profile under the current
-rules; then run observe and verify again.
+A token refresh made by the Harness's own use under the profile lock keeps the profile ELIGIBLE
+(reason PROVIDER_REFRESH_OBSERVED); a foreign or unsafe change quarantines it.
 """
 
 
