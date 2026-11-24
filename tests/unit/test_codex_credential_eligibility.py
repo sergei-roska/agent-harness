@@ -660,6 +660,29 @@ async def test_file_changed_before_verification_is_rebound_to_the_new_identity(
     assert record.auth_file_identity != old
 
 
+async def test_file_changed_since_eligible_quarantines_without_verifying(root: Path) -> None:
+    store = _put_in_state(root, "ELIGIBLE")
+    _replace_auth_file(root)
+    verifier = FakeVerifier("SUCCESS")
+    lock = _lock(root)
+    try:
+        with pytest.raises(CredentialVerificationRefused) as info:
+            await verify_authentication(root, PID, lock, verifier)
+    finally:
+        lock.release()
+    assert info.value.code == "AUTH_FILE_CHANGED" and verifier.calls == []
+    record = store.read()
+    assert record.state == "QUARANTINED" and record.reason_code == "AUTH_FILE_CHANGED"
+    connection = sqlite3.connect(root / PID / STORE_FILE_NAME)
+    try:
+        states = [
+            row[0] for row in connection.execute("SELECT state FROM history ORDER BY revision")
+        ]
+    finally:
+        connection.close()
+    assert states.count("ELIGIBLE") == 1 and states[-1] == "QUARANTINED"
+
+
 @pytest.mark.parametrize("state", ("ABSENT", "QUARANTINED"))
 async def test_verification_refuses_absent_and_quarantined_before_the_verifier(
     root: Path, state: str

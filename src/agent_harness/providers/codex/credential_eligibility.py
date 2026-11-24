@@ -299,8 +299,9 @@ async def verify_authentication(
         raise refuse(_code_for(error)) from None
     if record.state not in ("PRESENT_UNVERIFIED", "ELIGIBLE"):
         raise refuse(f"STATE_{record.state}", record.state)
+    started_eligible = record.state == "ELIGIBLE"
     try:
-        if record.state == "ELIGIBLE":
+        if started_eligible:
             # Durable invalidation precedes everything else; no verifier call without it.
             record = store.transition(
                 expected_revision=record.revision,
@@ -319,6 +320,15 @@ async def verify_authentication(
             )
             raise refuse(code, "PRESENT_UNVERIFIED")
         if observed != record.auth_file_identity:
+            if started_eligible:
+                # A rewritten file under an ELIGIBLE record is never rebound or verified.
+                store.transition(
+                    expected_revision=record.revision,
+                    to_state="QUARANTINED",
+                    reason_code="AUTH_FILE_CHANGED",
+                    auth_file_identity=observed,
+                )
+                raise refuse("AUTH_FILE_CHANGED", "PRESENT_UNVERIFIED")
             record = store.transition(
                 expected_revision=record.revision,
                 to_state="PRESENT_UNVERIFIED",
