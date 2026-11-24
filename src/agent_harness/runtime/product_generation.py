@@ -33,6 +33,7 @@ from agent_harness.providers.codex.client import (
     LaunchSpec,
     external_session_join_receipt_matches,
 )
+from agent_harness.providers.codex.developer import DeveloperControlSettings
 from agent_harness.providers.codex.launch import ProfileLock, ScopeLaunch
 from agent_harness.providers.codex.manager_context import (
     ManagerAnchorSnapshot,
@@ -99,6 +100,7 @@ from agent_harness.runtime.product_resources import (
     _fake_quota_observer,
 )
 from agent_harness.runtime.product_scheduler import ProductProjectBinding
+from agent_harness.state.product_catalog import ProductCatalog
 from agent_harness.state.runtime_control import (
     BeginStop,
     RequireRecovery,
@@ -121,6 +123,17 @@ def _current_account_profile(
 def _current_account_hash(resources: ProductRuntimeResources, profile_id: str) -> str | None:
     record = resources.catalog.get_profile(profile_id)
     return None if record is None else record.account_id_sha256
+
+
+def _offline_developer_control_settings(
+    offline_composition: object, catalog: ProductCatalog
+) -> DeveloperControlSettings | None:
+    """Keep Developer policy wiring exclusive to the private fake composition."""
+    from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+
+    if type(offline_composition) is not ProductOfflineComposition:
+        return None
+    return offline_composition._developer_control_settings(catalog)
 
 
 def _resolve_owner_profile_pin(
@@ -906,6 +919,9 @@ class ProductRuntimeGeneration:
                 cli_version=provider.settings.cli_version,
                 scope=provider.settings.scope,
                 client_limits=provider.settings.client_limits,
+                developer_control=_offline_developer_control_settings(
+                    offline_composition, resources.catalog
+                ),
                 process_use_capsule=capsule,
                 process_use_journal=resources.invocations,
             )

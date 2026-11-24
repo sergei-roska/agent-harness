@@ -20,12 +20,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from agent_harness.core.developer_tools import DeveloperToolPolicy
 from agent_harness.providers.codex.cgroup_v2 import (
     CgroupSubtreePopulatedNonempty,
     CgroupV2ProfileScopeEntry,
     CgroupV2ProfileScopeInventory,
     CgroupV2SubtreeSnapshot,
 )
+from agent_harness.providers.codex.developer import DeveloperControlSettings
 from agent_harness.providers.codex.launch import ScopeLaunch
 from agent_harness.providers.codex.manager_context import (
     ManagerAnchorSnapshot,
@@ -112,12 +114,38 @@ class ProductOfflineComposition:
     _fake_binary_path: str | None = None
     _fake_binary_sha256: str | None = None
     _retained_processes: dict[int, asyncio.subprocess.Process] | None = None
+    _developer_binding_root: Path | None = None
+    _developer_policies: tuple[DeveloperToolPolicy, ...] = ()
 
     def __post_init__(self) -> None:
         if self._launch_intents is None:
             self._launch_intents = {}
         if self._retained_processes is None:
             self._retained_processes = {}
+        if not isinstance(self._developer_policies, tuple) or any(
+            not isinstance(policy, DeveloperToolPolicy) for policy in self._developer_policies
+        ):
+            raise TypeError("offline Developer policies must be an immutable policy tuple")
+        if self._developer_binding_root is not None and (
+            not isinstance(self._developer_binding_root, Path)
+            or not self._developer_binding_root.is_absolute()
+        ):
+            raise ValueError("offline Developer binding root must be an explicit absolute Path")
+        if (self._developer_binding_root is None) != (not self._developer_policies):
+            raise ValueError("offline Developer policy and binding root must be supplied together")
+
+    def _developer_control_settings(self, catalog: Any) -> DeveloperControlSettings | None:
+        """Build controls only from the explicit private offline fixture inputs."""
+        if self._fixed_identity != "PRODUCT_OFFLINE_FAKE_COMPOSITION_V1":
+            raise ValueError("offline composition identity changed")
+        if not self._developer_policies:
+            return None
+        assert self._developer_binding_root is not None
+        return DeveloperControlSettings(
+            catalog=catalog,
+            binding_root=self._developer_binding_root,
+            policies=self._developer_policies,
+        )
 
     def retain_launch_intent(
         self,
