@@ -2047,6 +2047,11 @@ or Role activation is claimed. See [MASTER_PLAN section 260](MASTER_PLAN.md#260-
 Slice 1 of the recorded seven-slice plan, a pure unwired round model, is independently reviewed and
 merged (`8f2f309`); storage, graph wiring and activation remain open. See [MASTER_PLAN section
 321](MASTER_PLAN.md#321-m2-w2-slice-1-pure-reviewer-workflow-round-model-2026-11-12).
+Slices 2-5 (canonical artifacts, state derivation, cross-Role handoff writer, role-boundary outcome
+in the Product runner loop) are implemented offline with fake Roles, collapsed into one change and
+driven by the runner loop without a graph; slice 6 (graph) and slice 7 (live dispatch, Role
+activation) stay open. See [MASTER_PLAN section
+332](MASTER_PLAN.md#332-m2-w2-offline-workflow-wiring-slices-2-5-collapsed-no-graph-2026-11-24).
 Depends on: accepted W1 definition and role enforcement, R1 and T1; live operation also needs S2
 and each Role's separate activation. Boundary: proposed product LangGraph workflow, Task/Run
 projection and checkpoint reconciliation; existing single-Step runner remains a reusable component.

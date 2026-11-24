@@ -1,7 +1,9 @@
 # M2 Developer to Reviewer/Tester workflow proposal
 
 Status: independently reviewed and user-approved on 2026-11-10. This document defines the M2-W2
-workflow contract; implementation remains pending its dependencies. It does not implement or activate either Role, authorize a Task, or establish
+workflow contract. Implementation status (2026-11-24): slices 1-5 are implemented offline with fake
+Roles (MASTER_PLAN sections 321 and 332); slice 6 (graph) and slice 7 (live dispatch, Role
+activation) remain open. It does not activate either Role, authorize a Task, or establish
 live-provider eligibility.
 
 The proposal builds on the individually approved [Reviewer/Tester v1](roles/reviewer-tester.md),
