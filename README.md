@@ -16,6 +16,9 @@ An offline process-bound reconciliation regression exercises the stopped-owner c
 ProductRunner using disposable state and a fake systemd/process-use boundary. It confirms the Task
 remains RECOVERING after the USER decision; it does not establish live Codex or systemd behavior.
 See [MASTER_PLAN section 342](docs/MASTER_PLAN.md#342-m2-u3-process-bound-attempt-reconciliation-offline-2026-11-24).
+Process-bound resource binding selects eligible Project Agents from the exact START basis; reopened
+resources use the persisted owner basis, while the default remains fixed fake. Offline evidence only;
+see [MASTER_PLAN section 345](docs/MASTER_PLAN.md#345-m2-process-bound-resource-binding-by-runtime-basis-2026-11-24).
 Task detail exposes a metadata-only review candidate when the selected result is unambiguous. A
 separate API reads its verified canonical report. The UI can show that report and explicitly approve
 or reject it; a rejected review closes the Task as FAILED. Exact decision retries retain their original

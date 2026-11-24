@@ -6413,3 +6413,7 @@ An isolated operator subprocess started the fixed-fake Product owner over dispos
 ## 344. Product infrastructure-only root provisioning checkpoint (2026-11-24)
 
 Added explicit `product-runtime-provision` for an absent state-root target. It creates the ten empty current-format stores, owner lock and fixed shared directories in private staging, validates them, and atomically publishes without replacing a target. It creates no manifest, Project/catalog bindings, Role, Agent, profile, credentials, Task or provider settings; the response says `ready_for_start: false`. Four focused operator tests cover empty provisioning, existing-target refusal, injected pre-publication cleanup, and refusal to replace a target created before publish. Product START still needs separately approved catalog and manifest setup.
+
+## 345. M2 process-bound resource binding by Runtime basis (2026-11-24)
+
+Resource validation now selects eligible Project Agents from the explicit START launch basis; reopened resources fall back to the persisted owner basis, and paths without either remain `FIXED_FAKE_V1`. Startup passes its exact launch basis into composition. A disposable Codex-only Project regression opens through the fake Codex fixture, while the existing Codex-config-pinned test still confirms fixed-fake composition stays fake. Focused tests: 2 passed; touched-file Ruff lint/format and diff checks passed. No owner, Task, live provider, or model turn was run.

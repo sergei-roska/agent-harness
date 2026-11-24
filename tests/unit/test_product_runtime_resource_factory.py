@@ -826,6 +826,32 @@ def test_provider_runtime_config_is_pinned_separately_and_stays_fake_only(
     assert adapter.identity.provider_id == "provider.fake"
 
 
+def test_process_bound_basis_accepts_codex_only_project_agents(tmp_path: Path) -> None:
+    root, _command, provider_digest, _binding = _process_bound_start_inputs(tmp_path)
+    configuration = SQLiteConfigurationStore(root / "configuration.sqlite")
+    for project_id in PROJECTS:
+        previous = configuration.get_latest_project(project_id)
+        assert previous is not None
+        configuration.save_project_revision(
+            previous.model_copy(
+                update={
+                    "config_revision": previous.config_revision + 1,
+                    "enabled_agent_ids": ("agent.codex",),
+                }
+            ),
+            previous.config_revision,
+        )
+
+    resources = ProductRuntimeResourceFactory(
+        root,
+        RUNTIME,
+        expected_provider_runtime_digest=provider_digest,
+        execution_basis="CODEX_PROCESS_BOUND_V1",
+    ).open_existing()
+
+    assert tuple(binding.project_id for binding in resources.bindings) == PROJECTS
+
+
 def test_provider_runtime_binding_mismatch_precedes_store_migration(tmp_path: Path) -> None:
     root = _valid_root(tmp_path, invocation_version=2)
     _write_provider_runtime_config(root)

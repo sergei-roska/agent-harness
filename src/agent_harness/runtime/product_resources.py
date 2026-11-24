@@ -21,6 +21,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter,
 
 from agent_harness.contracts.common import OpaqueId
 from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
+from agent_harness.contracts.runtime import RuntimeExecutionBasis
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import QuotaReading
 from agent_harness.core.workspaces import WorkspaceManager, WorkspaceSettings
@@ -1214,6 +1215,7 @@ class ProductRuntimeResourceFactory:
         runtime_id: str,
         *,
         expected_provider_runtime_digest: str = "ABSENT",
+        execution_basis: RuntimeExecutionBasis | None = None,
         allow_invocation_migrations: bool = True,
     ) -> None:
         self._state_root = state_root
@@ -1232,6 +1234,13 @@ class ProductRuntimeResourceFactory:
                 "provider-runtime launch digest is invalid"
             )
         self._expected_provider_runtime_digest = expected_provider_runtime_digest
+        if execution_basis is not None and execution_basis not in (
+            "FIXED_FAKE_V1",
+            "CODEX_PROCESS_BOUND_V1",
+            "CODEX_PROCESS_BOUND_SYSTEMD_TEST_V1",
+        ):
+            raise ValueError("execution_basis is unsupported")
+        self._execution_basis = execution_basis
         if type(allow_invocation_migrations) is not bool:
             raise ValueError("allow_invocation_migrations must be a bool")
         self._allow_invocation_migrations = allow_invocation_migrations
@@ -1292,7 +1301,26 @@ class ProductRuntimeResourceFactory:
                 lambda: SQLiteProductCatalog(paths.product_catalog, test_only_opt_in=False)
             )
             execution = construct(lambda: SQLiteExecutionStore(paths.execution, configuration))
-            bindings_data = self._validate_bindings(observation, configuration, catalog)
+            control = construct(
+                lambda: SQLiteRuntimeControlStore(
+                    paths.runtime_control,
+                    self._runtime_id,
+                    mode="PRODUCT_DISPATCH",
+                    existing_only=True,
+                )
+            )
+            control_head = control.get_head()
+            if control.mode != "PRODUCT_DISPATCH" or control_head.runtime_id != self._runtime_id:
+                raise ProductResourceStoreError("Runtime control identity does not match")
+            if self._execution_basis is not None:
+                execution_basis = self._execution_basis
+            elif control_head.owner is not None:
+                execution_basis = control_head.owner.execution_basis or "FIXED_FAKE_V1"
+            else:
+                execution_basis = "FIXED_FAKE_V1"
+            bindings_data = self._validate_bindings(
+                observation, configuration, catalog, execution_basis=execution_basis
+            )
             if invocation_version == 2:
                 construct(
                     lambda: migrate_provider_invocation_store_v2_to_v3(paths.invocations, execution)
@@ -1345,19 +1373,6 @@ class ProductRuntimeResourceFactory:
                     content_store=artifacts,
                 )
             )
-            control = construct(
-                lambda: SQLiteRuntimeControlStore(
-                    paths.runtime_control,
-                    self._runtime_id,
-                    mode="PRODUCT_DISPATCH",
-                    existing_only=True,
-                )
-            )
-            if (
-                control.mode != "PRODUCT_DISPATCH"
-                or control.get_head().runtime_id != self._runtime_id
-            ):
-                raise ProductResourceStoreError("Runtime control identity does not match")
         except ProductResourceError:
             raise
         except Exception as error:
@@ -1446,11 +1461,18 @@ class ProductRuntimeResourceFactory:
         observation: ProductManifestObservation,
         configuration: SQLiteConfigurationStore,
         catalog: SQLiteProductCatalog,
+        *,
+        execution_basis: RuntimeExecutionBasis,
     ) -> tuple[tuple[str, str, ProjectRepositoryRecord], ...]:
         if catalog.test_only_opt_in:
             raise ProductResourceBindingError("TEST_ONLY catalog opt-in is forbidden")
         stored_roles = catalog.list_roles()
         stored_agents = catalog.list_agents()
+        provider_id = (
+            FakeProviderAdapter.identity.provider_id
+            if execution_basis == "FIXED_FAKE_V1"
+            else PROVIDER_ID
+        )
         validated: list[tuple[str, str, ProjectRepositoryRecord]] = []
         for requested in observation.manifest.projects:
             project = configuration.get_latest_project(requested.project_id)
@@ -1477,10 +1499,10 @@ class ProductRuntimeResourceFactory:
                 and item.status == "PRODUCT"
                 and item.agent.role_id == requested.role_id
                 and item.agent.role_revision == role.definition.role.revision
-                and item.agent.provider_id == FakeProviderAdapter.identity.provider_id
+                and item.agent.provider_id == provider_id
             )
             if not agent_ids:
-                raise ProductResourceBindingError("Project has no eligible offline Role Agent")
+                raise ProductResourceBindingError("Project has no eligible Agent for Runtime basis")
             resolved = catalog.resolve_enabled_set(agent_ids)
             if not any(
                 item.definition.role.role_id == requested.role_id

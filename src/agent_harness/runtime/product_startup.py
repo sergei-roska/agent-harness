@@ -78,6 +78,7 @@ def start_product_runtime(
             state_root,
             runtime_id,
             expected_provider_runtime_digest=expected_launch_binding.provider_runtime_digest,
+            execution_basis=expected_launch_binding.execution_basis,
         ).open_existing()
         _require_launch_binding(resources, owner_lock, expected_launch_binding)
         head = resources.control.get_head()
