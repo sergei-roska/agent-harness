@@ -6209,7 +6209,7 @@ remains open.
 
 The accepted amendment from section 320 is implemented on branch
 `feat/m2-p3-manager-root-attestation` (commits `b4e3230` and `cb7b72b` on top of the amendment
-commits) and is not merged: independent implementation review is pending. The branch replaces the
+commits) and is merged into `develop` (rebased, commits `e54ab1c` and `24df055`). The change replaces the
 manager namespace descriptors with the eight-step attestation, adds `ManagerAttestationError` with
 closed reasons, writes only `CodexProvenEmptyProcessUseV2` (V1 frozen read-only, golden V1 bytes
 pinned, mixing refused), routes all eight retained-identity comparisons through one helper, and
@@ -6229,7 +6229,14 @@ retained identity 10, scope launch 33, unit stopper 10, unit observer 46, proces
 `test_product_runtime_recovery.py` and six failures plus one hang in
 `test_product_runtime_resource_factory.py` that fail identically on `346bc75`; these pre-existing
 failures are not yet diagnosed. Not run: full suite and the source-external wheel smoke. This is
-the first passing real systemd/cgroup owner evidence, but it is unreviewed and does not close P3.
+the first passing real systemd/cgroup owner evidence, but it does not close P3.
+
+Review and merge (2026-11-24): an independent Opus review found no production-code defect
+(ACCEPT WITH FIXES, docs and skip-reason fixes applied). The change is merged into `develop` by
+fast-forward after a rebase that dropped the duplicate amendment commits. Unreproduced: the
+reviewer did not repeat the real-host installed-wheel systemd runs, and a clean idle-host matrix
+run is not required under the relaxed working rules. The 19 plus 7 unrelated failures above are
+owned by `fix/m2-product-runtime-tests`.
 
 ## 325. M2-S1c Codex credential eligibility gate implemented, pending review (2026-11-12)
 

@@ -43,7 +43,7 @@ from agent_harness.runtime.product_systemd_fake_composition import (
 
 @pytest.mark.skipif(
     not USER_MANAGER_AVAILABLE or not PIDFD_OPEN_AVAILABLE or not MANAGER_CONTEXT_AVAILABLE,
-    reason="requires a reachable user manager, pidfd support, and manager namespace access",
+    reason="requires a real user systemd manager and pidfd support",
 )
 def test_installed_wheel_systemd_abandoned_owner_recovery_appends_v2_proven_empty(
     tmp_path: Path,

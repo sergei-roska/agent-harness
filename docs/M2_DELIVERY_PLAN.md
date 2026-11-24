@@ -918,7 +918,7 @@ manager/unit/cgroup evidence, validates the complete stable journal, and appends
 generation lease and invocation, and must be consumed by an issuer-backed port under generation
 admission before proof-dependent Task writes.
 
-The proposed amendment keeps durable `PROVEN_EMPTY` unavailable to ordinary success/abort cleanup;
+The accepted amendment keeps durable `PROVEN_EMPTY` unavailable to ordinary success/abort cleanup;
 the distinct active recovery pass may append it under its fresh profile recovery lock. It must not
 infer Task success from `RESOLVED` or bypass normal prior-generation recovery after process death.
 
@@ -1538,10 +1538,11 @@ never observed or stopped and fences recovery, an authorized action with an UNKN
 parks the Task without replay, and a process-bound crash before START registration. The serial
 installed-wheel matrix command is now documented in the process-boundary protocol; a clean run on
 an idle host is still required. The host cannot open `/proc/<user-manager>/ns/*` unprivileged
-(`cap_wake_alarm` on the user manager), so production `CODEX_PROCESS_BOUND_V1` launch, stop and
-recovery fail closed and the installed systemd owner test skips. An unprivileged manager-root
-attestation amendment passed independent security review. See [MASTER_PLAN sections
-320](MASTER_PLAN.md#320-m2-p3-host-finding-user-manager-namespaces-are-not-readable-unprivileged-2026-11-12),
+(`cap_wake_alarm` on the user manager). The unprivileged manager-root attestation that replaces
+the namespace descriptors is implemented and merged into `develop`; an independent review found no
+production-code defect. Unreproduced: the reviewer did not repeat the real-host installed-wheel
+systemd runs, and a clean idle-host matrix run is not required under the relaxed rules. See
+[MASTER_PLAN sections 320](MASTER_PLAN.md#320-m2-p3-host-finding-user-manager-namespaces-are-not-readable-unprivileged-2026-11-12),
 [323](MASTER_PLAN.md#323-m2-p3-unknown-unit-unknown-effect-and-process-bound-before-intent-coverage-2026-11-12)
 and [324](MASTER_PLAN.md#324-m2-p3-manager-root-attestation-implementation-status-2026-11-12).
 

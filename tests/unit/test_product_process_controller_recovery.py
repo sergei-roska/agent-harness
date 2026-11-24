@@ -973,7 +973,7 @@ def test_systemd_test_owner_refuses_cross_mode_recovery_before_host_or_task_obse
 
 @pytest.mark.skipif(
     not USER_MANAGER_AVAILABLE or not PIDFD_OPEN_AVAILABLE or not MANAGER_CONTEXT_AVAILABLE,
-    reason="requires a reachable user manager, pidfd support, and manager namespace access",
+    reason="requires a real user systemd manager and pidfd support",
 )
 def test_installed_wheel_systemd_fake_owner_observes_scope_and_drains_stop(
     tmp_path: Path,

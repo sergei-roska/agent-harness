@@ -913,12 +913,12 @@ ordering in Recovery ordering steps 3-4 and use revalidation before relying on f
 
 ## Exact process-scope journal
 
-> Proposed amendment (2026-11-12): the statements in this section and in the read-only
-> manager/process anchor section that require matching manager and observer cgroup and mount
-> namespace identities, and the V1 `CodexProvenEmptyProcessUse` evidence fields that record them,
-> are superseded for new evidence by the
-> [unprivileged manager-root attestation amendment](#unprivileged-manager-root-attestation-amendment-proposed-2026-11-12)
-> once it is accepted. The text below is retained as accepted history.
+> Accepted and implemented amendment (2026-11-12): the statements in this section and in the
+> read-only manager/process anchor section that require matching manager and observer cgroup and
+> mount namespace identities, and the V1 `CodexProvenEmptyProcessUse` evidence fields that record
+> them, are superseded for new evidence by the
+> [unprivileged manager-root attestation amendment](#unprivileged-manager-root-attestation-amendment-accepted-2026-11-12)
+> The text below is retained as accepted history.
 
 ### Current standalone Codex implementation status (2026-11-07)
 
@@ -1102,11 +1102,11 @@ validation, lock ordering, event append, and `PROVEN_EMPTY` composition remain s
 
 ## Read-only manager/process anchor
 
-> Proposed amendment (2026-11-12): the manager namespace descriptor comparison and reopen checks
-> in this section cannot succeed for an unprivileged process on the supported host and are
-> superseded by the
-> [unprivileged manager-root attestation amendment](#unprivileged-manager-root-attestation-amendment-proposed-2026-11-12)
-> once accepted. The text below is retained as accepted history.
+> Accepted and implemented amendment (2026-11-12): the manager namespace descriptor comparison and
+> reopen checks in this section cannot succeed for an unprivileged process on the supported host
+> and are superseded by the
+> [unprivileged manager-root attestation amendment](#unprivileged-manager-root-attestation-amendment-accepted-2026-11-12)
+> The text below is retained as accepted history.
 
 The offline `pinned_manager_anchor` verifies the capsule-pinned `systemctl` bytes, copies them into
 an immutable sealed executable snapshot, and runs that snapshot through `/proc/self/fd` with a
@@ -1254,13 +1254,15 @@ uv venv --python 3.13.12 "$work/venv"
 uv pip sync --python "$work/venv/bin/python" "$work/requirements.txt"
 uv pip install --python "$work/venv/bin/python" --no-deps "$work"/wheel/agent_harness-*.whl
 env -u PYTHONPATH -u PYTHONHOME "$work/venv/bin/python" -m pytest -p no:cacheprovider -rs -q \
-  tests/unit/test_product_process_controller_recovery.py -k installed_wheel
+  tests/unit/test_product_process_controller_recovery.py \
+  tests/unit/test_systemd_manager_attestation_host.py -k installed_wheel
 ```
 
 The selector `installed_wheel` covers every P3 installed-wheel test in that module, including the
 process-bound before-intent and before-spawn retry, the exact Task-unit stop retries, the
 turn-start and thread-start acknowledgement-loss cases, the unknown inventory unit and unknown
-authorized action cases, and the host-gated systemd test. Always pass `-rs`. A skipped test is not
+authorized action cases, and the host-gated systemd tests (the real-host V2 evidence test lives in
+`test_systemd_manager_attestation_host.py`). Always pass `-rs`. A skipped test is not
 evidence: record each skip reason, and treat a host-gated skip as UNVERIFIED rather than passed. The
 matrix is complete only when the summary shows zero failures and every skip is individually
 explained. The START and registration deadlines are wall-clock bounds: run the matrix on an idle
@@ -1623,14 +1625,13 @@ implementation. The design review approved this proposal on 2026-11-09. Separate
 failure-path tests are required before this path contributes P3 acceptance; see [MASTER_PLAN section
 231](MASTER_PLAN.md#231-m2-p3-systemd-backed-fake-owner-test-composition-design-accepted-offline-2026-11-09).
 
-## Unprivileged manager-root attestation amendment (proposed 2026-11-12)
+## Unprivileged manager-root attestation amendment (accepted 2026-11-12)
 
-Status: accepted 2026-11-12 after independent review; implementation in progress. Until the
-implementation lands, the accepted text above (the manager/process anchor, the
-`CodexProvenEmptyProcessUse` evidence and the recovery ordering) describes the code as it is. This
-section supersedes only the namespace-descriptor statements marked with a pointer to it; every
-other accepted guarantee is retained. The MASTER_PLAN, M2 delivery plan and README are updated
-separately by the lead.
+Status: accepted 2026-11-12 after independent review and implemented (merged into `develop`;
+independent implementation review found no production-code defect). The namespace-descriptor text
+above is historical for new evidence; the code follows this section. This section supersedes only
+the namespace-descriptor statements marked with a pointer to it; every other accepted guarantee is
+retained.
 
 ### Problem and host evidence
 
