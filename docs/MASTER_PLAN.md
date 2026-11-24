@@ -6405,3 +6405,7 @@ used. M2-S1 live admission remains open.
 ## 342. M2-U3 process-bound Attempt reconciliation offline (2026-11-24)
 
 An offline command-path regression drives a fake-provider UNKNOWN Attempt through the stopped-owner process-bound reconciliation command and the real ProductRunner over disposable SQLite/git state. A fake systemd/process-use recovery seam supplies exact PROVEN_EMPTY evidence. It exposed and fixed a post-write check that treated an unset ProductProjection.task_state as the durable Task state; the command now verifies the persisted Task remains the same RECOVERING Product Task and Run. Four focused tests, Ruff lint/format, scoped mypy and `git diff --check` passed. No live Product Runtime, provider, systemd observation, or model turn was used; live process containment and P3 acceptance remain open.
+
+## 343. M2-U3 fixed-fake Product operator START/STOP offline (2026-11-24)
+
+An isolated operator subprocess started the fixed-fake Product owner over disposable existing resources, confirmed the persisted basis was `FIXED_FAKE_V1` and both Project Task pages were empty, then stopped it successfully with the owner lock available. The full local operator test file passed (28 tests), including this round trip; focused Ruff, format, mypy and diff checks passed. No Task, provider, or model turn was used. This exercises the operator/controller path, not broader Runtime recovery acceptance.

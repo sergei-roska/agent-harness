@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import pytest
+from test_product_runtime_resource_factory import RUNTIME as PRODUCT_RUNTIME
+from test_product_runtime_resource_factory import _valid_root as _valid_product_root
 
 from agent_harness.contracts import (
     ConfigurationSnapshot,
@@ -25,8 +27,9 @@ from agent_harness.contracts.runtime import (
 )
 from agent_harness.control_plane import operator
 from agent_harness.runtime.empty_owner import EmptyOwnerCommandResult, EmptyOwnerInspection
-from agent_harness.runtime.local import ProcessObservation
+from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessInspection
+from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
 from agent_harness.state.runtime_control import RuntimeControlHead
 
 
@@ -53,12 +56,16 @@ def snapshot() -> ConfigurationSnapshot:
 
 
 def command(
-    command_id: str, operation: Literal["START", "STOP"], generation: int
+    command_id: str,
+    operation: Literal["START", "STOP"],
+    generation: int,
+    *,
+    runtime_id: str = "runtime.operator",
 ) -> RuntimeCommand:
     now = datetime.now(UTC)
     return RuntimeCommand(
         command_id=command_id,
-        runtime_id="runtime.operator",
+        runtime_id=runtime_id,
         actor_ref="actor.operator",
         operation=operation,
         target_generation=generation,
@@ -75,6 +82,7 @@ def invoke(
     input_path: str | None = None,
     stdin: bytes | None = None,
     extra: tuple[str, ...] = (),
+    runtime_id: str = "runtime.operator",
 ) -> tuple[int, dict[str, Any], bytes, bytes]:
     argv = [
         sys.executable,
@@ -84,7 +92,7 @@ def invoke(
         "--state-root",
         str(root),
         "--runtime-id",
-        "runtime.operator",
+        runtime_id,
         operation,
     ]
     if input_path is not None:
@@ -115,6 +123,28 @@ def stop_owned_owner(root: Path) -> None:
     status, _, _, _ = invoke(root, "runtime-stop", request)
     if status != 0:
         invoke(root, "runtime-stop", request)
+
+
+def stop_product_owner(root: Path) -> None:
+    status, response, _, _ = invoke(root, "product-runtime-inspect", runtime_id=PRODUCT_RUNTIME)
+    if status != 0:
+        return
+    owner = response["data"]["owner"]
+    if owner is None or owner["state"] in ("STOPPED", "FAILED"):
+        return
+    request = {
+        "command": encoded(
+            command(
+                "command.operator.product.cleanup",
+                "STOP",
+                owner["generation"],
+                runtime_id=PRODUCT_RUNTIME,
+            )
+        )
+    }
+    status, _, _, _ = invoke(root, "product-runtime-stop", request, runtime_id=PRODUCT_RUNTIME)
+    if status != 0:
+        invoke(root, "product-runtime-stop", request, runtime_id=PRODUCT_RUNTIME)
 
 
 def test_all_eight_operations_and_real_runtime_round_trip(
@@ -737,6 +767,60 @@ def test_product_owner_start_selects_fake_by_default_and_live_only_explicitly(
         assert type(constructions[0]) is ProductLiveCodexComposition
     else:
         assert constructions[0] is None
+
+
+def test_product_operator_starts_and_stops_fixed_fake_owner_without_tasks(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    root = _valid_product_root(tmp_path)
+    LocalOwnerLock(root).acquire().close()
+    request.addfinalizer(lambda: stop_product_owner(root))
+
+    start = {
+        "command": encoded(
+            command(
+                "command.operator.product.start",
+                "START",
+                0,
+                runtime_id=PRODUCT_RUNTIME,
+            )
+        )
+    }
+    status, started, _, _ = invoke(root, "product-runtime-start", start, runtime_id=PRODUCT_RUNTIME)
+    assert status == 0
+    assert started["status"] == "OK"
+    assert started["data"]["command"]["outcome"] == "SUCCEEDED"
+    assert started["data"]["command"]["runtime_state"] == "RUNNING"
+    assert started["data"]["inspection"]["owner"]["state"] == "RUNNING"
+    assert started["data"]["spawned_candidate"] is True
+
+    resources = ProductRuntimeResourceFactory(root, PRODUCT_RUNTIME).open_existing()
+    head = resources.control.get_head()
+    assert head.owner is not None and head.owner.execution_basis == "FIXED_FAKE_V1"
+    for project_id in ("project.alpha", "project.beta"):
+        assert resources.tasks.list_project_tasks(project_id, after=None, page_size=1).items == ()
+
+    stop = {
+        "command": encoded(
+            command(
+                "command.operator.product.stop",
+                "STOP",
+                1,
+                runtime_id=PRODUCT_RUNTIME,
+            )
+        )
+    }
+    status, stopped, _, _ = invoke(root, "product-runtime-stop", stop, runtime_id=PRODUCT_RUNTIME)
+    assert status == 0
+    assert stopped["status"] == "OK"
+    assert stopped["data"]["command"]["outcome"] == "SUCCEEDED"
+    assert stopped["data"]["command"]["runtime_state"] == "STOPPED"
+    assert stopped["data"]["inspection"]["owner"]["state"] == "STOPPED"
+    assert stopped["data"]["inspection"]["lock_status"] == "AVAILABLE"
+    final_head = resources.control.get_head()
+    assert final_head.owner is not None and final_head.owner.execution_basis == "FIXED_FAKE_V1"
+    for project_id in ("project.alpha", "project.beta"):
+        assert resources.tasks.list_project_tasks(project_id, after=None, page_size=1).items == ()
 
 
 def test_product_inspection_projection_preserves_unknown_head() -> None:

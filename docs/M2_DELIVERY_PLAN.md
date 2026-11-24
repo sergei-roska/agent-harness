@@ -2132,6 +2132,8 @@ operator command now records an explicit decision for one UNKNOWN Attempt; see
 Its process-bound path now has offline integration evidence through ProductRunner with disposable
 state and a fake systemd/process-use boundary; this does not establish live Codex or systemd
 behavior. See [MASTER_PLAN section 342](MASTER_PLAN.md#342-m2-u3-process-bound-attempt-reconciliation-offline-2026-11-24).
+The isolated Product operator subprocess also passes a fixed-fake START/STOP round trip over
+empty disposable Product projects; no provider or Task is used. See [MASTER_PLAN section 343](MASTER_PLAN.md#343-m2-u3-fixed-fake-product-operator-start-stop-offline-2026-11-24).
 
 Depends on: T1, W2 and U1-U2 contracts; live controls remain gated by S2/T2.
 Boundary: existing `control_plane/web/` tokens/components and Product API integration, README and
