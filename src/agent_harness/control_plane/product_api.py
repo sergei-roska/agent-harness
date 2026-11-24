@@ -425,6 +425,18 @@ class ProductTaskSubmissionService:
         self._runtime_head_reader = runtime_head_reader
         self._expected_runtime_id = expected_runtime_id
 
+    def codex_profiles(self) -> dict[str, Any]:
+        """Return read-only Codex profile state; no provider call, process or secret bytes."""
+        from agent_harness.control_plane.codex_profile_status import read_codex_profiles
+
+        try:
+            self._resources.validate()
+            return read_codex_profiles(self._resources)
+        except Exception as error:
+            raise ProductTaskApiError(
+                503, "product_profiles_unavailable", "the Codex profile status is unavailable"
+            ) from error
+
     def runtime_status(self) -> dict[str, Any]:
         """Return validated journal facts without observing or claiming process liveness."""
         reader = self._runtime_head_reader
@@ -1644,6 +1656,19 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
     async def get_product_runtime_status(request: Request) -> JSONResponse:
         status = await run_in_threadpool(_service(request).runtime_status)
         return JSONResponse(status, headers={"Cache-Control": "no-store"})
+
+    @router.get(
+        "/codex/profiles",
+        summary="Read Codex profile state",
+        description=(
+            "Read-only list of configured Codex profiles with their local credential eligibility "
+            "record and honest quota and billing facts. It starts no process, makes no provider "
+            "call, performs no account change and returns no credential bytes or auth file data."
+        ),
+    )
+    async def get_codex_profiles(request: Request) -> JSONResponse:
+        body = await run_in_threadpool(_service(request).codex_profiles)
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
     @router.post("/projects/{project_id}/tasks")
     async def submit_product_task(

@@ -2089,6 +2089,9 @@ acceptance. See [MASTER_PLAN section 316](MASTER_PLAN.md#316-m2-u1-mobile-route-
 
 ### M2-U2. Implement supported account operations and UI
 
+Status: only the read-only slice exists (Codex profile status API and page; no mutations from the UI);
+see [MASTER_PLAN section 330](MASTER_PLAN.md#330-m2-u2-read-only-codex-profile-status-2026-11-24).
+Account operations, quota provenance storage and the credit-use control remain open.
 Depends on: U1, S1 and reviewed account API/secret-lifecycle contract; live account mutations need
 their existing explicit authorization. Boundary: provider-local supported auth operations,
 Control Plane profile service and account UI; no authentication bytes in ordinary config or logs.

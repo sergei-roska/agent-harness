@@ -747,6 +747,14 @@ input[type="number"] {
     padding: 8px 10px;
   }
 }
+/* Codex profiles page */
+.profile-list { display: grid; gap: 18px; margin-bottom: 18px; }
+.profile-credit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.profile-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.profile-list .fact-row { grid-template-columns: minmax(110px,.35fr) minmax(0,1.65fr); padding: 6px 0; }
+.profile-command { display: grid; gap: 6px; min-width: 0; }
+.profile-command pre { margin: 0; overflow-x: auto; white-space: pre-wrap; }
+.profile-command pre:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 @media(prefers-reduced-motion:reduce) {
   *,
   *:before,

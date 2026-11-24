@@ -6329,3 +6329,18 @@ the profile, so `verify` may need a second `observe` and `verify` (owner decisio
 lock-only acquisition and no `--codex-binary` option (the pinned release path is fixed). Not run live;
 the owner runs the login and `verify`. Checks: focused ruff, mypy and pytest only; three new tests.
 
+
+## 330. M2-U2 read-only Codex profile status (2026-11-24)
+
+Branch `feat/m2-u2-profiles`. `GET /api/v1/product/codex/profiles` (Product API, same Host/loopback
+protection) lists catalog profiles of `provider.codex` with the local credential eligibility record
+(state, last reason code, revision, update time; `RECORD_MISSING` and similar are explicit unreadable
+states), the profiles root, and the display-only login, observe and verify commands. UI: new
+"Codex profiles" page (Product mode only) with a text state label per profile, a disabled "Allow
+credit use" button with a reason, and the commands as focusable read-only text; no control executes
+anything. It reads records only: no process, provider call, auth.json or secret bytes. Tradeoff: the
+Harness persists no quota observation yet, so quota, freshness and billing class are always shown as
+unknown (the response shape already carries observed_at/source/freshness for later); account
+mutations, remove/disable and duplicate-bucket handling of M2-U2 stay open. Checks: ruff, mypy, UI
+shell and Product API tests, one new API test (states, redaction); visual check in both themes at
+desktop and 390 px against a fake-resource server.

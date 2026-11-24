@@ -7,7 +7,7 @@
   const menuButton = document.getElementById('menuButton');
   const sidebarCloseButton = document.getElementById('sidebarCloseButton');
   const selector = document.getElementById('projectSelector');
-  const pages = ['overview', 'configuration', 'tasks', 'task-detail', 'runtime', 'history'];
+  const pages = ['overview', 'configuration', 'tasks', 'task-detail', 'runtime', 'profiles', 'history'];
   const requestTimeout = 10000;
   let focusPageHeadingAfterRouteChange = false;
   const productRequested = new URLSearchParams(location.search).get('mode') === 'product';
@@ -88,6 +88,11 @@
     productRuntimeError: null,
     productRuntimeLoading: false,
     productRuntimePageActive: false,
+    profilesRequest: 0,
+    profilesRoute: false,
+    profilesData: null,
+    profilesError: null,
+    profilesLoading: false,
     detailRequest: 0,
     taskReadQueued: false,
     taskRowsStale: false,
@@ -480,6 +485,7 @@
     state.productRuntimePageActive = onProductRuntimePage;
     const runtimeNavigation = document.getElementById('productRuntimeNav');
     runtimeNavigation.hidden = state.mode !== 'product';
+    document.getElementById('profilesNav').hidden = state.mode !== 'product';
     if (route === 'task-detail') {
       try { state.selectedSubmission = decodeURIComponent((location.hash.split('/')[1] || '').split('?')[0]); }
       catch (error) { state.selectedSubmission = ''; }
@@ -489,8 +495,19 @@
       else link.removeAttribute('aria-current');
     });
     document.getElementById('breadcrumb').textContent = 'Workspace / ' + route.replaceAll('-', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
+    const onProfilesPage = state.mode === 'product' && route === 'profiles';
+    if (!onProfilesPage && state.profilesRoute) {
+      state.profilesRequest += 1;
+      state.profilesRoute = false;
+      state.profilesData = null;
+      state.profilesError = null;
+      state.profilesLoading = false;
+    }
+    const enteredProfilesPage = onProfilesPage && !state.profilesRoute;
+    state.profilesRoute = onProfilesPage;
     renderPage(route);
     if (enteredProductRuntimePage) loadProductRuntimeStatus();
+    if (enteredProfilesPage) loadCodexProfiles();
     if (state.mode === 'fixture') {
       if (route === 'tasks' && state.projectId) loadTasks();
       if (route === 'task-detail' && state.projectId && state.selectedSubmission) loadDetail();
@@ -567,6 +584,10 @@
 
   function renderPage(route) {
     app.replaceChildren();
+    if (route === 'profiles') {
+      renderProfilesPage();
+      return;
+    }
     if (route === 'runtime') {
       if (state.mode === 'product') renderProductRuntimePage();
       else renderProductRuntimeUnavailable();
@@ -833,6 +854,161 @@
     } finally {
       if (productRuntimeContextIsCurrent(request)) {
         state.productRuntimeLoading = false;
+        renderKeepingFocus(app, renderRoute);
+      }
+    }
+  }
+
+  const profileCredentialLabels = {
+    ELIGIBLE: ['Eligible', 'connected', 'Verified; Tasks may use this profile.'],
+    PRESENT_UNVERIFIED: ['Present, unverified', 'unknown', 'Login file seen; run verify before use.'],
+    QUARANTINED: ['Quarantined', 'unavailable', 'Blocked until observe and verify are run again.'],
+    ABSENT: ['Absent', 'local', 'No login file; run the login command.'],
+  };
+  const profileReasonText = {
+    RECORD_MISSING: 'No credential record yet. Run observe.',
+    RECORD_CORRUPT: 'The credential record cannot be read.',
+    STORE_UNAVAILABLE: 'The credential record store is unavailable.',
+    PROFILE_ROOT_MISMATCH: 'The profile is bound to a different profiles root.',
+    PROVIDER_RUNTIME_NOT_CONFIGURED: 'The provider runtime is not configured.',
+  };
+
+  function profileTimestamp(value) {
+    return typeof value === 'string' && value.length <= 64 ? value : 'unknown';
+  }
+
+  function validateCodexProfiles(value) {
+    if (!isPlainProductObject(value) || !Array.isArray(value.profiles) || !isPlainProductObject(value.commands) ||
+        !['AVAILABLE', 'NOT_CONFIGURED'].includes(value.state)) {
+      throw new Error('The Codex profile response is invalid.');
+    }
+    value.profiles.forEach(item => {
+      if (!isPlainProductObject(item) || typeof item.profile_id !== 'string' ||
+          !isPlainProductObject(item.credential) || !isPlainProductObject(item.quota) ||
+          !isPlainProductObject(item.credit_use)) {
+        throw new Error('The Codex profile response is invalid.');
+      }
+    });
+    return value;
+  }
+
+  function profileBadge(label, tone, basis) {
+    const badge = el('span', { className: 'status ' + tone, text: label });
+    if (basis) badge.setAttribute('title', basis);
+    return badge;
+  }
+
+  function renderProfileCard(item) {
+    const body = el('div', { className: 'runtime-summary' });
+    const fact = (label, value) => body.append(el('div', { className: 'fact-row' }, [
+      el('strong', { text: label }),
+      value instanceof Node ? value : el('span', { text: String(value) }),
+    ]));
+    const credential = item.credential;
+    const known = credential.available === true && profileCredentialLabels[credential.state];
+    const label = known ? profileCredentialLabels[credential.state] : ['Not readable', 'unknown', ''];
+    const note = known ? label[2] : (profileReasonText[credential.reason_code] || 'The credential state could not be read.');
+    fact('Credential state', el('span', { className: 'profile-state' }, [profileBadge(label[0], label[1], label[2]), el('span', { text: note })]));
+    if (known) {
+      fact('Record', 'Reason ' + String(credential.reason_code) + ', revision ' + String(credential.revision) +
+        ', updated ' + profileTimestamp(credential.updated_at));
+    }
+    const quota = item.quota;
+    const observed = quota.status === 'OBSERVED' && typeof quota.observed_at === 'string';
+    const freshness = quota.freshness === 'FRESH' || quota.freshness === 'STALE' ? quota.freshness.toLowerCase() : 'unknown';
+    fact('Quota', el('span', { className: 'profile-state' }, [
+      profileBadge(observed ? 'Observed' : 'Unknown', 'unknown',
+        'Quota is a past observation, never exact remaining quota or a confirmed reset.'),
+      el('span', { text: observed ? String(quota.source) + ' at ' + profileTimestamp(quota.observed_at) + ', freshness ' + freshness :
+        'No stored observation. Quota is unknown, not zero and not available.' }),
+    ]));
+    fact('Billing class', item.billing_class === 'SUBSCRIPTION_INCLUDED' || item.billing_class === 'METERED' ?
+      item.billing_class.replaceAll('_', ' ').toLowerCase() : 'unknown');
+    const credit = item.credit_use;
+    const creditButton = button('Allow credit use', () => {}, '', true);
+    creditButton.setAttribute('aria-describedby', 'profile-credit-reason-' + item.profile_id);
+    fact('Credit use', el('span', { className: 'profile-credit' }, [
+      el('span', { text: credit.allowed === true ? 'Flag set in catalog (not enforced here)' : 'Off' }),
+      creditButton,
+      el('span', { className: 'help', id: 'profile-credit-reason-' + item.profile_id, text: String(credit.reason || 'Credit use is unavailable.') }),
+    ]));
+    const title = (typeof item.display_name === 'string' && item.display_name ? item.display_name : item.profile_id);
+    return card(title, 'Codex profile ' + item.profile_id + (item.enabled === false ? ' (disabled in catalog)' : ''), body);
+  }
+
+  function renderProfileCommands(commands) {
+    const body = el('div', { className: 'runtime-summary' });
+    [['Login (terminal, interactive)', 'login'], ['Observe', 'observe'], ['Verify (live provider call, no model turn)', 'verify']].forEach(entry => {
+      const id = 'profile-command-' + entry[1];
+      body.append(el('div', { className: 'profile-command' }, [
+        el('strong', { id, text: entry[0] }),
+        el('pre', { className: 'result-text', tabindex: 0, 'aria-labelledby': id, text: String(commands[entry[1]] || '') }),
+      ]));
+    });
+    body.append(el('p', { className: 'help', text: 'Run these yourself in a terminal; this page never runs them. Replace <profile> with a profile ID. A token refresh during verify quarantines the profile; run observe and verify again.' }));
+    return card('Terminal commands', 'Display only', body);
+  }
+
+  function renderProfilesPage() {
+    const refresh = state.mode === 'product' ? keyed(button('Refresh profiles', loadCodexProfiles, '', state.profilesLoading), 'profiles-refresh') : null;
+    app.append(heading('Accounts', 'Codex profiles',
+      'Read-only state from local records. Nothing here logs in, calls the provider or changes an account.', refresh));
+    if (state.mode !== 'product') {
+      app.append(el('article', { className: 'card empty-state' }, [
+        el('h2', { text: 'Profiles unavailable' }),
+        el('p', { text: state.mode === 'detecting' || state.mode === 'product-loading' ?
+          'Checking the local data source.' : 'Profile state is read from Product data. Open the Product view to see it.' }),
+        el('a', { className: 'button primary', href: '?mode=product#profiles', text: 'Open Product profiles' }),
+      ]));
+      return;
+    }
+    const region = el('section', { 'aria-busy': state.profilesLoading, 'aria-live': 'polite', className: 'profiles-region' });
+    if (state.profilesLoading) {
+      region.append(el('p', { className: 'inline-message subtle', role: 'status', text: 'Reading profile records...' }));
+    } else if (state.profilesError) {
+      region.append(el('p', { className: 'inline-message error', role: 'alert', text: state.profilesError }));
+    } else if (state.profilesData) {
+      const data = state.profilesData;
+      if (data.state === 'NOT_CONFIGURED') {
+        region.append(el('p', { className: 'inline-message warning', role: 'status', text: 'The provider runtime and profiles root are not configured, so credential state cannot be read.' }));
+      }
+      if (!data.profiles.length) {
+        region.append(el('article', { className: 'card empty-state' }, [
+          el('h2', { text: 'No Codex profile configured' }),
+          el('p', { text: 'The catalog has no Codex profile. Nothing is inferred.' }),
+        ]));
+      }
+      const list = el('div', { className: 'profile-list' });
+      data.profiles.forEach(item => list.append(renderProfileCard(item)));
+      region.append(list);
+      region.append(renderProfileCommands(data.commands));
+    }
+    app.append(region);
+  }
+
+  function profilesContextIsCurrent(request) {
+    return request === state.profilesRequest && state.mode === 'product' && state.profilesRoute && activeRoute() === 'profiles';
+  }
+
+  async function loadCodexProfiles() {
+    if (state.mode !== 'product' || !state.profilesRoute || activeRoute() !== 'profiles') return;
+    const request = ++state.profilesRequest;
+    state.profilesData = null;
+    state.profilesError = null;
+    state.profilesLoading = true;
+    renderKeepingFocus(app, renderRoute);
+    try {
+      const data = validateCodexProfiles(await api('/product/codex/profiles'));
+      if (!profilesContextIsCurrent(request)) return;
+      state.profilesData = data;
+    } catch (error) {
+      if (!profilesContextIsCurrent(request)) return;
+      state.profilesError = error && error.status === 503 ?
+        'The profile records are unavailable. No state is inferred.' :
+        'The profile status could not be read. No state is inferred.';
+    } finally {
+      if (profilesContextIsCurrent(request)) {
+        state.profilesLoading = false;
         renderKeepingFocus(app, renderRoute);
       }
     }

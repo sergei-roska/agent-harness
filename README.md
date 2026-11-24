@@ -18,7 +18,9 @@ or reject it; a rejected review closes the Task as FAILED. Exact decision retrie
 identity, and verified closure remains distinct from the Task detail read. See
 [MASTER_PLAN section 288](docs/MASTER_PLAN.md#288-m2-product-review-decision-ui-2026-11-11).
 The [Runtime status page](docs/MASTER_PLAN.md#290-m2-product-runtime-journal-status-ui-2026-11-11)
-does not check process liveness or readiness.
+does not check process liveness or readiness. The read-only Codex profiles page
+(`GET /api/v1/product/codex/profiles`, [section 330](docs/MASTER_PLAN.md#330-m2-u2-read-only-codex-profile-status-2026-11-24))
+shows credential state and honest quota unknowns and lists the terminal commands; it changes no account.
 
 An offline owner probe exposed an unresolved M2-R1 safety gap: after a verified quota failure, an
 error observing another candidate can leave the Task RUNNING without an observation-retry delay.
