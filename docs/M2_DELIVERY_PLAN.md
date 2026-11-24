@@ -2111,6 +2111,10 @@ API/browser flows, then separately authorized supported account actions; no nati
 
 ### M2-U3. Complete Product workflows and operating documentation
 
+Status: operating documentation minimum only in README "Operating the Product runtime"; see
+[MASTER_PLAN section 333](MASTER_PLAN.md#333-m2-u3-operating-documentation-minimum-2026-11-24).
+The workflow UI acceptance, a Product owner start path, and unknown-effect reconciliation remain open.
+
 Depends on: T1, W2 and U1-U2 contracts; live controls remain gated by S2/T2.
 Boundary: existing `control_plane/web/` tokens/components and Product API integration, README and
 operator documentation. Result: project configuration/effective context, submit, progress, wait,

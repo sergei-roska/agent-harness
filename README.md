@@ -21,6 +21,7 @@ The [Runtime status page](docs/MASTER_PLAN.md#290-m2-product-runtime-journal-sta
 does not check process liveness or readiness. The read-only Codex profiles page
 (`GET /api/v1/product/codex/profiles`, [section 330](docs/MASTER_PLAN.md#330-m2-u2-read-only-codex-profile-status-2026-11-24))
 shows credential state and honest quota unknowns and lists the terminal commands; it changes no account.
+Operating steps and current limits: [Operating the Product runtime](#operating-the-product-runtime).
 
 Update 2026-11-24: R1-lite fixes this gap inside `ProductRunner` without a storage format change
 ([MASTER_PLAN section 331](docs/MASTER_PLAN.md#331-m2-r1-lite-quota-failover-inside-productrunner-v2-lite-storage-protocol-superseded-2026-11-24));
@@ -1112,6 +1113,72 @@ This verifies source-independent package discovery, not production behavior. Cur
 Never commit credentials, CLI homes, Runtime databases, logs, or private account data. Store secret references in configuration. An ordinary quota refresh must not secretly start a model turn, and a reset timestamp alone does not prove renewed availability.
 
 The earlier sibling `codex-agent-control-plane` project is reference-only. Its code, configuration, architecture, and Runtime data must not be copied into this repository.
+
+## Operating the Product runtime
+
+Verified against the source on 2026-11-24. Nothing here calls a provider or starts a Product owner, and no live Task has run on the current Product path. `<...>` marks values you supply.
+
+### Setup and local UI
+
+- Start with `./launcher.sh` (flags: [Setup, running, and verification](#setup-running-and-verification)). The launcher starts no Runtime.
+- Product data: pass `--product-state-root`, `--product-runtime-id` and `--product-snapshot-binding` for an existing Product root, then open `/ui/?mode=product`. The root is never created or migrated.
+- The Runtime status and Codex profiles pages appear only in Product mode and are read-only.
+
+### Provisioning a Codex profile (owner only)
+
+1. Log in once in a terminal. The Harness never logs in:
+   `env -i CODEX_HOME=<profiles-root>/<profile>/codex <pinned-codex-binary> login`
+   The pinned binary is the 0.166.0 release path; `python -I -m agent_harness.control_plane.operator codex-profile --help` prints these steps.
+2. Observe the auth file:
+   `uv run --locked python -I -m agent_harness.control_plane.operator codex-profile observe <profile> --profiles-root <profiles-root>`
+3. Verify with the same form and `verify`. This is a live provider call (App Server `initialize`, `config/read`, `account/read`, `account/rateLimits/read`; no thread, no model turn). Only the owner runs it, and only when authorized.
+
+Each command prints one JSON line. Exit 0 is OK, 7 is REFUSED (including PROFILE_BUSY), 5 is ERROR.
+
+States: ABSENT (no auth file), PRESENT_UNVERIFIED (file observed, not verified), ELIGIBLE (verified; the only state the use gate accepts), QUARANTINED (use refused until `observe` clears it).
+
+- `observe` never sets ELIGIBLE and refuses an ELIGIBLE profile. It moves QUARANTINED to ABSENT or PRESENT_UNVERIFIED.
+- `verify` runs only from PRESENT_UNVERIFIED or ELIGIBLE. SUCCESS gives ELIGIBLE. UNAUTHORIZED, MALFORMED, BILLING_UNKNOWN and AMBIGUOUS quarantine. FAILED and UNSUPPORTED leave PRESENT_UNVERIFIED.
+- A token refresh during `verify` rewrites auth.json and quarantines the profile. Run `observe` and then `verify` again.
+
+### Owner START, STOP and recovery
+
+- Operator: `uv run --locked python -I -m agent_harness.control_plane.operator --state-root <absolute owned root> --runtime-id runtime.main <operation> [--input request.json]`. Operations: `project-save`, `project-read`, `project-latest`, `snapshot-save`, `snapshot-read`, `runtime-start`, `runtime-stop`, `runtime-inspect`. Exit codes are listed in [docs/LOCAL_OPERATOR.md](docs/LOCAL_OPERATOR.md).
+- `runtime-start` and `runtime-stop` take `--input` with `{"command": ...}`, a RuntimeCommand carrying `command_id`, `runtime_id`, `actor_ref`, `operation`, `target_generation`, `requested_at` and `deadline`. START uses the current last generation (0 on a new root); the owner becomes last + 1. STOP uses the owner's generation.
+- A failed or absent response does not prove the command did not persist. Retry only with the same immutable request. An unresolved START can launch an owner candidate on retry.
+- `runtime-inspect` is a non-atomic observation of owner, process, lock and `recovery_only`.
+- These commands start and stop only the empty owner (`agent_harness.runtime.empty_owner`), which executes no Task. A scratch-root round trip with no provider call gave owner generation 1 RUNNING, then STOPPED with the lock AVAILABLE.
+- Fixture owner: with `--fixture-root`, `POST /api/v1/runtime/start` and `/stop` launch the test-only fixture owner with the fake provider. Scenarios are SUCCESS, HOLD, UNSAFE_ACTION and PROVIDER_AUTH_ERROR. Output is fixture data, not product evidence.
+- Pinned live composition: `ProductLiveCodexComposition` (`src/agent_harness/runtime/product_live_composition.py`) is selected only by passing the object to the Product process controller in code. No flag, environment variable, CLI command or UI control selects it, so it is not selectable from the CLI yet.
+- Product START and STOP in the UI or API: not available yet. The Product Runtime page and `GET /api/v1/product/runtime/status` are read-only.
+- Recovery: no operator or API command clears `recovery_only` or reconciles an earlier generation. If `recovery_only` is `true`, do not treat the Runtime as clean.
+
+### Tasks through the UI and API (Product)
+
+Product routes under `/api/v1/product`:
+
+- `POST /projects/{project_id}/tasks` queues a submission and returns 202 with a receipt. The receipt is not a Task outcome.
+- `GET /projects/{project_id}/tasks` and `GET /projects/{project_id}/tasks/{task_id}` read current Task records.
+- `POST .../tasks/{task_id}/cancel` and `POST .../tasks/{task_id}/resume` record a durable request (202). Neither changes Task state nor dispatches. Resume waits for the next START.
+- `GET .../tasks/{task_id}/review-report?run_id=&artifact_id=&sha256=` and `GET .../tasks/{task_id}/artifacts/{artifact_id}` return verified content only.
+- `POST .../tasks/{task_id}/review` records APPROVED or REJECTED for one exact result (artifact ID and SHA-256) and returns after closure is verified. It never dispatches. A rejected review closes the Task as FAILED.
+
+The Tasks page in `/ui/?mode=product` offers the same actions, including the review report and approve or reject. No CLI, UI or API route starts the Product owner, so a queued submission is not executed on this path yet. Fixture Tasks (`POST /api/v1/projects/{project_id}/tasks` with a `scenario`) need an explicit fixture START and use only the fake provider.
+
+### Unknown effects and RECOVERING
+
+- If a provider effect's outcome is unknown (an invocation was dispatched without a receipt), the Attempt is parked UNKNOWN and the Task is RECOVERING. The runner never replays a dispatched invocation.
+- RECOVERING means the Task must not be retried by the owner; it waits for an explicit decision. The only reconciliation path is the Python method `reconcile_attempt` on the Product runner. The caller must ensure the provider process has stopped (or, with a process-boundary port, prove it empty). After reconciliation, `run` moves the Task back to RUNNING. No CLI, UI or API route for reconciliation exists yet: not available yet.
+- Details: [docs/PRODUCT_RUNNER.md](docs/PRODUCT_RUNNER.md) and [docs/PRODUCT_RUNTIME_RECOVERY_PROTOCOL.md](docs/PRODUCT_RUNTIME_RECOVERY_PROTOCOL.md).
+
+### Current limits
+
+- No live Task has run on the current Product path, and this documentation adds no live provider call.
+- The Developer and Reviewer/Tester Roles are not activated in a product catalog. The Reviewer workflow runs offline with fake Roles only ([MASTER_PLAN section 332](docs/MASTER_PLAN.md#332-m2-w2-offline-workflow-wiring-slices-2-5-collapsed-no-graph-2026-11-24)).
+- Quota: no observation is stored, so quota and billing class are shown as UNKNOWN.
+- Credit use is off. `allow_credit_use` is displayed, but its control is disabled; the spending guard is not implemented.
+- Runner limits: `max_steps_per_run` defaults to 4. A full three-round Reviewer workflow needs at least 6 Steps (the source comment in `core/product_runner_workflow.py` also mentions turns; the default `max_model_turns_per_task` is 8, which already covers 6). Limits are Project catalog settings; no supported command changes them yet.
+- Further reading: [M2 delivery plan, card M2-U3](docs/M2_DELIVERY_PLAN.md), [Codex credential provisioning protocol](docs/CODEX_SECRET_PROVISIONING_PROTOCOL.md), [Reviewer/Tester role](docs/roles/reviewer-tester.md), [Developer control handoff](docs/DEVELOPER_CONTROL_HANDOFF.md).
 
 ## Keep this README current
 
