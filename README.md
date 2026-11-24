@@ -79,8 +79,9 @@ Progress on 2026-11-12 (offline only; M2 remains open):
   ([section 321](docs/MASTER_PLAN.md#321-m2-w2-slice-1-pure-reviewer-workflow-round-model-2026-11-12));
   M2-P3 gained unknown-unit, unknown-effect and process-bound before-intent installed regressions
   ([section 323](docs/MASTER_PLAN.md#323-m2-p3-unknown-unit-unknown-effect-and-process-bound-before-intent-coverage-2026-11-12)).
-- A Codex credential eligibility gate (M2-S1c) is implemented on a branch and awaits independent
-  review ([section 325](docs/MASTER_PLAN.md#325-m2-s1c-codex-credential-eligibility-gate-implemented-pending-review-2026-11-12)).
+- A Codex credential eligibility gate (M2-S1c) is merged into develop and independently reviewed
+  (Opus, ACCEPT WITH FIXES, the major fix applied); after a Codex token refresh an ELIGIBLE profile is
+  quarantined and no verification flow exists yet, so it is effectively disabled ([section 325](docs/MASTER_PLAN.md#325-m2-s1c-codex-credential-eligibility-gate-merged-2026-11-12)).
 
 For the remaining delivery sequence, start with the [M2 execution map](docs/M2_DELIVERY_PLAN.md)
 and the [M3-M7 execution map](docs/POST_M2_DELIVERY_PLAN.md). They identify dependencies, implementation

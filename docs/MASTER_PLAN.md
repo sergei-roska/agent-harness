@@ -6238,9 +6238,9 @@ reviewer did not repeat the real-host installed-wheel systemd runs, and a clean 
 run is not required under the relaxed working rules. The 19 plus 7 unrelated failures above are
 owned by `fix/m2-product-runtime-tests`.
 
-## 325. M2-S1c Codex credential eligibility gate implemented, pending review (2026-11-12)
+## 325. M2-S1c Codex credential eligibility gate merged (2026-11-12)
 
-Branch `feat/m2-s1-credential-eligibility` (commit `bb6f8d6`, not merged) implements the lifecycle
+Branch `feat/m2-s1-credential-eligibility` is merged into develop and implements the lifecycle
 states ABSENT, PRESENT_UNVERIFIED, ELIGIBLE and QUARANTINED from the
 [credential protocol](CODEX_SECRET_PROVISIONING_PROTOCOL.md) as a per-profile SQLite record
 (`<profiles_root>/<profile_id>/credential-eligibility.sqlite3`, mode 0600, revision CAS,
@@ -6254,7 +6254,18 @@ started. A synthetic secret marker never appears in refusals, records or store b
 evidence: 85 new tests plus Codex adapter 206, quota 136, profile home 75 and related suites;
 Ruff and mypy without new errors. No real login, provider call or credential bytes were used.
 
-Limits: the owner process-use launch does not re-check eligibility; Codex token refresh rewrites
-`auth.json` and will quarantine an ELIGIBLE profile until re-verification; live tests now refuse
-until a supported verification flow exists; no provisioning or verification flow is implemented.
-Independent security review is required before merge. S1 remains open.
+Review: independent Opus review, ACCEPT WITH FIXES. The one major state-machine fix is applied
+(`verify_authentication` from ELIGIBLE with a changed auth file quarantines and refuses before the
+verifier, instead of rebinding). Wiring tests for the quota-owner gate, adapter launch-identity
+confirm and quota credential confirm were intentionally not added under the relaxed rules.
+
+Limits: after one Codex token refresh (`auth.json` rewrite) an ELIGIBLE profile is QUARANTINED;
+`verify_authentication` refuses QUARANTINED and recovery needs `observe_auth_file` first, but no
+command, API, UI or verifier exists for it, so the profile is effectively disabled until a
+provisioning/verification flow is built; live tests refuse until then. The owner process-use spawn
+path does not re-check eligibility. Unscoped `observe_codex_quota` runs the gate without the profile
+lock; the lock path is not checked against `<profiles_root>/<profile_id>/profile.lock`; a failed
+final pre-spawn identity recheck refuses but quarantines only at the next gate call;
+invalidation-persistence failure leaves an ELIGIBLE record usable while reads work (deviation from
+the protocol, owner decision pending); a same-uid process in the child's parent directory could
+forge the store, so it is not tamper-evident. S1 remains open.

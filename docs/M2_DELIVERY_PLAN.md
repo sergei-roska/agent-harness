@@ -1633,11 +1633,13 @@ admission.
 
 #### M2-S1c. Gate Codex use on credential eligibility
 
-Status: implemented on branch `feat/m2-s1-credential-eligibility` (`bb6f8d6`); independent security
-review and merge pending. Durable per-profile eligibility states and a Task/quota preflight gate
-refuse every non-ELIGIBLE or changed-identity case before spawn. Provisioning and verification
-flows, owner process-use re-checks and live admission remain open. See [MASTER_PLAN section
-325](MASTER_PLAN.md#325-m2-s1c-codex-credential-eligibility-gate-implemented-pending-review-2026-11-12).
+Status: merged into develop; independently reviewed (Opus, ACCEPT WITH FIXES, the one major
+state-machine fix applied; wiring tests for the quota-owner gate, adapter launch-identity confirm
+and quota credential confirm intentionally not added under the relaxed rules). Durable per-profile eligibility states and a Task/quota preflight gate
+refuse every non-ELIGIBLE or changed-identity case before spawn. After a Codex token refresh an
+ELIGIBLE profile is QUARANTINED and no recovery flow exists yet, so it is effectively disabled.
+Provisioning and verification flows, owner process-use re-checks and live admission remain open. See [MASTER_PLAN section
+325](MASTER_PLAN.md#325-m2-s1c-codex-credential-eligibility-gate-merged-2026-11-12).
 
 ### M2-S2. Obtain bounded current-path live evidence
 

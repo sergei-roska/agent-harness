@@ -28,6 +28,9 @@ Implemented and tested offline only (fake verifier; no provider call, login or a
   behind an injected `CredentialVerifier` port, under the held profile lock: from `ELIGIBLE` it
   durably invalidates to `PRESENT_UNVERIFIED` before the verifier is called, re-observes the file
   identity, and sets `ELIGIBLE` only on a fixed `SUCCESS` outcome with the identity unchanged.
+  If the start state was `ELIGIBLE` and the file identity differs from the record, it quarantines
+  (`AUTH_FILE_CHANGED`) and refuses before the verifier runs; the rebind-and-verify path exists
+  only for a `PRESENT_UNVERIFIED` start. `QUARANTINED` is refused.
   Unauthorized, malformed, billing-unknown, ambiguous, unrecognized or raising results, and a
   file change, quarantine; `FAILED`, `UNSUPPORTED` and cancellation leave `PRESENT_UNVERIFIED`.
   No real verifier exists.
@@ -43,12 +46,21 @@ Implemented and tested offline only (fake verifier; no provider call, login or a
   `ELIGIBLE`). No command, API or UI invokes it, and no provisioning, rotation or removal
   operation exists.
 
-Known limits: the gate is client-side (adapter and quota observer); the owner process-use launch
-does not re-check eligibility. The record binds the profile ID, not a profile revision. Provider
-side token refresh that rewrites `auth.json` changes its metadata identity and therefore
-invalidates eligibility until re-verified. If persisting an invalidation fails, the verification
-is refused and the stored record is left unchanged; fail-closed behavior until storage recovers
-holds only where reads also fail. This does not close M2-S1.
+Effective state: after one Codex token refresh (an `auth.json` rewrite) an `ELIGIBLE` profile is
+`QUARANTINED` at the next gate call. `verify_authentication` refuses `QUARANTINED`; recovery needs
+`observe_auth_file` first (`PRESENT_UNVERIFIED`), then verification. No command, API, UI or real
+verifier exists for that flow yet, so such a profile is effectively disabled until a
+provisioning/verification flow is built.
+
+Known limits: the gate is client-side (adapter and quota observer); the owner process-use spawn
+path does not re-check eligibility. The record binds the profile ID, not a profile revision.
+Unscoped `observe_codex_quota` runs the gate without the profile lock. The lock path is not checked
+against `<profiles_root>/<profile_id>/profile.lock`. A failed final pre-spawn identity recheck
+refuses but quarantines only at the next gate call. If persisting an invalidation fails,
+verification is refused and an `ELIGIBLE` record stays usable while reads work; this deviates from
+the fail-closed text of the verification section (owner decision pending). A same-uid process in the
+child's parent directory could forge the store, so the store is not tamper-evident. This does not
+close M2-S1.
 
 ## Evidence and scope
 
@@ -166,10 +178,11 @@ Proposed requirements before any operation:
    absence of forbidden `.env` sources, and expected provider binary/version
    where relevant. Offline checks do not establish credential validity.
 
-The current implementation candidate checks metadata for a present `auth.json`
-without reading its contents and rechecks the observed identity immediately
-before adapter or quota process launch. This does not authenticate the profile,
-enforce lifecycle eligibility, or prevent a later same-user file change. The
+The current implementation checks metadata for a present `auth.json` without
+reading its contents, enforces the eligibility record (see the implementation
+status above) and rechecks the observed identity immediately before adapter or
+quota process launch. It does not authenticate the profile or prevent a later
+same-user file change. The
 profile-home implementation details are recorded in
 [CODEX_PROFILE_HOME.md](CODEX_PROFILE_HOME.md#credential-lifecycle-status).
 
