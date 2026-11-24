@@ -442,6 +442,11 @@ def _write(envelope: dict[str, Any]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments[:1] == ["codex-profile"]:
+        from agent_harness.control_plane.codex_profile_commands import run
+
+        return run(arguments[1:])
     parser = _parser()
     operation: str | None = None
     try:

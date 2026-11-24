@@ -296,6 +296,8 @@ class CodexAdapterSettings:
     process_use_capsule: RecoveryCapsuleV2 | None = None
     process_use_journal: ProcessUseJournalStore | None = None
     owner_process_use_port: OwnerProcessUsePort | None = None
+    # Catalog account hash of the profile; None means no hash is recorded (no check).
+    expected_account_id_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.codex_binary, Path) or not isinstance(self.profiles_root, Path):
@@ -1155,6 +1157,7 @@ class CodexAppServerAdapter:
         )
         if not subscription_guard_safe(account, rate_limits):
             raise CodexSubscriptionGuardError(request.profile_id)
+        self._check_account_hash(rate_limits)
         await self._start_thread(session, client, workspace)
         await self._start_turn(session, client)
         await self._turn_loop(session, client)
@@ -1295,6 +1298,23 @@ class CodexAppServerAdapter:
                 f"codex.account_{label}",
             )
         )
+
+    def _check_account_hash(self, rate_limits: Any) -> None:
+        """Refuse when the reported account differs from the catalog hash (both present)."""
+        expected = self._settings.expected_account_id_sha256
+        body = _as_dict(rate_limits)
+        reported = body.get("accountId") if body is not None else None
+        if expected is None or not isinstance(reported, str) or not reported:
+            return
+        if hashlib.sha256(reported.encode("utf-8")).hexdigest() != expected:
+            raise _Refused(
+                _Outcome(
+                    "FAILED",
+                    "AUTHENTICATION",
+                    "the Codex account differs from the account recorded for this profile",
+                    "codex.account_mismatch",
+                )
+            )
 
     async def _check_config(
         self,

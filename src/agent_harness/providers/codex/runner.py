@@ -124,6 +124,7 @@ def compose_codex_runner(
     settings: CodexRunnerSettings,
     *,
     profile_lookup: Callable[[str], AccountProfile | None] | None = None,
+    account_hash_lookup: Callable[[str], str | None] | None = None,
 ) -> CodexRunnerComposition:
     """Build the scoped Codex ports without starting a process or observing quota."""
 
@@ -171,6 +172,12 @@ def compose_codex_runner(
                     context.agent.role_revision,
                     context.profile.profile_id,
                 )
+        expected_account_hash = None
+        if account_hash_lookup is not None:
+            try:
+                expected_account_hash = account_hash_lookup(context.profile.profile_id)
+            except Exception:
+                raise CodexCompositionRefused("Codex account hash lookup failed") from None
         return CodexAppServerAdapter(
             CodexAdapterSettings(
                 codex_binary=settings.codex_binary,
@@ -185,6 +192,7 @@ def compose_codex_runner(
                 owner_process_use_port=cast(
                     OwnerProcessUsePort | None, context.owner_process_use_port
                 ),
+                expected_account_id_sha256=expected_account_hash,
             )
         )
 

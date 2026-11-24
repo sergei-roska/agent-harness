@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from codex_credential_support import seed_eligible, seed_present_unverified
 from product_runner_support import PROJECT, RunnerEnv, make_env, reading, submit
 from test_codex_process_use import (
     NOW,
@@ -103,7 +104,18 @@ class _Supervisor:
         return None
 
 
-def _capsule(tmp_path: Path, *, include_second_profile: bool = False) -> RecoveryCapsuleV2:
+def _capsule(
+    tmp_path: Path, *, include_second_profile: bool = False, eligible: bool = True
+) -> RecoveryCapsuleV2:
+    capsule = _build_capsule(tmp_path, include_second_profile=include_second_profile)
+    if eligible:
+        # The owner spawn path rechecks credential eligibility under the profile lock.
+        for item in capsule.profiles:
+            seed_eligible(Path(capsule.profiles_root.path), item.profile_id)
+    return capsule
+
+
+def _build_capsule(tmp_path: Path, *, include_second_profile: bool) -> RecoveryCapsuleV2:
     original = _make_v2_capsule(tmp_path)
     profile_root = Path(original.profiles_root.path) / "profile.alpha"
     profile_root.mkdir(mode=0o700)
@@ -1019,6 +1031,58 @@ async def test_foreign_quota_pins_are_rejected_before_launch_handler(
                     QuotaOwnerOperation(
                         task_key=key,
                         observation_id="quota.observation.expected",
+                        profile_id="profile.alpha",
+                    ),
+                    task_lock=task_lock,
+                    lease=lease,
+                    child=child,
+                )
+            assert launch_calls == []
+        finally:
+            gate.release(lease)
+
+
+async def test_ineligible_credential_rejects_before_launch_handler(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    key = await submit(env)
+    capsule = _capsule(tmp_path, eligible=False)
+    seed_present_unverified(Path(capsule.profiles_root.path), "profile.alpha")
+    pins = _pins(capsule)
+    generation = str(capsule.candidate_generation)
+    gate = ProductProcessUseGate(generation)
+    launch_calls: list[LaunchRequest] = []
+
+    async def launch_handler(
+        value: LaunchRequest, _lock: ProfileLock
+    ) -> OwnerOperationLaunchEvidence:
+        launch_calls.append(value)
+        return _evidence(value, capsule, _streams())
+
+    async def resolution_handler(
+        value: ProcessUseResolutionRequest, _receipt: Any
+    ) -> ProcessUseTerminalReply:
+        return ProcessUseTerminalReply(value.request_id, value.result_id, "RESOLVED")
+
+    coordinator = ProductOwnerOperationCoordinator(
+        generation, pins, launch_handler, resolution_handler
+    )
+    request = _quota_request("quota.observation.ineligible", capsule)
+
+    async def child(port: Any) -> Any:
+        lock = _held_profile_lock(capsule)
+        try:
+            return await port.request_launch(request, lock_source=lock)
+        finally:
+            lock.release()
+
+    with env.runner._lock(key) as task_lock:
+        lease = await gate.acquire(generation)
+        try:
+            with pytest.raises(ProductProcessUseRequestRejected, match="not eligible"):
+                await coordinator.run_quota(
+                    QuotaOwnerOperation(
+                        task_key=key,
+                        observation_id=request.observation_id,
                         profile_id="profile.alpha",
                     ),
                     task_lock=task_lock,

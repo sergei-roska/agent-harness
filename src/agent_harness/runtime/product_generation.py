@@ -118,6 +118,11 @@ def _current_account_profile(
     return None if record is None else record.profile
 
 
+def _current_account_hash(resources: ProductRuntimeResources, profile_id: str) -> str | None:
+    record = resources.catalog.get_profile(profile_id)
+    return None if record is None else record.account_id_sha256
+
+
 def _resolve_owner_profile_pin(
     pins: ProductOwnerOperationPinSet, profile_id: str
 ) -> ProductOwnerOperationPins:
@@ -944,6 +949,9 @@ class ProductRuntimeGeneration:
                     profile_lookup=lambda profile_id: _current_account_profile(
                         resources, profile_id
                     ),
+                    account_hash_lookup=lambda profile_id: _current_account_hash(
+                        resources, profile_id
+                    ),
                 ),
             )
         except ProductRuntimeGenerationError:
@@ -1353,6 +1361,9 @@ class ProductRuntimeGeneration:
             return compose_codex_runner(
                 codex_settings,
                 profile_lookup=lambda profile_id: _current_account_profile(
+                    self.resources, profile_id
+                ),
+                account_hash_lookup=lambda profile_id: _current_account_hash(
                     self.resources, profile_id
                 ),
             )

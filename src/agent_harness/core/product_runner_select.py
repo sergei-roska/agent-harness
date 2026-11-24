@@ -121,6 +121,16 @@ async def select_agent(
             if reading.account_id_sha256 is not None:
                 seen.add(f"account:{reading.account_id_sha256}")
             continue
+        catalog_record = catalog.get_profile(agent.profile_id)
+        catalog_hash = None if catalog_record is None else catalog_record.account_id_sha256
+        if (
+            catalog_hash is not None
+            and reading.account_id_sha256 is not None
+            and reading.account_id_sha256 != catalog_hash
+        ):
+            # The profile now holds another account than the catalog recorded.
+            logger.warning("observed account differs from the catalog account hash")
+            continue
         if reading.account_id_sha256 is not None:
             observed_key = f"account:{reading.account_id_sha256}"
             if observed_key in excluded_accounts or (observed_key in seen and observed_key != key):

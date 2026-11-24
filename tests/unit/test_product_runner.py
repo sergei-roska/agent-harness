@@ -1906,3 +1906,24 @@ async def test_an_adapter_reported_not_started_is_stored_as_a_provider_failure(
     assert result is not None and result.error is not None
     assert result.error.kind == "PROVIDER_FAILURE"
     assert "adapter-reported NOT_STARTED" in result.error.message
+
+
+async def test_observed_account_differing_from_catalog_hash_refuses_selection(
+    tmp_path: Path,
+) -> None:
+    from product_runner_support import ROLE, reading
+
+    from agent_harness.core.product_runner_select import select_agent
+    from agent_harness.core.product_runner_types import NoEligibleAgent
+
+    env = make_env(tmp_path, profiles=("alpha",), shared_account={"alpha": "a" * 64})
+    env.observer.answers = {"profile.alpha": reading(account="b" * 64)}
+    result = await select_agent(
+        env.catalog, env.snapshot, env.observer, role_id=ROLE, role_revision=1
+    )
+    assert isinstance(result, NoEligibleAgent)
+    env.observer.answers = {"profile.alpha": reading(account="a" * 64)}
+    result = await select_agent(
+        env.catalog, env.snapshot, env.observer, role_id=ROLE, role_revision=1
+    )
+    assert not isinstance(result, NoEligibleAgent)

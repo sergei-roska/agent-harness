@@ -21,6 +21,10 @@ from agent_harness.providers.codex.client import (
     ExternalAppServerJoinReceipt,
     external_session_join_receipt_matches,
 )
+from agent_harness.providers.codex.credential_eligibility import (
+    CredentialNotEligibleError,
+    require_eligible_credential,
+)
 from agent_harness.providers.codex.launch import ProfileLock
 from agent_harness.providers.codex.manager_context import (
     ManagerAnchorSnapshot,
@@ -1053,6 +1057,19 @@ class ProductOwnerOperationCoordinator:
                         self._validate_launch(binding, request, lock_source)
                     except ProductOwnerOperationError as error:
                         raise ProductProcessUseRequestRejected(str(error)) from error
+                    try:
+                        # Same per-use gate as the adapter and quota paths, rechecked under the
+                        # held profile lock before the owner spawns; a refusal is a clean
+                        # pre-launch rejection.
+                        require_eligible_credential(
+                            Path(binding.pins.capsule.profiles_root.path),
+                            request.profile_id,
+                            operation="TASK" if binding.kind == "TASK" else "QUOTA",
+                        )
+                    except CredentialNotEligibleError as error:
+                        raise ProductProcessUseRequestRejected(
+                            f"credential is not eligible ({error.code})"
+                        ) from None
                     binding.launch_request = request
                     binding.profile_lock = lock_source
                     handler_entered = True
