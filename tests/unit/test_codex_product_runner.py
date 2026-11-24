@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import json
 from pathlib import Path
 from typing import Any
@@ -110,6 +112,18 @@ async def test_same_profile_continuation_starts_fresh_codex_thread_with_checkpoi
             acceptance_criteria=("The fake continuation completes.",),
             snapshot_id="snapshot.codex-runner",
         )
+        assert (await env.runner.run(key)).status == "WAITING_FOR_QUOTA"
+        monkeypatch.setattr(
+            env.runner,
+            "_settings",
+            dataclasses.replace(
+                env.runner._settings,
+                quota_check_delay_seconds=0,
+                quota_backoff_seconds=1,
+                quota_backoff_max_seconds=1,
+            ),
+        )
+        await asyncio.sleep(1.2)
         outcome = await env.runner.run(key)
         assert outcome.status == "WAITING_FOR_APPROVAL"
         scope = RunScope(project_id=PROJECT, task_id=key.task_id, run_id="run.1")

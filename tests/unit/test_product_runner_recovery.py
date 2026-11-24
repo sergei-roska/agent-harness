@@ -18,6 +18,8 @@ from product_runner_support import (
     PATH,
     PROJECT,
     ScriptedBoundary,
+    after_quota_backoff,
+    fast_quota_settings,
     later,
     make_env,
     raw_git,
@@ -1813,7 +1815,7 @@ async def test_an_observation_failure_does_not_record_a_quota_wait(tmp_path: Pat
     assert env.bundle().steps == () and env.bundle().attempts == ()
     assert await env.runner.quota_wait(env.key()) is None
     retries = QuotaObservationRetryRegistry(env.state_root / "runner-quota-observation-retries")
-    assert retries.get(env.key().project_id, env.key().task_id) is None
+    assert retries.get(env.key().project_id, env.key().task_id) is not None
     assert (await env.runner.due_quota_waits(datetime.now(UTC) + timedelta(days=1))).task_keys == ()
     again = await env.runner.run(env.key())
     assert again.status == "OBSERVATION_FAILED"
@@ -2301,7 +2303,7 @@ async def interrupted_switch(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_switch_target_that_became_ineligible_is_replaced_by_an_eligible_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env = make_env(tmp_path)
+    env = make_env(tmp_path, settings=fast_quota_settings())
     await interrupted_switch(env, monkeypatch)
     env.observer.answers = {
         "profile.alpha": reading("AVAILABLE"),
@@ -2309,6 +2311,7 @@ async def test_a_switch_target_that_became_ineligible_is_replaced_by_an_eligible
     }
     env.factory_queue.clear()
     env.factory_queue.append(env.fake("SUCCESS"))
+    await after_quota_backoff()
     outcome = await env.new_runner().run(env.key())
     assert outcome.status == "WAITING_FOR_APPROVAL"
     bundle = env.bundle()
@@ -2328,13 +2331,14 @@ async def test_a_switch_target_that_became_ineligible_is_replaced_by_an_eligible
 async def test_a_switch_target_that_became_ineligible_waits_when_nobody_is_eligible(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env = make_env(tmp_path)
+    env = make_env(tmp_path, settings=fast_quota_settings())
     await interrupted_switch(env, monkeypatch)
     soon = datetime.now(UTC) + timedelta(hours=1)
     env.observer.answers = {
         "profile.alpha": reading("EXHAUSTED", reset_at=soon + timedelta(hours=1)),
         "profile.beta": reading("EXHAUSTED", reset_at=soon),
     }
+    await after_quota_backoff()
     outcome = await env.new_runner().run(env.key())
     assert outcome.status == "WAITING_FOR_QUOTA" and outcome.reset_hint == soon
     assert [(s.step_id, s.state) for s in env.bundle().steps] == [
@@ -2344,6 +2348,7 @@ async def test_a_switch_target_that_became_ineligible_waits_when_nobody_is_eligi
     # the target is eligible again: it keeps its Step and runs there
     env.observer.answers = {"profile.beta": reading("AVAILABLE")}
     env.factory_queue.append(env.fake("SUCCESS"))
+    await after_quota_backoff()
     resumed = await env.new_runner().run(env.key())
     assert resumed.status == "WAITING_FOR_APPROVAL"
     assert [a.attempt_id for a in env.bundle().attempts] == ["attempt.1.1", "attempt.2.1"]
@@ -2394,12 +2399,13 @@ async def test_empty_switch_selection_reuses_observed_account_exclusions(
 async def test_a_replaced_switch_target_respects_the_step_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env = make_env(tmp_path, limits=(3, 2, 8))
+    env = make_env(tmp_path, limits=(3, 2, 8), settings=fast_quota_settings())
     await interrupted_switch(env, monkeypatch)
     env.observer.answers = {
         "profile.alpha": reading("AVAILABLE"),
         "profile.beta": reading("EXHAUSTED"),
     }
+    await after_quota_backoff()
     outcome = await env.new_runner().run(env.key())
     assert outcome.status == "CLOSED" and outcome.task_state == "FAILED"
     bundle = env.bundle()

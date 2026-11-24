@@ -22,7 +22,11 @@ does not check process liveness or readiness. The read-only Codex profiles page
 (`GET /api/v1/product/codex/profiles`, [section 330](docs/MASTER_PLAN.md#330-m2-u2-read-only-codex-profile-status-2026-11-24))
 shows credential state and honest quota unknowns and lists the terminal commands; it changes no account.
 
-An offline owner probe exposed an unresolved M2-R1 safety gap: after a verified quota failure, an
+Update 2026-11-24: R1-lite fixes this gap inside `ProductRunner` without a storage format change
+([MASTER_PLAN section 331](docs/MASTER_PLAN.md#331-m2-r1-lite-quota-failover-inside-productrunner-v2-lite-storage-protocol-superseded-2026-11-24));
+the storage-oriented designs below are historical and live use remains unapproved.
+
+An offline owner probe exposed an M2-R1 safety gap (now fixed offline, see above): after a verified quota failure, an
 error observing another candidate can leave the Task RUNNING without an observation-retry delay.
 A later owner visit loses the in-memory exclusion of the failed profile and may plan another
 Attempt after a fresh availability reading. The one-bundle `ExecutionBundle` contract does not
@@ -74,9 +78,9 @@ Progress on 2026-11-12 (offline only; M2 remains open):
   manager-root attestation (no namespace descriptors; V2 `PROVEN_EMPTY` evidence) is implemented
   and merged into `develop` after independent review (no production-code defect); see
   [MASTER_PLAN sections 320 and 324](docs/MASTER_PLAN.md#320-m2-p3-host-finding-user-manager-namespaces-are-not-readable-unprivileged-2026-11-12).
-- M2-R1 now follows the accepted [ExecutionStore v2-lite protocol](docs/M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md)
-  instead of waiting for an OS-level maintenance fence; no v2-lite code exists yet
-  ([section 322](docs/MASTER_PLAN.md#322-m2-r1-executionstore-v2-lite-protocol-accepted-2026-11-12)).
+- M2-R1 is implemented as R1-lite inside `ProductRunner`; the [ExecutionStore v2-lite protocol](docs/M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md)
+  is superseded and never implemented
+  ([section 331](docs/MASTER_PLAN.md#331-m2-r1-lite-quota-failover-inside-productrunner-v2-lite-storage-protocol-superseded-2026-11-24)).
 - M2-W2 has a reviewed pure, unwired round model
   ([section 321](docs/MASTER_PLAN.md#321-m2-w2-slice-1-pure-reviewer-workflow-round-model-2026-11-12));
   M2-P3 gained unknown-unit, unknown-effect and process-bound before-intent installed regressions

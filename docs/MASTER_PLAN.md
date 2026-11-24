@@ -6344,3 +6344,13 @@ unknown (the response shape already carries observed_at/source/freshness for lat
 mutations, remove/disable and duplicate-bucket handling of M2-U2 stay open. Checks: ruff, mypy, UI
 shell and Product API tests, one new API test (states, redaction); visual check in both themes at
 desktop and 390 px against a fake-resource server.
+
+## 331. M2-R1-lite: quota failover inside ProductRunner; v2-lite storage protocol superseded (2026-11-24)
+
+Decision: the [v2-lite storage protocol](M2_EXECUTION_STORE_V2_LITE_PROTOCOL.md) (slices a-e, section 322) is superseded by R1-lite, a fix of the section 271 defect inside `ProductRunner` with no ExecutionStore format change. Why: there is a single owner process, and the owner lock plus the Task lock already serialize all writers; a lost-ack replay of the Run bundle already exists; the v2-lite companion tables mainly protect against raw same-UID database writes, which v2-lite itself leaves unclaimed.
+
+What changed: (1) a profile whose Attempt in the current Run failed with QUOTA is excluded from selection (and, through the selector, its account) until its due time, derived from stored history instead of the in-memory `fresh` variable: reset hint plus `quota_check_delay_seconds` when the hint lay after the failure, otherwise the failure time plus `quota_backoff_seconds`; afterwards the profile is eligible only through a fresh observation, and when nothing else is eligible the existing quota wait takes over with the due time as hint. (2) An observation failure of a RUNNING Task writes the existing observation-retry record, a RUNNING visit returns early while it is in the future, and an Attempt start removes it. (3) A failed Attempt without a reconciliation and without settled invocation evidence raises `RunnerBlocked` instead of being retried as a PROVIDER failure.
+
+Lost, and why acceptable: no durable per-Attempt observed-account record and no durable failover round; exclusion follows `profile_id` and the selector's account key, so the worst case is one extra Attempt that the provider rejects for quota. The attempt-history authority and migration baseline questions of sections 291-292 stay open and are no longer a precondition for R1.
+
+Keep-list check: a crash cannot cause an unauthorized cross-profile retry, because invocation phases (PLANNED, DISPATCHED, RECEIVED), UNKNOWN-outcome parking, the SUBSCRIPTION_INCLUDED billing requirement (METERED is refused, so no paid use) and the Run limits already hold. Regression test: a quota-failed profile is not redispatched while another profile's observation fails.

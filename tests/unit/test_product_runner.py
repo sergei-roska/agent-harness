@@ -12,6 +12,8 @@ from product_runner_support import (
     PROJECT,
     NotStartedError,
     RunnerEnv,
+    after_quota_backoff,
+    fast_quota_settings,
     later,
     make_env,
     raw_git,
@@ -490,7 +492,7 @@ async def test_all_profiles_exhausted_waits_for_quota_with_the_earliest_hint(
 async def test_quota_failure_with_nobody_else_waits_then_resumes_in_the_same_step(
     tmp_path: Path,
 ) -> None:
-    env = make_env(tmp_path, profiles=("alpha",))
+    env = make_env(tmp_path, profiles=("alpha",), settings=fast_quota_settings())
     await submit(env)
     env.factory_queue.append(env.fake("VERIFIED_QUOTA"))
     env.observer.answers = {}
@@ -503,6 +505,8 @@ async def test_quota_failure_with_nobody_else_waits_then_resumes_in_the_same_ste
     assert [a.outcome for a in bundle.attempts] == ["FAILED"]
     # later the profile is eligible again: a new Attempt of the same Step
     env.factory_queue.append(env.fake("SUCCESS"))
+    await after_quota_backoff()
+    env.runner = env.new_runner()
     resumed = await env.runner.run(env.key())
     assert resumed.status == "WAITING_FOR_APPROVAL"
     bundle = env.bundle()
@@ -513,7 +517,7 @@ async def test_quota_failure_with_nobody_else_waits_then_resumes_in_the_same_ste
 async def test_same_profile_continuation_carries_checkpoint_diff_and_previous_message(
     tmp_path: Path,
 ) -> None:
-    env = make_env(tmp_path, profiles=("alpha",))
+    env = make_env(tmp_path, profiles=("alpha",), settings=fast_quota_settings())
     await submit(env)
     env.factory_queue.extend(
         [
@@ -528,6 +532,8 @@ async def test_same_profile_continuation_carries_checkpoint_diff_and_previous_me
     env.observer.default = reading("AVAILABLE")
     waiting = await env.runner.run(env.key())
     assert waiting.status == "WAITING_FOR_QUOTA"
+    await after_quota_backoff()
+    env.runner = env.new_runner()
     outcome = await env.runner.run(env.key())
     assert outcome.status == "WAITING_FOR_APPROVAL"
     bundle = env.bundle()
@@ -543,12 +549,14 @@ async def test_same_profile_continuation_carries_checkpoint_diff_and_previous_me
 async def test_workspace_inspection_failure_prevents_invocation_registration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env = make_env(tmp_path, profiles=("alpha",))
+    env = make_env(tmp_path, profiles=("alpha",), settings=fast_quota_settings())
     await submit(env)
     env.factory_queue.append(env.scripted(outcome="QUOTA"))
     env.observer.default = reading("AVAILABLE")
     assert (await env.runner.run(env.key())).status == "WAITING_FOR_QUOTA"
     env.factory_queue.append(env.fake("SUCCESS"))
+    await after_quota_backoff()
+    env.runner = env.new_runner()
     built = env.runner._build_adapter
     dispatches: list[str] = []
 
@@ -584,10 +592,44 @@ async def test_workspace_inspection_failure_prevents_invocation_registration(
     assert dispatches == []
 
 
+async def test_quota_failed_profile_is_not_redispatched_after_a_running_observation_failure(
+    tmp_path: Path,
+) -> None:
+    """MASTER_PLAN section 271: the exclusion and the back-off survive the runner call."""
+    from agent_harness.core.product_runner_waits import QuotaObservationRetryRegistry
+
+    env = make_env(tmp_path, settings=fast_quota_settings())
+    env.observer.answers = {
+        "profile.alpha": reading("AVAILABLE"),
+        "profile.beta": RuntimeError("observer down"),
+    }
+    await submit(env)
+    env.factory_queue.append(env.fake("VERIFIED_QUOTA"))
+    first = await env.runner.run(env.key())
+    assert first.status == "OBSERVATION_FAILED" and env.head().task.state == "RUNNING"
+    assert [c.agent.agent_id for c in env.contexts] == ["agent.alpha"]
+    retries = QuotaObservationRetryRegistry(env.state_root / "runner-quota-observation-retries")
+    assert retries.get(env.key().project_id, env.key().task_id) is not None
+    # a later visit inside the back-off neither observes nor dispatches
+    env.observer.calls.clear()
+    env.factory_queue.append(env.fake("SUCCESS"))
+    assert (await env.new_runner().run(env.key())).status == "OBSERVATION_FAILED"
+    assert env.observer.calls == [] and len(env.contexts) == 1
+    # without the back-off record the exclusion of alpha still holds until its due time
+    retries.remove(env.key().project_id, env.key().task_id)
+    assert (await env.new_runner().run(env.key())).status == "OBSERVATION_FAILED"
+    assert "profile.alpha" not in env.observer.calls and len(env.contexts) == 1
+    # after the due time alpha is eligible again, through a fresh observation
+    retries.remove(env.key().project_id, env.key().task_id)
+    await after_quota_backoff()
+    assert (await env.new_runner().run(env.key())).status == "WAITING_FOR_APPROVAL"
+    assert [c.agent.agent_id for c in env.contexts] == ["agent.alpha", "agent.alpha"]
+
+
 async def test_unknown_billing_does_not_become_a_quota_wait(tmp_path: Path) -> None:
     from agent_harness.state.product_catalog import CatalogProfile
 
-    env = make_env(tmp_path)
+    env = make_env(tmp_path, settings=fast_quota_settings())
     stored = env.catalog.get_profile("profile.alpha")
     assert stored is not None
     # the credit switch is on, and still a METERED profile is not eligible (M2-08b is not done)
@@ -614,6 +656,8 @@ async def test_unknown_billing_does_not_become_a_quota_wait(tmp_path: Path) -> N
     assert await env.runner.quota_wait(env.key()) is None
     env.observer.answers["profile.beta"] = reading("AVAILABLE")
     env.factory_queue.append(env.fake("SUCCESS"))
+    await after_quota_backoff()
+    env.runner = env.new_runner()
     await env.runner.run(env.key())
     assert [c.agent.agent_id for c in env.contexts] == ["agent.beta"]
 

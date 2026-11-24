@@ -33,7 +33,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar, cast
 from weakref import WeakKeyDictionary
@@ -2428,6 +2428,8 @@ class ProductRunner:
             return _Next(outcome=await self._close(key, head))
         step = bundle.steps[-1] if bundle.steps else None
         if step is None:
+            if (backoff := await self._observation_backoff(head)) is not None:
+                return backoff
             return await self._start_first_step(key, head, bundle, cancellation, process_use_lease)
         if step.state == "COMPLETED":
             return _Next(outcome=await self._publish_result(key, head, bundle))
@@ -2440,6 +2442,8 @@ class ProductRunner:
                 key, head, bundle, open_attempts[-1], process_use_lease
             )
         if not attempts:
+            if (backoff := await self._observation_backoff(head)) is not None:
+                return backoff
             return await self._start_in_empty_step(
                 key, head, bundle, step, cancellation, process_use_lease
             )
@@ -2447,6 +2451,8 @@ class ProductRunner:
         if last.outcome in {"SUCCEEDED", "CANCELLED"}:
             await self._project(scope, last.attempt_id, StepDecision(kind="END"))
             return _Next()
+        if (backoff := await self._observation_backoff(head)) is not None:
+            return backoff
         return await self._plan_after_failure(
             key,
             head,
@@ -2519,8 +2525,10 @@ class ProductRunner:
         assert step.agent_id is not None
         attempted_profiles: set[str] = set()
         seen_accounts: set[str] = set()
+        quota_until = await self._quota_exclusions(bundle)
         preferred = await self._select(
             bundle,
+            exclude_profile_ids=tuple(quota_until),
             only_agent_id=step.agent_id,
             attempted_profiles=attempted_profiles,
             seen_accounts=seen_accounts,
@@ -2544,9 +2552,10 @@ class ProductRunner:
             if isinstance(preferred, NoEligibleAgent) and preferred.reset_hint is not None
             else []
         )
+        hints.extend(quota_until.values())
         other = await self._select(
             bundle,
-            exclude_profile_ids=(current.profile_id,),
+            exclude_profile_ids=(current.profile_id, *quota_until),
             hints=tuple(hints),
             attempted_profiles=attempted_profiles,
             seen_accounts=seen_accounts,
@@ -2596,7 +2605,14 @@ class ProductRunner:
         step = next(item for item in bundle.steps if item.step_id == step_id)
         attempts = attempts_of(bundle, step_id)
         invocation = await self._invocation(scope, last.attempt_id)
+        if last.reconciliation is None and (
+            invocation is None or not receipt_is_settled(invocation)
+        ):
+            # Without settled evidence (or an explicit reconciliation) the failure class is
+            # unknown: never classify it as a retryable PROVIDER failure.
+            raise RunnerBlocked("the failed Attempt has no settled invocation evidence")
         klass = failure_class(invocation)
+        quota_until = await self._quota_exclusions(bundle)
         limits = await self._call(self._catalog.get_limits, self._project_id)
         check = LimitCheck(
             attempts_in_step=len(attempts),
@@ -2607,7 +2623,10 @@ class ProductRunner:
         if check.turns_exhausted:
             return await self._end_step(scope, last, limit=True)
         hints = [item for item in (reset_hint(invocation),) if item is not None]
-        exclude: set[str] = {last.profile_id} if fresh and klass != "PROVIDER" else set()
+        hints.extend(quota_until.values())
+        exclude: set[str] = set(quota_until)
+        if fresh and klass == "NOT_STARTED":
+            exclude.add(last.profile_id)
         retry_seen_accounts: set[str] = set()
         if klass == "PROVIDER":
             failures = 0
@@ -2651,7 +2670,7 @@ class ProductRunner:
                     process_use_lease,
                 )
             # Not verifiably available below the margin: exclude this profile for the round.
-            exclude = {last.profile_id}
+            exclude.add(last.profile_id)
             if isinstance(reading, QuotaReading) and reading.observation.reset_at is not None:
                 hints.append(reading.observation.reset_at)
             if (
@@ -2783,8 +2802,50 @@ class ProductRunner:
             seen_accounts=seen_accounts,
         )
 
+    async def _quota_exclusions(self, bundle: ExecutionBundle) -> dict[str, datetime]:
+        """Profiles of this Run's QUOTA-failed Attempts that are still excluded, with the due time.
+
+        History-derived, so a later owner visit or process keeps the exclusion that a single
+        runner call used to hold in memory. Due time: the reset hint plus the check delay when
+        the hint lay after the failure, else the failure time plus the back-off. After it the
+        profile is eligible again, but only through a fresh observation.
+        """
+        now = self._now()
+        scope = bundle.run.scope
+        until: dict[str, datetime] = {}
+        for item in bundle.attempts:
+            if item.outcome != "FAILED":
+                continue
+            invocation = await self._invocation(scope, item.attempt_id)
+            if failure_class(invocation) != "QUOTA":
+                continue
+            finished = item.finished_at or item.updated_at
+            hint = reset_hint(invocation)
+            if hint is not None and hint > finished:
+                due = hint + timedelta(seconds=self._settings.quota_check_delay_seconds)
+            else:
+                due = finished + timedelta(seconds=self._settings.quota_backoff_seconds)
+            if now < due:
+                until[item.profile_id] = max(until.get(item.profile_id, due), due)
+        return until
+
+    async def _observation_backoff(self, head: StoredTaskRecord) -> _Next | None:
+        """A RUNNING Task whose quota observation just failed waits for its retry time."""
+        if head.task.state != "RUNNING":
+            return None
+        retry = await self._observation_retry(head.key)
+        if retry is None or self._now() >= retry.next_retry_at:
+            return None
+        return _Next(
+            outcome=RunnerOutcome(
+                status="OBSERVATION_FAILED",
+                task_state=head.task.state,
+                detail="Quota observation back-off has not elapsed.",
+            )
+        )
+
     async def _observation_failed(self, head: StoredTaskRecord) -> RunnerOutcome:
-        if head.task.state == "WAITING_FOR_QUOTA":
+        if head.task.state in {"WAITING_FOR_QUOTA", "RUNNING"}:
             try:
                 await self._call(
                     self._observation_retries.record_failure,
@@ -2890,6 +2951,7 @@ class ProductRunner:
         provider = adapter.capabilities.provider
         if head.task.state == "WAITING_FOR_QUOTA":
             await self._set_task_state(head, "RUNNING", "An Agent is eligible again.")
+        await self._call(self._observation_retries.remove, head.key.project_id, head.key.task_id)
 
         step_ordinal = next(i for i, s in enumerate(bundle.steps, 1) if s.step_id == step_id)
         attempt_id = f"attempt.{step_ordinal}.{number}"

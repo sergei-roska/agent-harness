@@ -1667,6 +1667,8 @@ review decides eligibility. This card alone does not activate Developer or autho
 
 ### M2-R1. Integrate automatic continuation, wait and profile switch
 
+Status 2026-11-24: R1-lite implemented in `ProductRunner` (history-derived quota exclusion, RUNNING observation back-off, unsettled-invocation guard); the v2-lite storage slices are superseded. See [MASTER_PLAN section 331](MASTER_PLAN.md#331-m2-r1-lite-quota-failover-inside-productrunner-v2-lite-storage-protocol-superseded-2026-11-24). The gap text below is historical.
+
 Open safety gap: a failed quota observation while the Task is RUNNING is not covered by the
 existing WAITING_FOR_QUOTA retry schedule. A later owner visit can lose the transient exclusion of
 the profile whose Attempt just returned verified quota exhaustion and plan another Attempt. The

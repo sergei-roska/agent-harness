@@ -567,5 +567,20 @@ async def submit(env: RunnerEnv, task_id: str = "task.one", **overrides: Any) ->
     return await env.runner.submit(**arguments)
 
 
+def fast_quota_settings() -> ProductRunnerSettings:
+    """One-second quota back-off, so a test can let a quota exclusion lapse by sleeping."""
+    return ProductRunnerSettings(
+        required_capability_ids=("execution.fake_fixture",),
+        non_provider_errors=(NotStartedError,),
+        quota_check_delay_seconds=0,
+        quota_backoff_seconds=1,
+        quota_backoff_max_seconds=1,
+    )
+
+
+async def after_quota_backoff() -> None:
+    await asyncio.sleep(1.2)
+
+
 def later(seconds: int) -> datetime:
     return datetime.now(UTC) + timedelta(seconds=seconds)

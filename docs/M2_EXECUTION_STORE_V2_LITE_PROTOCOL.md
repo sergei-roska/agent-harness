@@ -1,5 +1,7 @@
 # ExecutionStore v2-lite protocol for M2-R1
 
+STATUS: SUPERSEDED 2026-11-24 by R1-lite (MASTER_PLAN section 331); slices a-e are not implemented and grant no authority. The text below is kept for history.
+
 Status: Accepted 2026-11-12 after independent review and recheck. Grants implementation authority for slices a-e in order; no runtime dispatch or migration of real roots before slice c.
 
 This protocol specifies the smallest durable-storage change that lets M2-R1 persist an Attempt account binding and a per-Run failover round with the same atomicity as the Run bundle. It does not require the OS-level maintenance fence of the [maintenance authority direction](M2_MAINTENANCE_AUTHORITY_PROTOCOL.md). It replaces the reviewed v1-to-v2 plan in [the migration protocol](M2_EXECUTION_STORE_V2_MIGRATION_PROTOCOL.md) for R1 only, and it narrows the claims of the other reviewed directions as recorded in their dated notes. Nothing here is implemented. All behavior is offline and fake-provider only.
