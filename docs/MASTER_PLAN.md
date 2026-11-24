@@ -6294,3 +6294,16 @@ No live run, no spawn, no credential use; the binary is not exercised. Offline t
 fake and unpinned paths, default selection unchanged. Pre-existing 19 failures in
 `test_product_runtime_recovery.py` (missing `submissions` attribute) were seen on develop and are
 unrelated.
+
+## 327. Product runtime recovery and resource factory tests repaired (2026-11-24)
+
+The 19 failures in `test_product_runtime_recovery.py` and the 6 failures in
+`test_product_runtime_resource_factory.py` were stale test doubles after Product owner changes
+(offline composition arguments, submission store on resources, `owner_task_visit` and
+`_unit_observer` kwargs, startup error text, `observe_exact_unit` patch target); they were not
+host-dependent. The hang (`[complete]` case) was a failing stale stub driving the process-use pump
+into its fail-closed retention. A second, real defect surfaced as an order-dependent hang in
+`test_provider_config_change_fences_and_owner_loop_awaits_cancelled_work`: `ProductRuntimeOwnerLoop._uncertain`
+busy-spun when the finished active task's discard callback had not yet run, because `asyncio.gather`
+over only-finished tasks does not yield; it now drops finished tasks before waiting. No test was
+weakened, skipped or removed.

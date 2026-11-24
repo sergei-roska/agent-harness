@@ -640,7 +640,14 @@ class ProductRuntimeOwnerLoop:
 
     async def _uncertain(self, reason: str) -> ProductRuntimeOwnerResult:
         await self._generation.fail_closed("owner loop control or scheduler state is uncertain")
-        while self._pending_tasks:
+        while True:
+            # A finished task whose discard callback has not run yet must be dropped here:
+            # gather() over only-finished tasks does not yield, so waiting on it would spin.
+            self._pending_tasks.difference_update(
+                [task for task in self._pending_tasks if task.done()]
+            )
+            if not self._pending_tasks:
+                break
             await asyncio.gather(*tuple(self._pending_tasks), return_exceptions=True)
         return ProductRuntimeOwnerResult(status="UNKNOWN", reason=reason)
 
