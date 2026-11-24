@@ -1807,7 +1807,7 @@ def test_process_bound_abandoned_recovery_validates_pending_start_and_fake_binar
             next_command.command_id,
             expected_launch_binding=next_binding,
         )
-    assert "complete private offline composition" in str(missing_composition.value.__cause__)
+    assert "requires its exact private composition" in str(missing_composition.value.__cause__)
     assert control.get_head() == before
     assert recovery_calls == []
 
@@ -1864,7 +1864,7 @@ def test_process_bound_start_without_private_manager_injection_refuses_before_cl
             expected_launch_binding=binding,
         )
     assert isinstance(error.value.__cause__, ProductRuntimeStartupError)
-    assert "complete private offline composition" in str(error.value.__cause__)
+    assert "requires its exact private composition" in str(error.value.__cause__)
     assert control.get_head() == before
     record = control.get_command(command.command_id)
     assert record is not None and record.outcome == "PENDING"
@@ -3643,12 +3643,12 @@ def test_completed_recovery_marker_requires_fresh_process_observation_and_rescan
     apply_claim = product_startup._apply_claim
     failed_once = False
 
-    def interrupt_first_claim(*args: Any) -> None:
+    def interrupt_first_claim(*args: Any, **kwargs: Any) -> None:
         nonlocal failed_once
         if not failed_once:
             failed_once = True
             raise RuntimeError("simulated stop before CLAIM_START")
-        apply_claim(*args)
+        apply_claim(*args, **kwargs)
 
     monkeypatch.setattr(product_startup, "_apply_claim", interrupt_first_claim)
     with pytest.raises(ProductRuntimeStartupError):
@@ -4532,6 +4532,7 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
                 return active_observation
 
             monkeypatch.setattr(unit_stopper, "observe_exact_unit", observe_exact)
+            monkeypatch.setattr(product_owner_operation, "observe_exact_unit", observe_exact)
             if final_anchor_change in (
                 "complete",
                 "phase_during_output_close",
@@ -4543,7 +4544,7 @@ async def test_generation_operation_source_reads_codex_running_head_and_rejects_
             ):
 
                 async def no_stop(
-                    _guard: object, _anchor: PinnedManagerAnchor
+                    _guard: object, _anchor: PinnedManagerAnchor, *, _unit_observer: Any = None
                 ) -> unit_stopper.UnitStopResult:
                     return unit_stopper.UnitStopResult(
                         status="NO_STOP", unit_name=typed_intent.unit_name
@@ -4980,7 +4981,11 @@ async def test_provider_config_change_fences_and_owner_loop_awaits_cancelled_wor
             self._owner_is_active = owner_is_active
 
         async def run_one(
-            self, _now: datetime, *, cancellation: asyncio.Event | None = None
+            self,
+            _now: datetime,
+            *,
+            cancellation: asyncio.Event | None = None,
+            owner_task_visit: object = None,
         ) -> object:
             assert cancellation is not None
             visit_started.set()
@@ -5158,7 +5163,11 @@ async def test_owner_loop_cancels_and_drains_active_visit_before_confirm_stop(
             self.calls = 0
 
         async def run_one(
-            self, _now: datetime, *, cancellation: asyncio.Event | None = None
+            self,
+            _now: datetime,
+            *,
+            cancellation: asyncio.Event | None = None,
+            owner_task_visit: object = None,
         ) -> object:
             self.calls += 1
             assert cancellation is not None
@@ -5218,7 +5227,11 @@ async def test_generation_rejects_a_competing_owner_loop_without_side_effects(
             pass
 
         async def run_one(
-            self, _now: datetime, *, cancellation: asyncio.Event | None = None
+            self,
+            _now: datetime,
+            *,
+            cancellation: asyncio.Event | None = None,
+            owner_task_visit: object = None,
         ) -> object:
             nonlocal run_calls
             run_calls += 1
@@ -5794,7 +5807,11 @@ async def test_owner_loop_cancellation_waits_for_active_visit_to_drain(
             pass
 
         async def run_one(
-            self, _now: datetime, *, cancellation: asyncio.Event | None = None
+            self,
+            _now: datetime,
+            *,
+            cancellation: asyncio.Event | None = None,
+            owner_task_visit: object = None,
         ) -> object:
             assert cancellation is not None
             visit_started.set()
@@ -5839,7 +5856,11 @@ async def test_owner_loop_deadline_latches_recovery_and_retains_lock_until_drain
             pass
 
         async def run_one(
-            self, _now: datetime, *, cancellation: asyncio.Event | None = None
+            self,
+            _now: datetime,
+            *,
+            cancellation: asyncio.Event | None = None,
+            owner_task_visit: object = None,
         ) -> object:
             assert cancellation is not None
             visit_started.set()

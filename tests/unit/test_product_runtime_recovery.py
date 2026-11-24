@@ -52,6 +52,7 @@ from agent_harness.providers.codex.recovery_capsule import (
     capture_recovery_capsule_v2,
 )
 from agent_harness.runtime import product_recovery
+from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
 from agent_harness.runtime.product_recovery import (
     ProductRecoveryAssessment,
     _scan_bindings,
@@ -71,6 +72,7 @@ from agent_harness.state.runtime_control import (
     RuntimeControlHead,
     RuntimeControlWriteRequest,
 )
+from agent_harness.state.sqlite_product_submissions import SQLiteProductSubmissionStore
 from agent_harness.state.tasks import StoredTaskRecord, TaskKey, TaskPage, TaskPageCursor
 
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -329,6 +331,9 @@ def _patch_process_bound_capsule(
         return capsule
 
     monkeypatch.setattr(product_recovery, "load_recovery_capsule", load_capsule)
+    # These tests exercise recovery ordering and typed proof binding, not the retained fake
+    # AppServer executable identity, which the synthetic V2 capsule cannot satisfy.
+    monkeypatch.setattr(ProductOfflineComposition, "validate_capsule", lambda _self, _capsule: None)
 
 
 class _ProcessUseJournal:
@@ -615,6 +620,9 @@ def _interrupted_generation(
         ),
     )
     resources.workspace_managers = (env.workspaces,)
+    resources.submissions = SQLiteProductSubmissionStore.initialize(
+        env.state_root / "product-submissions.sqlite"
+    )
     return env, resources, control, owner, bundle
 
 
@@ -819,7 +827,9 @@ def test_process_bound_recovery_orders_coordinator_before_scan_and_completion(
         *,
         recovery_fence: Any,
         stop_guard: Any,
+        _offline_composition: Any = None,
     ) -> ProcessUseRecoveryResult:
+        assert type(_offline_composition) is ProductOfflineComposition
         assert runtime_id == capsule.runtime_id
         assert generation == capsule.candidate_generation
         assert retained_capsule is capsule
@@ -852,6 +862,7 @@ def test_process_bound_recovery_orders_coordinator_before_scan_and_completion(
         resources,
         owner_lock,
         expected_resource_digest="b" * 64,
+        offline_composition=ProductOfflineComposition(),
     )
 
     assert result.status == "READY"
@@ -880,7 +891,7 @@ def test_scan_projects_routes_typed_boundary_without_fixed_fake_auto_proof(
 
     captured: list[Any] = []
 
-    async def scan_bindings(bindings: Any) -> ProductRecoveryAssessment:
+    async def scan_bindings(bindings: Any, *_stores: Any) -> ProductRecoveryAssessment:
         captured.append(bindings[0].runner)
         return ProductRecoveryAssessment("READY")
 
@@ -895,6 +906,7 @@ def test_scan_projects_routes_typed_boundary_without_fixed_fake_auto_proof(
         invocations=env.invocation_store,
         artifacts=env.content_store,
         catalog=env.catalog,
+        submissions=None,
     )
 
     result = asyncio.run(
@@ -970,6 +982,7 @@ def test_process_bound_resolver_returns_exact_current_pass_task_proof(
         resources,
         type("OwnerLock", (), {"validate_for_root": lambda *_args: None})(),
         expected_resource_digest="b" * 64,
+        offline_composition=ProductOfflineComposition(),
     )
 
     assert result.status == "READY"
@@ -1057,6 +1070,7 @@ def test_process_bound_resolver_rejects_duplicate_full_key_across_profiles(
         resources,
         type("OwnerLock", (), {"validate_for_root": lambda *_args: None})(),
         expected_resource_digest="b" * 64,
+        offline_composition=ProductOfflineComposition(),
     )
 
     assert result.status == "GLOBAL_UNSAFE"
@@ -1165,6 +1179,7 @@ def test_process_bound_resolver_rejects_wrong_key_quota_and_invalid_history(
         resources,
         type("OwnerLock", (), {"validate_for_root": lambda *_args: None})(),
         expected_resource_digest="b" * 64,
+        offline_composition=ProductOfflineComposition(),
     )
 
     assert result.status == "GLOBAL_UNSAFE"
@@ -1206,6 +1221,7 @@ def test_process_bound_wrong_generation_record_blocks_before_coordinator_and_sca
         resources,
         type("OwnerLock", (), {"validate_for_root": lambda *_args: None})(),
         expected_resource_digest="b" * 64,
+        offline_composition=ProductOfflineComposition(),
     )
 
     assert result.status == "GLOBAL_UNSAFE"
@@ -1249,6 +1265,7 @@ def test_process_bound_historical_proof_without_current_pass_membership_blocks_s
         resources,
         type("OwnerLock", (), {"validate_for_root": lambda *_args: None})(),
         expected_resource_digest="b" * 64,
+        offline_composition=ProductOfflineComposition(),
     )
 
     assert result.status == "GLOBAL_UNSAFE"
@@ -1288,7 +1305,10 @@ def test_process_bound_coordinator_failure_blocks_project_scan_and_completion(
     owner_lock = type("HeldOwnerLock", (), {"validate_for_root": lambda *_args: None})()
 
     result = recover_abandoned_product_generation(
-        resources, owner_lock, expected_resource_digest="b" * 64
+        resources,
+        owner_lock,
+        expected_resource_digest="b" * 64,
+        offline_composition=ProductOfflineComposition(),
     )
 
     assert result.status == "GLOBAL_UNSAFE"
@@ -1331,7 +1351,10 @@ def test_process_bound_empty_capsule_profile_history_fails_before_coordinator_or
     owner_lock = type("HeldOwnerLock", (), {"validate_for_root": lambda *_args: None})()
 
     result = recover_abandoned_product_generation(
-        resources, owner_lock, expected_resource_digest="b" * 64
+        resources,
+        owner_lock,
+        expected_resource_digest="b" * 64,
+        offline_composition=ProductOfflineComposition(),
     )
 
     assert result.status == "GLOBAL_UNSAFE"
@@ -1372,7 +1395,10 @@ def test_process_bound_journal_profile_outside_capsule_fails_closed(
     owner_lock = type("HeldOwnerLock", (), {"validate_for_root": lambda *_args: None})()
 
     result = recover_abandoned_product_generation(
-        resources, owner_lock, expected_resource_digest="b" * 64
+        resources,
+        owner_lock,
+        expected_resource_digest="b" * 64,
+        offline_composition=ProductOfflineComposition(),
     )
 
     assert result.status == "GLOBAL_UNSAFE"
