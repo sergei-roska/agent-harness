@@ -2,12 +2,14 @@
 
 Status: accepted design. The strict manifest loader, fixed path derivation, Product-only Project
 workspace namespace, existing-store factory, fake-only Project/Role runner construction, and
-generation-persisted fixed-resource digest are implemented. The parent computes the digest from
-safe metadata reads without opening the nine non-control stores; the child compares it with opened
-resources before CLAIM_START. The Product submission queue, Task-resume store, and cancellation
-intent store are included in this fixed set and opened through existing-only constructors. Runtime
-open does not initialize or consume these queues. The Product fixed-resource digest is v4 and binds
-all ten stores.
+generation-persisted fixed-resource digest are implemented. An explicit `product-runtime-provision`
+operator checkpoint creates empty fixed infrastructure only at an absent target; Project, catalog,
+Role, Agent and manifest authoring remain separate and are not made start-ready by provisioning.
+The parent computes the digest from safe metadata reads without opening the nine non-control stores;
+the child compares it with opened resources before CLAIM_START. The Product submission queue,
+Task-resume store, and cancellation intent store are included in this fixed set and opened through
+existing-only constructors. Runtime open does not initialize or consume these queues. The
+Product fixed-resource digest is v4 and binds all ten stores.
 Product Runtime reconstruction requires all fixed directories to exist and never repairs or creates
 them. The control-only command service, child START handshake,
 fake-only owner loop, process entrypoint and parent controller are implemented. Product Task
@@ -118,6 +120,22 @@ for the owner's entire active generation.
 One dedicated state root is one Runtime identity. The configured Runtime ID must exactly match
 both the manifest and the immutable Runtime control store identity. Resource files are not
 auto-created by the owner process; an incomplete root is reported as a sanitized startup failure.
+
+## Infrastructure-only provisioning checkpoint
+
+The owner-only `product-runtime-provision` command accepts an explicit absolute state-root path
+whose parent already exists and is owned by the current user without group/other write permission.
+The target must not exist. Provisioning builds the ten current empty SQLite stores,
+`runtime-owner.lock`, and fixed shared directories in a private sibling staging directory, validates their formats and
+modes, then publishes the directory with an atomic no-replace rename. A failure before publication
+removes only that private staging directory. An existing target is refused without inspection,
+repair, migration, or writes.
+
+This checkpoint does not write `product-runtime.json`, Project or repository records, Role or Agent
+records, profiles, credential references, Tasks, or optional provider-runtime settings. It launches
+no provider and returns `ready_for_start: false`. START remains refused until the owner separately
+authors the Project/catalog bindings and manifest, including an individually approved PRODUCT Role.
+The owner process and `open_existing()` remain existing-resource-only.
 
 ## Fixed resource provenance
 

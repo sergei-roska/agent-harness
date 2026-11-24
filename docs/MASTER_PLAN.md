@@ -6409,3 +6409,7 @@ An offline command-path regression drives a fake-provider UNKNOWN Attempt throug
 ## 343. M2-U3 fixed-fake Product operator START/STOP offline (2026-11-24)
 
 An isolated operator subprocess started the fixed-fake Product owner over disposable existing resources, confirmed the persisted basis was `FIXED_FAKE_V1` and both Project Task pages were empty, then stopped it successfully with the owner lock available. The full local operator test file passed (28 tests), including this round trip; focused Ruff, format, mypy and diff checks passed. No Task, provider, or model turn was used. This exercises the operator/controller path, not broader Runtime recovery acceptance.
+
+## 344. Product infrastructure-only root provisioning checkpoint (2026-11-24)
+
+Added explicit `product-runtime-provision` for an absent state-root target. It creates the ten empty current-format stores, owner lock and fixed shared directories in private staging, validates them, and atomically publishes without replacing a target. It creates no manifest, Project/catalog bindings, Role, Agent, profile, credentials, Task or provider settings; the response says `ready_for_start: false`. Four focused operator tests cover empty provisioning, existing-target refusal, injected pre-publication cleanup, and refusal to replace a target created before publish. Product START still needs separately approved catalog and manifest setup.

@@ -17,7 +17,8 @@ python -I -m agent_harness.control_plane.operator --state-root /absolute/owned/r
 The configuration and empty-owner operations and request fields are defined by
 the protocol. Each configuration and command operation takes one complete JSON object through a
 regular request file or `--input -`; inspect operations take no document. The
-CLI does not create or repair the state root and does not modify request files.
+CLI does not repair state roots or modify request files. Only the explicit
+`product-runtime-provision` operation creates an absent infrastructure root.
 It validates the complete input before constructing the service. Import and
 `--help` are inert.
 
@@ -27,17 +28,29 @@ The Product-specific operations use the existing Product Runtime resources in
 the same state root:
 
 ```sh
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-provision
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-inspect
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-start --input start.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-stop --input stop.json
 ```
+
+`product-runtime-provision` is an explicit, offline infrastructure checkpoint
+for one absent state-root path. It creates the current empty Product stores,
+owner lock, and fixed shared directories in a private sibling staging directory,
+then publishes the complete directory atomically without replacing an existing
+target. It does not create a manifest, Project, repository binding, Role, Agent,
+profile, credential, Task, or provider configuration. Its response reports
+`ready_for_start: false`. Complete the separate, owner-approved catalog and
+manifest setup before Product START. Existing roots, including partial roots,
+must be handled explicitly; this command never repairs or migrates them.
 
 Product START defaults to `FIXED_FAKE_V1`. The explicit `--live-codex` option
 is available only on `product-runtime-start` and selects the owner-pinned
 `CODEX_PROCESS_BOUND_V1` composition, which accepts only the configured pinned
 Codex 0.166.0 release binary. Replaying a live START requires the same option
 and the exact same immutable request. STOP does not need a provider selector.
-No command provisions, repairs, or migrates Product resources. START targets
+Except for the infrastructure-only absent-root checkpoint above, no command
+provisions Product catalog bindings, repairs, or migrates Product resources. START targets
 the inspected `last_generation`; STOP targets the current owner generation.
 Inspect is a non-atomic observation. An absent or unresolved command response
 does not prove non-persistence; retry only the same request.

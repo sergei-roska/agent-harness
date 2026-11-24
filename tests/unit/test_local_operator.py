@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -13,6 +14,7 @@ import pytest
 from test_product_runtime_resource_factory import RUNTIME as PRODUCT_RUNTIME
 from test_product_runtime_resource_factory import _valid_root as _valid_product_root
 
+import agent_harness.runtime.product_provisioning as product_provisioning
 from agent_harness.contracts import (
     ConfigurationSnapshot,
     GlobalInstructionBundle,
@@ -31,6 +33,7 @@ from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessInspection
 from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
 from agent_harness.state.runtime_control import RuntimeControlHead
+from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 
 
 def project() -> ProjectDefinition:
@@ -359,6 +362,108 @@ def test_error_messages_are_fixed_and_do_not_echo_paths_or_diagnostics(tmp_path:
     assert result.returncode == 5 and result.stderr == b""
     assert response["error"]["code"] == "UNSAFE_STATE"
     assert str(missing_root) not in result.stdout.decode("ascii")
+
+
+def test_product_infrastructure_provision_creates_empty_non_start_ready_root(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "product-root"
+    status, response, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    assert response["data"] == {
+        "state_root": str(root),
+        "runtime_id": "runtime.operator",
+        "ready_for_start": False,
+    }
+    assert sorted(path.name for path in root.glob("*.sqlite")) == sorted(
+        (
+            "runtime-control.sqlite",
+            "configuration.sqlite",
+            "product-catalog.sqlite",
+            "tasks.sqlite",
+            "execution.sqlite",
+            "invocations.sqlite",
+            "artifacts.sqlite",
+            "product-submissions.sqlite",
+            "product-task-resumes.sqlite",
+            "product-task-cancellations.sqlite",
+        )
+    )
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in root.glob("*.sqlite"))
+    assert all(
+        (root / name).is_dir() and stat.S_IMODE((root / name).stat().st_mode) == 0o700
+        for name in (
+            "runner-locks",
+            "runner-quota-waits",
+            "runner-quota-observation-retries",
+            "projects",
+        )
+    )
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite")
+    assert catalog.list_roles() == ()
+    assert catalog.list_agents() == ()
+    assert catalog.list_profiles() == ()
+    assert not (root / "product-runtime.json").exists()
+    assert not (root / "product-provider-runtime.json").exists()
+    assert not (root / "profiles").exists()
+    assert (root / "runtime-owner.lock").is_file()
+
+
+def test_product_infrastructure_provision_refuses_existing_root_unchanged(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "product-root"
+    root.mkdir(mode=0o700)
+    marker = root / "operator-data.txt"
+    marker.write_bytes(b"existing user data")
+    before = marker.read_bytes()
+
+    status, response, _, _ = invoke(root, "product-runtime-provision")
+
+    assert status == 5
+    assert response["error"]["code"] == "PRODUCT_PROVISION_REFUSED"
+    assert marker.read_bytes() == before
+    assert sorted(path.name for path in root.iterdir()) == ["operator-data.txt"]
+
+
+def test_product_infrastructure_provision_discards_unpublished_partial_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "product-root"
+    initialize = product_provisioning._initialize_empty_root
+
+    def initialize_then_fail(paths: Any, runtime_id: str) -> None:
+        initialize(paths, runtime_id)
+        raise RuntimeError("injected provisioning interruption")
+
+    monkeypatch.setattr(product_provisioning, "_initialize_empty_root", initialize_then_fail)
+    with pytest.raises(product_provisioning.ProductRuntimeProvisionError):
+        product_provisioning.provision_product_runtime_infrastructure(root, "runtime.operator")
+
+    assert not root.exists()
+    assert not list(tmp_path.glob(".product-runtime-provision-*"))
+
+
+def test_product_infrastructure_provision_does_not_replace_target_created_before_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "product-root"
+    publish = product_provisioning._rename_directory_noreplace
+
+    def create_target_then_publish(source: Path, target: Path) -> None:
+        target.mkdir(mode=0o700)
+        marker = target / "operator-data.txt"
+        marker.write_bytes(b"existing user data")
+        publish(source, target)
+
+    monkeypatch.setattr(
+        product_provisioning, "_rename_directory_noreplace", create_target_then_publish
+    )
+    with pytest.raises(product_provisioning.ProductRuntimeProvisionTargetExists):
+        product_provisioning.provision_product_runtime_infrastructure(root, "runtime.operator")
+
+    assert (root / "operator-data.txt").read_bytes() == b"existing user data"
+    assert not list(tmp_path.glob(".product-runtime-provision-*"))
 
 
 def test_cli_errors_safe_input_paths_import_and_help_are_inert(tmp_path: Path) -> None:

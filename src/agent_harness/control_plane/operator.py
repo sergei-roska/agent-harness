@@ -59,6 +59,7 @@ _OPERATIONS = (
     "product-runtime-start",
     "product-runtime-stop",
     "product-runtime-inspect",
+    "product-runtime-provision",
     "product-attempt-reconcile",
 )
 _ID = TypeAdapter(OpaqueId)
@@ -428,6 +429,7 @@ _MESSAGES = {
     "CONTROL_STORAGE": "The Runtime control store is unavailable.",
     "SPAWN_FAILED": "The Runtime owner could not be spawned.",
     "PRODUCT_RUNTIME_CONTROL": "The Product Runtime command could not be completed safely.",
+    "PRODUCT_PROVISION_REFUSED": "Product infrastructure provisioning was refused or failed.",
     "PRODUCT_ATTEMPT_REFUSED": "The Product Attempt reconciliation was refused.",
     "OUTPUT_LIMIT": "The response exceeds the output limit.",
     "INTERNAL_ERROR": "The operation failed unexpectedly.",
@@ -441,6 +443,10 @@ def _error_code(error: Exception) -> str:
         return "INVALID_REQUEST"
     if isinstance(error, ProductRuntimeProcessControllerError):
         return "PRODUCT_RUNTIME_CONTROL"
+    from agent_harness.runtime.product_provisioning import ProductRuntimeProvisionError
+
+    if isinstance(error, ProductRuntimeProvisionError):
+        return "PRODUCT_PROVISION_REFUSED"
     if isinstance(error, ProductAttemptReconciliationError):
         return "PRODUCT_ATTEMPT_REFUSED"
     if isinstance(
@@ -536,13 +542,33 @@ def main(argv: list[str] | None = None) -> int:
         _ID.validate_python(args.runtime_id, strict=True)
         input_paths = args.input or []
         inspect_operation = operation in ("runtime-inspect", "product-runtime-inspect")
-        if (inspect_operation and input_paths) or (not inspect_operation and len(input_paths) != 1):
+        no_input_operation = inspect_operation or operation == "product-runtime-provision"
+        if (no_input_operation and input_paths) or (
+            not no_input_operation and len(input_paths) != 1
+        ):
             raise _InputError("INVALID_REQUEST")
         request: ContractModel | None = None
         if input_paths:
             raw = _read_input(input_paths[0])
             request = _validated_request(operation, raw, args.runtime_id)
-        if operation.startswith("product-runtime-"):
+        if operation == "product-runtime-provision":
+            from agent_harness.runtime.product_provisioning import (
+                provision_product_runtime_infrastructure,
+            )
+
+            result = provision_product_runtime_infrastructure(
+                Path(args.state_root), args.runtime_id
+            )
+            status, data, exit_code = (
+                "OK",
+                {
+                    "state_root": str(result.state_root),
+                    "runtime_id": result.runtime_id,
+                    "ready_for_start": result.ready_for_start,
+                },
+                0,
+            )
+        elif operation.startswith("product-runtime-"):
             composition = None
             if args.live_codex:
                 from agent_harness.runtime.product_live_composition import (

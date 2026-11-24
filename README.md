@@ -1125,7 +1125,8 @@ Verified against the source on 2026-11-24. Nothing here calls a provider or star
 ### Setup and local UI
 
 - Start with `./launcher.sh` (flags: [Setup, running, and verification](#setup-running-and-verification)). The launcher starts no Runtime.
-- Product data: pass `--product-state-root`, `--product-runtime-id` and `--product-snapshot-binding` for an existing Product root, then open `/ui/?mode=product`. The root is never created or migrated.
+- Create an empty Product infrastructure root with `uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-provision`. This is absent-target-only, creates no manifest or catalog records, and returns `ready_for_start: false`; it does not activate a Role or start a provider.
+- Product startup still needs explicit Project/repository/approved Role/Agent catalog setup and a manifest. Once that is complete, pass `--product-state-root`, `--product-runtime-id` and `--product-snapshot-binding` for the existing Product root, then open `/ui/?mode=product`. Product roots are not repaired or migrated.
 - The Runtime status and Codex profiles pages appear only in Product mode and are read-only.
 
 ### Provisioning a Codex profile (owner only)
