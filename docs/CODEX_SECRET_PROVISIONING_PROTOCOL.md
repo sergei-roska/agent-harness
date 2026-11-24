@@ -33,7 +33,8 @@ Implemented and tested offline only (fake verifier; no provider call, login or a
   only for a `PRESENT_UNVERIFIED` start. `QUARANTINED` is refused.
   Unauthorized, malformed, billing-unknown, ambiguous, unrecognized or raising results, and a
   file change, quarantine; `FAILED`, `UNSUPPORTED` and cancellation leave `PRESENT_UNVERIFIED`.
-  No real verifier exists.
+  The real verifier is `CodexAppServerCredentialVerifier`
+  ([`credential_verifier.py`](../src/agent_harness/providers/codex/credential_verifier.py), see below).
 - Task and quota gate: `CodexAppServerAdapter` and the Codex quota observation (direct, scoped and
   owner-mediated entry points) call `require_eligible_credential` under the profile lock before
   the launch specification is built, then `confirm_launch_identity` against the identity pinned
@@ -43,18 +44,43 @@ Implemented and tested offline only (fake verifier; no provider call, login or a
   not started) or `CodexQuotaCredentialNotEligibleError`. A changed, missing or unsafe file under
   an `ELIGIBLE` record durably moves the profile to `QUARANTINED` first.
 - `observe_auth_file` is the explicit local observation/recovery operation (never produces
-  `ELIGIBLE`). No command, API or UI invokes it, and no provisioning, rotation or removal
-  operation exists.
+  `ELIGIBLE`). No UI, rotation or removal operation exists.
+- Owner process-use spawn path: the owner launch handler in `product_owner_operation.py` calls
+  `require_eligible_credential` under the held profile lock before the launch handler is entered;
+  a refusal is a clean `ProductProcessUseRequestRejected` (nothing spawned).
+- Account check: `select_agent` skips a candidate whose observed `account_id_sha256` differs from
+  the catalog hash (both present); the adapter refuses before `thread/start` when the `accountId`
+  of its own `account/rateLimits/read` differs from the catalog hash of the profile (injected as
+  `account_hash_lookup` in `compose_codex_runner`; absent hash or absent accountId means no check).
 
-Effective state: after one Codex token refresh (an `auth.json` rewrite) an `ELIGIBLE` profile is
-`QUARANTINED` at the next gate call. `verify_authentication` refuses `QUARANTINED`; recovery needs
-`observe_auth_file` first (`PRESENT_UNVERIFIED`), then verification. No command, API, UI or real
-verifier exists for that flow yet, so such a profile is effectively disabled until a
-provisioning/verification flow is built.
+Operator commands (owner only; no UI login):
 
-Known limits: the gate is client-side (adapter and quota observer); the owner process-use spawn
-path does not re-check eligibility. The record binds the profile ID, not a profile revision.
-Unscoped `observe_codex_quota` runs the gate without the profile lock. The lock path is not checked
+    python -I -m agent_harness.control_plane.operator codex-profile observe <profile> --profiles-root <root>
+    python -I -m agent_harness.control_plane.operator codex-profile verify  <profile> --profiles-root <root>
+
+Both take the profile lock without waiting (busy is refused) and print one JSON line with fixed
+codes. `observe` creates the ABSENT record when none exists, then runs `observe_auth_file`
+(`QUARANTINED` or `ABSENT` to `PRESENT_UNVERIFIED` or `ABSENT`). `verify` runs
+`verify_authentication` with the real verifier: it starts the pinned 0.166.0 App Server in the
+profile's isolated home (systemd scope), sends `initialize` (userAgent version must equal the pin),
+`config/read`, `account/read` and `account/rateLimits/read` only, with no thread and no model turn,
+and maps the answer: authenticated ChatGPT subscription account to `SUCCESS`; authentication
+required or no account to `UNAUTHORIZED`; metered, unsupported or unresolved billing to
+`BILLING_UNKNOWN`; version mismatch, process or protocol failure or a changed file to `FAILED`
+(stays `PRESENT_UNVERIFIED`); unprovable process containment to `AMBIGUOUS`. `verify` is a live
+provider call: only the owner runs it. Provisioning step the owner runs in a terminal first, with
+only `CODEX_HOME` in the environment:
+
+    env -i CODEX_HOME=<profiles-root>/<profile>/codex <pinned codex binary> login
+
+Then `observe`, then `verify`. Known limit (owner decision pending): a token refresh during
+`verify` rewrites `auth.json`, which quarantines the profile under the current rules (no rebind
+after own refresh); run `observe` and `verify` again.
+
+Known limits: the gate is client-side (adapter, quota observer and owner launch handler). The
+record binds the profile ID, not a profile revision.
+Unscoped `observe_codex_quota` runs the gate without the profile lock. The commands take the lock
+only (no systemd leftover-unit cleanup). The lock path is not checked
 against `<profiles_root>/<profile_id>/profile.lock`. A failed final pre-spawn identity recheck
 refuses but quarantines only at the next gate call. If persisting an invalidation fails,
 verification is refused and an `ELIGIBLE` record stays usable while reads work; this deviates from

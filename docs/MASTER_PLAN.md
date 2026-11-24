@@ -6313,3 +6313,19 @@ weakened, skipped or removed.
 - Inspected local branches and worktrees against develop `d8dc8295226c32a69c65873c107c1448cdac6a42`. The Reviewer/Tester draft branch `2a750a8390d9eda5b29c3bc2024851509aef65a6` is superseded by develop commits `f4bbf57840cca420614950e4a2db92cea40ec7ea` and `e20cab9` and must not overwrite the approved definition.
 - Open unmerged branches: incomplete spending guard `de9bceaaf774c5da4f99ef9020ebe01560fa6428`; historical fixture publication design `7d1f3239d140fc4438b2044b6d2eb86330ad7149`; resume switch `29c01ce32fa129dd74feca50c781b0d348481d2a`, which touches the excluded Codex adapter; and parent-exit evidence `8d1f350cf66f7b6c10f2a83cc0884628f3ab9030`, whose final fix remains unreviewed. None was integrated in this cycle. Product live admission, S1 recovery, R1 and M2 remain open.
 - Checks: inspected branch histories, worktree list, status, the Reviewer/Tester draft and current Role history. Documentation-only handoff: `git diff --check` and ASCII check passed. No application tests or live provider actions were run. Untracked `.worktrees/` and `docs/RUNTIME_DIAGNOSTIC.md` were preserved. No blocking issue for this handoff; the excluded adapter blocks changes to the resume branch in this cycle.
+
+## 329. M2-S1c codex-profile commands, owner spawn gate and account check (2026-11-24)
+
+Branch `feat/m2-s1c-profile-commands`. `operator codex-profile observe|verify <profile>` run
+`observe_auth_file` and `verify_authentication` under the profile lock; the real verifier
+(`credential_verifier.py`) starts the pinned App Server for `initialize` (version pin),
+`config/read`, `account/read` and `account/rateLimits/read` only and maps to `SUCCESS`,
+`UNAUTHORIZED` or `BILLING_UNKNOWN` (others `FAILED`/`AMBIGUOUS`); it is injectable and tests use the
+offline fake server. The owner process-use launch handler now applies `require_eligible_credential`
+before the launch handler (closes the section 325 limit). `select_agent` skips a candidate whose
+observed account hash differs from the catalog hash, and the adapter refuses before `thread/start` on
+the same mismatch. Quarantine semantics are unchanged: a token refresh during `verify` quarantines
+the profile, so `verify` may need a second `observe` and `verify` (owner decision pending). Tradeoff:
+lock-only acquisition and no `--codex-binary` option (the pinned release path is fixed). Not run live;
+the owner runs the login and `verify`. Checks: focused ruff, mypy and pytest only; three new tests.
+

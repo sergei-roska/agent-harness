@@ -1027,6 +1027,11 @@ uv run --locked python -I -m agent_harness.control_plane.operator --help
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/owned/root --runtime-id runtime.main runtime-inspect
 ```
 
+Codex profile recovery (owner only; `verify` is a live provider call, no model turn):
+`... operator codex-profile observe <profile> --profiles-root <root>` and
+`... operator codex-profile verify <profile> --profiles-root <root>` after the terminal login
+described in the [credential protocol](docs/CODEX_SECRET_PROVISIONING_PROTOCOL.md).
+
 The explicit state root must already be canonical, owned by the current UID and
 safe from group/other writes. Inspection can initialize its Runtime journal and
 lock; it does not start an owner. The other seven [operator operations](docs/LOCAL_OPERATOR.md)

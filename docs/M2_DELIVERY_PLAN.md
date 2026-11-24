@@ -1638,7 +1638,11 @@ state-machine fix applied; wiring tests for the quota-owner gate, adapter launch
 and quota credential confirm intentionally not added under the relaxed rules). Durable per-profile eligibility states and a Task/quota preflight gate
 refuse every non-ELIGIBLE or changed-identity case before spawn. After a Codex token refresh an
 ELIGIBLE profile is QUARANTINED and no recovery flow exists yet, so it is effectively disabled.
-Provisioning and verification flows, owner process-use re-checks and live admission remain open. See [MASTER_PLAN section
+Update 2026-11-24 ([section 329](MASTER_PLAN.md#329-m2-s1c-codex-profile-commands-owner-spawn-gate-and-account-check-2026-11-24)):
+`codex-profile observe|verify` operator commands with a real non-turn verifier, the same gate on the
+owner process-use spawn path, and a catalog account-hash check at selection and launch exist, tested
+offline only. Quarantine semantics are unchanged (rebind after own refresh remains an owner
+decision); `verify` has not been run live. Live admission remains open. See [MASTER_PLAN section
 325](MASTER_PLAN.md#325-m2-s1c-codex-credential-eligibility-gate-merged-2026-11-12).
 
 ### M2-S2. Obtain bounded current-path live evidence
