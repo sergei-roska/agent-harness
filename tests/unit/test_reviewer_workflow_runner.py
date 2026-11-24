@@ -1,0 +1,183 @@
+"""Reviewer/Tester workflow wiring (M2-W2): fake Developer and Reviewer through the runner loop."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from product_runner_support import RunnerEnv, make_env, submit
+
+from agent_harness.contracts import ArtifactReference
+from agent_harness.contracts.reviewer_artifacts import (
+    HandoffDocument,
+    ReviewRequestDocument,
+    decode_document,
+)
+from agent_harness.core.reviewer_handoff import HandoffConflict, write_handoff
+from agent_harness.state import read_verified_artifact
+
+pytestmark = pytest.mark.filterwarnings("ignore")
+
+LIMITS = (3, 8, 10)
+
+
+def stored(env: RunnerEnv, artifact_id: str) -> bytes:
+    reference = ArtifactReference(artifact_id=artifact_id, scope=env.bundle().run.scope)
+    return read_verified_artifact(reference, env.execution_store, env.content_store)
+
+
+def developer(env: RunnerEnv, version: int) -> None:
+    text = f"hello {version}\n"
+    env.factory_queue.append(env.scripted(write={"greeting.txt": text}, message=f"Done {version}."))
+
+
+def reviewer(env: RunnerEnv, verdict: str, *, round_number: int | None = None) -> None:
+    """Queue a fake Reviewer whose final message echoes the stored review request."""
+
+    def make(context: Any) -> Any:
+        bundle = env.bundle()
+        number = round_number or max(
+            int(a.artifact_id.rsplit(".", 1)[1])
+            for a in bundle.artifacts
+            if a.artifact_id.startswith("artifact.review_request.")
+        )
+        request_id = f"artifact.review_request.{number}"
+        request = decode_document(ReviewRequestDocument, stored(env, request_id))
+        record = next(a for a in bundle.artifacts if a.artifact_id == request_id)
+        finding = {
+            "severity": "HIGH",
+            "criterion": "greeting.txt exists on the Task branch.",
+            "evidence": "greeting.txt",
+            "reason": "needs rework" if verdict == "REJECT" else "fine",
+        }
+        message = json.dumps(
+            {
+                "verdict": verdict,
+                "round_number": number,
+                "request_sha256": record.content_sha256,
+                "result_sha256": request.result.sha256,
+                "head_commit": request.result.head_commit,
+                "findings": [finding] if verdict == "REJECT" else [],
+                "checks_reviewed": ["read the diff"],
+                "criterion_evidence": [{"criterion": "c1", "evidence": "greeting.txt"}],
+                "limits": [],
+            }
+        )
+        return env.scripted(message=message)(context)
+
+    env.factory_queue.append(make)
+
+
+def step_agents(env: RunnerEnv) -> list[str]:
+    return [step.agent_id or "" for step in env.bundle().steps]
+
+
+async def test_reject_rework_approve_reaches_user_review_once(tmp_path: Path) -> None:
+    env = make_env(tmp_path, limits=LIMITS, reviewer=True)
+    await submit(env)
+    developer(env, 1)
+    reviewer(env, "REJECT")
+    developer(env, 2)
+    reviewer(env, "APPROVE")
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    bundle = env.bundle()
+    assert step_agents(env) == ["agent.alpha", "agent.rev", "agent.alpha", "agent.rev"]
+    assert [s.state for s in bundle.steps] == ["COMPLETED"] * 4
+    assert len({s.step_id for s in bundle.steps}) == 4 and len(bundle.attempts) == 4
+    head = env.head()
+    assert head.task.state == "WAITING_FOR_APPROVAL" and head.review is None
+    assert [r.artifact_id for r in head.task.result_artifact_refs] == [
+        "artifact.result",
+        "artifact.result.rework.1",
+    ]
+    # Repeating the call dispatches nothing (the fake queue is empty and would raise).
+    assert (await env.runner.run(env.key())).status == "WAITING_FOR_APPROVAL"
+    assert len(env.bundle().steps) == 4
+    closed = await env.runner.record_review(env.key(), decision="APPROVED", actor_id="user.owner")
+    assert closed.status == "CLOSED" and closed.task_state == "COMPLETED"
+
+
+async def test_exhausted_rounds_and_unchanged_result_reach_user_review(tmp_path: Path) -> None:
+    env = make_env(tmp_path / "rounds", limits=LIMITS, reviewer=True)
+    await submit(env)
+    for version in (1, 2, 3):
+        developer(env, version)
+        reviewer(env, "REJECT")
+    outcome = await env.runner.run(env.key())
+    assert outcome.status == "WAITING_FOR_APPROVAL"
+    assert len(env.bundle().steps) == 6  # three rounds, two rework returns, no fourth Developer
+    assert env.head().task.state == "WAITING_FOR_APPROVAL"
+    closed = await env.runner.record_review(env.key(), decision="REJECTED", actor_id="user.owner")
+    assert closed.task_state == "FAILED"
+
+    unchanged = make_env(tmp_path / "unchanged", limits=LIMITS, reviewer=True)
+    await submit(unchanged)
+    developer(unchanged, 1)
+    reviewer(unchanged, "REJECT")
+    developer(unchanged, 1)  # same bytes: no new commit, so no further review round
+    assert (await unchanged.runner.run(unchanged.key())).status == "WAITING_FOR_APPROVAL"
+    assert len(unchanged.bundle().steps) == 3
+
+
+class LostAck(Exception):
+    pass
+
+
+async def lost_ack_handoff(env: RunnerEnv, monkeypatch: pytest.MonkeyPatch) -> HandoffDocument:
+    """Commit the Developer-to-Reviewer handoff, lose its acknowledgement, return its document."""
+    await submit(env)
+    developer(env, 1)
+    real = env.execution_store.write_run_bundle
+
+    def write(request: Any) -> Any:
+        receipt = real(request)
+        if any(a.artifact_id == "artifact.handoff.to_reviewer.1" for a in request.bundle.artifacts):
+            raise LostAck
+        return receipt
+
+    monkeypatch.setattr(env.execution_store, "write_run_bundle", write)
+    with pytest.raises(LostAck):
+        await env.runner.run(env.key())
+    monkeypatch.setattr(env.execution_store, "write_run_bundle", real)
+    assert step_agents(env) == ["agent.alpha", "agent.rev"]
+    return decode_document(HandoffDocument, stored(env, "artifact.handoff.to_reviewer.1"))
+
+
+def replay(env: RunnerEnv, document: HandoffDocument) -> Any:
+    return write_handoff(
+        execution_store=env.execution_store,
+        content_store=env.content_store,
+        task_store=env.task_store,
+        scope=env.bundle().run.scope,
+        document=document,
+        now=env.bundle().run.updated_at,
+    )
+
+
+async def test_lost_ack_handoff_replays_without_a_duplicate_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path, limits=LIMITS, reviewer=True)
+    document = await lost_ack_handoff(env, monkeypatch)
+    again = replay(env, document)
+    assert again.replayed and again.step.step_id == document.target_step_id
+    assert step_agents(env) == ["agent.alpha", "agent.rev"]
+    reviewer(env, "APPROVE")
+    assert (await env.runner.run(env.key())).status == "WAITING_FOR_APPROVAL"
+    assert len(env.bundle().steps) == 2 and len(env.bundle().attempts) == 2
+
+
+async def test_changed_byte_under_the_same_identity_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path, limits=LIMITS, reviewer=True)
+    document = await lost_ack_handoff(env, monkeypatch)
+    with pytest.raises(HandoffConflict):
+        replay(env, document.model_copy(update={"source_attempt_id": "attempt.9.9"}))
+    good = stored(env, "artifact.handoff.to_reviewer.1")
+    with pytest.raises(ValueError):
+        decode_document(HandoffDocument, good.replace(b'"round_number":1', b'"round_number": 1'))
+    assert step_agents(env) == ["agent.alpha", "agent.rev"]

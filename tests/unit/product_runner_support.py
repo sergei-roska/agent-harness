@@ -404,6 +404,7 @@ def make_env(
     opt_in: bool = True,
     shared_account: dict[str, str] | None = None,
     process_boundary: ProcessBoundary | None = None,
+    reviewer: bool = False,
 ) -> RunnerEnv:
     base = tmp_path / "scratch"
     base.mkdir(parents=True)
@@ -457,6 +458,47 @@ def make_env(
             None,
         )
         agent_ids.append(f"agent.{name}")
+    if reviewer:
+        # A Reviewer/Tester Role of a disposable test catalog; it activates nothing real.
+        from agent_harness.roles.reviewer_tester import reviewer_tester_role
+
+        reviewer_role = reviewer_tester_role()
+        catalog.put_role(CatalogRole(role=reviewer_role, status=status), None)  # type: ignore[arg-type]
+        if status == "PRODUCT":
+            catalog.approve_role(
+                reviewer_role.role_id, 1, actor="user.owner", at=NOW, expected_events=0
+            )
+        catalog.put_profile(
+            CatalogProfile(
+                settings_revision=1,
+                profile=AccountProfile(
+                    profile_id="profile.rev",
+                    revision=1,
+                    name="Profile rev",
+                    provider_id=FakeProviderAdapter.identity.provider_id,
+                ),
+                profiles_root_ref="/var/lib/harness-test/profiles",
+                enabled=True,
+            ),
+            None,
+        )
+        catalog.put_agent(
+            CatalogAgent(
+                agent=AgentDefinition(
+                    agent_id="agent.rev",
+                    revision=1,
+                    name="Agent rev",
+                    role_id=reviewer_role.role_id,
+                    role_revision=1,
+                    provider_id=FakeProviderAdapter.identity.provider_id,
+                    profile_id="profile.rev",
+                    priority=0,
+                ),
+                status=status,  # type: ignore[arg-type]
+            ),
+            None,
+        )
+        agent_ids.append("agent.rev")
     if limits is not None:
         from agent_harness.state.product_catalog import ProjectRunnerLimits
 

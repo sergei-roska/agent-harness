@@ -129,6 +129,7 @@ from agent_harness.core.product_runner_waits import (
     QuotaWaitRegistry,
     plan_next_check,
 )
+from agent_harness.core.product_runner_workflow import ReviewerWorkflowMixin
 from agent_harness.core.product_snapshot import require_product_snapshot
 from agent_harness.core.publication import publish_result_artifact, publish_review_report
 from agent_harness.core.workspaces import (
@@ -324,7 +325,7 @@ class _ResumeClaimEvidenceFailure(Exception):
         self.outcome = outcome
 
 
-class ProductRunner:
+class ProductRunner(ReviewerWorkflowMixin):
     """Runs one PRODUCT Task at a time per Task id (a per-Task flock is the single writer)."""
 
     def __init__(
@@ -2432,6 +2433,9 @@ class ProductRunner:
                 return backoff
             return await self._start_first_step(key, head, bundle, cancellation, process_use_lease)
         if step.state == "COMPLETED":
+            if self._workflow_enabled(bundle.snapshot):
+                # Role boundary: one workflow action per visit; None means visit again.
+                return _Next(outcome=await self._workflow_step(key, head, stored))
             return _Next(outcome=await self._publish_result(key, head, bundle))
         if step.state in {"FAILED", "CANCELLED"}:
             return _Next(outcome=await self._end_run_and_close(key, head, bundle))
@@ -2442,6 +2446,12 @@ class ProductRunner:
                 key, head, bundle, open_attempts[-1], process_use_lease
             )
         if not attempts:
+            if self._workflow_enabled(bundle.snapshot):
+                prepared = await self._workflow_prepare_dispatch(key, head, stored)
+                if isinstance(prepared, RunnerOutcome):
+                    return _Next(outcome=prepared)
+                if prepared:
+                    return _Next()
             if (backoff := await self._observation_backoff(head)) is not None:
                 return backoff
             return await self._start_in_empty_step(
@@ -2523,6 +2533,8 @@ class ProductRunner:
         that opens the replacement, because an Attempt must belong to its Step's Agent.
         """
         assert step.agent_id is not None
+        current = next(a for a in bundle.snapshot.agents if a.agent_id == step.agent_id)
+        step_role = (current.role_id, current.role_revision)
         attempted_profiles: set[str] = set()
         seen_accounts: set[str] = set()
         quota_until = await self._quota_exclusions(bundle)
@@ -2532,6 +2544,7 @@ class ProductRunner:
             only_agent_id=step.agent_id,
             attempted_profiles=attempted_profiles,
             seen_accounts=seen_accounts,
+            role=step_role,
         )
         if isinstance(preferred, Selection):
             adapter = self._build_adapter(key, bundle, preferred.agent)
@@ -2546,7 +2559,6 @@ class ProductRunner:
                 adapter,
                 process_use_lease,
             )
-        current = next(a for a in bundle.snapshot.agents if a.agent_id == step.agent_id)
         hints = (
             [preferred.reset_hint]
             if isinstance(preferred, NoEligibleAgent) and preferred.reset_hint is not None
@@ -2559,6 +2571,7 @@ class ProductRunner:
             hints=tuple(hints),
             attempted_profiles=attempted_profiles,
             seen_accounts=seen_accounts,
+            role=step_role,
         )
         if isinstance(other, QuotaObservationFailure) or (
             isinstance(preferred, QuotaObservationFailure) and isinstance(other, NoEligibleAgent)
@@ -2603,6 +2616,8 @@ class ProductRunner:
     ) -> _Next:
         scope = bundle.run.scope
         step = next(item for item in bundle.steps if item.step_id == step_id)
+        step_agent = next(a for a in bundle.snapshot.agents if a.agent_id == step.agent_id)
+        step_role = (step_agent.role_id, step_agent.role_revision)
         attempts = attempts_of(bundle, step_id)
         invocation = await self._invocation(scope, last.attempt_id)
         if last.reconciliation is None and (
@@ -2638,13 +2653,12 @@ class ProductRunner:
                     failures += 1
             if failures > self._settings.max_unverified_failure_retries:
                 return await self._end_step(scope, last, limit=False)
-            chosen = next(a for a in bundle.snapshot.agents if a.agent_id == step.agent_id)
-            role_revision = self._role_revision(bundle.snapshot)
+            chosen = step_agent
 
             async def permitted() -> bool:
                 # Live restrictions are re-read from the catalog before the retry, as for any
                 # Attempt (D8): a disabled profile or a revoked Role gets no second turn.
-                return await agent_permits(self._catalog, chosen, self._role_id, role_revision)
+                return await agent_permits(self._catalog, chosen, *step_role)
 
             reading: QuotaReading | QuotaObservationFailure | None = (
                 await observe_quota(self._observer, last.profile_id) if await permitted() else None
@@ -2686,6 +2700,7 @@ class ProductRunner:
             exclude_profile_ids=exclude,
             hints=hints,
             seen_accounts=retry_seen_accounts if klass == "PROVIDER" else None,
+            role=step_role,
         )
         if isinstance(selection, QuotaObservationFailure):
             return _Next(outcome=await self._observation_failed(head))
@@ -2746,8 +2761,10 @@ class ProductRunner:
         hints: Sequence[datetime] = (),
         attempted_profiles: set[str] | None = None,
         seen_accounts: set[str] | None = None,
+        role: tuple[str, int] | None = None,
     ) -> Selection | NoEligibleAgent | QuotaObservationFailure:
-        role_revision = self._role_revision(bundle.snapshot)
+        """`role` is (role_id, revision) of a Step's Agent; the default is the runner's Role."""
+        role_id, role_revision = role or (self._role_id, self._role_revision(bundle.snapshot))
 
         async def observe(profile_id: str) -> QuotaReading:
             owner_visit = _OWNER_VISIT.get()
@@ -2793,7 +2810,7 @@ class ProductRunner:
             self._catalog,
             bundle.snapshot,
             observe,
-            role_id=self._role_id,
+            role_id=role_id,
             role_revision=role_revision,
             exclude_profile_ids=tuple(exclude_profile_ids),
             only_agent_id=only_agent_id,
@@ -2949,6 +2966,9 @@ class ProductRunner:
         scope = bundle.run.scope
         snapshot = bundle.snapshot
         provider = adapter.capabilities.provider
+        if head.task.state == "WAITING_FOR_APPROVAL" or head.review is not None:
+            # WAITING_FOR_APPROVAL may transition to RUNNING, but that is not dispatch authority.
+            raise RunnerRefused("no dispatch while the Task awaits or holds the user's review")
         if head.task.state == "WAITING_FOR_QUOTA":
             await self._set_task_state(head, "RUNNING", "An Agent is eligible again.")
         await self._call(self._observation_retries.remove, head.key.project_id, head.key.task_id)
@@ -3124,6 +3144,9 @@ class ProductRunner:
         continuation = await self._continuation(
             key, bundle.run.scope, step_ordinal, attempt.attempt_number, previous_attempt_id
         )
+        role_input = await self._workflow_instruction_input(bundle, attempt.agent_id)
+        if role_input:
+            continuation = f"{continuation}\n\n{role_input}".strip()
         return ProviderExecutionRequest(
             request_id=request_id,
             snapshot_id=snapshot.snapshot_id,
@@ -3726,54 +3749,60 @@ class ProductRunner:
         self, key: TaskKey, head: StoredTaskRecord, bundle: ExecutionBundle
     ) -> RunnerOutcome:
         if not head.task.result_artifact_refs:
-            scope = bundle.run.scope
-            inspection = await self._call(self._workspaces.inspect, key.task_id)
-            last_attempt = bundle.attempts[-1]
-            message = final_message(await self._invocation(scope, last_attempt.attempt_id))
-            try:
-                report = ProductChangeReport(
-                    project_id=key.project_id,
-                    task_id=key.task_id,
-                    branch_name=inspection.branch,
-                    base_commit_id=inspection.base_commit,
-                    head_commit_id=inspection.head_commit,
-                    diff_stat=inspection.diff_stat,
-                    final_message=message,
-                )
-                content = encode_change_report(report)
-            except (ValidationError, ValueError) as error:
-                raise RunnerConflict("the change report cannot be formed") from error
-            digest = hashlib.sha256(content).hexdigest()
-            record = ArtifactRecord(
-                artifact_id=_RESULT_ARTIFACT_ID,
-                scope=scope,
-                locator=artifact_locator(digest),
-                content_sha256=digest,
-                byte_count=len(content),
-                media_type=_JSON_MEDIA_TYPE,
-                # A repeat after a crash must rebuild the identical record: keep the stored stamp.
-                created_at=self._stored_created_at(bundle, _RESULT_ARTIFACT_ID)
-                or max(self._now(), bundle.run.created_at),
-            )
-            await self._call(
-                functools.partial(
-                    publish_result_artifact,
-                    record,
-                    content,
-                    task_key=key,
-                    task_store=self._tasks,
-                    execution_store=self._execution,
-                    content_store=self._content,
-                    invocation_history=self._invocations,
-                    clock=self._clock,
-                )
-            )
+            await self._publish_change_report(key, bundle, _RESULT_ARTIFACT_ID)
             head = await self._head(key)
         if head.task.state != "WAITING_FOR_APPROVAL":
             await self._set_task_state(
                 head, "WAITING_FOR_APPROVAL", "Result published; awaiting the user's review."
             )
         return RunnerOutcome(status="WAITING_FOR_APPROVAL", task_state="WAITING_FOR_APPROVAL")
+
+    async def _publish_change_report(
+        self, key: TaskKey, bundle: ExecutionBundle, artifact_id: str
+    ) -> None:
+        """Publish the change report of the last Attempt as a RESULT artifact (idempotent)."""
+        scope = bundle.run.scope
+        inspection = await self._call(self._workspaces.inspect, key.task_id)
+        last_attempt = bundle.attempts[-1]
+        message = final_message(await self._invocation(scope, last_attempt.attempt_id))
+        try:
+            report = ProductChangeReport(
+                project_id=key.project_id,
+                task_id=key.task_id,
+                branch_name=inspection.branch,
+                base_commit_id=inspection.base_commit,
+                head_commit_id=inspection.head_commit,
+                diff_stat=inspection.diff_stat,
+                final_message=message,
+            )
+            content = encode_change_report(report)
+        except (ValidationError, ValueError) as error:
+            raise RunnerConflict("the change report cannot be formed") from error
+        digest = hashlib.sha256(content).hexdigest()
+        record = ArtifactRecord(
+            artifact_id=artifact_id,
+            scope=scope,
+            locator=artifact_locator(digest),
+            content_sha256=digest,
+            byte_count=len(content),
+            media_type=_JSON_MEDIA_TYPE,
+            # A repeat after a crash must rebuild the identical record: keep the stored stamp.
+            created_at=self._stored_created_at(bundle, artifact_id)
+            or max(self._now(), bundle.run.created_at),
+        )
+        await self._call(
+            functools.partial(
+                publish_result_artifact,
+                record,
+                content,
+                task_key=key,
+                task_store=self._tasks,
+                execution_store=self._execution,
+                content_store=self._content,
+                invocation_history=self._invocations,
+                clock=self._clock,
+            )
+        )
 
     async def _finish_review(
         self,
