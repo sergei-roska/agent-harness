@@ -6259,11 +6259,8 @@ Review: independent Opus review, ACCEPT WITH FIXES. The one major state-machine 
 verifier, instead of rebinding). Wiring tests for the quota-owner gate, adapter launch-identity
 confirm and quota credential confirm were intentionally not added under the relaxed rules.
 
-Limits: after one Codex token refresh (`auth.json` rewrite) an ELIGIBLE profile is QUARANTINED;
-`verify_authentication` refuses QUARANTINED and recovery needs `observe_auth_file` first, but no
-command, API, UI or verifier exists for it, so the profile is effectively disabled until a
-provisioning/verification flow is built; live tests refuse until then. The owner process-use spawn
-path does not re-check eligibility. Unscoped `observe_codex_quota` runs the gate without the profile
+Limits (the disabled-after-refresh limit is superseded by section 334, the owner spawn-gate limit by section 329):
+Unscoped `observe_codex_quota` runs the gate without the profile
 lock; the lock path is not checked against `<profiles_root>/<profile_id>/profile.lock`; a failed
 final pre-spawn identity recheck refuses but quarantines only at the next gate call;
 invalidation-persistence failure leaves an ELIGIBLE record usable while reads work (deviation from
@@ -6324,8 +6321,7 @@ Branch `feat/m2-s1c-profile-commands`. `operator codex-profile observe|verify <p
 offline fake server. The owner process-use launch handler now applies `require_eligible_credential`
 before the launch handler (closes the section 325 limit). `select_agent` skips a candidate whose
 observed account hash differs from the catalog hash, and the adapter refuses before `thread/start` on
-the same mismatch. Quarantine semantics are unchanged: a token refresh during `verify` quarantines
-the profile, so `verify` may need a second `observe` and `verify` (owner decision pending). Tradeoff:
+the same mismatch. (Own-refresh quarantine superseded by section 334.) Tradeoff:
 lock-only acquisition and no `--codex-binary` option (the pinned release path is fixed). Not run live;
 the owner runs the login and `verify`. Checks: focused ruff, mypy and pytest only; three new tests.
 
@@ -6370,3 +6366,7 @@ Checks: ruff, ruff format, mypy on the touched files; `tests/unit/test_reviewer_
 ## 333. M2-U3 operating documentation minimum (2026-11-24)
 
 Branch `docs/m2-u3-operating`. README gains "Operating the Product runtime": setup, Codex profile provisioning (terminal login, observe, verify, state meanings), owner START/STOP as the operator supports them, Product Task actions through the UI and API, RECOVERING, and current limits. Documentation only; no code, tests or live provider calls. M2-U3 stays open: workflow UI acceptance, a Product owner start path and unknown-effect reconciliation are not implemented. Checks: documented commands and routes compared with source; `--help` outputs, a `codex-profile observe` on a scratch root (ABSENT) and an operator START/STOP round trip on a scratch root were run locally with no provider; `verify` was not run. ASCII and `git diff --check` at commit.
+
+## 334. M2-S1c own token refresh keeps ELIGIBLE (2026-11-24)
+
+Branch `feat/m2-s1c-own-refresh`. Engineering decision of the lead, 2026-11-24, owner delegated technical decisions. After a Task, quota or verifier child exits while the Harness still holds the profile lock, `reconcile_own_refresh` re-inspects `auth.json` metadata: a safe change (regular file, owner-only mode, single link, Harness owner) with the account-hash check intact (observed equals catalog hash where both exist) moves ELIGIBLE to ELIGIBLE with the new identity and reason `PROVIDER_REFRESH_OBSERVED`; an unsafe file or a hash mismatch quarantines. `verify_authentication` applies the same rule at its post-verifier recheck, so one `verify` suffices. A change found at the gate outside the Harness's own lock window still quarantines. Tradeoff: a same-UID writer inside the Harness's own lock window is not detected; account identity is enforced by the hash comparison instead of inode and mtime. The catalog hash is now passed to the quota settings (runner) and the verifier exposes its observed hash; the `codex-profile` CLI has no catalog, so its `verify` skips the hash check. Offline only; the profile-disabled-after-refresh limits of sections 325 and 329 are removed. Checks: focused ruff, mypy and pytest (eligibility, profile commands, profile home, quota, adapter, developer adapter, local operator); three new tests and one updated test.

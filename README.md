@@ -1139,7 +1139,7 @@ States: ABSENT (no auth file), PRESENT_UNVERIFIED (file observed, not verified),
 
 - `observe` never sets ELIGIBLE and refuses an ELIGIBLE profile. It moves QUARANTINED to ABSENT or PRESENT_UNVERIFIED.
 - `verify` runs only from PRESENT_UNVERIFIED or ELIGIBLE. SUCCESS gives ELIGIBLE. UNAUTHORIZED, MALFORMED, BILLING_UNKNOWN and AMBIGUOUS quarantine. FAILED and UNSUPPORTED leave PRESENT_UNVERIFIED.
-- A token refresh during `verify` rewrites auth.json and quarantines the profile. Run `observe` and then `verify` again.
+- A token refresh made by the Harness's own use (Task, quota or `verify`) keeps an ELIGIBLE profile ELIGIBLE with the new auth-file identity. A foreign or unsafe change to auth.json, or an account-hash mismatch, quarantines it.
 
 ### Owner START, STOP and recovery
 

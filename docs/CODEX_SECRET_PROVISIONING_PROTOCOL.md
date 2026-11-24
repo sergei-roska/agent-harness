@@ -31,8 +31,9 @@ Implemented and tested offline only (fake verifier; no provider call, login or a
   If the start state was `ELIGIBLE` and the file identity differs from the record, it quarantines
   (`AUTH_FILE_CHANGED`) and refuses before the verifier runs; the rebind-and-verify path exists
   only for a `PRESENT_UNVERIFIED` start. `QUARANTINED` is refused.
-  Unauthorized, malformed, billing-unknown, ambiguous, unrecognized or raising results, and a
-  file change, quarantine; `FAILED`, `UNSUPPORTED` and cancellation leave `PRESENT_UNVERIFIED`.
+  Unauthorized, malformed, billing-unknown, ambiguous, unrecognized or raising results, and an
+  unsafe or account-mismatched file change, quarantine (a safe change made by the verifier's own
+  child under the held lock is an accepted own refresh, see below); `FAILED`, `UNSUPPORTED` and cancellation leave `PRESENT_UNVERIFIED`.
   The real verifier is `CodexAppServerCredentialVerifier`
   ([`credential_verifier.py`](../src/agent_harness/providers/codex/credential_verifier.py), see below).
 - Task and quota gate: `CodexAppServerAdapter` and the Codex quota observation (direct, scoped and
@@ -73,9 +74,19 @@ only `CODEX_HOME` in the environment:
 
     env -i CODEX_HOME=<profiles-root>/<profile>/codex <pinned codex binary> login
 
-Then `observe`, then `verify`. Known limit (owner decision pending): a token refresh during
-`verify` rewrites `auth.json`, which quarantines the profile under the current rules (no rebind
-after own refresh); run `observe` and `verify` again.
+Then `observe`, then `verify`.
+
+Own token refresh (engineering decision of the lead, 2026-11-24, owner delegated technical
+decisions): when a Task, quota or verifier child exits while the Harness still holds the profile
+lock, `reconcile_own_refresh` re-inspects `auth.json` metadata. If it changed but is still safe
+(regular file, owner-only mode, single link, Harness owner) and, where both hashes exist, the
+observed account hash equals the catalog hash, the record moves `ELIGIBLE` to `ELIGIBLE` with the
+new identity and reason `PROVIDER_REFRESH_OBSERVED` (history stays append-only). `verify` applies
+the same rule at its post-verifier identity recheck, so one `verify` suffices after a refresh. An
+unsafe or missing file, or an account-hash mismatch, quarantines. A change found at the gate
+outside the Harness's own lock window quarantines as before. Tradeoff: a same-uid writer inside
+the Harness's own lock window is not detected; account identity is enforced by comparing the
+observed and catalog account hash instead of inode and mtime, acceptable for a single local owner.
 
 Known limits: the gate is client-side (adapter, quota observer and owner launch handler). The
 record binds the profile ID, not a profile revision.
