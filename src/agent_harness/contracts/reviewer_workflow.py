@@ -98,6 +98,9 @@ class DeveloperResultFact(ContractModel):
     result: ResultRef
     step: StepEvidence
     author_role: Literal["DEVELOPER", "REVIEWER_TESTER"]
+    # A same-Role quota SWITCH can move the work to a successor Step; the handoff target Step
+    # that opened the segment is then the origin. None means the producing Step is its own origin.
+    origin_step_id: OpaqueId | None = None
 
     @model_validator(mode="after")
     def validate_scope(self) -> DeveloperResultFact:

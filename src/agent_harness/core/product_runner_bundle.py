@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from agent_harness.contracts import (
     ActionIntent,
     ActionRecord,
+    ArtifactRecord,
     ConfigurationSnapshot,
     ExecutionBundle,
     RunRecord,
@@ -71,6 +72,41 @@ def with_step(
         updated_at=stamp,
     )
     data["steps"] = [*data["steps"], step.model_dump(mode="python")]
+    _restamp(data, stamp)
+    return _validated(data)
+
+
+def with_handoff(
+    bundle: ExecutionBundle,
+    *,
+    record: ArtifactRecord,
+    step_id: str,
+    agent_id: str,
+    description: str,
+    now: datetime,
+) -> ExecutionBundle:
+    """Append a handoff ArtifactRecord and exactly one PENDING target Step in one bundle.
+
+    The caller writes the result with a single compare-and-swap, so the record and the Step
+    exist together or not at all.
+    """
+    if any(item.artifact_id == record.artifact_id for item in bundle.artifacts):
+        raise RunnerConflict("the handoff artifact is already in the Run")
+    if any(item.step_id == step_id for item in bundle.steps):
+        raise RunnerConflict("the handoff target Step already exists")
+    stamp = max(now, bundle.task.updated_at, bundle.run.updated_at, record.created_at)
+    data = _dump(bundle)
+    step = StepRecord(
+        step_id=step_id,
+        scope=bundle.run.scope,
+        description=description,
+        agent_id=agent_id,
+        state="PENDING",
+        created_at=stamp,
+        updated_at=stamp,
+    )
+    data["steps"] = [*data["steps"], step.model_dump(mode="python")]
+    data["artifacts"] = [*data["artifacts"], record.model_dump(mode="python")]
     _restamp(data, stamp)
     return _validated(data)
 
@@ -336,6 +372,7 @@ def _validated(data: dict[str, Any]) -> ExecutionBundle:
 __all__ = [
     "initial_bundle",
     "with_attempt",
+    "with_handoff",
     "with_live_actions",
     "with_retired_empty_step",
     "with_step",

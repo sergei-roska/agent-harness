@@ -205,7 +205,7 @@ def _apply_developer_result(view: _View, fact: DeveloperResultFact) -> None:
         return
     _require_phase(view, "REWORK_PENDING", "a Developer result")
     target = view.handoffs[len(view.handoffs)].target_step_id
-    if fact.step.step_id != target:
+    if (fact.origin_step_id or fact.step.step_id) != target:
         raise _illegal("the rework result does not come from the handoff target Step")
     _claim_step(view, fact.step, "DEVELOPER")
     unchanged = False

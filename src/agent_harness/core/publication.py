@@ -120,6 +120,34 @@ def publish_result_artifact(
     )
 
 
+def publish_validation_artifact(
+    record: ArtifactRecord,
+    content: bytes,
+    *,
+    task_key: TaskKey,
+    task_store: TaskStore,
+    execution_store: ExecutionStore,
+    content_store: ArtifactContentStore,
+    invocation_history: ProviderInvocationHistory,
+    clock: Clock | None = None,
+) -> ArtifactPublication:
+    """Publish bytes as a VALIDATION artifact of the Task's selected Run, recoverably.
+
+    Only canonical Harness-owned workflow documents use this (the Reviewer/Tester workflow); the
+    caller owns the content rules. A repeat after a crash finishes whichever store write is
+    missing and an artifact already present with other metadata is a conflict.
+    """
+    return _publish(
+        record,
+        content,
+        "VALIDATION",
+        task_key,
+        _Ports(task_store, execution_store, content_store, invocation_history),
+        clock,
+        None,
+    )
+
+
 def publish_evaluation_report(
     report: TaskEvaluationReport,
     *,
@@ -642,4 +670,5 @@ __all__ = [
     "publish_evaluation_report",
     "publish_result_artifact",
     "publish_review_report",
+    "publish_validation_artifact",
 ]
