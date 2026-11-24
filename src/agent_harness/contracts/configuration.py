@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import (
+    Field,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+    model_validator,
+)
 
 from agent_harness.contracts.common import (
     AwareUtcTimestamp,
@@ -156,9 +163,19 @@ class ConfigurationSnapshot(ContractModel):
     agents: tuple[AgentDefinition, ...] = ()
     profiles: tuple[AccountProfile, ...] = ()
     extension_pins: tuple[ExtensionPin, ...] = ()
-    developer_tool_policy_sha256: ContentHash | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    developer_tool_policy_sha256: ContentHash | None = None
+
+    @model_serializer(mode="wrap")
+    # The absent return annotation preserves Pydantic's named serialization schema.
+    def omit_absent_developer_tool_policy_sha256(  # type: ignore[no-untyped-def]
+        self,
+        handler: SerializerFunctionWrapHandler,
+        _info: SerializationInfo,
+    ):
+        value = cast(dict[str, object], handler(self))
+        if self.developer_tool_policy_sha256 is None:
+            value.pop("developer_tool_policy_sha256", None)
+        return value
 
     @model_validator(mode="after")
     def validate_snapshot_references(self) -> ConfigurationSnapshot:
