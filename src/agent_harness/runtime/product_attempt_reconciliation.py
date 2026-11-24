@@ -33,6 +33,7 @@ from agent_harness.providers.codex.recovery_capsule import (
     load_recovery_capsule,
 )
 from agent_harness.runtime.local import LocalOwnerLock, observe_process
+from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
 from agent_harness.runtime.product_resources import (
     ProductProviderRuntimeConfigurationLoader,
     ProductRuntimeResourceFactory,
@@ -328,6 +329,10 @@ def reconcile_product_attempt(
                     "process_boundary_v2": boundary.resolve,
                     "process_boundary_context": boundary.context,
                     "process_boundary_proof_consumer_v2": boundary.consume,
+                    # A stopped owner has no generation object to reuse. This local gate gives
+                    # this one explicit reconciliation the same generation-scoped lease contract.
+                    "process_use_gate": ProductProcessUseGate(str(owner.identity.generation)),
+                    "process_use_generation": str(owner.identity.generation),
                 }
 
             binding = resources.bindings[binding_index]
