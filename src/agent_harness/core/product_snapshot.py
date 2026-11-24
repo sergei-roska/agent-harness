@@ -20,6 +20,8 @@ from agent_harness.contracts import (
     GlobalInstructionBundle,
     ProjectDefinition,
 )
+from agent_harness.core.developer_tools import DeveloperToolPolicy
+from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
 from agent_harness.state.interfaces import ConfigurationStore, SaveResult
 from agent_harness.state.product_catalog import (
     ProductCatalog,
@@ -72,6 +74,7 @@ def build_product_snapshot(
     created_at: datetime,
     project_name: str | None = None,
     project_type: str | None = None,
+    developer_tool_policy: DeveloperToolPolicy | None = None,
 ) -> ProductSnapshotBuild:
     """Pin the named catalog Agents (and their Roles and profiles) around a Project.
 
@@ -82,6 +85,8 @@ def build_product_snapshot(
     enables plugins, MCP servers or skills is refused: the catalog has no extension pins.
     """
     resolved = catalog.resolve_enabled_set(agent_ids)
+    if developer_tool_policy is not None:
+        _validate_developer_tool_policy(developer_tool_policy, project_id, snapshot_id, resolved)
     latest = configuration_store.get_latest_project(project_id)
     project = _project_for(latest, resolved, project_id, project_name, project_type)
     expected_previous = None if latest is None else latest.config_revision
@@ -93,6 +98,9 @@ def build_product_snapshot(
         roles=tuple(stored.definition.role for stored in resolved.roles),
         agents=tuple(item.agent for item in resolved.agents),
         profiles=tuple(item.profile for item in resolved.profiles),
+        developer_tool_policy_sha256=(
+            None if developer_tool_policy is None else developer_tool_policy.sha256
+        ),
     )
     provenance = _provenance_for(resolved, snapshot)
 
@@ -109,6 +117,33 @@ def build_product_snapshot(
         project_saved=project_saved,
         snapshot_saved=snapshot_saved,
     )
+
+
+def _validate_developer_tool_policy(
+    policy: DeveloperToolPolicy,
+    project_id: str,
+    snapshot_id: str,
+    resolved: ResolvedCatalogSet,
+) -> None:
+    if policy.project_id != project_id:
+        raise ValueError("Developer tool policy Project does not match the snapshot Project")
+    if policy.snapshot_id != snapshot_id:
+        raise ValueError("Developer tool policy snapshot does not match the snapshot ID")
+    developer_roles = tuple(
+        stored for stored in resolved.roles if stored.definition.role.role_id == DEVELOPER_ROLE_ID
+    )
+    developer_agents = tuple(
+        item for item in resolved.agents if item.agent.role_id == DEVELOPER_ROLE_ID
+    )
+    if (
+        len(developer_roles) != 1
+        or developer_roles[0].definition.role != developer_role()
+        or developer_roles[0].definition.status != "PRODUCT"
+        or developer_roles[0].approval is None
+        or not developer_agents
+        or any(item.status != "PRODUCT" for item in developer_agents)
+    ):
+        raise ValueError("Developer tool policy requires the approved Developer v1 Role and Agent")
 
 
 def check_snapshot_provenance(

@@ -190,7 +190,14 @@ def test_fixture_records_keep_their_pre_runner_kind_digests() -> None:
 def test_fixture_json_carries_none_of_the_new_keys() -> None:
     records = fixture_records()
     text = records["receipt"].model_dump_json() + records["bundle"].model_dump_json()
-    for key in ("runner_kind", "review", "product", "end_reason", "reconciliation"):
+    for key in (
+        "runner_kind",
+        "review",
+        "product",
+        "end_reason",
+        "reconciliation",
+        "developer_tool_policy_sha256",
+    ):
         assert f'"{key}"' not in text
     assert records["closure"].model_dump(mode="python").keys() == {
         "schema_version",

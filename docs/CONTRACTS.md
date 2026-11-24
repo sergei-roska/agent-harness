@@ -43,7 +43,7 @@ schema = ConfigurationSnapshot.model_json_schema()
 | `ProjectDefinition` | `project_id`, `config_revision`, `name`, lexical `workspace_ref`, extensible nonblank `project_type`, project `instructions`, enabled Role/Agent/Plugin/MCP/Skill IDs, Role and Agent instruction overrides, and `execution_policy`. |
 | `GlobalInstructionBundle` | Harness-owned `bundle_id`, `revision`, and instruction `text`, explicitly supplied to snapshot construction. |
 | `ExtensionPin` | `kind` (`plugin`, `mcp_server`, `skill`), `extension_id`, nonblank `version`, and claimed lowercase SHA-256 `content_sha256`. |
-| `ConfigurationSnapshot` | `snapshot_id`, aware `created_at`, embedded `global_instructions`, `project`, exact selected `roles`, `agents`, and `profiles`, and `extension_pins`. |
+| `ConfigurationSnapshot` | `snapshot_id`, aware `created_at`, embedded `global_instructions`, `project`, exact selected `roles`, `agents`, and `profiles`, `extension_pins`, and an optional `developer_tool_policy_sha256`. When absent, the optional field is omitted from JSON to preserve existing snapshot bytes and digests. |
 
 ### Snapshot relationship validation
 
@@ -55,6 +55,8 @@ schema = ConfigurationSnapshot.model_json_schema()
 - An empty draft with no selected definitions, profiles, or extension pins is valid. These schemas do not decide whether a draft can execute; future preflight must make that decision.
 
 An explicitly supplied global instruction bundle is embedded in each snapshot, so a later global-text change does not rewrite a previously created snapshot. Runtime must not look up ambient instructions when resuming from it. Fixed machine-enforced policy remains live authority and is not weakened or replaced by snapshot text.
+
+`developer_tool_policy_sha256` is populated only when snapshot construction receives an explicit typed Developer tool policy. The builder checks the exact Project and snapshot IDs and requires the pinned, approved PRODUCT Developer v1 Role and PRODUCT Agent; the policy digest is included before provenance is computed. This is passive policy identity only: it does not activate a Role, create grants, or enable Developer execution. An absent policy preserves the legacy serialized snapshot and nested bundle bytes.
 
 ## Execution-record models (M0-02b)
 

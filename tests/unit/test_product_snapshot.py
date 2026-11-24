@@ -4,6 +4,7 @@ import hashlib
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 from product_catalog_fixtures import (
@@ -22,6 +23,7 @@ from agent_harness.contracts import (
     RoleInstructionOverride,
 )
 from agent_harness.contracts.snapshot_digest import snapshot_sha256 as contract_snapshot_sha256
+from agent_harness.core.developer_tools import DeveloperToolPolicy
 from agent_harness.core.fixture_catalog import build_fixture_snapshot
 from agent_harness.core.product_snapshot import (
     PRODUCT_WORKSPACE_REF,
@@ -33,6 +35,8 @@ from agent_harness.core.product_snapshot import (
     check_snapshot_provenance,
     require_product_snapshot,
 )
+from agent_harness.core.workspace_files import WorkspaceFilePolicy
+from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
 from agent_harness.state import (
     ConfigurationStore,
     ProjectRevisionConflict,
@@ -41,15 +45,18 @@ from agent_harness.state import (
     SQLiteConfigurationStore,
 )
 from agent_harness.state.product_catalog import (
+    CatalogRole,
     DefinitionTestOnlyRefused,
     ProductCatalog,
     ProductCatalogConflict,
     ProfileNotEnabled,
     ProvenanceClaimInvalid,
     ProvenanceRole,
+    ResolvedCatalogSet,
     RoleApproval,
     RoleNotApproved,
     SnapshotProvenance,
+    StoredRole,
     snapshot_sha256,
 )
 
@@ -106,6 +113,10 @@ def test_builds_valid_snapshot_and_saves_it(tmp_path: Path) -> None:
     ) * 3
     assert store.get_snapshot("project.alpha", "snapshot.one") == snapshot
     assert store.get_latest_project("project.alpha") == snapshot.project
+    assert snapshot.developer_tool_policy_sha256 is None
+    assert "developer_tool_policy_sha256" not in snapshot.model_dump_json()
+    assert catalog.get_provenance("project.alpha", "snapshot.one") == result.provenance
+    assert result.provenance.snapshot_sha256 == snapshot_sha256(snapshot)
 
 
 def test_retry_is_idempotent_and_conflicts_are_detected(tmp_path: Path) -> None:
@@ -577,3 +588,132 @@ def test_existing_fixture_snapshot_digest_is_unchanged() -> None:
     assert snapshot_sha256(snapshot) == digest
     assert contract_snapshot_sha256(snapshot) == digest
     assert contract_snapshot_sha256 is snapshot_sha256
+
+
+def test_absent_developer_policy_keeps_legacy_snapshot_encoding() -> None:
+    snapshot = build_fixture_snapshot(
+        ProjectDefinition(
+            project_id="project.pin",
+            config_revision=1,
+            name="Pin",
+            workspace_ref="ws",
+            project_type="x",
+            enabled_role_ids=("fixture.role",),
+            enabled_agent_ids=("fixture.agent",),
+        ),
+        snapshot_id="snapshot.pin",
+        created_at=datetime(2026, 11, 4, tzinfo=UTC),
+        fixture_test_only=True,
+    )
+    assert snapshot.developer_tool_policy_sha256 is None
+    assert "developer_tool_policy_sha256" not in snapshot.model_dump_json()
+    assert snapshot_sha256(snapshot) == _PINNED_FIXTURE_SNAPSHOT_SHA256
+
+
+def test_explicit_policy_is_pinned_before_provenance_and_mismatches_write_nothing(
+    tmp_path: Path,
+) -> None:
+    role_record = StoredRole(
+        definition=CatalogRole(role=developer_role(), status="PRODUCT"),
+        approval=RoleApproval(
+            role_id=DEVELOPER_ROLE_ID,
+            role_revision=1,
+            sequence=1,
+            actor="offline-fixture",
+            approved_at=NOW,
+        ),
+        approval_event_count=1,
+    )
+    profile_record = profile("profile.dev", provider_id="provider.codex")
+    agent_record = agent(
+        "agent.dev",
+        role_id=DEVELOPER_ROLE_ID,
+        provider_id="provider.codex",
+        profile_id="profile.dev",
+    )
+    resolved = ResolvedCatalogSet(
+        roles=(role_record,), agents=(agent_record,), profiles=(profile_record,)
+    )
+
+    class CatalogFacts:
+        def __init__(self) -> None:
+            self.provenance: dict[tuple[str, str], SnapshotProvenance] = {}
+
+        def resolve_enabled_set(self, _agent_ids: object) -> ResolvedCatalogSet:
+            return resolved
+
+        def put_provenance(self, value: SnapshotProvenance) -> SaveResult:
+            key = (value.project_id, value.snapshot_id)
+            if key in self.provenance:
+                if self.provenance[key] != value:
+                    raise AssertionError("unexpected provenance conflict")
+                return SaveResult.UNCHANGED
+            self.provenance[key] = value
+            return SaveResult.CREATED
+
+        def get_provenance(self, project_id: str, snapshot_id: str) -> SnapshotProvenance | None:
+            return self.provenance.get((project_id, snapshot_id))
+
+        def verify_provenance(self, value: SnapshotProvenance) -> None:
+            if self.provenance.get((value.project_id, value.snapshot_id)) != value:
+                raise AssertionError("provenance facts differ")
+
+    catalog = cast(ProductCatalog, CatalogFacts())
+    store = config_store(tmp_path)
+    policy = DeveloperToolPolicy(
+        project_id="project.alpha",
+        snapshot_id="snapshot.policy",
+        files=WorkspaceFilePolicy(),
+    )
+
+    result = build_product_snapshot(
+        catalog,
+        store,
+        project_id="project.alpha",
+        agent_ids=["agent.dev"],
+        global_instructions=GLOBAL,
+        snapshot_id="snapshot.policy",
+        created_at=NOW,
+        project_name="Alpha",
+        project_type="software",
+        developer_tool_policy=policy,
+    )
+    assert result.snapshot.developer_tool_policy_sha256 == policy.sha256
+    assert result.provenance.snapshot_sha256 == snapshot_sha256(result.snapshot)
+    assert check_snapshot_provenance(catalog, result.snapshot) == result.provenance
+
+    wrong_project_policy = DeveloperToolPolicy(
+        project_id="project.alpha",
+        snapshot_id="snapshot.mismatch",
+        files=WorkspaceFilePolicy(),
+    )
+    with pytest.raises(ValueError, match="Project"):
+        build_product_snapshot(
+            catalog,
+            store,
+            project_id="project.other",
+            agent_ids=["agent.dev"],
+            global_instructions=GLOBAL,
+            snapshot_id="snapshot.mismatch",
+            created_at=NOW,
+            project_name="Other",
+            project_type="software",
+            developer_tool_policy=wrong_project_policy,
+        )
+    assert catalog.get_provenance("project.other", "snapshot.mismatch") is None
+    assert store.get_latest_project("project.other") is None
+    assert store.get_snapshot("project.other", "snapshot.mismatch") is None
+
+    with pytest.raises(ValueError, match="snapshot"):
+        build_product_snapshot(
+            catalog,
+            store,
+            project_id="project.alpha",
+            agent_ids=["agent.dev"],
+            global_instructions=GLOBAL,
+            snapshot_id="snapshot.other",
+            created_at=NOW,
+            developer_tool_policy=policy,
+        )
+    assert catalog.get_provenance("project.alpha", "snapshot.other") is None
+    assert store.get_snapshot("project.alpha", "snapshot.other") is None

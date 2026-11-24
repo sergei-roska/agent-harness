@@ -22,6 +22,10 @@ see [MASTER_PLAN section 345](docs/MASTER_PLAN.md#345-m2-process-bound-resource-
 Before an owner exists, the queue-only Product API can bind supported fake or Codex catalog Agents
 without selecting a Runtime basis or dispatching work; once an owner exists, its basis controls binding.
 See [MASTER_PLAN section 346](docs/MASTER_PLAN.md#346-m2-pre-owner-product-api-queue-composition-2026-11-24).
+Product snapshots can now pin the digest of an explicitly supplied Developer tool policy after
+checking the approved PRODUCT Developer v1 Role and Agent and exact Project/snapshot identity.
+Absent policies keep the prior serialized bytes and provenance digests; the pin does not activate a
+Role or grant Developer execution. See [MASTER_PLAN section 350](docs/MASTER_PLAN.md#350-m2-passive-developer-policy-snapshot-pin-2026-11-24).
 Task detail exposes a metadata-only review candidate when the selected result is unambiguous. A
 separate API reads its verified canonical report. The UI can show that report and explicitly approve
 or reject it; a rejected review closes the Task as FAILED. Exact decision retries retain their original

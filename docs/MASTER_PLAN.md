@@ -6433,3 +6433,7 @@ Added explicit `product-repository-save/read` commands for an existing, current-
 ## 349. M2 disabled Product Profile catalog staging (2026-11-24)
 
 Added `product-profile-stage/read` for an existing Product root. Stage/read require `enabled=false`, `allow_credit_use=false`, no `credential_ref`, and no `account_id_sha256`; catalog CAS is reused. The operation persists only the catalog record and does not inspect/create `profiles_root_ref`, touch auth files or credential state, observe quota, add a Role/Agent, create a snapshot/manifest, or start a provider. The Profile cannot be selected while disabled; the root remains not start-ready. Focused operator/catalog tests and touched-file Ruff/mypy checks passed. No Task or provider action was run.
+
+## 350. M2 passive Developer policy snapshot pin (2026-11-24)
+
+Added an optional `developer_tool_policy_sha256` snapshot field, omitted from serialization when absent so legacy snapshot, provenance and nested bundle digests remain byte-compatible. Snapshot construction accepts only an explicit typed policy whose Project/snapshot IDs match and whose selected catalog set contains the approved PRODUCT Developer v1 Role and PRODUCT Agent. The policy digest is included before provenance is computed; it confers no activation, grant or execution authority. Focused snapshot tests, Ruff, format, scoped mypy and diff checks passed. Only disposable offline catalog/configuration state was used; no Role activation flow, Task or provider process was run.
