@@ -1,10 +1,11 @@
 # Local operator implementation
 
 Status: independently accepted M1-05d2 local command boundary on 2026-10-25, extended with offline
-Product owner START/STOP and stopped-owner Attempt reconciliation operator paths. This module is a synchronous CLI facade over the
-accepted [local control service](LOCAL_CONTROL_SERVICE.md), [operator protocol](LOCAL_OPERATOR_PROTOCOL.md),
-and existing Product Runtime control resources. The original `runtime-start` and `runtime-stop`
-operations still control only the empty owner.
+Product owner START/STOP, stopped-owner Attempt reconciliation, and repository settings commands.
+This module is a synchronous CLI facade over the accepted [local control service](LOCAL_CONTROL_SERVICE.md),
+[operator protocol](LOCAL_OPERATOR_PROTOCOL.md), and existing Product Runtime resources. Product
+repository commands use a separate existing-root facade and do not compose the Runtime. The original
+`runtime-start` and `runtime-stop` operations still control only the empty owner.
 
 ## Invocation
 
@@ -19,8 +20,9 @@ the protocol. Each configuration and command operation takes one complete JSON o
 regular request file or `--input -`; inspect operations take no document. The
 CLI does not repair state roots or modify request files. Only the explicit
 `product-runtime-provision` operation creates an absent infrastructure root.
-It validates the complete input before constructing the service. Import and
-`--help` are inert.
+Product repository commands require an already provisioned Product root and
+validate its current fixed-store formats and Runtime identity before opening the
+catalog existing-only. Import and `--help` are inert.
 
 ## Product Runtime owner
 
@@ -29,6 +31,8 @@ the same state root:
 
 ```sh
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-provision
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-repository-save --input repository.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-repository-read --input repository-read.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-inspect
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-start --input start.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-stop --input stop.json
@@ -44,13 +48,73 @@ profile, credential, Task, or provider configuration. Its response reports
 manifest setup before Product START. Existing roots, including partial roots,
 must be handled explicitly; this command never repairs or migrates them.
 
+### Staging a Project and repository
+
+After infrastructure provisioning, the owner can save a roleless Project through
+the existing `project-save` operation, then save its explicit repository settings
+through `product-repository-save`. For example, create these request files:
+
+```json
+{
+  "project": {
+    "project_id": "project.example",
+    "config_revision": 1,
+    "name": "Example",
+    "workspace_ref": "task-workspace",
+    "project_type": "software",
+    "instructions": "Project-specific instructions.",
+    "enabled_role_ids": [],
+    "enabled_agent_ids": [],
+    "enabled_plugin_ids": [],
+    "enabled_mcp_server_ids": [],
+    "enabled_skill_ids": []
+  },
+  "expected_previous_revision": null
+}
+```
+
+```json
+{
+  "repository": {
+    "project_id": "project.example",
+    "settings_revision": 1,
+    "repository_path": "/absolute/path/to/checkout",
+    "base_branch": "main"
+  },
+  "expected_settings_revision": null
+}
+```
+
+Run the explicit saves and readbacks:
+
+```sh
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main project-save --input project.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main project-latest --input project-read.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-repository-save --input repository.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-repository-read --input repository-read.json
+```
+
+The repository read request is `{"project_id":"project.example"}`.
+
+The Project request deliberately enables no Role, Agent, extension or profile.
+Repository save uses the catalog's settings-revision CAS: a new record uses
+revision 1 and an expected revision of null; an update uses the next revision
+and the current revision as its expectation. Repeating an identical save returns
+`unchanged`; a stale or conflicting revision is refused. The repository path
+and branch are validated as settings only; the command does not inspect the
+checkout. It does not create a snapshot or manifest, approve or activate a Role,
+add an Agent or profile, store credentials, or start a provider. These staged
+records are not start-ready. Product START still requires the separate approved
+Role, Agent/Profile catalog and manifest setup.
+
 Product START defaults to `FIXED_FAKE_V1`. The explicit `--live-codex` option
 is available only on `product-runtime-start` and selects the owner-pinned
 `CODEX_PROCESS_BOUND_V1` composition, which accepts only the configured pinned
 Codex 0.166.0 release binary. Replaying a live START requires the same option
 and the exact same immutable request. STOP does not need a provider selector.
-Except for the infrastructure-only absent-root checkpoint above, no command
-provisions Product catalog bindings, repairs, or migrates Product resources. START targets
+Except for the infrastructure-only absent-root checkpoint and repository
+settings commands above, no command provisions Role, Agent or Profile bindings,
+repairs, or migrates Product resources. START targets
 the inspected `last_generation`; STOP targets the current owner generation.
 Inspect is a non-atomic observation. An absent or unresolved command response
 does not prove non-persistence; retry only the same request.

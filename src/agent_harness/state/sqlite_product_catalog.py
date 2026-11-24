@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
+from urllib.parse import quote
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -104,19 +105,30 @@ class SQLiteProductCatalog:
     """Persist the product catalog in one caller-selected SQLite file.
 
     `test_only_opt_in` must be an explicit True to write or enable TEST_ONLY Roles and Agents;
-    reads never require it.
+    reads never require it. `existing_only` opens a current database without creating a missing
+    path, for explicit operator access to provisioned roots.
     """
 
-    def __init__(self, path: Path, *, test_only_opt_in: bool = False, timeout: float = 1.0) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        test_only_opt_in: bool = False,
+        timeout: float = 1.0,
+        existing_only: bool = False,
+    ) -> None:
         if not isinstance(path, Path):
             raise TypeError("path must be an explicit pathlib.Path")
         if type(test_only_opt_in) is not bool:
             raise TypeError("test_only_opt_in must be a bool")
+        if type(existing_only) is not bool:
+            raise TypeError("existing_only must be a bool")
         if type(timeout) not in (int, float) or not 0 < timeout <= 30 or not math.isfinite(timeout):
             raise ValueError("timeout must be finite and between 0 and 30 seconds")
         self._path = path.resolve()
         self._timeout = float(timeout)
         self._opt_in = test_only_opt_in
+        self._existing_only = existing_only
         self._initialize_or_validate()
 
     @property
@@ -762,7 +774,7 @@ class SQLiteProductCatalog:
                     self._validate_existing_schema(connection, objects)
                     connection.rollback()
                     return
-                if app_id != 0 or version != 0 or objects:
+                if app_id != 0 or version != 0 or objects or self._existing_only:
                     raise UnsupportedStorageFormat(
                         "database format identity or version is unsupported"
                     )
@@ -819,7 +831,18 @@ class SQLiteProductCatalog:
     def _connection(self, *, validate: bool = True) -> Iterator[sqlite3.Connection]:
         connection: sqlite3.Connection | None = None
         try:
-            connection = sqlite3.connect(self._path, timeout=self._timeout, isolation_level=None)
+            if self._existing_only:
+                uri_path = quote(str(self._path), safe="/")
+                connection = sqlite3.connect(
+                    f"file:{uri_path}?mode=rw",
+                    uri=True,
+                    timeout=self._timeout,
+                    isolation_level=None,
+                )
+            else:
+                connection = sqlite3.connect(
+                    self._path, timeout=self._timeout, isolation_level=None
+                )
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute(f"PRAGMA busy_timeout = {int(self._timeout * 1000)}")

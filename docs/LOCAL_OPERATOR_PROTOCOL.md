@@ -1,8 +1,10 @@
 # M1-05d2 local operator protocol
 
 Status: independently accepted concrete protocol on 2026-10-25. The accepted
-[local service](LOCAL_CONTROL_SERVICE.md) remains the only implemented d1 facade.
-The [operator implementation](LOCAL_OPERATOR.md) is subsequently independently accepted. This protocol does not authorize Task execution.
+[local service](LOCAL_CONTROL_SERVICE.md) remains the M1-05d2 facade for the original
+operations. The [operator implementation](LOCAL_OPERATOR.md) is subsequently independently
+accepted and documents additive Product owner and repository operations. This protocol does not
+authorize Task execution.
 
 ## Scope and entry
 
@@ -22,7 +24,7 @@ exists; no root is created, canonicalized, repaired or adopted by the operator.
 The existing service validates the explicit absolute canonical Path and Runtime
 OpaqueId. Native argv/paths are never interpreted as shell commands.
 
-All operations go through LocalControlService. Do not access SQLite, owner locks
+The eight operations specified below go through LocalControlService. Do not access SQLite, owner locks
 or the controller's private fields directly. Preserve domain independence,
 accepted storage formats and service/controller budgets. No listing, automatic
 revision allocation, rollback, restart, kill, Role activation, Task operation,
@@ -72,6 +74,30 @@ inspection is not a reservation and concurrent changes may reject that command.
 Past deadlines remain valid historical input and receive existing controller
 handling, without extension or retargeting. An input-size cap is an operator
 transport bound, not a new restriction on the existing Python service.
+
+## Additive Product repository settings operations
+
+The implementation additionally exposes `product-repository-save` and
+`product-repository-read`. These are explicit local authoring operations for an
+already provisioned Product root; they use a separate facade over the existing
+Product catalog and do not construct Product Runtime resources. Save accepts
+`repository: ProjectRepositoryRecord` and required
+`expected_settings_revision: strict positive integer or null`; read accepts
+`project_id: OpaqueId`. The catalog's existing compare-and-swap rules govern
+revision 1 creation, consecutive revisions, exact retries and stale-write
+refusal. Save result and read response use the existing configuration result
+envelopes; missing read returns NOT_FOUND.
+
+Before catalog access, the operator verifies every current fixed Product store,
+the shared directories and owner lock, and the exact Runtime identity in the
+PRODUCT_DISPATCH control store. The catalog is opened existing-only, with no
+automatic initialization or migration. This command does not verify that the
+explicit repository path is an existing or safe checkout. It does not author a
+Project, snapshot or manifest, approve or activate Roles, add Agents or profiles,
+store credentials, or start a provider. A roleless Project can be saved
+separately through `project-save`; these records alone do not make the root
+start-ready. See [the operator implementation guide](LOCAL_OPERATOR.md#staging-a-project-and-repository)
+for staged request examples and readback commands.
 
 ## Output and exit status
 

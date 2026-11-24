@@ -35,6 +35,15 @@ _OTHER_APPLICATION_IDS = {
 }
 
 
+def test_existing_only_catalog_does_not_initialize_an_absent_path(tmp_path: Path) -> None:
+    path = tmp_path / "product-catalog.sqlite"
+
+    with pytest.raises(StorageUnavailable):
+        SQLiteProductCatalog(path, existing_only=True)
+
+    assert not path.exists()
+
+
 def header(path: Path) -> tuple[int, int]:
     connection = sqlite3.connect(path)
     try:

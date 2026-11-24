@@ -21,6 +21,12 @@ from agent_harness.control_plane.local_service import (
     LocalControlServiceInvalidInput,
     LocalControlServicePathError,
 )
+from agent_harness.control_plane.product_repository_service import (
+    ProductRepositoryService,
+    ProductRepositoryServiceError,
+    ProductRepositoryServiceInvalidInput,
+    ProductRepositoryServicePathError,
+)
 from agent_harness.runtime.empty_owner import (
     EmptyOwnerInvalidInput,
     EmptyOwnerPathError,
@@ -44,6 +50,7 @@ from agent_harness.state.interfaces import (
     StorageUnavailable,
     UnsupportedStorageFormat,
 )
+from agent_harness.state.product_catalog import ProductCatalogConflict, ProjectRepositoryRecord
 
 _MAX_INPUT = 1_048_576
 _MAX_OUTPUT = 8_388_608
@@ -60,6 +67,8 @@ _OPERATIONS = (
     "product-runtime-stop",
     "product-runtime-inspect",
     "product-runtime-provision",
+    "product-repository-save",
+    "product-repository-read",
     "product-attempt-reconcile",
 )
 _ID = TypeAdapter(OpaqueId)
@@ -97,6 +106,15 @@ class _ProductAttemptReconcileRequest(ContractModel):
     task_id: OpaqueId
     attempt_id: OpaqueId
     reason: ReconciliationReason
+
+
+class _ProductRepositorySave(ContractModel):
+    repository: ProjectRepositoryRecord
+    expected_settings_revision: int | None = Field(strict=True, ge=1)
+
+
+class _ProductRepositoryRead(ContractModel):
+    project_id: OpaqueId
 
 
 class _ArgumentFailure(Exception):
@@ -226,6 +244,8 @@ def _validated_request(operation: str, raw: dict[str, Any], runtime_id: str) -> 
         "product-runtime-start": _RuntimeCommandRequest,
         "product-runtime-stop": _RuntimeCommandRequest,
         "product-attempt-reconcile": _ProductAttemptReconcileRequest,
+        "product-repository-save": _ProductRepositorySave,
+        "product-repository-read": _ProductRepositoryRead,
     }
     model = request_types[operation].model_validate(raw)
     if operation in (
@@ -417,6 +437,19 @@ def _product_data_for(
     )
 
 
+def _product_repository_data_for(
+    operation: str, service: ProductRepositoryService, model: ContractModel
+) -> tuple[str, Any, int]:
+    if isinstance(model, _ProductRepositorySave):
+        result = service.save_repository(model.repository, model.expected_settings_revision)
+        return "OK", {"result": result.value}, 0
+    assert isinstance(model, _ProductRepositoryRead)
+    repository = service.get_repository(model.project_id)
+    if repository is None:
+        return "NOT_FOUND", None, 3
+    return "OK", _json(repository), 0
+
+
 _MESSAGES = {
     "INVALID_REQUEST": "The request is invalid.",
     "INPUT_IO": "The input could not be read safely.",
@@ -430,6 +463,7 @@ _MESSAGES = {
     "SPAWN_FAILED": "The Runtime owner could not be spawned.",
     "PRODUCT_RUNTIME_CONTROL": "The Product Runtime command could not be completed safely.",
     "PRODUCT_PROVISION_REFUSED": "Product infrastructure provisioning was refused or failed.",
+    "PRODUCT_REPOSITORY_REFUSED": "Product repository settings were refused.",
     "PRODUCT_ATTEMPT_REFUSED": "The Product Attempt reconciliation was refused.",
     "OUTPUT_LIMIT": "The response exceeds the output limit.",
     "INTERNAL_ERROR": "The operation failed unexpectedly.",
@@ -449,6 +483,12 @@ def _error_code(error: Exception) -> str:
         return "PRODUCT_PROVISION_REFUSED"
     if isinstance(error, ProductAttemptReconciliationError):
         return "PRODUCT_ATTEMPT_REFUSED"
+    if isinstance(error, ProductRepositoryServicePathError):
+        return "UNSAFE_STATE"
+    if isinstance(error, ProductRepositoryServiceInvalidInput):
+        return "INVALID_REQUEST"
+    if isinstance(error, ProductRepositoryServiceError):
+        return "PRODUCT_REPOSITORY_REFUSED"
     if isinstance(
         error,
         (
@@ -460,7 +500,7 @@ def _error_code(error: Exception) -> str:
         ),
     ):
         return error.code if isinstance(error, _InputError) else "INVALID_REQUEST"
-    if isinstance(error, (ProjectRevisionConflict, SnapshotConflict)):
+    if isinstance(error, (ProjectRevisionConflict, SnapshotConflict, ProductCatalogConflict)):
         return "CONFIGURATION_CONFLICT"
     if isinstance(error, ProjectRevisionMissing):
         return "PROJECT_REVISION_MISSING"
@@ -567,6 +607,12 @@ def main(argv: list[str] | None = None) -> int:
                     "ready_for_start": result.ready_for_start,
                 },
                 0,
+            )
+        elif operation in ("product-repository-save", "product-repository-read"):
+            assert request is not None
+            product_service = ProductRepositoryService(Path(args.state_root), args.runtime_id)
+            status, data, exit_code = _product_repository_data_for(
+                operation, product_service, request
             )
         elif operation.startswith("product-runtime-"):
             composition = None

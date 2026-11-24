@@ -32,6 +32,7 @@ from agent_harness.runtime.empty_owner import EmptyOwnerCommandResult, EmptyOwne
 from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessInspection
 from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+from agent_harness.state.product_catalog import ProjectRepositoryRecord
 from agent_harness.state.runtime_control import RuntimeControlHead
 from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 
@@ -423,6 +424,114 @@ def test_product_infrastructure_provision_refuses_existing_root_unchanged(
     assert status == 5
     assert response["error"]["code"] == "PRODUCT_PROVISION_REFUSED"
     assert marker.read_bytes() == before
+    assert sorted(path.name for path in root.iterdir()) == ["operator-data.txt"]
+
+
+def test_product_repository_operator_authors_roleless_project_configuration(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "product-root"
+    status, response, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0 and response["data"]["ready_for_start"] is False
+
+    staged_project = ProjectDefinition(
+        project_id="project.operator",
+        config_revision=1,
+        name="Operator",
+        workspace_ref="task-workspace",
+        project_type="test",
+        instructions="Staged project instructions.",
+    )
+    status, response, _, _ = invoke(
+        root,
+        "project-save",
+        {"project": encoded(staged_project), "expected_previous_revision": None},
+    )
+    assert status == 0 and response["data"] == {"result": "created"}
+    status, response, _, _ = invoke(root, "project-latest", {"project_id": "project.operator"})
+    assert status == 0 and response["data"] == encoded(staged_project)
+
+    repository = ProjectRepositoryRecord(
+        project_id="project.operator",
+        settings_revision=1,
+        repository_path=str(tmp_path / "checkout"),
+        base_branch="main",
+    )
+    save_request = {
+        "repository": encoded(repository),
+        "expected_settings_revision": None,
+    }
+    status, response, _, _ = invoke(root, "product-repository-save", save_request)
+    assert status == 0 and response["data"] == {"result": "created"}
+    status, response, _, _ = invoke(
+        root, "product-repository-read", {"project_id": "project.operator"}
+    )
+    assert status == 0 and response["data"] == encoded(repository)
+
+    status, response, _, _ = invoke(root, "product-repository-save", save_request)
+    assert status == 0 and response["data"] == {"result": "unchanged"}
+    stale = repository.model_copy(update={"settings_revision": 2, "base_branch": "next"})
+    status, response, _, _ = invoke(
+        root,
+        "product-repository-save",
+        {"repository": encoded(stale), "expected_settings_revision": None},
+    )
+    assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
+    status, response, _, _ = invoke(
+        root, "product-repository-read", {"project_id": "project.operator"}
+    )
+    assert status == 0 and response["data"] == encoded(repository)
+
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite", existing_only=True)
+    assert catalog.list_roles() == ()
+    assert catalog.list_agents() == ()
+    assert catalog.list_profiles() == ()
+    assert not (root / "product-runtime.json").exists()
+
+
+def test_product_repository_operator_refuses_wrong_identity_without_catalog_write(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "product-root"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    record = ProjectRepositoryRecord(
+        project_id="project.operator",
+        settings_revision=1,
+        repository_path=str(tmp_path / "checkout"),
+        base_branch="main",
+    )
+    status, response, _, _ = invoke(
+        root,
+        "product-repository-save",
+        {"repository": encoded(record), "expected_settings_revision": None},
+        runtime_id="runtime.other",
+    )
+    assert status == 5 and response["error"]["code"] == "UNSAFE_STATE"
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite", existing_only=True)
+    assert catalog.get_repository("project.operator") is None
+
+
+def test_product_repository_operator_refuses_unprovisioned_root_without_creating_catalog(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "unprovisioned"
+    root.mkdir(mode=0o700)
+    marker = root / "operator-data.txt"
+    marker.write_bytes(b"keep this existing data")
+    record = ProjectRepositoryRecord(
+        project_id="project.operator",
+        settings_revision=1,
+        repository_path=str(tmp_path / "checkout"),
+        base_branch="main",
+    )
+    status, response, _, _ = invoke(
+        root,
+        "product-repository-save",
+        {"repository": encoded(record), "expected_settings_revision": None},
+    )
+    assert status == 5 and response["error"]["code"] == "UNSAFE_STATE"
+    assert marker.read_bytes() == b"keep this existing data"
     assert sorted(path.name for path in root.iterdir()) == ["operator-data.txt"]
 
 
