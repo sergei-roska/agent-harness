@@ -99,6 +99,20 @@ separately through `project-save`; these records alone do not make the root
 start-ready. See [the operator implementation guide](LOCAL_OPERATOR.md#staging-a-project-and-repository)
 for staged request examples and readback commands.
 
+The implementation also exposes `product-profile-stage` and
+`product-profile-read` through that existing-root facade. Stage accepts
+`profile: CatalogProfile` and required `expected_settings_revision`; read accepts
+`profile_id: OpaqueId`. Stage and read require `enabled=false`,
+`allow_credit_use=false`, `profile.credential_ref=null`, and
+`account_id_sha256=null`; all other CatalogProfile validation and CAS rules still
+apply. Read refuses a stored record that has any of those fields enabled or
+populated. The path in `profiles_root_ref` is only validated as an absolute
+reference by the contract; these operations do not create or inspect it, read
+auth files, configure the separate credential store, observe quota or call a
+provider. They do not add/activate a Role or Agent or create a snapshot/manifest.
+See [the operator implementation guide](LOCAL_OPERATOR.md#staging-an-inactive-profile)
+for the complete request shape.
+
 ## Output and exit status
 
 Except for successful --help (ordinary ASCII usage text and exit 0), stdout is

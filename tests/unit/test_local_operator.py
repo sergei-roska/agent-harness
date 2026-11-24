@@ -16,9 +16,11 @@ from test_product_runtime_resource_factory import _valid_root as _valid_product_
 
 import agent_harness.runtime.product_provisioning as product_provisioning
 from agent_harness.contracts import (
+    AccountProfile,
     ConfigurationSnapshot,
     GlobalInstructionBundle,
     ProjectDefinition,
+    SecretReference,
 )
 from agent_harness.contracts.runtime import (
     LocalProcessIdentity,
@@ -32,7 +34,7 @@ from agent_harness.runtime.empty_owner import EmptyOwnerCommandResult, EmptyOwne
 from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessInspection
 from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
-from agent_harness.state.product_catalog import ProjectRepositoryRecord
+from agent_harness.state.product_catalog import CatalogProfile, ProjectRepositoryRecord
 from agent_harness.state.runtime_control import RuntimeControlHead
 from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 
@@ -46,6 +48,24 @@ def project() -> ProjectDefinition:
         project_type="test",
         instructions="operator instructions",
     )
+
+
+def staged_profile(profiles_root: Path, **updates: Any) -> CatalogProfile:
+    values: dict[str, Any] = {
+        "settings_revision": 1,
+        "profile": AccountProfile(
+            profile_id="profile.staged",
+            revision=1,
+            name="Staged profile",
+            provider_id="provider.codex",
+        ),
+        "profiles_root_ref": str(profiles_root),
+        "enabled": False,
+        "allow_credit_use": False,
+        "account_id_sha256": None,
+    }
+    values.update(updates)
+    return CatalogProfile(**values)
 
 
 def snapshot() -> ConfigurationSnapshot:
@@ -533,6 +553,99 @@ def test_product_repository_operator_refuses_unprovisioned_root_without_creating
     assert status == 5 and response["error"]["code"] == "UNSAFE_STATE"
     assert marker.read_bytes() == b"keep this existing data"
     assert sorted(path.name for path in root.iterdir()) == ["operator-data.txt"]
+
+
+def test_product_profile_stage_and_read_remain_disabled_without_creating_profile_home(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "product-root"
+    profiles_root = tmp_path / "profiles-not-created"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    profile_record = staged_profile(profiles_root)
+    request = {"profile": encoded(profile_record), "expected_settings_revision": None}
+
+    status, response, _, _ = invoke(root, "product-profile-stage", request)
+    assert status == 0 and response["data"] == {"result": "created"}
+    status, response, _, _ = invoke(root, "product-profile-read", {"profile_id": "profile.staged"})
+    assert status == 0 and response["data"] == encoded(profile_record)
+    status, response, _, _ = invoke(root, "product-profile-stage", request)
+    assert status == 0 and response["data"] == {"result": "unchanged"}
+
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite", existing_only=True)
+    assert catalog.get_profile("profile.staged") == profile_record
+    assert catalog.list_roles() == ()
+    assert catalog.list_agents() == ()
+    assert not profiles_root.exists()
+    assert not (root / "profiles").exists()
+    assert not (root / "product-runtime.json").exists()
+
+    stale = profile_record.model_copy(update={"settings_revision": 2})
+    status, response, _, _ = invoke(
+        root,
+        "product-profile-stage",
+        {"profile": encoded(stale), "expected_settings_revision": None},
+    )
+    assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
+    assert catalog.get_profile("profile.staged") == profile_record
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (
+        ("enabled", True),
+        ("allow_credit_use", True),
+        ("credential_ref", {"namespace": "vault", "key": "profile-secret"}),
+        ("account_id_sha256", "a" * 64),
+    ),
+)
+def test_product_profile_stage_refuses_credential_or_enablement_fields_without_write(
+    tmp_path: Path, field: str, value: Any
+) -> None:
+    root = tmp_path / "product-root"
+    profiles_root = tmp_path / "profiles-not-created"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    profile_record = encoded(staged_profile(profiles_root))
+    if field == "credential_ref":
+        profile_record["profile"][field] = value
+    else:
+        profile_record[field] = value
+
+    status, response, _, _ = invoke(
+        root,
+        "product-profile-stage",
+        {"profile": profile_record, "expected_settings_revision": None},
+    )
+    assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite", existing_only=True)
+    assert catalog.get_profile("profile.staged") is None
+    assert not profiles_root.exists()
+
+
+def test_product_profile_read_refuses_a_catalog_record_with_credential_reference(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "product-root"
+    profiles_root = tmp_path / "profiles-not-created"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite", existing_only=True)
+    active_profile = staged_profile(
+        profiles_root,
+        profile=AccountProfile(
+            profile_id="profile.staged",
+            revision=1,
+            name="Staged profile",
+            provider_id="provider.codex",
+            credential_ref=SecretReference(namespace="vault", key="profile-secret"),
+        ),
+    )
+    catalog.put_profile(active_profile, None)
+
+    status, response, _, _ = invoke(root, "product-profile-read", {"profile_id": "profile.staged"})
+    assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
+    assert not profiles_root.exists()
 
 
 def test_product_infrastructure_provision_discards_unpublished_partial_root(

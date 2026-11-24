@@ -21,7 +21,7 @@ from agent_harness.control_plane.local_service import (
     LocalControlServiceInvalidInput,
     LocalControlServicePathError,
 )
-from agent_harness.control_plane.product_repository_service import (
+from agent_harness.control_plane.product_catalog_operator_service import (
     ProductRepositoryService,
     ProductRepositoryServiceError,
     ProductRepositoryServiceInvalidInput,
@@ -50,7 +50,11 @@ from agent_harness.state.interfaces import (
     StorageUnavailable,
     UnsupportedStorageFormat,
 )
-from agent_harness.state.product_catalog import ProductCatalogConflict, ProjectRepositoryRecord
+from agent_harness.state.product_catalog import (
+    CatalogProfile,
+    ProductCatalogConflict,
+    ProjectRepositoryRecord,
+)
 
 _MAX_INPUT = 1_048_576
 _MAX_OUTPUT = 8_388_608
@@ -69,6 +73,8 @@ _OPERATIONS = (
     "product-runtime-provision",
     "product-repository-save",
     "product-repository-read",
+    "product-profile-stage",
+    "product-profile-read",
     "product-attempt-reconcile",
 )
 _ID = TypeAdapter(OpaqueId)
@@ -115,6 +121,15 @@ class _ProductRepositorySave(ContractModel):
 
 class _ProductRepositoryRead(ContractModel):
     project_id: OpaqueId
+
+
+class _ProductProfileStage(ContractModel):
+    profile: CatalogProfile
+    expected_settings_revision: int | None = Field(strict=True, ge=1)
+
+
+class _ProductProfileRead(ContractModel):
+    profile_id: OpaqueId
 
 
 class _ArgumentFailure(Exception):
@@ -246,6 +261,8 @@ def _validated_request(operation: str, raw: dict[str, Any], runtime_id: str) -> 
         "product-attempt-reconcile": _ProductAttemptReconcileRequest,
         "product-repository-save": _ProductRepositorySave,
         "product-repository-read": _ProductRepositoryRead,
+        "product-profile-stage": _ProductProfileStage,
+        "product-profile-read": _ProductProfileRead,
     }
     model = request_types[operation].model_validate(raw)
     if operation in (
@@ -437,17 +454,25 @@ def _product_data_for(
     )
 
 
-def _product_repository_data_for(
+def _product_catalog_data_for(
     operation: str, service: ProductRepositoryService, model: ContractModel
 ) -> tuple[str, Any, int]:
     if isinstance(model, _ProductRepositorySave):
         result = service.save_repository(model.repository, model.expected_settings_revision)
         return "OK", {"result": result.value}, 0
-    assert isinstance(model, _ProductRepositoryRead)
-    repository = service.get_repository(model.project_id)
-    if repository is None:
+    if isinstance(model, _ProductRepositoryRead):
+        repository = service.get_repository(model.project_id)
+        if repository is None:
+            return "NOT_FOUND", None, 3
+        return "OK", _json(repository), 0
+    if isinstance(model, _ProductProfileStage):
+        result = service.save_staged_profile(model.profile, model.expected_settings_revision)
+        return "OK", {"result": result.value}, 0
+    assert isinstance(model, _ProductProfileRead)
+    profile = service.get_staged_profile(model.profile_id)
+    if profile is None:
         return "NOT_FOUND", None, 3
-    return "OK", _json(repository), 0
+    return "OK", _json(profile), 0
 
 
 _MESSAGES = {
@@ -611,9 +636,11 @@ def main(argv: list[str] | None = None) -> int:
         elif operation in ("product-repository-save", "product-repository-read"):
             assert request is not None
             product_service = ProductRepositoryService(Path(args.state_root), args.runtime_id)
-            status, data, exit_code = _product_repository_data_for(
-                operation, product_service, request
-            )
+            status, data, exit_code = _product_catalog_data_for(operation, product_service, request)
+        elif operation in ("product-profile-stage", "product-profile-read"):
+            assert request is not None
+            product_service = ProductRepositoryService(Path(args.state_root), args.runtime_id)
+            status, data, exit_code = _product_catalog_data_for(operation, product_service, request)
         elif operation.startswith("product-runtime-"):
             composition = None
             if args.live_codex:

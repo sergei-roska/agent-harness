@@ -1,4 +1,4 @@
-"""Explicit repository settings access for an existing Product Runtime root."""
+"""Explicit Product catalog settings access for an existing Product Runtime root."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from agent_harness.runtime.product_resources import (
     derive_product_runtime_paths,
 )
 from agent_harness.state.interfaces import SaveResult
-from agent_harness.state.product_catalog import ProjectRepositoryRecord
+from agent_harness.state.product_catalog import CatalogProfile, ProjectRepositoryRecord
 from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
 
@@ -40,7 +40,7 @@ class ProductRepositoryServiceInvalidInput(ProductRepositoryServiceError):
 
 
 class ProductRepositoryService:
-    """Read or update repository settings without composing Product Runtime resources."""
+    """Read or update catalog settings without composing Product Runtime resources."""
 
     def __init__(self, state_root: Path, runtime_id: str) -> None:
         if not isinstance(state_root, Path):
@@ -76,6 +76,46 @@ class ProductRepositoryService:
         self._validate_existing_root(self._runtime_id)
         catalog = self._catalog()
         return catalog.put_repository(valid_record, expected_settings_revision)
+
+    def save_staged_profile(
+        self, record: CatalogProfile, expected_settings_revision: int | None
+    ) -> SaveResult:
+        valid_record = self._validate_staged_profile(record)
+        self._validate_existing_root(self._runtime_id)
+        return self._catalog().put_profile(valid_record, expected_settings_revision)
+
+    def get_staged_profile(self, profile_id: str) -> CatalogProfile | None:
+        try:
+            valid_id = _ID.validate_python(profile_id, strict=True)
+        except (ValidationError, TypeError) as error:
+            raise ProductRepositoryServiceInvalidInput("profile_id is invalid") from error
+        self._validate_existing_root(self._runtime_id)
+        record = self._catalog().get_profile(valid_id)
+        if record is None:
+            return None
+        self._validate_staged_profile(record)
+        return record
+
+    @staticmethod
+    def _validate_staged_profile(record: CatalogProfile) -> CatalogProfile:
+        if not isinstance(record, CatalogProfile):
+            raise ProductRepositoryServiceInvalidInput("profile record is invalid")
+        try:
+            valid_record = CatalogProfile.model_validate(
+                record.model_dump(mode="python", warnings=False)
+            )
+        except (ValidationError, ValueError, TypeError) as error:
+            raise ProductRepositoryServiceInvalidInput("profile record is invalid") from error
+        if (
+            valid_record.enabled
+            or valid_record.allow_credit_use
+            or valid_record.profile.credential_ref is not None
+            or valid_record.account_id_sha256 is not None
+        ):
+            raise ProductRepositoryServiceInvalidInput(
+                "profile staging requires disabled no-credit/no-credential settings"
+            )
+        return valid_record
 
     def get_repository(self, project_id: str) -> ProjectRepositoryRecord | None:
         try:

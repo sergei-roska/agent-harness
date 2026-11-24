@@ -20,7 +20,7 @@ the protocol. Each configuration and command operation takes one complete JSON o
 regular request file or `--input -`; inspect operations take no document. The
 CLI does not repair state roots or modify request files. Only the explicit
 `product-runtime-provision` operation creates an absent infrastructure root.
-Product repository commands require an already provisioned Product root and
+Product catalog settings commands require an already provisioned Product root and
 validate its current fixed-store formats and Runtime identity before opening the
 catalog existing-only. Import and `--help` are inert.
 
@@ -33,6 +33,8 @@ the same state root:
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-provision
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-repository-save --input repository.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-repository-read --input repository-read.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-stage --input profile.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-read --input profile-read.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-inspect
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-start --input start.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-stop --input stop.json
@@ -106,6 +108,43 @@ checkout. It does not create a snapshot or manifest, approve or activate a Role,
 add an Agent or profile, store credentials, or start a provider. These staged
 records are not start-ready. Product START still requires the separate approved
 Role, Agent/Profile catalog and manifest setup.
+
+### Staging an inactive Profile
+
+An owner may stage a disabled catalog Profile without adding a Role or Agent.
+The stage operation accepts only a record with `enabled: false`,
+`allow_credit_use: false`, `credential_ref: null`, and
+`account_id_sha256: null`. The catalog's explicit settings revision and expected
+revision provide CAS and exact-retry behavior. For example:
+
+```json
+{
+  "profile": {
+    "settings_revision": 1,
+    "profile": {
+      "profile_id": "profile.codex.home",
+      "revision": 1,
+      "name": "Codex home",
+      "provider_id": "provider.codex",
+      "credential_ref": null,
+      "shared_quota_id": null
+    },
+    "profiles_root_ref": "/absolute/product/profiles",
+    "enabled": false,
+    "allow_credit_use": false,
+    "account_id_sha256": null
+  },
+  "expected_settings_revision": null
+}
+```
+
+The read request is `{"profile_id":"profile.codex.home"}`. The root reference
+is stored as a contract value only: staging and readback do not create or inspect
+it, read native auth files, provision credentials, observe quota, or start a
+provider. The read command returns only staged records with the same inactive
+fields. A disabled Profile is refused when building a Task snapshot. These
+commands do not enable the Profile, add a Role or Agent, create a snapshot or
+manifest, or make the Product root start-ready.
 
 Product START defaults to `FIXED_FAKE_V1`. The explicit `--live-codex` option
 is available only on `product-runtime-start` and selects the owner-pinned

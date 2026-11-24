@@ -6429,3 +6429,7 @@ Only exact `ProductOfflineComposition` can supply the optional Developer control
 ## 348. M2 Product repository settings operator (2026-11-24)
 
 Added explicit `product-repository-save/read` commands for an existing, current-format Product root with matching `PRODUCT_DISPATCH` Runtime identity. The catalog opens existing-only and repository writes use its settings-revision CAS. The owner can stage a roleless Project through `project-save` and read it back, then stage/read repository settings. This does not inspect the checkout, create snapshots or a manifest, add/approve Roles, add Agents/profiles, store credentials, or start a provider; the root remains not start-ready. Focused operator/catalog tests passed; touched-file Ruff and mypy checks passed. No Task, provider, or live action was run.
+
+## 349. M2 disabled Product Profile catalog staging (2026-11-24)
+
+Added `product-profile-stage/read` for an existing Product root. Stage/read require `enabled=false`, `allow_credit_use=false`, no `credential_ref`, and no `account_id_sha256`; catalog CAS is reused. The operation persists only the catalog record and does not inspect/create `profiles_root_ref`, touch auth files or credential state, observe quota, add a Role/Agent, create a snapshot/manifest, or start a provider. The Profile cannot be selected while disabled; the root remains not start-ready. Focused operator/catalog tests and touched-file Ruff/mypy checks passed. No Task or provider action was run.
