@@ -60,6 +60,7 @@ REASON_CODES: Final[frozenset[str]] = frozenset(
         "VERIFICATION_BILLING_UNKNOWN",
         "VERIFICATION_AMBIGUOUS",
         "OPERATOR_RECOVERY",
+        "PROVIDER_REFRESH_OBSERVED",
     }
 )
 
@@ -318,6 +319,26 @@ class CodexCredentialStore:
         """Private: set ELIGIBLE after verified evidence bound to the recorded identity."""
         return self._apply(expected_revision, "ELIGIBLE", "AUTH_VERIFIED", auth_file_identity, True)
 
+    def _refresh_to_eligible(
+        self,
+        *,
+        expected_revision: int,
+        auth_file_identity: CodexAuthFileIdentity,
+    ) -> CredentialEligibilityRecord:
+        """Private: rebind ELIGIBLE (or a just-verified PRESENT_UNVERIFIED) to a refreshed file.
+
+        Only the Harness's own use of the profile, under the held profile lock, may call this,
+        after it re-inspected a safe file and kept the account-hash check.
+        """
+        return self._apply(
+            expected_revision,
+            "ELIGIBLE",
+            "PROVIDER_REFRESH_OBSERVED",
+            auth_file_identity,
+            True,
+            refresh=True,
+        )
+
     def _apply(
         self,
         expected_revision: int,
@@ -325,6 +346,8 @@ class CodexCredentialStore:
         reason_code: str,
         identity: CodexAuthFileIdentity | None,
         promotion: bool,
+        *,
+        refresh: bool = False,
     ) -> CredentialEligibilityRecord:
         if type(expected_revision) is not int or expected_revision < 1:
             raise CredentialTransitionError("expected revision is invalid")
@@ -339,7 +362,7 @@ class CodexCredentialStore:
             current = self._read(connection)
             if current.revision != expected_revision:
                 raise CredentialRevisionConflict("credential eligibility revision changed")
-            self._check_transition(current, to_state, validated, promotion)
+            self._check_transition(current, to_state, validated, promotion, refresh)
             if current.revision >= _MAX_SIGNED_64:
                 raise StorageCorruptionError("credential eligibility revision is exhausted")
             revision = current.revision + 1
@@ -377,7 +400,14 @@ class CodexCredentialStore:
         to_state: str,
         identity: CodexAuthFileIdentity | None,
         promotion: bool,
+        refresh: bool = False,
     ) -> None:
+        if refresh:
+            if current.state not in ("ELIGIBLE", "PRESENT_UNVERIFIED") or identity is None:
+                raise CredentialTransitionError(
+                    "a refresh rebinds only ELIGIBLE or PRESENT_UNVERIFIED to a file identity"
+                )
+            return
         if promotion:
             if (
                 current.state != "PRESENT_UNVERIFIED"

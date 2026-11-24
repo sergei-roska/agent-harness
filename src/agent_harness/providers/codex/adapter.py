@@ -80,6 +80,7 @@ from agent_harness.providers.codex.client import (
 from agent_harness.providers.codex.credential_eligibility import (
     CredentialNotEligibleError,
     confirm_launch_identity,
+    reconcile_own_refresh,
     require_eligible_credential,
 )
 from agent_harness.providers.codex.developer import (
@@ -433,6 +434,11 @@ class _Session:
         self.owner_stop_cancel_issued = False
         self.owner_placement: ProcessUseLaunchPlacement | None = None
         self.owner_resolved = False
+        # Set once the credential gate passed; consumed by the own-refresh check at cleanup.
+        self.credential_gated = False
+        self.refresh_profiles_root = Path()
+        self.refresh_expected_hash: str | None = None
+        self.observed_account_hash: str | None = None
 
     def now(self) -> datetime:
         """Wall clock clamped to be nondecreasing within this session."""
@@ -725,9 +731,11 @@ class CodexAppServerAdapter:
     ) -> None:
         watcher.cancel()
         await asyncio.gather(watcher, return_exceptions=True)
+        child_gone = False
         try:
             if session.client is not None:
                 close_result = await session.client.close()
+                child_gone = getattr(close_result, "group_gone", False) is True
                 placement = session.owner_placement
                 port = session.owner_port
                 if placement is not None and port is not None:
@@ -751,6 +759,7 @@ class CodexAppServerAdapter:
                     ):
                         raise CodexLaunchBoundaryError(session.request.profile_id, contained=False)
                     session.owner_resolved = True
+                    child_gone = True
         finally:
             try:
                 if session.developer_tools is not None:
@@ -768,6 +777,16 @@ class CodexAppServerAdapter:
                         or not session.owner_launch_entered
                         or session.owner_resolved
                     ):
+                        if child_gone and session.credential_gated:
+                            # The child has exited and the lock is still held: accept a token
+                            # refresh it made (see CODEX_SECRET_PROVISIONING_PROTOCOL.md).
+                            reconcile_own_refresh(
+                                session.refresh_profiles_root,
+                                session.request.profile_id,
+                                session.lock,
+                                observed_account_hash=session.observed_account_hash,
+                                expected_account_hash=session.refresh_expected_hash,
+                            )
                         session.lock.release()
 
     def _prepare_developer_tools(
@@ -973,6 +992,9 @@ class CodexAppServerAdapter:
             raise CodexCredentialNotEligibleError(request.profile_id, refusal.code) from None
         except (CodexProfileHomeError, OSError) as error:
             raise self._profile_refusal(error) from None
+        session.credential_gated = True
+        session.refresh_profiles_root = settings.profiles_root
+        session.refresh_expected_hash = settings.expected_account_id_sha256
         try:
             launch = prepare_launch(
                 settings.profiles_root,
@@ -1157,7 +1179,7 @@ class CodexAppServerAdapter:
         )
         if not subscription_guard_safe(account, rate_limits):
             raise CodexSubscriptionGuardError(request.profile_id)
-        self._check_account_hash(rate_limits)
+        self._check_account_hash(session, rate_limits)
         await self._start_thread(session, client, workspace)
         await self._start_turn(session, client)
         await self._turn_loop(session, client)
@@ -1299,14 +1321,18 @@ class CodexAppServerAdapter:
             )
         )
 
-    def _check_account_hash(self, rate_limits: Any) -> None:
+    def _check_account_hash(self, session: _Session, rate_limits: Any) -> None:
         """Refuse when the reported account differs from the catalog hash (both present)."""
         expected = self._settings.expected_account_id_sha256
         body = _as_dict(rate_limits)
         reported = body.get("accountId") if body is not None else None
-        if expected is None or not isinstance(reported, str) or not reported:
+        if not isinstance(reported, str) or not reported:
             return
-        if hashlib.sha256(reported.encode("utf-8")).hexdigest() != expected:
+        digest = hashlib.sha256(reported.encode("utf-8")).hexdigest()
+        session.observed_account_hash = digest
+        if expected is None:
+            return
+        if digest != expected:
             raise _Refused(
                 _Outcome(
                     "FAILED",

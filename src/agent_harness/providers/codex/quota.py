@@ -40,6 +40,7 @@ from agent_harness.providers.codex.credential_eligibility import (
     CredentialNotEligibleError,
     EligibleCredentialGrant,
     confirm_launch_identity,
+    reconcile_own_refresh,
     require_eligible_credential,
 )
 from agent_harness.providers.codex.identity import PROVIDER_ID
@@ -168,6 +169,8 @@ class CodexQuotaSettings:
     scope: ScopeSettings | None = None
     process_use_capsule: RecoveryCapsuleV2 | None = None
     process_use_journal: ProcessUseJournalStore | None = None
+    # Catalog account hash of the profile; None means no hash is recorded (no check).
+    expected_account_id_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if (self.process_use_capsule is None) != (self.process_use_journal is None):
@@ -185,6 +188,7 @@ def scoped_quota_settings(
     limits: ClientLimits | None = None,
     process_use_capsule: RecoveryCapsuleV2 | None = None,
     process_use_journal: ProcessUseJournalStore | None = None,
+    expected_account_id_sha256: str | None = None,
 ) -> CodexQuotaSettings:
     """The construction path for any live use: the scope is always set (default settings)."""
     return CodexQuotaSettings(
@@ -195,6 +199,7 @@ def scoped_quota_settings(
         scope=scope if scope is not None else ScopeSettings(),
         process_use_capsule=process_use_capsule,
         process_use_journal=process_use_journal,
+        expected_account_id_sha256=expected_account_id_sha256,
     )
 
 
@@ -839,6 +844,7 @@ async def observe_codex_quota_owner(
             resolved = True
         except BaseException:
             raise
+        _reconcile_quota_refresh(settings, profile_id, lock, observation)
         if cleanup_cancelled:
             raise asyncio.CancelledError
         if failure is not None:
@@ -887,6 +893,23 @@ def _confirm_quota_credential(
         confirm_launch_identity(grant, launch_identity)
     except CredentialNotEligibleError as refusal:
         raise CodexQuotaCredentialNotEligibleError(grant.profile_id, refusal.code) from None
+
+
+def _reconcile_quota_refresh(
+    settings: CodexQuotaSettings,
+    profile_id: str,
+    lock: ProfileLock,
+    result: CodexQuotaResult | None,
+) -> None:
+    """The quota child has exited under the held lock: accept a token refresh it made."""
+    snapshot = result.snapshot if result is not None else None
+    reconcile_own_refresh(
+        settings.profiles_root,
+        profile_id,
+        lock,
+        observed_account_hash=snapshot.account_id_sha256 if snapshot is not None else None,
+        expected_account_hash=settings.expected_account_id_sha256,
+    )
 
 
 async def _observe_locked(
@@ -940,6 +963,8 @@ async def _observe_locked(
                     raise CodexQuotaBoundaryError(message) from failure
                 raise CodexQuotaProcessError(message) from failure
             logger.error(message)  # cancellation must keep propagating
+        elif lock is not None:
+            _reconcile_quota_refresh(settings, profile_id, lock, result)
     assert result is not None
     return result
 

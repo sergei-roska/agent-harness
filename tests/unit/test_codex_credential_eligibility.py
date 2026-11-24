@@ -21,6 +21,7 @@ from agent_harness.providers.codex.credential_eligibility import (
     CredentialVerificationRefused,
     confirm_launch_identity,
     observe_auth_file,
+    reconcile_own_refresh,
     require_eligible_credential,
     verify_authentication,
 )
@@ -106,6 +107,7 @@ class FakeVerifier:
     def __init__(self, outcome: Any = "SUCCESS", *, before: Any = None) -> None:
         self.outcome = outcome
         self.before = before
+        self.observed_account_id_sha256: str | None = None
         self.calls: list[tuple[CodexProfileLayout, CodexAuthFileIdentity]] = []
 
     async def verify(
@@ -441,6 +443,36 @@ def test_changed_identity_under_eligible_quarantines_and_refuses(root: Path) -> 
     assert _refusal_code(root) == "STATE_QUARANTINED"
 
 
+def test_refresh_under_own_lock_keeps_eligible_with_the_new_identity(root: Path) -> None:
+    store = _put_in_state(root, "ELIGIBLE")
+    _replace_auth_file(root)
+    lock = _lock(root)
+    try:
+        reconcile_own_refresh(
+            root, PID, lock, observed_account_hash="a" * 64, expected_account_hash="a" * 64
+        )
+    finally:
+        lock.release()
+    record = store.read()
+    assert record.state == "ELIGIBLE" and record.reason_code == "PROVIDER_REFRESH_OBSERVED"
+    assert record.auth_file_identity == _identity(root)
+    assert require_eligible_credential(root, PID, operation="TASK").revision == record.revision
+
+
+def test_refresh_under_own_lock_with_account_mismatch_quarantines(root: Path) -> None:
+    store = _put_in_state(root, "ELIGIBLE")
+    _replace_auth_file(root)
+    lock = _lock(root)
+    try:
+        reconcile_own_refresh(
+            root, PID, lock, observed_account_hash="a" * 64, expected_account_hash="b" * 64
+        )
+    finally:
+        lock.release()
+    record = store.read()
+    assert record.state == "QUARANTINED" and record.reason_code == "AUTH_FILE_CHANGED"
+
+
 def test_in_place_rewrite_of_the_auth_file_is_a_changed_identity(root: Path) -> None:
     store = _put_in_state(root, "ELIGIBLE")
     path = root / PID / "codex" / "auth.json"
@@ -632,12 +664,30 @@ async def test_cancellation_after_invalidation_leaves_the_profile_non_eligible(r
     assert _refusal_code(root) == "STATE_PRESENT_UNVERIFIED"
 
 
-async def test_file_replaced_during_verification_never_becomes_eligible(root: Path) -> None:
+async def test_refresh_during_verification_becomes_eligible_with_the_new_identity(
+    root: Path,
+) -> None:
     store = _put_in_state(root, "PRESENT_UNVERIFIED")
     verifier = FakeVerifier("SUCCESS", before=lambda _layout: _replace_auth_file(root))
     lock = _lock(root)
     try:
         result = await verify_authentication(root, PID, lock, verifier)
+    finally:
+        lock.release()
+    record = store.read()
+    assert result.state == "ELIGIBLE" and result.reason_code == "PROVIDER_REFRESH_OBSERVED"
+    assert record.auth_file_identity == _identity(root)
+
+
+async def test_refresh_during_verification_with_account_mismatch_quarantines(root: Path) -> None:
+    store = _put_in_state(root, "PRESENT_UNVERIFIED")
+    verifier = FakeVerifier("SUCCESS", before=lambda _layout: _replace_auth_file(root))
+    verifier.observed_account_id_sha256 = "a" * 64
+    lock = _lock(root)
+    try:
+        result = await verify_authentication(
+            root, PID, lock, verifier, expected_account_id_sha256="b" * 64
+        )
     finally:
         lock.release()
     assert result.state == "QUARANTINED" and result.reason_code == "AUTH_FILE_CHANGED"

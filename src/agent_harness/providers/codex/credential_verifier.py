@@ -64,6 +64,8 @@ class CodexAppServerCredentialVerifier:
         self._scope = scope
         self._limits = limits if limits is not None else ClientLimits()
         self._expected_cli_version = expected_cli_version
+        # Account hash seen by the last verification (None when none was reported).
+        self.observed_account_id_sha256: str | None = None
 
     async def verify(
         self, layout: CodexProfileLayout, auth_file_identity: CodexAuthFileIdentity
@@ -95,6 +97,10 @@ class CodexAppServerCredentialVerifier:
                 client, launch.layout, expected_cli_version=self._expected_cli_version
             )
             outcome = outcome_for(result)
+            snapshot = result.snapshot
+            self.observed_account_id_sha256 = (
+                snapshot.account_id_sha256 if snapshot is not None else None
+            )
         except (CodexQuotaError, CodexProfileHomeError, OSError):
             outcome = "FAILED"
         finally:

@@ -203,6 +203,7 @@ def compose_codex_runner(
         owner_process_use_observation_id: str | None = None,
     ) -> QuotaReading:
         checked_profile(profile_id)
+        expected_hash = account_hash_lookup(profile_id) if account_hash_lookup is not None else None
         owner_mode = (
             owner_process_use_port is not None,
             owner_process_use_observation_id is not None,
@@ -219,6 +220,7 @@ def compose_codex_runner(
             limits=settings.client_limits,
             process_use_capsule=settings.process_use_capsule,
             process_use_journal=settings.process_use_journal,
+            expected_account_id_sha256=expected_hash,
         )
         if owner_mode[0]:
             assert owner_process_use_port is not None

@@ -7,6 +7,8 @@ Implements the local, offline part of docs/CODEX_SECRET_PROVISIONING_PROTOCOL.md
   and refuse every other state before any process is spawned.
 * `verify_authentication` is the authentication-verification transition behind an injected
   verifier port. It never starts a process itself and never reads auth.json.
+* `reconcile_own_refresh` accepts a token refresh made by the Harness's own child while it
+  held the profile lock (ELIGIBLE -> ELIGIBLE, PROVIDER_REFRESH_OBSERVED).
 * `observe_auth_file` is the explicit local observation/recovery operation that moves a
   profile between ABSENT, PRESENT_UNVERIFIED and QUARANTINED.
 
@@ -272,11 +274,59 @@ def _require_lock(lock: ProfileLock, profile_id: str) -> None:
         raise CredentialVerificationRefused("LOCK_NOT_HELD", profile_id)
 
 
+def _account_hash_holds(observed: str | None, expected: str | None) -> bool:
+    """False only when both account hashes exist and differ."""
+    return observed is None or expected is None or observed == expected
+
+
+def reconcile_own_refresh(
+    profiles_root: Path,
+    profile_id: str,
+    lock: ProfileLock,
+    *,
+    observed_account_hash: str | None = None,
+    expected_account_hash: str | None = None,
+) -> None:
+    """Accept a provider token refresh made by the Harness's own child under the held lock.
+
+    Call after a Task or quota child has exited while the profile lock is still held. An
+    ELIGIBLE record whose auth.json metadata changed but is still safe (and whose observed
+    account hash, where both hashes exist, equals the catalog hash) moves ELIGIBLE -> ELIGIBLE
+    with the new identity and reason PROVIDER_REFRESH_OBSERVED. An unsafe or missing file, or
+    an account-hash mismatch, quarantines. Best effort: on any failure the record is left as
+    is and the next gate quarantines the changed file, so a failure never relaxes anything.
+    """
+    if not isinstance(lock, ProfileLock) or not lock.held or lock.profile_id != profile_id:
+        return
+    try:
+        layout = prepare_profile_home(profiles_root, profile_id)
+        store, record = _open_and_read(layout)
+        if record.state != "ELIGIBLE" or record.auth_file_identity is None:
+            return
+        observed, unsafe = _inspect(layout)
+        if unsafe:
+            _best_effort_quarantine(store, record, "AUTH_FILE_UNSAFE", None)
+        elif observed is None:
+            _best_effort_quarantine(store, record, "AUTH_FILE_MISSING", None)
+        elif observed == record.auth_file_identity:
+            return
+        elif _account_hash_holds(observed_account_hash, expected_account_hash):
+            store._refresh_to_eligible(
+                expected_revision=record.revision, auth_file_identity=observed
+            )
+        else:
+            _best_effort_quarantine(store, record, "AUTH_FILE_CHANGED", observed)
+    except (StorageError, CredentialTransitionError, CodexProfileHomeError, OSError):
+        return
+
+
 async def verify_authentication(
     profiles_root: Path,
     profile_id: str,
     lock: ProfileLock,
     verifier: CredentialVerifier,
+    *,
+    expected_account_id_sha256: str | None = None,
 ) -> CredentialVerificationResult:
     """Run one authentication verification from PRESENT_UNVERIFIED or ELIGIBLE.
 
@@ -284,7 +334,9 @@ async def verify_authentication(
     to persist refuses before the verifier is called. A fresh SUCCESS whose evidence is
     bound to the same re-observed auth-file identity is the only path that sets ELIGIBLE. A
     definitive unauthorized result, malformed or ambiguous outcome, billing uncertainty or a
-    file change quarantines; other failures, cancellation or a crash leave PRESENT_UNVERIFIED.
+    foreign or unsafe file change quarantines; other failures, cancellation or a crash leave
+    PRESENT_UNVERIFIED. A safe change made by the verifier's own child under the held lock,
+    with the account-hash check intact, is accepted as PROVIDER_REFRESH_OBSERVED.
     No failure path restores the prior ELIGIBLE state.
     """
     _require_lock(lock, profile_id)
@@ -349,6 +401,23 @@ async def verify_authentication(
     try:
         if outcome == "SUCCESS":
             recheck, unsafe = _inspect(layout)
+            if (
+                lock.held
+                and not unsafe
+                and recheck is not None
+                and recheck != observed
+                and _account_hash_holds(
+                    getattr(verifier, "observed_account_id_sha256", None),
+                    expected_account_id_sha256,
+                )
+            ):
+                # The verifier's own child refreshed the token under the held lock.
+                return _result(
+                    outcome,
+                    store._refresh_to_eligible(
+                        expected_revision=record.revision, auth_file_identity=recheck
+                    ),
+                )
             if not lock.held or unsafe or recheck != observed:
                 code = "AUTH_FILE_UNSAFE" if unsafe else "AUTH_FILE_CHANGED"
                 final = store.transition(
@@ -457,6 +526,7 @@ __all__ = [
     "VerificationOutcome",
     "confirm_launch_identity",
     "observe_auth_file",
+    "reconcile_own_refresh",
     "require_eligible_credential",
     "verify_authentication",
 ]
