@@ -1,7 +1,7 @@
 # Local operator implementation
 
-Status: independently accepted M1-05d2 local command boundary on 2026-10-25, extended with an
-offline Product owner START/STOP operator path. This module is a synchronous CLI facade over the
+Status: independently accepted M1-05d2 local command boundary on 2026-10-25, extended with offline
+Product owner START/STOP and stopped-owner Attempt reconciliation operator paths. This module is a synchronous CLI facade over the
 accepted [local control service](LOCAL_CONTROL_SERVICE.md), [operator protocol](LOCAL_OPERATOR_PROTOCOL.md),
 and existing Product Runtime control resources. The original `runtime-start` and `runtime-stop`
 operations still control only the empty owner.
@@ -46,6 +46,31 @@ The live selector makes a live-capable composition available to the owner. It
 does not grant separate live-use or spending authorization and does not close
 the outstanding live-admission, process-containment, or recovery gates. The
 offline CLI checks below do not invoke a provider or dispatch a Product Task.
+
+## Product Attempt reconciliation
+
+Reconcile one UNKNOWN Attempt only after inspecting that the Product owner is
+cleanly STOPPED:
+
+```sh
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-attempt-reconcile --input reconcile.json
+```
+
+The JSON object has exactly these required fields:
+
+```json
+{"project_id":"project.example","task_id":"task.example","attempt_id":"attempt.example","reason":"The operator reviewed the unknown effect and chose to record this outcome."}
+```
+
+The command records an explicit USER reconciliation decision for that exact
+Attempt. It requires the owner process to be absent or a different identity.
+FIXED_FAKE_V1 uses its no-provider-process boundary. CODEX_PROCESS_BOUND_V1
+requires fresh evidence that the exact invocation's process-use scope is
+PROVEN_EMPTY; if the scope is active or unknown, the command refuses without
+stopping a process. Unsupported execution bases, a recovery-only owner, or a
+Task that is not RECOVERING are refused. The operation does not call `run()`,
+start the Runtime, or dispatch/resume the Task. The Task remains RECOVERING;
+any subsequent Product START is a separate operator decision.
 
 Responses are one compact ASCII JSON envelope on stdout. Exit codes preserve
 input errors (2), missing reads (3), configuration conflicts (4), local/storage

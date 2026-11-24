@@ -1143,7 +1143,7 @@ States: ABSENT (no auth file), PRESENT_UNVERIFIED (file observed, not verified),
 
 ### Owner START, STOP and recovery
 
-- Operator: `uv run --locked python -I -m agent_harness.control_plane.operator --state-root <absolute owned root> --runtime-id runtime.main <operation> [--input request.json]`. Configuration and empty-owner operations are `project-save`, `project-read`, `project-latest`, `snapshot-save`, `snapshot-read`, `runtime-start`, `runtime-stop`, and `runtime-inspect`. Product owner operations are `product-runtime-start`, `product-runtime-stop`, and `product-runtime-inspect`. Exit codes are listed in [docs/LOCAL_OPERATOR.md](docs/LOCAL_OPERATOR.md).
+- Operator: `uv run --locked python -I -m agent_harness.control_plane.operator --state-root <absolute owned root> --runtime-id runtime.main <operation> [--input request.json]`. Configuration and empty-owner operations are `project-save`, `project-read`, `project-latest`, `snapshot-save`, `snapshot-read`, `runtime-start`, `runtime-stop`, and `runtime-inspect`. Product owner operations are `product-runtime-start`, `product-runtime-stop`, `product-runtime-inspect`, and `product-attempt-reconcile`. Exit codes are listed in [docs/LOCAL_OPERATOR.md](docs/LOCAL_OPERATOR.md).
 - `runtime-start` and `runtime-stop` take `--input` with `{"command": ...}`, a RuntimeCommand carrying `command_id`, `runtime_id`, `actor_ref`, `operation`, `target_generation`, `requested_at` and `deadline`. START uses the current last generation (0 on a new root); the owner becomes last + 1. STOP uses the owner's generation.
 - A failed or absent response does not prove the command did not persist. Retry only with the same immutable request. An unresolved START can launch an owner candidate on retry.
 - `runtime-inspect` is a non-atomic observation of owner, process, lock and `recovery_only`.
@@ -1152,7 +1152,8 @@ States: ABSENT (no auth file), PRESENT_UNVERIFIED (file observed, not verified),
 - Fixture owner: with `--fixture-root`, `POST /api/v1/runtime/start` and `/stop` launch the test-only fixture owner with the fake provider. Scenarios are SUCCESS, HOLD, UNSAFE_ACTION and PROVIDER_AUTH_ERROR. Output is fixture data, not product evidence.
 - Pinned live composition: `product-runtime-start --live-codex` is an explicit operator selection of `ProductLiveCodexComposition` (`src/agent_harness/runtime/product_live_composition.py`). It accepts only the pinned 0.166.0 release binary and retained provider settings. Live START remains separately gated by live-admission and authorization requirements.
 - Product START and STOP in the UI or API: not available yet. The Product Runtime page and `GET /api/v1/product/runtime/status` are read-only.
-- Recovery: no operator or API command clears `recovery_only` or reconciles an earlier generation. If `recovery_only` is `true`, do not treat the Runtime as clean.
+- `product-attempt-reconcile` takes `{"project_id":"...","task_id":"...","attempt_id":"...","reason":"..."}`. It is an explicit user decision for one UNKNOWN Attempt. It requires a cleanly STOPPED Product owner and an absent or different-identity owner process. FIXED_FAKE_V1 uses its no-provider-process boundary; CODEX_PROCESS_BOUND_V1 requires fresh exact process-use evidence that the selected invocation scope is PROVEN_EMPTY. An active or unknown process scope is refused without stopping it. The command never calls `run()` or starts/resumes a Task; the Task remains RECOVERING until a separate supported Product owner START.
+- Recovery: no operator or API command clears `recovery_only` or reconciles an earlier Runtime generation. If `recovery_only` is `true`, do not treat the Runtime as clean.
 
 ### Tasks through the UI and API (Product)
 
@@ -1169,7 +1170,7 @@ The Tasks page in `/ui/?mode=product` offers the same actions, including the rev
 ### Unknown effects and RECOVERING
 
 - If a provider effect's outcome is unknown (an invocation was dispatched without a receipt), the Attempt is parked UNKNOWN and the Task is RECOVERING. The runner never replays a dispatched invocation.
-- RECOVERING means the Task must not be retried by the owner; it waits for an explicit decision. The only reconciliation path is the Python method `reconcile_attempt` on the Product runner. The caller must ensure the provider process has stopped (or, with a process-boundary port, prove it empty). After reconciliation, `run` moves the Task back to RUNNING. No CLI, UI or API route for reconciliation exists yet: not available yet.
+- RECOVERING means the Task must not be retried by the owner; it waits for an explicit decision. The supported operator path is `product-attempt-reconcile` with one exact project, Task, Attempt and user reason. The Product owner must be cleanly STOPPED. For a process-bound owner, the command checks fresh exact process-use evidence and refuses an active or unknown scope without stopping it. Reconciliation records the explicit decision but leaves the Task RECOVERING; it does not call `run()` or dispatch. A later, separate Product owner START may process eligible work under the existing runner rules. There is no UI or API reconciliation route.
 - Details: [docs/PRODUCT_RUNNER.md](docs/PRODUCT_RUNNER.md) and [docs/PRODUCT_RUNTIME_RECOVERY_PROTOCOL.md](docs/PRODUCT_RUNTIME_RECOVERY_PROTOCOL.md).
 
 ### Current limits

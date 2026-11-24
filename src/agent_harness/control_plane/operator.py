@@ -14,6 +14,7 @@ from pydantic import Field, TypeAdapter, ValidationError
 
 from agent_harness.contracts import ConfigurationSnapshot, ProjectDefinition
 from agent_harness.contracts.common import ContractModel, OpaqueId
+from agent_harness.contracts.execution import ReconciliationReason
 from agent_harness.contracts.runtime import RuntimeCommand
 from agent_harness.control_plane.local_service import (
     LocalControlService,
@@ -25,6 +26,10 @@ from agent_harness.runtime.empty_owner import (
     EmptyOwnerPathError,
     EmptyOwnerSpawnError,
     EmptyOwnerStorageError,
+)
+from agent_harness.runtime.product_attempt_reconciliation import (
+    ProductAttemptReconciliationError,
+    reconcile_product_attempt,
 )
 from agent_harness.runtime.product_process_controller import (
     ProductRuntimeProcessController,
@@ -54,6 +59,7 @@ _OPERATIONS = (
     "product-runtime-start",
     "product-runtime-stop",
     "product-runtime-inspect",
+    "product-attempt-reconcile",
 )
 _ID = TypeAdapter(OpaqueId)
 
@@ -83,6 +89,13 @@ class _SnapshotRead(ContractModel):
 
 class _RuntimeCommandRequest(ContractModel):
     command: RuntimeCommand
+
+
+class _ProductAttemptReconcileRequest(ContractModel):
+    project_id: OpaqueId
+    task_id: OpaqueId
+    attempt_id: OpaqueId
+    reason: ReconciliationReason
 
 
 class _ArgumentFailure(Exception):
@@ -211,6 +224,7 @@ def _validated_request(operation: str, raw: dict[str, Any], runtime_id: str) -> 
         "runtime-stop": _RuntimeCommandRequest,
         "product-runtime-start": _RuntimeCommandRequest,
         "product-runtime-stop": _RuntimeCommandRequest,
+        "product-attempt-reconcile": _ProductAttemptReconcileRequest,
     }
     model = request_types[operation].model_validate(raw)
     if operation in (
@@ -414,6 +428,7 @@ _MESSAGES = {
     "CONTROL_STORAGE": "The Runtime control store is unavailable.",
     "SPAWN_FAILED": "The Runtime owner could not be spawned.",
     "PRODUCT_RUNTIME_CONTROL": "The Product Runtime command could not be completed safely.",
+    "PRODUCT_ATTEMPT_REFUSED": "The Product Attempt reconciliation was refused.",
     "OUTPUT_LIMIT": "The response exceeds the output limit.",
     "INTERNAL_ERROR": "The operation failed unexpectedly.",
 }
@@ -426,6 +441,8 @@ def _error_code(error: Exception) -> str:
         return "INVALID_REQUEST"
     if isinstance(error, ProductRuntimeProcessControllerError):
         return "PRODUCT_RUNTIME_CONTROL"
+    if isinstance(error, ProductAttemptReconciliationError):
+        return "PRODUCT_ATTEMPT_REFUSED"
     if isinstance(
         error,
         (
@@ -537,6 +554,17 @@ def main(argv: list[str] | None = None) -> int:
                 Path(args.state_root), args.runtime_id, _offline_composition=composition
             )
             status, data, exit_code = _product_data_for(operation, controller, request)
+        elif operation == "product-attempt-reconcile":
+            assert isinstance(request, _ProductAttemptReconcileRequest)
+            projection = reconcile_product_attempt(
+                Path(args.state_root),
+                args.runtime_id,
+                request.project_id,
+                request.task_id,
+                request.attempt_id,
+                request.reason,
+            )
+            status, data, exit_code = "OK", _json(projection), 0
         else:
             service = LocalControlService(Path(args.state_root), args.runtime_id)
             status, data, exit_code = _data_for(operation, service, request)
@@ -553,6 +581,8 @@ def main(argv: list[str] | None = None) -> int:
             exit_code = 2
         elif code in ("CONFIGURATION_CONFLICT", "PROJECT_REVISION_MISSING"):
             exit_code = 4
+        elif code == "PRODUCT_ATTEMPT_REFUSED":
+            exit_code = 7
         else:
             exit_code = 5
         return _write(_envelope(operation, "ERROR", None, code)) or exit_code

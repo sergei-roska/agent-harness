@@ -2116,15 +2116,17 @@ Status: operating documentation minimum is in README "Operating the Product runt
 The supported Product owner CLI START/STOP path now defaults to `FIXED_FAKE_V1`, with an explicit
 pinned live Codex selector; see [MASTER_PLAN section 335](MASTER_PLAN.md#335-m2-u3-product-owner-operator-start-stop-path-2026-11-24).
 This does not establish live authorization, recovery acceptance, workflow UI acceptance, or
-unknown-effect reconciliation; those remain open.
+UI/API reconciliation or earlier-generation recovery; those remain open. A supported stopped-owner
+operator command now records an explicit decision for one UNKNOWN Attempt; see
+[MASTER_PLAN section 336](MASTER_PLAN.md#336-m2-u3-stopped-owner-product-attempt-reconciliation-operator-2026-11-24).
 
 Depends on: T1, W2 and U1-U2 contracts; live controls remain gated by S2/T2.
 Boundary: existing `control_plane/web/` tokens/components and Product API integration, README and
 operator documentation. Result: project configuration/effective context, submit, progress, wait,
 approval, cancellation, result/review and Runtime START/STOP/recovery work together in both themes.
 Accept: browser navigation, drafts, keyboard/focus, contrast, narrow layout and actual error/wait
-states; fixture data cannot appear as real execution. Document only supported setup/start/stop,
-recovery and unknown-effect reconciliation commands, profile handling and remaining limitations.
+states; fixture data cannot appear as real execution. Document supported setup/start/stop,
+stopped-owner unknown-effect reconciliation, profile handling and remaining limitations.
 
 ### M2-A1. Freeze and accept the one-provider candidate
 
