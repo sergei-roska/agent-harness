@@ -380,7 +380,13 @@ def reconcile_product_attempt(
                 raise ProductAttemptReconciliationError(
                     "the Product owner changed during reconciliation"
                 )
-            if projection.task_state != "RECOVERING":
+            final_task = resources.tasks.get_task(key)
+            if (
+                final_task is None
+                or final_task.task.runner_kind != "PRODUCT"
+                or final_task.task.state != "RECOVERING"
+                or final_task.current_run != task.current_run
+            ):
                 raise ProductAttemptReconciliationError(
                     "reconciliation did not preserve the Task recovery boundary"
                 )

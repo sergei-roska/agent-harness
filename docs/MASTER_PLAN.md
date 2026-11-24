@@ -6401,3 +6401,7 @@ Added focused fake/disposable tests proving the owner quota eligibility gate and
 launch-identity confirmations refuse before provider spawn or quota use. Checks: the three focused
 tests passed; touched-file Ruff lint/format and mypy passed. No live provider, model turn, or Task was
 used. M2-S1 live admission remains open.
+
+## 342. M2-U3 process-bound Attempt reconciliation offline (2026-11-24)
+
+An offline command-path regression drives a fake-provider UNKNOWN Attempt through the stopped-owner process-bound reconciliation command and the real ProductRunner over disposable SQLite/git state. A fake systemd/process-use recovery seam supplies exact PROVEN_EMPTY evidence. It exposed and fixed a post-write check that treated an unset ProductProjection.task_state as the durable Task state; the command now verifies the persisted Task remains the same RECOVERING Product Task and Run. Four focused tests, Ruff lint/format, scoped mypy and `git diff --check` passed. No live Product Runtime, provider, systemd observation, or model turn was used; live process containment and P3 acceptance remain open.

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from product_runner_support import ROLE, make_env, submit
 
 from agent_harness.contracts.execution import RunScope
 from agent_harness.control_plane import operator
@@ -13,6 +15,174 @@ from agent_harness.core.product_projection import ProductProjection
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.runtime import product_attempt_reconciliation as reconciliation
 from agent_harness.state.tasks import TaskKey
+
+
+def test_process_bound_unknown_attempt_reconciles_through_fake_systemd_and_real_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The command consumes exact process-use evidence before recording the user decision."""
+    from contextlib import asynccontextmanager
+
+    from agent_harness.contracts.providers import ProviderIdentity
+    from agent_harness.providers import FakeProviderAdapter
+
+    monkeypatch.setattr(
+        FakeProviderAdapter,
+        "identity",
+        ProviderIdentity(
+            provider_id="provider.codex",
+            adapter_id="adapter.fixture-codex",
+            adapter_version="1.0.0-fixture.1",
+        ),
+    )
+    env = make_env(tmp_path)
+    asyncio.run(submit(env))
+    env.factory_queue.append(env.fake("UNKNOWN_OUTCOME"))
+    outcome = asyncio.run(env.runner.run(env.key()))
+    assert outcome.status == "RECOVERING"
+    attempt = env.bundle().attempts[0]
+    invocation = env.invocation_store.get_invocation_for_attempt(
+        env.bundle().run.scope, attempt.attempt_id
+    )
+    assert invocation is not None
+
+    owner = SimpleNamespace(
+        state="STOPPED",
+        execution_basis="CODEX_PROCESS_BOUND_V1",
+        provider_recovery_capsule_digest="a" * 64,
+        identity=SimpleNamespace(runtime_id="runtime.one", generation=7),
+        process=object(),
+    )
+    control_head = SimpleNamespace(owner=owner, recovery_only=False, runtime_id="runtime.one")
+    process_use_id = "codex.process-use." + "b" * 32
+
+    class FakeIntent:
+        invocation_key: Any
+        process_use_id: str
+        unit_name: str
+
+    intent = FakeIntent()
+    intent.invocation_key = invocation.key
+    intent.process_use_id = process_use_id
+    intent.unit_name = "harness-profile-alpha-attempt.scope"
+    record = SimpleNamespace(
+        intent=SimpleNamespace(intent_payload=b"fixture intent"),
+        events=(SimpleNamespace(event_kind="PROVEN_EMPTY", sequence=1, event_digest="c" * 64),),
+    )
+
+    class FakeInvocations:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(env.invocation_store, name)
+
+        def get_process_use(self, requested_id: str) -> object | None:
+            return record if requested_id == process_use_id else None
+
+    class FakeProfileLock:
+        def revalidate(self) -> None:
+            return None
+
+    class FakeRecoverySession:
+        journal_records = (record,)
+        profile_lock = FakeProfileLock()
+
+    @asynccontextmanager
+    async def fake_systemd_recovery(*_args: Any, **kwargs: Any) -> Any:
+        """Model a stopped exact unit and durable PROVEN_EMPTY journal result."""
+        async with kwargs["recovery_fence"]:
+            accepted = await kwargs["_locked_result_consumer"](
+                SimpleNamespace(
+                    recovered_process_use_ids=(process_use_id,),
+                    already_proven_empty_ids=(),
+                ),
+                FakeRecoverySession.profile_lock,
+            )
+            assert accepted is True
+            yield FakeRecoverySession()
+
+    class FakeCapsule:
+        profiles = (SimpleNamespace(profile_id="profile.alpha"),)
+
+    class FakeOwnerLock:
+        def __init__(self, _root: Path, *, existing_only: bool) -> None:
+            assert existing_only is True
+
+        def __enter__(self) -> FakeOwnerLock:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def validate_for_root(self, *_args: object) -> None:
+            return None
+
+    resources = SimpleNamespace(
+        paths=SimpleNamespace(state_root=env.state_root),
+        root_device=1,
+        root_inode=2,
+        control=SimpleNamespace(get_head=lambda: control_head),
+        tasks=env.task_store,
+        bindings=(SimpleNamespace(project_id=env.key().project_id, role_id=ROLE),),
+        workspace_managers=(env.workspaces,),
+        configuration=env.configuration_store,
+        execution=env.execution_store,
+        invocations=FakeInvocations(),
+        artifacts=env.content_store,
+        catalog=env.catalog,
+        validate=lambda: None,
+        validate_retained_provider_recovery_capsule=lambda *_args: None,
+    )
+
+    monkeypatch.setattr(reconciliation, "LocalOwnerLock", FakeOwnerLock)
+    monkeypatch.setattr(
+        reconciliation,
+        "ProductProviderRuntimeConfigurationLoader",
+        lambda _root: SimpleNamespace(load=lambda: SimpleNamespace(launch_digest="fixture")),
+    )
+
+    class FakeFactory:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def open_existing(self) -> Any:
+            return resources
+
+    monkeypatch.setattr(reconciliation, "ProductRuntimeResourceFactory", FakeFactory)
+    monkeypatch.setattr(reconciliation, "RecoveryCapsuleV2", FakeCapsule)
+    monkeypatch.setattr(
+        reconciliation,
+        "load_recovery_capsule",
+        lambda *_args, **_kwargs: FakeCapsule(),
+    )
+    monkeypatch.setattr(reconciliation, "capsule_sha256", lambda _capsule: "a" * 64)
+    monkeypatch.setattr(reconciliation, "decode_process_use_intent_v2", lambda *_args: intent)
+    monkeypatch.setattr(reconciliation, "TaskAttemptProcessUseIntentV2", FakeIntent)
+    monkeypatch.setattr(
+        reconciliation, "recover_profile_process_use_session", fake_systemd_recovery
+    )
+    monkeypatch.setattr(
+        reconciliation, "observe_process", lambda _identity: SimpleNamespace(status="ABSENT")
+    )
+
+    projection = reconciliation.reconcile_product_attempt(
+        env.state_root,
+        "runtime.one",
+        env.key().project_id,
+        env.key().task_id,
+        attempt.attempt_id,
+        "I reviewed the unknown effect and choose to record it.",
+    )
+
+    assert projection.status == "RECONCILED"
+    updated = env.bundle()
+    assert updated.attempts[0].outcome == "FAILED"
+    assert updated.attempts[0].reconciliation is not None
+    assert updated.attempts[0].reconciliation.actor_kind == "USER"
+    assert updated.attempts[0].reconciliation.effects == "UNKNOWN"
+    assert env.head().task.state == "RECOVERING"
+    assert (
+        env.invocation_store.get_invocation_for_attempt(updated.run.scope, attempt.attempt_id)
+        == invocation
+    )
 
 
 def test_stopped_fake_owner_reconciliation_is_user_decision_without_run(

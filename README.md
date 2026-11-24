@@ -12,6 +12,10 @@ otherwise attempts Product discovery. The Product view can queue Task, cancellat
 requests. Receipts describe request handling, not Task outcomes. Artifact metadata can link to a
 server-verified download; metadata alone does not verify bytes. The Product Runtime page reports
 recorded journal facts only; its Start and Stop controls remain unavailable. See [MASTER_PLAN section 284](docs/MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11).
+An offline process-bound reconciliation regression exercises the stopped-owner command through
+ProductRunner using disposable state and a fake systemd/process-use boundary. It confirms the Task
+remains RECOVERING after the USER decision; it does not establish live Codex or systemd behavior.
+See [MASTER_PLAN section 342](docs/MASTER_PLAN.md#342-m2-u3-process-bound-attempt-reconciliation-offline-2026-11-24).
 Task detail exposes a metadata-only review candidate when the selected result is unambiguous. A
 separate API reads its verified canonical report. The UI can show that report and explicitly approve
 or reject it; a rejected review closes the Task as FAILED. Exact decision retries retain their original
