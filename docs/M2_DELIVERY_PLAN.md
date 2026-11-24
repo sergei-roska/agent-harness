@@ -2052,9 +2052,13 @@ in the Product runner loop) are implemented offline with fake Roles, collapsed i
 driven by the runner loop without a graph; slice 6 (graph) and slice 7 (live dispatch, Role
 activation) stay open. See [MASTER_PLAN section
 332](MASTER_PLAN.md#332-m2-w2-offline-workflow-wiring-slices-2-5-collapsed-no-graph-2026-11-24).
-Pinned snapshots containing a Reviewer/Tester Agent get effective minimum limits of 6 Steps and 8 model turns; stored Project settings and other Tasks' limits are unchanged.
+Pinned snapshots containing a Reviewer/Tester Agent get effective minimum limits of 6 Steps and 8
+model turns; stored Project settings and other Tasks' limits are unchanged.
 The development test setup now enforces a 120-second per-test timeout; the combined three-round and
 unchanged-result runner case uses a 180-second marker because it executes two workflow paths.
+Stale focused fixtures were repaired: closure cases now expect the ExecutionStore to reject forged
+terminal-history rewrites, and publication race fixtures append a Step and its Attempt in separate
+valid writes. `test_product_closure.py` passes 59 tests and `test_artifact_publication.py` passes 77.
 Depends on: accepted W1 definition and role enforcement, R1 and T1; live operation also needs S2
 and each Role's separate activation. Boundary: proposed product LangGraph workflow, Task/Run
 projection and checkpoint reconciliation; existing single-Step runner remains a reusable component.

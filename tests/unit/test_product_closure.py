@@ -52,6 +52,7 @@ from agent_harness.core.task_closure import (
     close_task,
 )
 from agent_harness.state import (
+    ExecutionStoreConflict,
     StorageCorruptionError,
     TaskReferenceError,
     TaskStoreConflict,
@@ -301,7 +302,8 @@ def test_an_unknown_attempt_blocks_closure_until_it_is_reconciled(tmp_path: Path
     refused(env, "Attempt is not terminal")  # UNKNOWN, no reconciliation record
 
 
-def test_run_state_must_equal_the_last_step_state(tmp_path: Path) -> None:
+# These forged terminal-state mutations are now blocked by the Run-store preservation contract.
+def test_run_state_mismatch_is_refused_before_closure(tmp_path: Path) -> None:
     env = make_env(tmp_path)
     run_attempt(env, "attempt.one", "FAILED")
     project(env, "attempt.one", END)
@@ -310,17 +312,17 @@ def test_run_state_must_equal_the_last_step_state(tmp_path: Path) -> None:
         restamp(data, at(-40))
         data["run"].update(state="CANCELLED", finished_at=at(-40))
 
-    rewrite_run(env, mismatch)
-    refused(env, "differs from the last Step")
+    with pytest.raises(ExecutionStoreConflict):
+        rewrite_run(env, mismatch)
 
 
-def test_an_attempt_must_match_its_own_settled_receipt(tmp_path: Path) -> None:
+def test_settled_attempt_rewrite_is_refused_before_closure(tmp_path: Path) -> None:
     env = make_env(tmp_path)
     run_attempt(env, "attempt.one", "FAILED")
     project(env, "attempt.one", END)
     end_run(env, "FAILED")
-    rewrite_run(env, lambda d: d["attempts"][0].update(outcome="SUCCEEDED"))
-    refused(env, "does not match its settled receipt")
+    with pytest.raises(ExecutionStoreConflict):
+        rewrite_run(env, lambda d: d["attempts"][0].update(outcome="SUCCEEDED"))
 
 
 def test_an_attempt_without_a_retained_invocation_blocks_closure(tmp_path: Path) -> None:
@@ -339,7 +341,9 @@ def test_an_attempt_without_a_retained_invocation_blocks_closure(tmp_path: Path)
     refused(env, "no retained invocation")
 
 
-def test_a_completed_run_needs_a_settled_succeeded_final_attempt(tmp_path: Path) -> None:
+def test_terminal_failed_step_cannot_be_rewritten_as_completed(
+    tmp_path: Path,
+) -> None:
     env = make_env(tmp_path)
     reconciled_attempt(env)
 
@@ -348,8 +352,8 @@ def test_a_completed_run_needs_a_settled_succeeded_final_attempt(tmp_path: Path)
         data["steps"][0].update(state="COMPLETED")
         data["run"].update(state="COMPLETED", finished_at=at(95))
 
-    rewrite_run(env, pretend_completed)
-    refused(env, "settled SUCCEEDED final Attempt")
+    with pytest.raises(ExecutionStoreConflict):
+        rewrite_run(env, pretend_completed)
 
 
 def test_completed_run_needs_the_recorded_review_decision(tmp_path: Path) -> None:

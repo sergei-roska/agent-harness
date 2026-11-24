@@ -6361,7 +6361,7 @@ A01 note: this Product path is driven by the existing runner loop, not by a Lang
 
 Deviations from the proposal: (1) the Task validation reference of a handoff is declared after the Run write (the Task store accepts a reference only for an artifact already in the Run history), and a crash between the two is repaired on the next visit; (2) `created_at` of workflow artifacts comes from the producing Step, not the clock, so a retry rebuilds the identical record; (3) a quota SWITCH inside a cross-Role segment is kept, so `DeveloperResultFact.origin_step_id` names the handoff target Step when a successor produced the rework result; (4) a pinned snapshot containing a Reviewer/Tester Agent gets effective minimums of 6 Steps and 8 model turns; Project settings remain unchanged, and other Tasks keep their configured limits; (5) the Reviewer returns one JSON object as its final message and the runner validates it against the stored request.
 
-Checks: ruff, ruff format, mypy on the touched files; `tests/unit/test_reviewer_workflow.py`, `test_product_runner.py`, `test_product_closure.py` (3 known unrelated failures), review API suite, and the new `tests/unit/test_reviewer_workflow_runner.py` (reject-rework-approve, exhausted rounds and unchanged result, lost-ack handoff replay, changed byte refused).
+Checks at the time: ruff, ruff format, mypy on the touched files; `tests/unit/test_reviewer_workflow.py`, `test_product_runner.py`, `test_product_closure.py` (3 known failures, later resolved in section 339), review API suite, and the new `tests/unit/test_reviewer_workflow_runner.py` (reject-rework-approve, exhausted rounds and unchanged result, lost-ack handoff replay, changed byte refused).
 
 ## 333. M2-U3 operating documentation minimum (2026-11-24)
 
@@ -6386,3 +6386,7 @@ Reviewer workflow Tasks whose pinned snapshot contains a `role.reviewer_tester` 
 ## 338. Pytest per-test timeout (2026-11-24)
 
 Added `pytest-timeout` 2.4.0 to the dev group and locked it. Pytest now enforces 120 seconds per test; the combined full three-round and unchanged-result Reviewer workflow test has a justified 180-second override because it exercises two complete Task paths. Checks: `uv sync --locked`; the marked test passed (1 test, 145.64 seconds); scoped Ruff lint/format and `git diff --check` passed. No live provider or Product Task.
+
+## 339. Repair stale closure and publication race fixtures (2026-11-24)
+
+Three closure tests attempted to rewrite terminal Run or Attempt facts after persistence; the ExecutionStore preservation contract now rejects those writes first, so the cases assert that conflict instead. Two artifact-publication F1-window fixtures attempted to append a PENDING Step and Attempt in one write; they now perform the valid Step write followed by the Attempt write and retain the intended race. `uv run --locked pytest -q tests/unit/test_product_closure.py` passed 59 tests and `uv run --locked pytest -q tests/unit/test_artifact_publication.py` passed 77 tests. Ruff lint/format, mypy on both test files, `git diff --check`, and ASCII diff checks passed. No source behavior changed or live action occurred.

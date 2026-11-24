@@ -495,6 +495,14 @@ def append_attempt(env: Env) -> None:
     head = head_bundle(env)
     env.execution_store.write_run_bundle(
         ExecutionWriteRequest(
+            write_id=f"test.step.{head.storage_revision + 1}",
+            bundle=full.model_copy(update={"attempts": (), "actions": ()}),
+            expected_revision=head.storage_revision,
+        )
+    )
+    head = head_bundle(env)
+    env.execution_store.write_run_bundle(
+        ExecutionWriteRequest(
             write_id=f"test.attempt.{head.storage_revision + 1}",
             bundle=full,
             expected_revision=head.storage_revision,
@@ -1030,7 +1038,7 @@ def test_f1_window_attempt_appended_after_eligibility_is_refused_and_bridge_proj
     with pytest.raises(ArtifactPublicationIneligible):
         publish(env, execution_store=racy)
     bundle = head_bundle(env)
-    assert bundle.storage_revision == 2
+    assert bundle.storage_revision == 3
     assert bundle.bundle.artifacts == ()
     assert bundle.bundle.run.checkpoint_ref is None
     assert head_task(env).task.result_artifact_refs == ()
@@ -1038,7 +1046,7 @@ def test_f1_window_attempt_appended_after_eligibility_is_refused_and_bridge_proj
     assert env.content_store.read_artifact(env.record) == RESULT_BYTES
 
     _bridge_projects_after(env)
-    assert head_bundle(env).storage_revision == 3
+    assert head_bundle(env).storage_revision == 4
     assert publish(env).category == "RESULT"
     assert head_bundle(env).bundle.attempts == bundle.bundle.attempts
 
@@ -1052,11 +1060,11 @@ def test_f1_window_attempt_appended_after_reload_loses_the_cas_and_bridge_projec
         publish(env, execution_store=racy)
     assert isinstance(raised.value.__cause__, ExecutionStoreConflict)
     bundle = head_bundle(env)
-    assert bundle.storage_revision == 2
+    assert bundle.storage_revision == 3
     assert bundle.bundle.artifacts == ()
 
     _bridge_projects_after(env)
-    assert head_bundle(env).storage_revision == 3
+    assert head_bundle(env).storage_revision == 4
     assert publish(env).category == "RESULT"
 
 
