@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -9,16 +10,33 @@ from test_product_runtime_resource_factory import (
     _process_bound_start_inputs,
 )
 
+from agent_harness.contracts import (
+    AccountProfile,
+    AgentDefinition,
+    ConfigurationSnapshot,
+    GlobalInstructionBundle,
+    ProjectDefinition,
+)
 from agent_harness.core.developer_tools import DeveloperToolPolicy
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.workspace_files import WorkspaceFilePolicy
-from agent_harness.providers.codex.developer import DeveloperControlSettings
+from agent_harness.providers.codex.developer import (
+    DeveloperControlSettings,
+    selected_developer_policy,
+)
 from agent_harness.providers.codex.runner import CodexRunnerSettings
+from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
 from agent_harness.runtime.product_generation import _offline_developer_control_settings
 from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
 from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
 from agent_harness.runtime.product_startup import start_product_runtime
-from agent_harness.state.product_catalog import ProductCatalog
+from agent_harness.state.product_catalog import (
+    CatalogRole,
+    LiveRestrictions,
+    ProductCatalog,
+    RoleApproval,
+    StoredRole,
+)
 
 
 class _CatalogStub:
@@ -57,6 +75,113 @@ def test_developer_controls_are_explicit_and_exclusive_to_offline_composition(
     assert settings.policies[0].commands == ()
     with settings.open_bindings() as bindings:
         assert bindings.root == binding_root
+    assert tuple(binding_root.iterdir()) == ()
+
+
+def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: Path) -> None:
+    policy = DeveloperToolPolicy(
+        project_id="project.offline",
+        snapshot_id="snapshot.offline",
+        files=WorkspaceFilePolicy(),
+    )
+    binding_root = tmp_path / "developer-bindings"
+    binding_root.mkdir(mode=0o700)
+    profile = AccountProfile(
+        profile_id="profile.offline",
+        revision=1,
+        name="Offline Developer",
+        provider_id="provider.codex",
+    )
+    agent = AgentDefinition(
+        agent_id="agent.offline",
+        revision=1,
+        name="Developer",
+        role_id=DEVELOPER_ROLE_ID,
+        role_revision=1,
+        provider_id=profile.provider_id,
+        profile_id=profile.profile_id,
+    )
+    project = ProjectDefinition(
+        project_id=policy.project_id,
+        config_revision=1,
+        name="Offline project",
+        workspace_ref="task-workspace",
+        project_type="test",
+        enabled_role_ids=(DEVELOPER_ROLE_ID,),
+        enabled_agent_ids=(agent.agent_id,),
+    )
+    approved_at = datetime(2026, 11, 25, tzinfo=UTC)
+    approval = RoleApproval(
+        role_id=DEVELOPER_ROLE_ID,
+        role_revision=1,
+        sequence=1,
+        actor="offline-fact",
+        approved_at=approved_at,
+    )
+
+    class CatalogFacts:
+        def __init__(self) -> None:
+            self.reads = 0
+            self.stored = StoredRole(
+                definition=CatalogRole(role=developer_role(), status="PRODUCT"),
+                approval=approval,
+                approval_event_count=1,
+            )
+            self.restrictions = LiveRestrictions(
+                role_id=DEVELOPER_ROLE_ID,
+                role_revision=1,
+                profile_id=profile.profile_id,
+                profile_present=True,
+                profile_enabled=True,
+                allow_credit_use=False,
+                role_present=True,
+                role_status="PRODUCT",
+                role_approval=approval,
+                test_only_opt_in=False,
+                permits_attempt=True,
+                reasons=(),
+            )
+
+        def get_role(self, _role_id: str, _revision: int) -> StoredRole:
+            self.reads += 1
+            return self.stored
+
+        def get_live_restrictions(
+            self, _role_id: str, _revision: int, _profile_id: str
+        ) -> LiveRestrictions:
+            self.reads += 1
+            return self.restrictions
+
+    catalog_facts = CatalogFacts()
+    composition = ProductOfflineComposition(
+        _developer_binding_root=binding_root,
+        _developer_policies=(policy,),
+    )
+    settings = composition._developer_control_settings(cast(ProductCatalog, catalog_facts))
+    assert settings is not None
+
+    def snapshot(pin: str | None) -> ConfigurationSnapshot:
+        return ConfigurationSnapshot(
+            snapshot_id=policy.snapshot_id,
+            created_at=approved_at,
+            global_instructions=GlobalInstructionBundle(
+                bundle_id="global.offline", revision=1, text="Offline instructions"
+            ),
+            project=project,
+            roles=(developer_role(),),
+            agents=(agent,),
+            profiles=(profile,),
+            developer_tool_policy_sha256=pin,
+        )
+
+    assert selected_developer_policy(settings, snapshot(None), agent, profile) is None
+    assert catalog_facts.reads == 0
+    assert selected_developer_policy(settings, snapshot("0" * 64), agent, profile) is None
+    assert catalog_facts.reads == 0
+    assert selected_developer_policy(settings, snapshot(policy.sha256), agent, profile) == policy
+    assert catalog_facts.reads == 2
+    non_developer = agent.model_copy(update={"role_id": "role.other"})
+    assert selected_developer_policy(settings, snapshot(None), non_developer, profile) is None
     assert tuple(binding_root.iterdir()) == ()
 
 

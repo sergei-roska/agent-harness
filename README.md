@@ -29,6 +29,9 @@ Role or grant Developer execution. See [MASTER_PLAN section 350](docs/MASTER_PLA
 The optional owner-controlled provider settings file can now retain a bounded list of typed Developer
 policy records, but no runtime control or execution path consumes them. See
 [MASTER_PLAN section 351](docs/MASTER_PLAN.md#351-m2-developer-policy-source-configuration-2026-11-25).
+Developer control admission now requires an exact policy digest pin in the snapshot; legacy unpinned
+Developer snapshots refuse, while non-Developer admission is unchanged. See
+[MASTER_PLAN section 353](docs/MASTER_PLAN.md#353-m2-exact-developer-policy-admission-pin-2026-11-25).
 Task detail exposes a metadata-only review candidate when the selected result is unambiguous. A
 separate API reads its verified canonical report. The UI can show that report and explicitly approve
 or reject it; a rejected review closes the Task as FAILED. Exact decision retries retain their original

@@ -102,6 +102,22 @@ def test_runner_factory_refuses_unapproved_developer_revision(
         env.runner._adapter_factory(context)
 
 
+@pytest.mark.parametrize("policy_pin", [None, "0" * 64])
+def test_runner_factory_refuses_missing_or_mismatched_developer_policy_pin_before_adapter(
+    tmp_path: Path, policy_pin: str | None
+) -> None:
+    env = build_developer_codex_env(tmp_path, files=WorkspaceFilePolicy(read_prefixes=("src",)))
+    snapshot = env.snapshot.model_copy(update={"developer_tool_policy_sha256": policy_pin})
+    context = replace(_context(env), snapshot=snapshot)
+
+    with pytest.raises(CodexRoleEnforcementUnavailableError):
+        env.runner._adapter_factory(context)
+
+    assert not env.received_log.exists()
+    binding_root = env.state_root / "developer-bindings"
+    assert tuple(binding_root.iterdir()) == ()
+
+
 @pytest.mark.asyncio
 async def test_direct_adapter_requires_readable_action_journal_before_workspace_resolution(
     tmp_path: Path,

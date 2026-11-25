@@ -371,6 +371,8 @@ class DeveloperTools:
             raise DeveloperToolError("request Project does not match the pinned tool policy")
         if request.snapshot_id != policy.snapshot_id or request.snapshot_id != snapshot.snapshot_id:
             raise DeveloperToolError("request snapshot does not match the pinned tool policy")
+        if snapshot.developer_tool_policy_sha256 != policy.sha256:
+            raise DeveloperToolError("snapshot does not pin the exact Developer tool policy")
         if request.workspace_ref != snapshot.project.workspace_ref:
             raise DeveloperToolError("request workspace does not match the pinned snapshot")
         roles = {role.role_id: role for role in snapshot.roles}

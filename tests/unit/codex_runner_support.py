@@ -32,6 +32,7 @@ from agent_harness.providers.codex.developer import DeveloperControlSettings
 from agent_harness.providers.codex.identity import PROVIDER_ID
 from agent_harness.providers.codex.launch import ScopeSettings
 from agent_harness.providers.codex.runner import CodexRunnerSettings, compose_codex_runner
+from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
 from agent_harness.state import (
     SQLiteArtifactContentStore,
     SQLiteConfigurationStore,
@@ -133,6 +134,20 @@ def build_codex_env(
     )
     catalog.put_agent(CatalogAgent(agent=agent, status=status), None)  # type: ignore[arg-type]
     configuration_store = SQLiteConfigurationStore(base / "configuration.sqlite")
+    snapshot_id = "snapshot.codex-runner"
+    developer_policy = (
+        DeveloperToolPolicy(
+            project_id=PROJECT,
+            snapshot_id=snapshot_id,
+            files=developer_file_policy or WorkspaceFilePolicy(),
+            commands=developer_commands,
+        )
+        if developer_control_enabled
+        else None
+    )
+    snapshot_policy = (
+        developer_policy if role_id == DEVELOPER_ROLE_ID and role == developer_role() else None
+    )
     snapshot_build = build_product_snapshot(
         catalog,
         configuration_store,
@@ -141,10 +156,11 @@ def build_codex_env(
         global_instructions=GlobalInstructionBundle(
             bundle_id="global.codex-runner", revision=1, text="Keep changes focused."
         ),
-        snapshot_id="snapshot.codex-runner",
+        snapshot_id=snapshot_id,
         created_at=NOW,
         project_name="Codex runner test",
         project_type="software",
+        developer_tool_policy=snapshot_policy,
     )
     execution_store = SQLiteExecutionStore(base / "execution.sqlite", configuration_store)
     invocation_store = SQLiteProviderInvocationStore(
@@ -176,23 +192,13 @@ def build_codex_env(
     binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
     developer_control = None
     if developer_control_enabled:
+        assert developer_policy is not None
         bindings_root = state_root / "developer-bindings"
         bindings_root.mkdir(mode=0o700)
         developer_control = DeveloperControlSettings(
             catalog=catalog,
             binding_root=bindings_root,
-            policies=(
-                DeveloperToolPolicy(
-                    project_id=PROJECT,
-                    snapshot_id="snapshot.codex-runner",
-                    files=(
-                        developer_file_policy
-                        if developer_file_policy is not None
-                        else WorkspaceFilePolicy()
-                    ),
-                    commands=developer_commands,
-                ),
-            ),
+            policies=(developer_policy,),
         )
     settings = CodexRunnerSettings(
         codex_binary=binary,

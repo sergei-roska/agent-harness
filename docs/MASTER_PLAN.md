@@ -6445,3 +6445,7 @@ Added a strict inverse for canonical `DeveloperToolPolicy.policy_json` and an op
 ## 352. M2 read-only Product preparation status (2026-11-25)
 
 Added `product-preparation-status` for a selected Project on an existing Product root. It reports Project/repository facts, selected Profile fields without secret references or paths, enabled Role and Agent approval facts, and manifest binding state. Snapshot discovery remains unchecked. Configuration reads use an existing-only, read-only SQLite open pinned to the validated file identity; a disappeared/replaced file is refused without creation or migration. It does not inspect Profile homes or auth state; startup readiness always remains `NOT_ASSESSED`. Focused status/race tests and touched-file Ruff/mypy checks passed; no provider or Task action was run.
+
+## 353. M2 exact Developer policy admission pin (2026-11-25)
+
+Developer policy selection and direct broker lineage validation now require the policy SHA-256 to match the snapshot pin; absent and mismatched pins refuse before catalog restriction reads, adapter construction, workspace access, or retained binding setup. Non-Developer selection is unchanged. Focused private offline-composition and direct broker tests cover absent, mismatched and exact pins without dispatch. Ruff, format, scoped mypy and diff checks passed. No provider process or Task was run.

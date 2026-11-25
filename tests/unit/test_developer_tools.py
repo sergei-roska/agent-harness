@@ -240,6 +240,7 @@ def fixture(
         files=file_policy or WorkspaceFilePolicy(read_prefixes=(".",), write_prefixes=(".",)),
         commands=commands,
     )
+    snapshot = snapshot.model_copy(update={"developer_tool_policy_sha256": policy.sha256})
     action_journal = journal or MemoryJournal()
     broker = DeveloperTools(
         request=request,
@@ -254,6 +255,68 @@ def fixture(
         command_runner=command_runner,
     )
     return broker, workspace, policy, action_journal, catalog
+
+
+def test_developer_broker_requires_the_exact_snapshot_policy_pin() -> None:
+    profile = AccountProfile(
+        profile_id="profile.dev", revision=1, name="Developer", provider_id="provider.codex"
+    )
+    agent = AgentDefinition(
+        agent_id="agent.dev",
+        revision=1,
+        name="Developer Agent",
+        role_id=DEVELOPER_ROLE_ID,
+        role_revision=1,
+        provider_id="provider.codex",
+        profile_id=profile.profile_id,
+    )
+    policy = DeveloperToolPolicy(
+        project_id="project.dev", snapshot_id="snapshot.dev", files=WorkspaceFilePolicy()
+    )
+    snapshot = ConfigurationSnapshot(
+        snapshot_id=policy.snapshot_id,
+        created_at=NOW,
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.dev", revision=1, text="Instructions"
+        ),
+        project=ProjectDefinition(
+            project_id=policy.project_id,
+            config_revision=1,
+            name="Developer",
+            workspace_ref="workspace:dev",
+            project_type="test",
+            enabled_role_ids=(DEVELOPER_ROLE_ID,),
+            enabled_agent_ids=(agent.agent_id,),
+        ),
+        roles=(developer_role(),),
+        agents=(agent,),
+        profiles=(profile,),
+        developer_tool_policy_sha256=policy.sha256,
+    )
+    scope = RunScope(project_id=policy.project_id, task_id="task.dev", run_id="run.dev")
+    request = ProviderExecutionRequest(
+        request_id="request.dev",
+        snapshot_id=policy.snapshot_id,
+        scope=scope,
+        step_id="step.dev",
+        attempt_id="attempt.dev",
+        agent_id=agent.agent_id,
+        profile_id=profile.profile_id,
+        provider=ProviderIdentity(
+            provider_id="provider.codex",
+            adapter_id="adapter.codex-app-server",
+            adapter_version="1",
+            provider_version="0.166.0",
+        ),
+        instructions="Instructions",
+        workspace_ref=snapshot.project.workspace_ref,
+        timeout_seconds=30,
+    )
+    for pin in (None, "0" * 64):
+        unpinned_snapshot = snapshot.model_copy(update={"developer_tool_policy_sha256": pin})
+        with pytest.raises(DeveloperToolError, match="exact Developer tool policy"):
+            DeveloperTools._validate_lineage(request, unpinned_snapshot, policy)
+    DeveloperTools._validate_lineage(request, snapshot, policy)
 
 
 @pytest.mark.asyncio

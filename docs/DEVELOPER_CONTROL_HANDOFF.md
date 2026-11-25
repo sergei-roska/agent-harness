@@ -25,6 +25,12 @@ The accepted boundary covers mechanical file and command controls for this exact
 It does not judge edit quality, prove hostile code already running as the Harness OS user is
 contained, or prove real account billing behavior.
 
+M2 policy admission also requires the selected policy's exact `sha256` to match the optional digest
+in its immutable configuration snapshot. Policy selection and direct broker lineage validation both
+refuse missing or mismatched pins before provider handoff, workspace access, or retained binding
+creation. Legacy snapshots without an explicit policy pin cannot enter mediated Developer control;
+ordinary non-Developer admission is unchanged.
+
 ## Independent review and verification
 
 The independent final review approved the repaired final-tip boundary. It confirmed direct

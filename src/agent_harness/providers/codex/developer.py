@@ -66,7 +66,7 @@ def selected_developer_policy(
     if role != expected_role or profile.profile_id != agent.profile_id:
         return None
     policy = settings.policy_for(snapshot.project.project_id, snapshot.snapshot_id)
-    if policy is None:
+    if policy is None or snapshot.developer_tool_policy_sha256 != policy.sha256:
         return None
     try:
         stored = settings.catalog.get_role(DEVELOPER_ROLE_ID, DEVELOPER_REVISION)

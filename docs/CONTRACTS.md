@@ -58,6 +58,8 @@ An explicitly supplied global instruction bundle is embedded in each snapshot, s
 
 `developer_tool_policy_sha256` is populated only when snapshot construction receives an explicit typed Developer tool policy. The builder checks the exact Project and snapshot IDs and requires the pinned, approved PRODUCT Developer v1 Role and PRODUCT Agent; the policy digest is included before provenance is computed. This is passive policy identity only: it does not activate a Role, create grants, or enable Developer execution. An absent policy preserves the legacy serialized snapshot and nested bundle bytes.
 
+Every existing Developer control admission path now requires `snapshot.developer_tool_policy_sha256` to equal the selected `DeveloperToolPolicy.sha256`. Missing or different pins are refused before adapter construction or direct broker workspace/binding setup. This makes legacy unpinned Developer snapshots ineligible for mediated control; non-Developer admission is unchanged.
+
 ## Execution-record models (M0-02b)
 
 | Model | Fields and meaning |
