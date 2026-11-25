@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import Literal, NoReturn, cast
 
 import pytest
 
@@ -198,6 +198,7 @@ class RevokingCatalog:
 class ReadOnlyDeveloperCatalog:
     def __init__(self, snapshot: ConfigurationSnapshot) -> None:
         self._snapshot = snapshot
+        self.agent_status: Literal["PRODUCT", "TEST_ONLY"] = "PRODUCT"
         self.snapshot_approval = RoleApproval(
             role_id=DEVELOPER_ROLE_ID,
             role_revision=1,
@@ -227,7 +228,7 @@ class ReadOnlyDeveloperCatalog:
                     role_id=DEVELOPER_ROLE_ID,
                     role_revision=1,
                     profile_id="profile.dev",
-                    status="PRODUCT",
+                    status=self.agent_status,
                 ),
             ),
         )
@@ -274,8 +275,21 @@ class ReadOnlyDeveloperCatalog:
     def verify_provenance(self, provenance: SnapshotProvenance) -> None:
         if provenance != self._provenance:
             raise ProvenanceClaimInvalid("synthetic provenance does not match the saved fact")
-        if provenance.roles[0].approval != self.snapshot_approval:
-            raise ProvenanceClaimInvalid("synthetic provenance approval is not an event fact")
+        if (
+            provenance.roles[0].approval != self.snapshot_approval
+            or provenance.agents[0].status != self.agent_status
+        ):
+            raise ProvenanceClaimInvalid("synthetic provenance claims differ from catalog facts")
+
+    def set_agent_status(self, status: Literal["PRODUCT", "TEST_ONLY"]) -> None:
+        self.agent_status = status
+        self._provenance = self._provenance.model_copy(
+            update={
+                "agents": tuple(
+                    agent.model_copy(update={"status": status}) for agent in self._provenance.agents
+                )
+            }
+        )
 
 
 def fixture(
@@ -1043,6 +1057,28 @@ async def test_broker_admission_refuses_later_approval_for_old_snapshot(
     catalog_facts.current_restriction_approval = catalog_facts.snapshot_approval
     catalog_facts.current_approval = later_approval
     with pytest.raises(DeveloperToolError, match="current Developer approval differs"):
+        DeveloperTools(
+            request=broker._request,
+            snapshot=broker._snapshot,
+            workspace=workspace,
+            policy=policy,
+            bindings=broker._bindings,
+            catalog=catalog,
+            grant_reader=broker._grant_reader,
+            action_journal=journal,
+            clock=lambda: NOW,
+            stop_event=asyncio.Event(),
+        )
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_broker_admission_refuses_test_only_agent_provenance(tmp_path: Path) -> None:
+    broker, workspace, policy, journal, catalog = fixture(tmp_path)
+    catalog_facts = cast(ReadOnlyDeveloperCatalog, catalog)
+    catalog_facts.set_agent_status("TEST_ONLY")
+
+    with pytest.raises(DeveloperToolError, match="snapshot provenance"):
         DeveloperTools(
             request=broker._request,
             snapshot=broker._snapshot,

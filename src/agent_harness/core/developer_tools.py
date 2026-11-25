@@ -275,9 +275,9 @@ def current_policy_granted(reader: DeveloperPolicyGrantReader, policy: Developer
 def _snapshot_developer_approval(
     catalog: ProductCatalog, snapshot: ConfigurationSnapshot
 ) -> RoleApproval:
-    from agent_harness.core.product_snapshot import check_snapshot_provenance
+    from agent_harness.core.product_snapshot import require_product_snapshot
 
-    provenance = check_snapshot_provenance(catalog, snapshot)
+    provenance = require_product_snapshot(catalog, snapshot)
     entry = next(
         (
             role

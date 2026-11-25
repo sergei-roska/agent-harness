@@ -171,6 +171,7 @@ def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: P
             self.reads = 0
             self.current_approval = approval
             self.current_restriction_approval = approval
+            self.agent_status = "PRODUCT"
             self.stored = StoredRole(
                 definition=CatalogRole(role=developer_role(), status="PRODUCT"),
                 approval=approval,
@@ -245,7 +246,11 @@ def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: P
             return None
 
         def verify_provenance(self, provenance: SnapshotProvenance) -> None:
-            if provenance != self.provenance or provenance.roles[0].approval != approval:
+            if (
+                provenance != self.provenance
+                or provenance.roles[0].approval != approval
+                or provenance.agents[0].status != self.agent_status
+            ):
                 raise ProvenanceClaimInvalid("synthetic snapshot provenance fact differs")
 
     catalog_facts = CatalogFacts()
@@ -273,6 +278,19 @@ def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: P
     reader.digests[(policy.project_id, policy.snapshot_id)] = policy.sha256
     assert selected_developer_policy(settings, snapshot(policy.sha256), agent, profile) == policy
     assert catalog_facts.reads == 2
+    product_provenance = catalog_facts.provenance
+    catalog_facts.provenance = catalog_facts.provenance.model_copy(
+        update={
+            "agents": (
+                catalog_facts.provenance.agents[0].model_copy(update={"status": "TEST_ONLY"}),
+            )
+        }
+    )
+    catalog_facts.agent_status = "TEST_ONLY"
+    assert selected_developer_policy(settings, snapshot(policy.sha256), agent, profile) is None
+    assert catalog_facts.reads == 2
+    catalog_facts.provenance = product_provenance
+    catalog_facts.agent_status = "PRODUCT"
     later_approval = RoleApproval(
         role_id=DEVELOPER_ROLE_ID,
         role_revision=1,

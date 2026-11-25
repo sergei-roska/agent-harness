@@ -40,7 +40,8 @@ cancellation and withholds the cached result. This is not an atomic revocation f
 change after its final read. Only the private offline fixture can currently supply this reader;
 Product Runtime live composition remains unwired.
 
-Developer selection and broker admission also verify the exact snapshot provenance and pin its
+Developer selection and broker admission also verify the exact snapshot provenance with
+`require_product_snapshot`, refusing any TEST_ONLY Role or Agent in that provenance, and pin the
 Developer approval event. The current stored Role approval and profile restriction approval must
 both equal that event at selection, broker setup, each live action boundary, and before cached
 output. A later approval event cannot authorize a snapshot that records an earlier approval.

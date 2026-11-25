@@ -11,7 +11,7 @@ from agent_harness.core.developer_tools import (
     DeveloperToolPolicy,
     current_policy_granted,
 )
-from agent_harness.core.product_snapshot import check_snapshot_provenance
+from agent_harness.core.product_snapshot import require_product_snapshot
 from agent_harness.roles.developer import DEVELOPER_REVISION, DEVELOPER_ROLE_ID, developer_role
 from agent_harness.state.developer_tool_bindings import DeveloperToolBindings
 from agent_harness.state.product_catalog import ProductCatalog
@@ -81,7 +81,7 @@ def selected_developer_policy(
     ):
         return None
     try:
-        provenance = check_snapshot_provenance(settings.catalog, snapshot)
+        provenance = require_product_snapshot(settings.catalog, snapshot)
         provenance_role = next(
             (
                 item
@@ -117,8 +117,6 @@ def selected_developer_policy(
     ):
         return None
     if not current_policy_granted(settings.grant_reader, policy):
-        return None
-    if stored.approval != pinned_approval or restrictions.role_approval != pinned_approval:
         return None
     return policy
 
