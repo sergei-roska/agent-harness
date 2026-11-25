@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import hashlib
+import json
 import os
 import threading
 from collections.abc import Callable
@@ -545,6 +546,63 @@ async def test_changed_policy_cannot_rebind_same_run(tmp_path: Path) -> None:
             stop_event=asyncio.Event(),
         )
     await broker.close()
+
+
+def test_policy_json_inverse_preserves_number_types_and_rejects_coercions() -> None:
+    def make_policy(timeout_seconds: int | float) -> DeveloperToolPolicy:
+        return DeveloperToolPolicy(
+            project_id="project.codec",
+            snapshot_id="snapshot.codec",
+            files=WorkspaceFilePolicy(read_prefixes=("src",), write_prefixes=("src",)),
+            commands=(
+                CommandSpec(
+                    command_id="test.run",
+                    executable=Path("/usr/bin/gnutrue"),
+                    arguments=(),
+                    working_directory=Path("/workspace"),
+                    timeout_seconds=timeout_seconds,
+                ),
+            ),
+        )
+
+    integer_policy = make_policy(5)
+    float_policy = make_policy(5.0)
+    integer_round_trip = DeveloperToolPolicy.from_policy_json(integer_policy.policy_json)
+    float_round_trip = DeveloperToolPolicy.from_policy_json(float_policy.policy_json)
+    assert integer_round_trip.policy_json == integer_policy.policy_json
+    assert float_round_trip.policy_json == float_policy.policy_json
+    assert integer_round_trip.sha256 == integer_policy.sha256
+    assert float_round_trip.sha256 == float_policy.sha256
+    assert integer_policy.sha256 != float_policy.sha256
+
+    malformed = [integer_policy.policy_json[:-1] + ',"policy_version":1}']
+    base_data = cast(dict[str, object], json.loads(integer_policy.policy_json))
+    command_data = cast(list[dict[str, object]], base_data["commands"])
+    malformed_objects: list[dict[str, object]] = [
+        {**base_data, "policy_version": True},
+        {
+            **base_data,
+            "commands": [{**command_data[0], "output_limit_bytes": 65536.0}],
+        },
+        {
+            **base_data,
+            "commands": [{**command_data[0], "timeout_seconds": True}],
+        },
+        {
+            **base_data,
+            "commands": [{**command_data[0], "runtime_roots": ["/etc"]}],
+        },
+        {**base_data, "unknown": 0},
+    ]
+    for changed in malformed_objects:
+        malformed.append(
+            json.dumps(
+                changed, ensure_ascii=True, allow_nan=False, separators=(",", ":"), sort_keys=True
+            )
+        )
+    for policy_json in malformed:
+        with pytest.raises(ValueError):
+            DeveloperToolPolicy.from_policy_json(policy_json)
 
 
 @pytest.mark.asyncio

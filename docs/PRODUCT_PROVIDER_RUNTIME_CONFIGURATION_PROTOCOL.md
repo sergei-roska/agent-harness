@@ -63,7 +63,8 @@ exact top-level shape:
       "term_wait": 5,
       "kill_wait": 5,
       "exit_drain": 0.5
-    }
+    },
+    "developer_policies": []
   }
 }
 ```
@@ -72,9 +73,36 @@ exact top-level shape:
 `codex_binary`, `profiles_root`, `path`, `scope`, and `client_limits`), with `busctl_binary` added
 for the exact-user-unit recovery observer. The exact nested fields and validation bounds are those
 of the current `ScopeSettings` and `ClientLimits` contracts. Every field is required in the file,
-including `runtime_dir`; parser defaults do not replace absent file values. The optional
-`developer_control` setting is forbidden. Runtime UID and username remain code-owned and are not
-configurable in this file.
+including `runtime_dir`; parser defaults do not replace absent file values. An optional
+`developer_policies` array accepts at most 32 exact version-1 Developer policy objects; absence
+produces an empty tuple. Entries must have unique Project/snapshot identities and use the exact
+fields and types encoded by `DeveloperToolPolicy.policy_json`. The inverse codec rejects duplicate
+keys, unknown fields, noncanonical policy encodings, booleans or scalar coercion, and keeps integer
+and floating-point command timeouts distinct (`5` and `5.0` produce different policy digests). This
+checkpoint only validates and retains these records in the settings observation. It does not create
+`DeveloperControlSettings`, approve or activate a Role, grant tools, or enable execution. The
+records are not passed as `CodexRunnerSettings` process inputs. The optional `developer_control`
+setting remains forbidden. Runtime UID and username remain code-owned and are not configurable in
+this file.
+
+Each policy entry is an object with the same exact fields as the canonical `policy_json` value. An
+empty default-deny policy has this shape:
+
+```json
+{
+  "commands": [],
+  "developer_write_protection_version": 1,
+  "files": {
+    "denied_read_paths": [],
+    "protected_write_paths": [],
+    "read_prefixes": [],
+    "write_prefixes": []
+  },
+  "policy_version": 1,
+  "project_id": "project.example",
+  "snapshot_id": "snapshot.example"
+}
+```
 
 Every string value is nonempty ASCII of at most 4096 bytes and contains no NUL. Path values are
 absolute and contain no `..` component. The CLI version must equal the one code-owned supported

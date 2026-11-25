@@ -24,7 +24,7 @@ from agent_harness.contracts import (
     ProviderExecutionRequest,
 )
 from agent_harness.contracts.common import OpaqueId
-from agent_harness.core.command_sandbox import CommandResult, CommandSpec
+from agent_harness.core.command_sandbox import CommandResult, CommandSandboxError, CommandSpec
 from agent_harness.core.workspace_files import (
     WorkspaceFileConflict,
     WorkspaceFileDenied,
@@ -142,7 +142,7 @@ class DeveloperToolPolicy:
     def from_policy_json(cls, policy_json: str) -> DeveloperToolPolicy:
         """Decode exactly the canonical version-1 policy encoding without scalar coercion."""
         if (
-            not isinstance(policy_json, str)
+            type(policy_json) is not str
             or not policy_json.isascii()
             or len(policy_json.encode("ascii")) > 1_048_576
         ):
@@ -194,9 +194,7 @@ class DeveloperToolPolicy:
         )
         files = WorkspaceFilePolicy(
             read_prefixes=_policy_string_tuple(file_values["read_prefixes"], "read_prefixes"),
-            write_prefixes=_policy_string_tuple(
-                file_values["write_prefixes"], "write_prefixes"
-            ),
+            write_prefixes=_policy_string_tuple(file_values["write_prefixes"], "write_prefixes"),
             denied_read_paths=_policy_string_tuple(
                 file_values["denied_read_paths"], "denied_read_paths"
             ),
@@ -228,25 +226,31 @@ class DeveloperToolPolicy:
             output_limit = command["output_limit_bytes"]
             if type(timeout) not in (int, float) or type(output_limit) is not int:
                 raise ValueError("command numeric values are invalid")
-            commands.append(
-                CommandSpec(
-                    command_id=_policy_string(command["command_id"], "command_id"),
-                    executable=Path(_policy_string(command["executable"], "executable")),
-                    arguments=arguments,
-                    working_directory=Path(
-                        _policy_string(command["working_directory"], "working_directory")
-                    ),
-                    timeout_seconds=timeout,
-                    output_limit_bytes=output_limit,
-                    runtime_roots=tuple(Path(root) for root in roots),
+            try:
+                commands.append(
+                    CommandSpec(
+                        command_id=_policy_string(command["command_id"], "command_id"),
+                        executable=Path(_policy_string(command["executable"], "executable")),
+                        arguments=arguments,
+                        working_directory=Path(
+                            _policy_string(command["working_directory"], "working_directory")
+                        ),
+                        timeout_seconds=cast(int | float, timeout),
+                        output_limit_bytes=output_limit,
+                        runtime_roots=tuple(Path(root) for root in roots),
+                    )
                 )
-            )
-        return cls(
+            except (CommandSandboxError, TypeError, ValueError) as error:
+                raise ValueError("command fields are invalid") from error
+        policy = cls(
             project_id=_policy_string(fields["project_id"], "project_id"),
             snapshot_id=_policy_string(fields["snapshot_id"], "snapshot_id"),
             files=files,
             commands=tuple(commands),
         )
+        if policy.policy_json != policy_json:
+            raise ValueError("policy fields do not round-trip exactly")
+        return policy
 
 
 @dataclass(frozen=True, slots=True)

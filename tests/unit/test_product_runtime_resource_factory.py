@@ -54,6 +54,8 @@ from agent_harness.contracts.runtime import (
     RuntimeExecutionBasis,
     RuntimeOwnerIdentity,
 )
+from agent_harness.core.command_sandbox import CommandSpec
+from agent_harness.core.developer_tools import DeveloperToolPolicy
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import (
     AdapterContext,
@@ -67,6 +69,7 @@ from agent_harness.core.product_runner_types import (
     RunnerRefused,
 )
 from agent_harness.core.product_snapshot import build_product_snapshot
+from agent_harness.core.workspace_files import WorkspaceFilePolicy
 from agent_harness.core.workspaces import WorkspaceManager
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.base import DispatchHandoffResult
@@ -907,6 +910,56 @@ def test_provider_runtime_loader_accepts_inclusive_poll_interval_lower_bound(
     observation = product_resources.ProductProviderRuntimeConfigurationLoader(root).load()
     assert observation.settings is not None
     assert observation.settings.scope.poll_interval == 0.001
+
+
+def test_provider_runtime_settings_retain_bounded_developer_policy_records(
+    tmp_path: Path,
+) -> None:
+    policy = DeveloperToolPolicy(
+        project_id="project.alpha",
+        snapshot_id="snapshot.alpha",
+        files=WorkspaceFilePolicy(read_prefixes=("src",)),
+        commands=(
+            CommandSpec(
+                command_id="test.run",
+                executable=Path("/usr/bin/gnutrue"),
+                arguments=(),
+                working_directory=Path("/workspace"),
+                timeout_seconds=5,
+            ),
+        ),
+    )
+    value = _provider_runtime_config()
+    root = tmp_path / "provider-settings"
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+    settings = cast(dict[str, object], value["settings"])
+    _write_provider_runtime_config(root, value)
+    default_observation = product_resources.ProductProviderRuntimeConfigurationLoader(root).load()
+    assert default_observation.settings is not None
+    assert default_observation.settings.developer_policies == ()
+
+    settings["developer_policies"] = [json.loads(policy.policy_json)]
+    digest = _write_provider_runtime_config(root, value)
+    observation = product_resources.ProductProviderRuntimeConfigurationLoader(root).load()
+
+    assert observation.digest == digest
+    assert observation.settings is not None
+    assert observation.settings.developer_policies == (policy,)
+    assert observation.settings.developer_policies[0].policy_json == policy.policy_json
+
+    settings["developer_policies"] = [json.loads(policy.policy_json)] * 33
+    _write_provider_runtime_config(root, value)
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        product_resources.ProductProviderRuntimeConfigurationLoader(root).load()
+
+    settings["developer_policies"] = [
+        json.loads(policy.policy_json),
+        json.loads(policy.policy_json),
+    ]
+    _write_provider_runtime_config(root, value)
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        product_resources.ProductProviderRuntimeConfigurationLoader(root).load()
 
 
 @pytest.mark.parametrize(

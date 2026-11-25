@@ -574,7 +574,9 @@ def _configuration_settings(value: object) -> ProductProviderRuntimeSettings:
 
 def _developer_policies(value: object) -> tuple[DeveloperToolPolicy, ...]:
     if type(value) is not list or len(value) > _MAX_DEVELOPER_POLICIES:
-        raise ProductProviderRuntimeConfigurationError("Developer policy list is outside its bounds")
+        raise ProductProviderRuntimeConfigurationError(
+            "Developer policy list is outside its bounds"
+        )
     policies: list[DeveloperToolPolicy] = []
     for entry in value:
         if type(entry) is not dict:

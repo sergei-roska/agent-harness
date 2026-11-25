@@ -6437,3 +6437,7 @@ Added `product-profile-stage/read` for an existing Product root. Stage/read requ
 ## 350. M2 passive Developer policy snapshot pin (2026-11-24)
 
 Added an optional `developer_tool_policy_sha256` snapshot field, omitted from serialization when absent so legacy snapshot, provenance and nested bundle digests remain byte-compatible. Snapshot construction accepts only an explicit typed policy whose Project/snapshot IDs match and whose selected catalog set contains the approved PRODUCT Developer v1 Role and PRODUCT Agent. The policy digest is included before provenance is computed; it confers no activation, grant or execution authority. Focused snapshot tests, Ruff, format, scoped mypy and diff checks passed. Only disposable offline catalog/configuration state was used; no Role activation flow, Task or provider process was run.
+
+## 351. M2 passive Developer policy source configuration (2026-11-25)
+
+Added a strict inverse for canonical `DeveloperToolPolicy.policy_json` and an optional `developer_policies` list to owner-controlled provider settings. The decoder preserves integer versus float timeout representation, rejects duplicate/unknown fields and scalar coercion, caps entries at 32, and rejects repeated Project/snapshot identities. Parsed policies are retained as typed settings only; no DeveloperControlSettings, Role approval, grant or live/provider path is wired. Focused codec/settings tests, Ruff, format, scoped mypy and diff checks passed. No Role activation, Task or provider process was run.

@@ -26,6 +26,9 @@ Product snapshots can now pin the digest of an explicitly supplied Developer too
 checking the approved PRODUCT Developer v1 Role and Agent and exact Project/snapshot identity.
 Absent policies keep the prior serialized bytes and provenance digests; the pin does not activate a
 Role or grant Developer execution. See [MASTER_PLAN section 350](docs/MASTER_PLAN.md#350-m2-passive-developer-policy-snapshot-pin-2026-11-24).
+The optional owner-controlled provider settings file can now retain a bounded list of typed Developer
+policy records, but no runtime control or execution path consumes them. See
+[MASTER_PLAN section 351](docs/MASTER_PLAN.md#351-m2-developer-policy-source-configuration-2026-11-25).
 Task detail exposes a metadata-only review candidate when the selected result is unambiguous. A
 separate API reads its verified canonical report. The UI can show that report and explicitly approve
 or reject it; a rejected review closes the Task as FAILED. Exact decision retries retain their original
