@@ -21,8 +21,8 @@ exhausted; activation does not authorize paid use, a real Task or another live m
 
 ## Delivery sequence and current status
 
-1. Native tool suppression and mediated dynamic callbacks are verified against the pinned Codex
-   0.166.0 binary using an offline fake local Responses transport. Injected native command/file
+1. Native tool suppression and mediated dynamic callbacks are verified against the owner-configured Codex
+   binary using an offline fake local Responses transport. Injected native command/file
    calls are refused; no live model is used.
 2. The provider-neutral workspace file service is implemented with default-deny path policies,
    protected paths, bounded access, no-follow traversal, hardlink/special-file refusal and atomic
@@ -46,7 +46,7 @@ an approved definition or catalog row is not permission to bypass incomplete too
 
 The official [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
 documents `shell_tool` separately from `unified_exec` and named filesystem permissions. These
-current documents guide investigation; local 0.166.0 behavior still needs direct evidence.
+current documents guide investigation; local Codex behavior still needs direct evidence.
 Official [command rules](https://learn.chatgpt.com/docs/agent-configuration/rules) concern commands
 outside the sandbox and do not establish complete mediation of in-sandbox operations.
 

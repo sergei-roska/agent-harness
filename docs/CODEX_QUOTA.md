@@ -84,7 +84,7 @@ ChatGPT billing (fail closed), evaluated over `rateLimits`, every bucket of
   `*_credits_depleted` value, or any credits with `hasCredits` or `unlimited` true.
 - UNKNOWN: any plan type that is not null and not in the subscription allowlist (`free`, `go`,
   `plus`, `pro`, `prolite`, `promax`, `team`, `business`, `enterprise`, `edu`; each exists in the
-  0.166.0 PlanType enum), including `unknown`, `enterprise_cbp_*`, `ent26`, `sci*`, `edu_plus`,
+  vendored generated PlanType enum), including `unknown`, `enterprise_cbp_*`, `ent26`, `sci*`, `edu_plus`,
   `edu_pro`, `self_serve_business_prolite`, future values and non-strings; no plan type at all;
   any `individualLimit` or `spendControlReached` true; unreadable bucket data.
 - Strict shapes: `credits` must be null/absent or an object with boolean `hasCredits` and

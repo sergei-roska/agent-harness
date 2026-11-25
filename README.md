@@ -140,11 +140,7 @@ Task-pinned profile and rechecks it across asynchronous restrictions and quota o
 does not make the check atomic with later use. M2-S1 and live admission remain open pending the
 remaining enforcement evidence and separate authorization. See [MASTER_PLAN section 225](docs/MASTER_PLAN.md#225-m2-s1-profile-drift-refused-during-selection-offline-2026-11-09).
 
-PATH resolves to `codex-cli 0.167.0`, outside the adapter pin `0.166.0`. An explicit release-directory
-candidate at `/home/sr/.codex/packages/standalone/releases/0.166.0-x86_64-unknown-linux-musl/bin/codex`
-reported `codex-cli 0.166.0` under isolated `--version`. No App Server handshake or live check was
-run; S2 still needs exact `initialize.userAgent` verification and new bounded authorization. See
-[MASTER_PLAN section 230](docs/MASTER_PLAN.md#230-pinned-codex-cli-candidate-found-2026-11-09).
+The Codex CLI version pin was removed by owner decision ([MASTER_PLAN section 368](docs/MASTER_PLAN.md#368-m2-remove-the-codex-cli-version-pin-2026-11-25)): the observed CLI version is recorded, never compared. The earlier candidate investigation is in [MASTER_PLAN section 230](docs/MASTER_PLAN.md#230-pinned-codex-cli-candidate-found-2026-11-09). No App Server handshake or live check was run; new bounded authorization is still required.
 
 M2-P2b-2w through 2aa now provide a private process-bound ProductRuntime composition path across
 START registration, fixed child bootstrap, exact binding checks, generation launch, active cleanup,
@@ -983,7 +979,7 @@ Humans and development agents should read this README first. Agents must then re
 | [Task workspaces](docs/TASK_WORKSPACES.md) | Per-Task worktrees and runner-owned checkpoint commits with explicit git metadata and configuration |
 | [Codex scope launch](docs/CODEX_SCOPE_LAUNCH.md) | Profile locks inherited by child processes, systemd scopes and cgroup-empty teardown evidence |
 | [Codex adapter](docs/CODEX_ADAPTER.md) | M2-01c: `ProviderAdapter` for Codex app-server: version, layer, account and settings checks, approvals routed to the Harness authorizer, interrupt/cancel, honest outcomes; offline tests and earlier bounded live evidence, current scoped/hardened live acceptance open |
-| [Codex CLI inventory](docs/research/CODEX_CLI_INVENTORY.md) | Read-only codex-cli 0.166.0 capability inventory (invocation, config isolation, sandbox, sessions, quota, auth, billing) |
+| [Codex CLI inventory](docs/research/CODEX_CLI_INVENTORY.md) | Read-only codex-cli capability inventory (earlier release) (invocation, config isolation, sandbox, sessions, quota, auth, billing) |
 
 This README is the entry point and current overview. The linked documents carry detailed requirements and decision status; proposed mechanisms must not be described as implemented or accepted without evidence.
 
@@ -1174,8 +1170,8 @@ Verified against the source on 2026-11-24. Nothing here calls a provider or star
 ### Provisioning a Codex profile (owner only)
 
 1. Log in once in a terminal. The Harness never logs in:
-   `env -i CODEX_HOME=<profiles-root>/<profile>/codex <pinned-codex-binary> login`
-   The pinned binary is the 0.166.0 release path; `python -I -m agent_harness.control_plane.operator codex-profile --help` prints these steps.
+   `env -i CODEX_HOME=<profiles-root>/<profile>/codex <codex-binary> login`
+   `<codex-binary>` is the owner-configured absolute Codex path (the `codex_binary` provider setting, also given to `verify` as `--codex-binary`); `python -I -m agent_harness.control_plane.operator codex-profile --help` prints these steps.
 2. Observe the auth file:
    `uv run --locked python -I -m agent_harness.control_plane.operator codex-profile observe <profile> --profiles-root <profiles-root>`
 3. Verify with the same form and `verify`. This is a live provider call (App Server `initialize`, `config/read`, `account/read`, `account/rateLimits/read`; no thread, no model turn). Only the owner runs it, and only when authorized.
@@ -1197,7 +1193,7 @@ States: ABSENT (no auth file), PRESENT_UNVERIFIED (file observed, not verified),
 - `runtime-start` and `runtime-stop` operate only the empty owner (`agent_harness.runtime.empty_owner`), which executes no Task. A scratch-root round trip with no provider call gave owner generation 1 RUNNING, then STOPPED with the lock AVAILABLE.
 - `product-runtime-start`, `product-runtime-stop`, and `product-runtime-inspect` operate the existing Product Runtime resources. Product START defaults to `FIXED_FAKE_V1`; only `product-runtime-start --live-codex` selects the pinned Codex binary and `CODEX_PROCESS_BOUND_V1`. Product START/STOP require an immutable RuntimeCommand request. Inspect first to obtain `last_generation` for START or the current owner generation for STOP. If a command response is absent or unresolved, retry only the exact same request and selector. This provides an operator path; it does not grant live-use authorization or establish recovery acceptance.
 - Fixture owner: with `--fixture-root`, `POST /api/v1/runtime/start` and `/stop` launch the test-only fixture owner with the fake provider. Scenarios are SUCCESS, HOLD, UNSAFE_ACTION and PROVIDER_AUTH_ERROR. Output is fixture data, not product evidence.
-- Pinned live composition: `product-runtime-start --live-codex` is an explicit operator selection of `ProductLiveCodexComposition` (`src/agent_harness/runtime/product_live_composition.py`). It accepts only the pinned 0.166.0 release binary and retained provider settings. Live START remains separately gated by live-admission and authorization requirements.
+- Pinned live composition: `product-runtime-start --live-codex` is an explicit operator selection of `ProductLiveCodexComposition` (`src/agent_harness/runtime/product_live_composition.py`). It accepts only the owner-configured Codex binary from the retained provider settings, resolved once to its real path. Live START remains separately gated by live-admission and authorization requirements.
 - Product START and STOP in the UI or API: not available yet. The Product Runtime page and `GET /api/v1/product/runtime/status` are read-only.
 - `product-attempt-reconcile` takes `{"project_id":"...","task_id":"...","attempt_id":"...","reason":"..."}`. It is an explicit user decision for one UNKNOWN Attempt. It requires a cleanly STOPPED Product owner and an absent or different-identity owner process. FIXED_FAKE_V1 uses its no-provider-process boundary; CODEX_PROCESS_BOUND_V1 requires fresh exact process-use evidence that the selected invocation scope is PROVEN_EMPTY. An active or unknown process scope is refused without stopping it. The command never calls `run()` or starts/resumes a Task; the Task remains RECOVERING until a separate supported Product owner START.
 - Recovery: no operator or API command clears `recovery_only` or reconciles an earlier Runtime generation. If `recovery_only` is `true`, do not treat the Runtime as clean.

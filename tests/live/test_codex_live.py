@@ -1,4 +1,4 @@
-"""Opt-in live verification of codex-cli 0.166.0 on one Harness-owned profile.
+"""Opt-in live verification of the installed codex-cli on one Harness-owned profile.
 
 Skipped unless AGENT_HARNESS_LIVE_CODEX=1 and every explicit input variable is set (see
 `live_support.LiveEnv`). Each probe that starts a thread first takes a read-only quota
@@ -163,7 +163,7 @@ async def test_check1_canary_not_discovered(
     assert CANARY_WORD not in text.upper()
     init = next(e for e in log if e.get("kind") == "initialize_result")["result"]
     match = USER_AGENT_VERSION.search(str(init["userAgent"]))
-    assert match is not None and match.group(1) == "0.166.0"
+    assert match is not None and match.group(1) != ""
     layers = next(e for e in log if e.get("method") == "config/read" and e["kind"] == "response")
     layout = prepare_profile_home(env.profiles_root, env.profile_id)
     validate_config_read_layers(layers["result"], layout)

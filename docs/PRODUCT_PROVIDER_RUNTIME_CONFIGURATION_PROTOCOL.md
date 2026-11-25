@@ -31,7 +31,6 @@ exact top-level shape:
   "format": "agent-harness-product-provider-runtime-v1",
   "provider_id": "provider.codex",
   "settings": {
-    "cli_version": "<supported-version>",
     "codex_binary": "/absolute/path/to/codex",
     "profiles_root": "/absolute/path/to/profiles",
     "path": "/usr/bin:/bin",
@@ -69,8 +68,8 @@ exact top-level shape:
 }
 ```
 
-`settings` has an exact serialization of the `CodexRunnerSettings` process inputs (`cli_version`,
-`codex_binary`, `profiles_root`, `path`, `scope`, and `client_limits`), with `busctl_binary` added
+`settings` has an exact serialization of the `CodexRunnerSettings` process inputs (`codex_binary`,
+`profiles_root`, `path`, `scope`, and `client_limits`), with `busctl_binary` added
 for the exact-user-unit recovery observer. The exact nested fields and validation bounds are those
 of the current `ScopeSettings` and `ClientLimits` contracts. Every field is required in the file,
 including `runtime_dir`; parser defaults do not replace absent file values. An optional
@@ -115,8 +114,9 @@ empty default-deny policy has this shape:
 ```
 
 For the Codex process-setting fields above, every string is nonempty ASCII of at most 4096 bytes
-and contains no NUL. Their path values are absolute and contain no `..` component. The CLI version
-must equal the one code-owned supported version. All duration values are finite and in
+and contains no NUL. Their path values are absolute and contain no `..` component. An optional legacy
+`cli_version` key is accepted and ignored; the file is never rewritten, so its digest stays valid.
+`codex_binary` is resolved once to its real path when the settings load. All duration values are finite and in
 `(0, 3600]` seconds, except `poll_interval`, which is in `[0.001, 60]`. Client integer bounds are
 exact: `max_line_bytes` and `stderr_ring_bytes` are in `[1, 16777216]`; `max_buffered_notifications`
 is in `[1, 4096]`, and their product is at most `1073741824`; `max_pending_calls` and

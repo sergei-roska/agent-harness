@@ -105,7 +105,7 @@ _CREDITS_DEPLETED = frozenset(
     {"workspace_owner_credits_depleted", "workspace_member_credits_depleted"}
 )
 _AUTH_ERROR_CODE = -32600
-# Plan types (all present in the 0.166.0 PlanType enum) for which usage is included in a
+# Plan types (all present in the vendored generated PlanType enum) for which usage is included in a
 # subscription. Anything else (unknown, *_cbp_*, sci, ent26, future values) is not assumed.
 _SUBSCRIPTION_PLANS = frozenset(
     {"free", "go", "plus", "pro", "prolite", "promax", "team", "business", "enterprise", "edu"}

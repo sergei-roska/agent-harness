@@ -29,7 +29,7 @@ _AUTH_FILE_NAME = "auth.json"
 
 # Features that load external content, spawn agents, reach external services or
 # expose non-Harness control surfaces. Each is accepted by --strict-config on
-# 0.166.0 (verified read-only with --print-startup-config).
+# an earlier CLI release (verified read-only with --print-startup-config).
 DISABLED_FEATURES: tuple[str, ...] = (
     "plugins",
     "apps",

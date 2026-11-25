@@ -56,8 +56,8 @@ CloseResultT = TypeVar("CloseResultT", covariant=True)
 _METHOD_NOT_FOUND = -32601
 _INTERNAL_ERROR = -32603
 
-# Server-to-client request methods of codex-cli 0.166.0 (ServerRequest.json). A request with
-# any other method is answered with a JSON-RPC error and never reaches the handler.
+# Server-to-client request methods of the vendored generated schema (ServerRequest.json).
+# A request with any other method is answered with a JSON-RPC error and never reaches the handler.
 SERVER_REQUEST_METHODS = frozenset(
     {
         "item/commandExecution/requestApproval",

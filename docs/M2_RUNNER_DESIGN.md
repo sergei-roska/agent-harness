@@ -143,7 +143,7 @@ applies these rules in single CAS bundle writes:
   from the bundle with outcome UNKNOWN in the same write that closes the interrupted Attempt, then
   decide as above; never re-dispatch an invocation that reached DISPATCHED.
 - Eligibility (D7): a code-level table of live-verified CLI versions with the evidence document
-  (`codex 0.166.0 -> docs/research/CODEX_LIVE_VERIFICATION.md`) and its open items (usage-limit and
+  (`earlier codex release -> docs/research/CODEX_LIVE_VERIFICATION.md`) and its open items (usage-limit and
   auth signals untested); any other version is refused, and the open items activate the
   conservative retry rule above.
 - Unscoped launch or unscoped quota observation is refused (tested), per M2-03b review.

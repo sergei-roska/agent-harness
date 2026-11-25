@@ -1130,9 +1130,9 @@ async def test_close_with_a_pending_handler_cancels_it_and_still_tears_down(rig:
 
 # ---- fallback payloads against the generated response schemas -----------------------------
 
-# The vendored 0.166.0 bundle is the default; AGENT_HARNESS_CODEX_SCHEMA_DIR overrides it.
+# The vendored generated bundle is the default; AGENT_HARNESS_CODEX_SCHEMA_DIR overrides it.
 _SCHEMA_DIR = os.environ.get("AGENT_HARNESS_CODEX_SCHEMA_DIR") or str(
-    Path(__file__).resolve().parents[1] / "fixtures" / "codex_schema_0_166_0"
+    Path(__file__).resolve().parents[1] / "fixtures" / "codex_schema"
 )
 _RESPONSE_SCHEMAS = {
     "item/commandExecution/requestApproval": "CommandExecutionRequestApprovalResponse",

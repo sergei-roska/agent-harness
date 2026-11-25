@@ -62,7 +62,7 @@ Operator commands (owner only; no UI login):
 Both take the profile lock without waiting (busy is refused) and print one JSON line with fixed
 codes. `observe` creates the ABSENT record when none exists, then runs `observe_auth_file`
 (`QUARANTINED` or `ABSENT` to `PRESENT_UNVERIFIED` or `ABSENT`). `verify` runs
-`verify_authentication` with the real verifier: it starts the pinned 0.166.0 App Server in the
+`verify_authentication` with the real verifier: it starts the owner-configured App Server in the
 profile's isolated home (systemd scope), sends `initialize` (userAgent version must equal the pin),
 `config/read`, `account/read` and `account/rateLimits/read` only, with no thread and no model turn,
 and maps the answer: authenticated ChatGPT subscription account to `SUCCESS`; authentication

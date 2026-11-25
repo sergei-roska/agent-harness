@@ -33,7 +33,7 @@ from typing import Any
 
 _WRITE_LOCK = threading.Lock()
 _STATE: dict[str, Any] = {"ignore_stdin_close": False, "thread_id": "thr-1"}
-DEFAULT_USER_AGENT = "codex_cli_rs/0.166.0 (Fake; x86_64) fake"
+DEFAULT_USER_AGENT = "codex_cli_rs/0.0.0-fake (Fake; x86_64) fake"
 _THREAD_ID = "thr-1"
 _TURN_ID = "turn-1"
 _REPLIES: dict[Any, dict[str, Any]] = {}
@@ -150,7 +150,7 @@ def thread_start_result(params: dict[str, Any], scenario: dict[str, Any]) -> dic
             "sandbox", {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [cwd]}
         ),
         "thread": {
-            "cliVersion": "0.166.0",
+            "cliVersion": "0.0.0-fake",
             "createdAt": 1,
             "cwd": cwd,
             "ephemeral": False,

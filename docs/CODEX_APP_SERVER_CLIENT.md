@@ -4,7 +4,7 @@ Status: implemented transport/session client, covered only by tests against a sc
 child. Owned mode starts and contains the child; external stream mode owns only the protocol
 session. Neither mode has been run against the real `codex` binary, performs Codex method policy,
 creates threads or is wired into Runtime or an adapter. This is a building block for the Codex
-provider adapter (`codex app-server`, codex-cli 0.166.0 schema).
+provider adapter (`codex app-server`, vendored generated schema).
 
 Code: `src/agent_harness/providers/codex/jsonrpc.py` (framing and message model) and
 `src/agent_harness/providers/codex/client.py` (owned process mode and protocol session).
@@ -131,7 +131,7 @@ slice; this client enforces only that every call and notification passes the inj
 Handled in their own tasks, so a slow handler blocks neither the reader nor other calls.
 `handler(JsonRpcRequest(id, method, params)) -> Awaitable[Any]` returns the JSON result,
 bounded by `limits.server_request_timeout`. The client never accepts on its own. Methods
-outside `SERVER_REQUEST_METHODS` (the 11 methods of the 0.166.0 `ServerRequest` schema) get
+outside `SERVER_REQUEST_METHODS` (the 11 methods of the vendored `ServerRequest` schema) get
 a JSON-RPC error `-32601` and never reach the handler. If there is no handler, or it raises,
 times out, returns `None` or returns something not JSON-encodable, the answer is the decline
 form of that method's response schema:
@@ -149,8 +149,8 @@ its owner) is declined the same way; when an owned client's task is being cancel
 teardown, cancellation is propagated after the child is terminated. External session teardown
 drains its local protocol tasks without closing parent-owned endpoints or controlling the process.
 The fallback payloads are validated against the generated
-response schemas by a default test that uses the vendored 0.166.0 bundle in
-`tests/fixtures/codex_schema_0_166_0/` (`AGENT_HARNESS_CODEX_SCHEMA_DIR` overrides it).
+response schemas by a default test that uses the vendored generated bundle in
+`tests/fixtures/codex_schema/` (`AGENT_HARNESS_CODEX_SCHEMA_DIR` overrides it).
 
 More than `max_concurrent_server_requests` simultaneous server requests is a fail-closed
 `ResourceLimitError`.

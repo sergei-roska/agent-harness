@@ -64,7 +64,7 @@ def test_real_codex_binary_refuses_native_tools_and_dispatches_fixed_tool(
     )
     assert completed.returncode == 0, completed.stderr[-4000:]
     evidence = json.loads(completed.stdout)
-    assert evidence["app_server_version"] == "0.166.0"
+    assert evidence["app_server_version"] == "0.0.0-fake"
     assert evidence["thread_echo"]["approvalPolicy"] == "on-request"
     assert evidence["thread_echo"]["approvalsReviewer"] == "user"
     assert evidence["thread_echo"]["cwd"] == str(tmp_path / "workspace")

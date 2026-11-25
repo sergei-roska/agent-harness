@@ -4,7 +4,7 @@ Status: M2-01a, pure and offline. Implemented in
 `agent_harness.providers.codex.profile_home` and
 `agent_harness.providers.codex.method_policy`. No product code starts a Codex
 process in this slice. Evidence base: [Codex CLI inventory](research/CODEX_CLI_INVENTORY.md)
-(codex-cli 0.166.0, 2026-11-03).
+(an earlier codex-cli release, 2026-11-03).
 
 Isolation is per `CODEX_HOME`. The Harness never inherits the user's Codex or
 Claude homes, instructions, hooks, skills, plugins, MCP, sessions, credentials or
@@ -54,7 +54,7 @@ authentication gap.
 0600 temporary file in the same directory, fsyncs, and renames it over the
 destination (a symlink or tampered file is replaced, never followed or merged).
 The generator takes no free-form user configuration in this slice. Every key is
-accepted by `--strict-config` on 0.166.0 (checked with
+accepted by `--strict-config` on the earlier release (checked with
 `codex app-server --strict-config --print-startup-config`; an unknown top-level
 key and an unknown feature name are both rejected there).
 
@@ -107,7 +107,7 @@ binary), which is why the integrity check below refuses that file.
 `build_app_server_argv(binary)` returns exactly
 `(<binary>, "app-server", "--strict-config", "--listen", "stdio://")`. The
 `--listen <URL>` flag with value `stdio://` (also the default) is shown by
-`codex app-server --help` on 0.166.0. The binary must be an absolute `Path`
+`codex app-server --help` on the earlier release. The binary must be an absolute `Path`
 without `..`, an existing file and executable; there is no PATH lookup.
 `prepare_launch(root, profile_id, binary, path=...)` validates the binary first,
 then prepares the layout, regenerates the config and returns a `CodexLaunchSpec`
@@ -162,8 +162,8 @@ Evaluation order: explicit denylist, denied prefixes (exact exemption: only
   `process/`, `config/` (except `config/read`).
 - Parameter policy: an allowlist of keys per method (`ALLOWED_PARAM_KEYS`); an
   unknown key is refused and a `null` counts as present and must pass the key's
-  value check. Every key name was checked against the 0.166.0 generated schema (a
-  default test does this against the vendored bundle in `tests/fixtures/codex_schema_0_166_0/`;
+  value check. Every key name was checked against the vendored generated schema (a
+  default test does this against the bundle in `tests/fixtures/codex_schema/`;
   `AGENT_HARNESS_CODEX_SCHEMA_DIR` overrides the bundle).
   Thread-level settings are the only source of sandbox, approval, model and cwd.
   - `initialize`: `clientInfo` (name, version, optional title; required) and
@@ -207,7 +207,7 @@ Evaluation order: explicit denylist, denied prefixes (exact exemption: only
 
 ## Verified and pending
 
-Verified on 0.166.0 (read-only, no model turn, no login):
+Verified on an earlier CLI release (read-only, no model turn, no login):
 
 - `--strict-config` accepts the generated file and rejects an unknown top-level key
   or feature name (`--print-startup-config`).
@@ -220,7 +220,7 @@ Verified on 0.166.0 (read-only, no model turn, no login):
   feature false, and exactly one user layer (the generated file) plus an empty system layer, accepted by the layer validator. It sends only
   `initialize`, `initialized` and `config/read`, then closes stdin; exit status 0.
 
-Bundled skills (live finding F2, verified offline on 0.166.0 against empty,
+Bundled skills (live finding F2, verified offline on the earlier release against empty,
 unauthenticated disposable homes; no account, no thread, no model turn):
 
 - Default config: `skills/list` returned imagegen, openai-docs, review-agent,

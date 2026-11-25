@@ -274,8 +274,8 @@ perform this Product provenance check.
 
 Product START defaults to `FIXED_FAKE_V1`. The explicit `--live-codex` option
 is available only on `product-runtime-start` and selects the owner-pinned
-`CODEX_PROCESS_BOUND_V1` composition, which accepts only the configured pinned
-Codex 0.166.0 release binary. Replaying a live START requires the same option
+`CODEX_PROCESS_BOUND_V1` composition, which accepts only the owner-configured
+Codex binary from the provider settings (resolved once to its real path). Replaying a live START requires the same option
 and the exact same immutable request. STOP does not need a provider selector.
 `product-snapshot-build` can project explicitly selected existing Agents and
 their already-approved Roles into the Project's enabled set. No command

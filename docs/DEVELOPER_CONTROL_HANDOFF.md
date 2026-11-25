@@ -11,7 +11,7 @@ offline mediated control boundary. M2-02 and M2 remain open.
   paths, hardlink and special-file refusal, and atomic compare-and-swap writes.
 - Fixed command catalog and Linux process sandbox with a sanitized read-only input snapshot,
   clean child environment, restricted mounts, blocked network, bounded output and process draining.
-- Codex 0.166.0 mediated tool configuration with only fixed Harness tools. The actual binary's
+- Codex mediated tool configuration with only fixed Harness tools. The actual binary's
   native tools and injected calls were checked offline using a fake local Responses transport.
 - Developer broker and durable tool bindings that pin exact source and policy, recheck current
   restrictions, retain intents and local authorization receipts, prevent replay, and dispatch

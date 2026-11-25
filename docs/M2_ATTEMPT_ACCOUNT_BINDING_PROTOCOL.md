@@ -97,7 +97,7 @@ honest evidence for diagnosis, but do not support cross-Profile failover. Until 
 launch identity check is implemented and verified, they cannot authorize a live Codex turn.
 
 For this first binding contract, retain `quota_evidence` only when its source/reference pair is
-exactly `READ_ONLY_SNAPSHOT` / `codex app-server account/rateLimits/read 0.166.0` or the test-only
+exactly `READ_ONLY_SNAPSHOT` / `codex app-server account/rateLimits/read` or the test-only
 pair `TEST_FIXTURE` / `runner test observation`. References must be ASCII and at most 128 bytes;
 the existing model's unbounded reference is not itself a sanitization guarantee. `TEST_FIXTURE`
 also requires its existing `test_only` flag and cannot authorize a live provider. Other sources,

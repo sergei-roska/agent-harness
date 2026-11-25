@@ -57,7 +57,7 @@ DENIED_METHOD_PREFIXES: tuple[str, ...] = (
 # Exact methods that are exempt from the prefix denylist (never from the exact one).
 _PREFIX_EXEMPTIONS: frozenset[str] = frozenset({"config/read"})
 
-# Server -> client request methods in the 0.166.0 generated schema.
+# Server -> client request methods in the vendored generated schema.
 SERVER_APPROVAL_REQUEST_METHODS: frozenset[str] = frozenset(
     {
         "item/commandExecution/requestApproval",
@@ -173,7 +173,7 @@ _REVIEWER = _one_of("user")
 # Per-method parameter allowlist. Any key not listed is refused (a null value counts as
 # present and must satisfy the key's check). Thread-level settings are the only source
 # of sandbox, approval, model and cwd; turn/start carries none of them. Every key name
-# exists in the 0.166.0 generated schema.
+# exists in the vendored generated schema.
 _PARAM_SPECS: Mapping[str, _ParamSpec] = MappingProxyType(
     {
         "initialize": _ParamSpec(

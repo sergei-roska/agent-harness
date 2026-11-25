@@ -210,7 +210,7 @@ draws credits. A pre-launch check alone never controls in-turn spending (Agent-H
 | M2-07 / M2-08 | Fresh-thread checkpoint continuation, quota wait and profile switch; native `thread/resume` is unsupported (D9) | runner, adapter | M2-03d | Opus |
 | M2-08b | In-turn credit guard (D8) | adapter | M2-03a | Opus |
 | M2-02 | Developer authorizer rules, including the D6 bus-command denial | new authorizer module | user-approved Developer Role | Opus |
-| Live | Live verification record for codex-cli 0.166.0 (D7), including bus reachability from the sandbox and credit draw at exhaustion | - | user authorization of model turns | lead + critic |
+| Live | Live verification record for the earlier codex-cli release (D7), including bus reachability from the sandbox and credit draw at exhaustion | - | user authorization of model turns | lead + critic |
 
 M2-03b and M2-03c have disjoint files and run in parallel; M2-03a may start its journal and store
 work in parallel but owns `adapter.py` alone and wires in the lock and launcher after M2-03b is

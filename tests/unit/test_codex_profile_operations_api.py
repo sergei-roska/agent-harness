@@ -113,7 +113,7 @@ def _quota_result(now: datetime) -> CodexQuotaResult:
         spend_control_reached=None,
         account_id_sha256="ab" * 32,
     )
-    return CodexQuotaResult(observation, snapshot, None, "0.166.0", now)
+    return CodexQuotaResult(observation, snapshot, None, "0.0.0-fake", now)
 
 
 class _LoginPort:

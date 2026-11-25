@@ -2,7 +2,7 @@
 
 Status: implemented and tested against the scriptable fake app-server
 (`tests/codex_fake_app_server.py`), run in real systemd user scopes. Separately authorized live
-verification exercised the earlier adapter on codex-cli 0.166.0; see the [live report](research/CODEX_LIVE_VERIFICATION.md)
+verification exercised an earlier adapter on an earlier CLI release; see the [live report](research/CODEX_LIVE_VERIFICATION.md)
 for its evidence and gaps. The later scoped adapter and stricter hardened-sandbox echo checks
 have not been reverified with model turns. Default tests perform no login, real model turn or
 real-account quota probe. The adapter is not wired into the Runtime owner, fixture Task path or
@@ -11,8 +11,8 @@ every execution runs inside the M2-03b profile lock and systemd scope
 ([Codex scope launch](CODEX_SCOPE_LAUNCH.md)); the adapter has no unscoped mode. It is the first real `ProviderAdapter`
 (`agent_harness.providers.base`), built on the M2-01a profile home and method policy
 ([CODEX_PROFILE_HOME.md](CODEX_PROFILE_HOME.md)) and the M2-01b stdio client
-([CODEX_APP_SERVER_CLIENT.md](CODEX_APP_SERVER_CLIENT.md)). Schema reference: codex-cli
-0.166.0 generated protocol schema.
+([CODEX_APP_SERVER_CLIENT.md](CODEX_APP_SERVER_CLIENT.md)). Schema reference: the vendored generated protocol schema
+(`tests/fixtures/codex_schema/`).
 
 Code: `src/agent_harness/providers/codex/adapter.py`. Tests: `tests/unit/test_codex_adapter.py`.
 
@@ -24,9 +24,9 @@ absolute `codex_binary`, `profiles_root` (Harness-owned), the explicit child `pa
 path), `scope` (a `ScopeSettings`, required: omitting it is a `TypeError` and a non-`ScopeSettings`
 value a `ValueError`, so the adapter cannot be built to run unscoped), `client_limits`, `interrupt_grace_seconds` (10), `approval_timeout_seconds` (60) and
 progress/argument bounds. Nothing is read from the environment. The adapter identity is
-`provider.codex` / `adapter.codex-app-server` / adapter `0.1.0-offline.1` / provider version
-`0.166.0` (the schema version), declared in `src/agent_harness/providers/codex/identity.py`
-(constants only, shared with other Codex modules).
+`provider.codex` / `adapter.codex-app-server` / adapter `0.1.0-offline.1` and no provider version: the CLI version is observed and recorded,
+not pinned (`src/agent_harness/providers/codex/identity.py`, constants only, shared with other
+Codex modules).
 
 An offline owner-mediated Task path is implemented and accepted after independent review when an
 explicit owner request port, RecoveryCapsuleV2 and process-use journal are supplied together. It
@@ -62,11 +62,9 @@ an existing absolute directory. Then:
    scope named `agent-harness-<profile_id>-<attempt_id>` (the Attempt id, `-` normalized to `_`)
    with the lock descriptor passed to the scoped child, the real `method_policy.check_outgoing`
    (every message of every phase passes it) and an approval handler.
-2. After `initialize`, the version is read from the result's `userAgent` (the first
-   `/<major.minor.patch[-suffix]>` token) and must equal `0.166.0` exactly. A different,
-   unparseable or missing version is refused with `UNSUPPORTED_CAPABILITY`
-   (`codex.cli_version_unsupported`) before any other call. The real `userAgent` format is not
-   yet observed; the parser accepts `<name>/<version> ...` and fails closed otherwise.
+2. After `initialize`, the version is observed from the result's `userAgent` (the first
+   `/<version>` token; `unknown` when absent or unparseable) and recorded on the session for
+   audit. It is never compared with a constant and never refuses the run.
 3. `account/read {refreshToken: false}`: only a `chatgpt` account proceeds. A missing account is
    `AUTHENTICATION`; `apiKey`, `amazonBedrock`, `gcp` or an unrecognized kind is
    `INVALID_REQUEST` with a billing reason. Nothing further is sent.
@@ -80,7 +78,7 @@ an existing absolute directory. Then:
    `workspaceWrite` sandbox without network, `excludeSlashTmp` and `excludeTmpdirEnvVar` both
    exactly `true`, same workspace after `realpath`, and `writableRoots` empty or exactly that
    workspace); otherwise the run stops before any turn (`codex.effective_settings_mismatch`). The
-   real 0.166.0 response carries both exclusion flags (live record,
+   real app-server response carries both exclusion flags (live record,
    [CODEX_LIVE_VERIFICATION](research/CODEX_LIVE_VERIFICATION.md) F1; the generated config sets them
    true since M2-01e). The schema default of an absent flag is `false`, so an absent or non-boolean
    flag is refused like a `false` one: `/tmp` and `$TMPDIR` must not be silently writable. The thread id becomes
@@ -242,7 +240,7 @@ Codex thread id once `thread/start` succeeded. See [CONTRACTS.md](CONTRACTS.md).
 
 ## Limits and open items
 
-- Real-binary behavior is unverified: field shapes were taken from the 0.166.0 schema and the
+- Real-binary behavior is unverified: field shapes were taken from the vendored generated schema and the
   fake; the real approval flow, `turn/completed` item lists, auth-required signalling (a
   JSON-RPC auth error is currently a plain `PROVIDER_FAILURE`) and `usageLimitExceeded`
   delivery need a live, user-authorized probe.
@@ -262,5 +260,5 @@ Codex thread id once `thread/start` succeeded. See [CONTRACTS.md](CONTRACTS.md).
 scopes named after the fixture profile and stop them on teardown; the crash test runs
 `tests/codex_adapter_runner_process.py` as a disposable runner that is SIGKILLed mid-turn), plus the standard ruff and mypy
 commands in README. Wire answers are validated against the response schemas by the default tests
-in `tests/unit/test_codex_app_server_client.py`, which use the vendored 0.166.0 bundle in
-`tests/fixtures/codex_schema_0_166_0/` (`AGENT_HARNESS_CODEX_SCHEMA_DIR` overrides it).
+in `tests/unit/test_codex_app_server_client.py`, which use the vendored generated bundle in
+`tests/fixtures/codex_schema/` (`AGENT_HARNESS_CODEX_SCHEMA_DIR` overrides it).

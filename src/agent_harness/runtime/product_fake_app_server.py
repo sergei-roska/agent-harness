@@ -16,7 +16,7 @@ from typing import Any
 
 _THREAD_ID = "thr-offline-fixture"
 _TURN_ID = "turn-offline-fixture"
-_DEFAULT_USER_AGENT = "codex_cli_rs/0.166.0 (Fake; x86_64) fake"
+_DEFAULT_USER_AGENT = "codex_cli_rs/0.0.0-fake (Fake; x86_64) fake"
 _CANCEL_READY_FILE = ".agent-harness-offline-cancel-ready"
 _CANCEL_INTERRUPT_FILE = ".agent-harness-offline-cancel-interrupted"
 _QUOTA_WAIT_RELEASE_FILE = ".agent-harness-offline-quota-released"
@@ -334,7 +334,7 @@ def _handle(request: dict[str, Any]) -> None:
                 "modelProvider": "openai",
                 "sandbox": _effective_sandbox(params.get("sandbox"), cwd),
                 "thread": {
-                    "cliVersion": "0.166.0",
+                    "cliVersion": "0.0.0-fake",
                     "createdAt": 1,
                     "cwd": cwd,
                     "ephemeral": False,

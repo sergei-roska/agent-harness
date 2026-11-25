@@ -370,9 +370,9 @@ def test_explicitly_denied_keys_are_never_allowed_keys() -> None:
         assert not (keys & mp.EXPLICITLY_DENIED_PARAM_KEYS)
 
 
-# The vendored 0.166.0 bundle is the default; AGENT_HARNESS_CODEX_SCHEMA_DIR overrides it.
+# The vendored generated bundle is the default; AGENT_HARNESS_CODEX_SCHEMA_DIR overrides it.
 _SCHEMA_DIR = os.environ.get("AGENT_HARNESS_CODEX_SCHEMA_DIR") or str(
-    Path(__file__).resolve().parents[1] / "fixtures" / "codex_schema_0_166_0"
+    Path(__file__).resolve().parents[1] / "fixtures" / "codex_schema"
 )
 _SCHEMA_FILES = {
     "initialize": "v1/InitializeParams.json",
