@@ -229,10 +229,23 @@ ID and timestamp, and embeds the selected global instruction bundle:
 Every selected Agent, its PRODUCT Role revision, and its already-enabled
 Profile must exist and satisfy the catalog's current rules. The operation
 approves no Role, enables no Profile, adds no Agent, and reads no Profile home,
-authentication file, provider setting, credential, or quota. It does update
+authentication file, credential, or quota. It does update
 the Project revision when the selected enabled Role/Agent set or fixed
 `task-workspace` binding changes. Review the returned snapshot and provenance
 before proceeding to manifest authoring.
+
+Developer policy pinning is an explicit opt-in. Add
+`expected_developer_tool_policy_sha256` with the expected lowercase SHA-256 to
+the build request. The operator safely reads the existing
+`product-provider-runtime.json`, resolves a policy for exactly the requested
+Project and snapshot, and requires its codec-computed digest to equal the
+expected digest. This reads settings only; it does not call a provider. If the
+field is omitted, a matching settings policy is not pinned. The existing builder
+validates the policy against the selected
+Project/snapshot and approved Developer Role/Agent before any catalog or
+configuration writes. The response includes only the policy digest inside the
+snapshot, never policy or settings content; this pin does not create grants,
+activate a Role, or authorize Developer execution.
 
 The builder writes provenance first, then the Project revision, then the
 snapshot. An interruption can leave provenance without the other records; an

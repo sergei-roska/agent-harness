@@ -19,6 +19,7 @@ from agent_harness.contracts import (
     ProjectDefinition,
 )
 from agent_harness.contracts.common import ContractModel, OpaqueId
+from agent_harness.contracts.configuration import ContentHash
 from agent_harness.contracts.execution import ReconciliationReason
 from agent_harness.contracts.runtime import RuntimeCommand
 from agent_harness.control_plane.local_service import (
@@ -168,6 +169,7 @@ class _ProductSnapshotBuild(ContractModel):
     global_instructions: GlobalInstructionBundle
     snapshot_id: OpaqueId
     created_at: AwareUtcTimestamp
+    expected_developer_tool_policy_sha256: ContentHash | None = None
 
     @model_validator(mode="after")
     def validate_agent_ids(self) -> _ProductSnapshotBuild:
@@ -538,6 +540,7 @@ def _product_catalog_data_for(
                 global_instructions=model.global_instructions,
                 snapshot_id=model.snapshot_id,
                 created_at=model.created_at,
+                expected_developer_tool_policy_sha256=(model.expected_developer_tool_policy_sha256),
             )
         except ProductSnapshotMissingProject:
             return "NOT_FOUND", None, 3

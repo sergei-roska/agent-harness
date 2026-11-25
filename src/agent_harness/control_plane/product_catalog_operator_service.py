@@ -16,6 +16,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from agent_harness.contracts import ConfigurationSnapshot, GlobalInstructionBundle
 from agent_harness.contracts.common import OpaqueId
+from agent_harness.core.developer_tools import DeveloperToolPolicy
 from agent_harness.core.product_snapshot import (
     ProductSnapshotBuild,
     build_product_snapshot,
@@ -25,6 +26,8 @@ from agent_harness.runtime.product_resources import (
     _STORE_FORMATS,
     MAX_MANIFEST_BYTES,
     ProductManifestError,
+    ProductProviderRuntimeConfigurationError,
+    ProductProviderRuntimeConfigurationLoader,
     ProductResourceError,
     ProductRuntimeManifest,
     ProductRuntimeManifestLoader,
@@ -208,6 +211,7 @@ class ProductRepositoryService:
         global_instructions: GlobalInstructionBundle,
         snapshot_id: str,
         created_at: datetime,
+        expected_developer_tool_policy_sha256: str | None = None,
     ) -> ProductSnapshotBuild:
         """Build one snapshot from already-enabled Product catalog records."""
         store_identities = self._validate_existing_root(self._runtime_id)
@@ -219,6 +223,39 @@ class ProductRepositoryService:
         )
         if read_configuration.get_latest_project(project_id) is None:
             raise ProductSnapshotMissingProject("Project does not exist")
+        developer_tool_policy: DeveloperToolPolicy | None = None
+        if expected_developer_tool_policy_sha256 is not None:
+            provider_loader = ProductProviderRuntimeConfigurationLoader(self._root)
+            try:
+                provider_observation = provider_loader.load()
+            except ProductProviderRuntimeConfigurationError as error:
+                raise ProductRepositoryServicePathError(
+                    "Product provider settings are unavailable"
+                ) from error
+            settings = provider_observation.settings
+            matching_policies = (
+                ()
+                if settings is None
+                else tuple(
+                    policy
+                    for policy in settings.developer_policies
+                    if policy.project_id == project_id and policy.snapshot_id == snapshot_id
+                )
+            )
+            if (
+                len(matching_policies) != 1
+                or matching_policies[0].sha256 != expected_developer_tool_policy_sha256
+            ):
+                raise ProductCatalogConflict(
+                    "expected Developer policy digest does not match exact Product settings"
+                )
+            developer_tool_policy = matching_policies[0]
+            try:
+                provider_loader.revalidate(provider_observation)
+            except ProductProviderRuntimeConfigurationError as error:
+                raise ProductRepositoryServicePathError(
+                    "Product provider settings changed during snapshot preparation"
+                ) from error
         configuration = SQLiteConfigurationStore(
             self._configuration_path,
             existing_only=True,
@@ -233,6 +270,7 @@ class ProductRepositoryService:
                 global_instructions=global_instructions,
                 snapshot_id=snapshot_id,
                 created_at=created_at,
+                developer_tool_policy=developer_tool_policy,
             )
         except ValueError as error:
             raise ProductCatalogConflict(

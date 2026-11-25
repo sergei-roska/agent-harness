@@ -12,6 +12,10 @@ from typing import Any, Literal, cast
 
 import pytest
 from test_product_runtime_resource_factory import RUNTIME as PRODUCT_RUNTIME
+from test_product_runtime_resource_factory import (
+    _provider_runtime_config,
+    _write_provider_runtime_config,
+)
 from test_product_runtime_resource_factory import _valid_root as _valid_product_root
 
 import agent_harness.runtime.product_provisioning as product_provisioning
@@ -33,6 +37,9 @@ from agent_harness.contracts.runtime import (
 )
 from agent_harness.control_plane import operator
 from agent_harness.control_plane import product_catalog_operator_service as product_catalog_service
+from agent_harness.core.developer_tools import DeveloperToolPolicy
+from agent_harness.core.workspace_files import WorkspaceFilePolicy
+from agent_harness.roles.developer import developer_role
 from agent_harness.runtime.empty_owner import EmptyOwnerCommandResult, EmptyOwnerInspection
 from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessInspection
@@ -241,6 +248,64 @@ def seed_synthetic_product_snapshot_catalog(
     )
     catalog.put_agent(agent, None)
     return project_definition, profile_record, role, agent
+
+
+def seed_synthetic_developer_snapshot_catalog(
+    root: Path, profiles_root: Path
+) -> tuple[ProjectDefinition, CatalogProfile, CatalogAgent]:
+    project_definition = ProjectDefinition(
+        project_id="project.developer",
+        config_revision=1,
+        name="Developer test",
+        workspace_ref="task-workspace",
+        project_type="test",
+    )
+    SQLiteConfigurationStore(root / "configuration.sqlite").save_project_revision(
+        project_definition, None
+    )
+    catalog_path = root / "product-catalog.sqlite"
+    catalog = SQLiteProductCatalog(catalog_path, existing_only=True)
+    profile_record = staged_profile(
+        profiles_root,
+        profile=AccountProfile(
+            profile_id="profile.developer",
+            revision=1,
+            name="Developer test profile",
+            provider_id="provider.codex",
+        ),
+        enabled=True,
+    )
+    catalog.put_profile(profile_record, None)
+    role = developer_role()
+    catalog.put_role(CatalogRole(role=role, status="PRODUCT"), None)
+    event = RoleApprovalEvent(
+        role_id=role.role_id,
+        role_revision=role.revision,
+        sequence=1,
+        kind="APPROVED",
+        actor="actor.synthetic",
+        at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    with sqlite3.connect(catalog_path) as connection:
+        connection.execute(
+            "INSERT INTO role_events(role_id, role_revision, sequence, payload) "
+            "VALUES (?, ?, ?, ?)",
+            (role.role_id, role.revision, event.sequence, event.model_dump_json()),
+        )
+    agent = CatalogAgent(
+        agent=AgentDefinition(
+            agent_id="agent.developer",
+            revision=1,
+            name="Synthetic Developer",
+            role_id=role.role_id,
+            role_revision=role.revision,
+            provider_id="provider.codex",
+            profile_id=profile_record.profile.profile_id,
+        ),
+        status="PRODUCT",
+    )
+    catalog.put_agent(agent, None)
+    return project_definition, profile_record, agent
 
 
 def stop_owned_owner(root: Path) -> None:
@@ -1129,6 +1194,170 @@ def test_product_snapshot_read_refuses_snapshot_without_provenance(tmp_path: Pat
         {"project_id": project_definition.project_id, "snapshot_id": raw_snapshot.snapshot_id},
     )
     assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
+
+
+def test_product_snapshot_policy_requires_explicit_digest_and_never_returns_policy_text(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "product-root"
+    profiles_root = tmp_path / "profile-home-not-created"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    project_definition, profile_record, agent = seed_synthetic_developer_snapshot_catalog(
+        root, profiles_root
+    )
+    policy_one = DeveloperToolPolicy(
+        project_id=project_definition.project_id,
+        snapshot_id="snapshot.developer.one",
+        files=WorkspaceFilePolicy(read_prefixes=("policy-private-sentinel",)),
+    )
+    policy_two = DeveloperToolPolicy(
+        project_id=project_definition.project_id,
+        snapshot_id="snapshot.developer.two",
+        files=WorkspaceFilePolicy(read_prefixes=("policy-private-sentinel",)),
+    )
+    provider_config = _provider_runtime_config()
+    settings = cast(dict[str, object], provider_config["settings"])
+    settings["developer_policies"] = [
+        json.loads(policy_one.policy_json),
+        json.loads(policy_two.policy_json),
+    ]
+    _write_provider_runtime_config(root, provider_config)
+
+    base_request: dict[str, object] = {
+        "project_id": project_definition.project_id,
+        "agent_ids": [agent.agent.agent_id],
+        "global_instructions": {
+            "bundle_id": "global.developer",
+            "revision": 1,
+            "text": "Synthetic global instructions",
+        },
+        "created_at": "2026-10-25T08:00:00Z",
+    }
+    status, response, stdout, _ = invoke(
+        root,
+        "product-snapshot-build",
+        base_request
+        | {
+            "snapshot_id": policy_one.snapshot_id,
+            "expected_developer_tool_policy_sha256": policy_one.sha256,
+        },
+    )
+    assert status == 0
+    snapshot_data = response["data"]["snapshot"]
+    assert snapshot_data["developer_tool_policy_sha256"] == policy_one.sha256
+    assert policy_one.policy_json.encode("ascii") not in stdout
+    assert b"policy-private-sentinel" not in stdout
+
+    status, without_opt_in, _, _ = invoke(
+        root,
+        "product-snapshot-build",
+        base_request | {"snapshot_id": policy_two.snapshot_id},
+    )
+    assert status == 0
+    assert "developer_tool_policy_sha256" not in without_opt_in["data"]["snapshot"]
+
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite", existing_only=True)
+    assert catalog.get_profile(profile_record.profile.profile_id) == profile_record
+    assert not profiles_root.exists()
+    assert not (root / "auth.json").exists()
+
+
+def test_product_snapshot_policy_digest_mismatch_refuses_before_writes(tmp_path: Path) -> None:
+    root = tmp_path / "product-root"
+    profiles_root = tmp_path / "profile-home-not-created"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    project_definition, profile_record, agent = seed_synthetic_developer_snapshot_catalog(
+        root, profiles_root
+    )
+    policy = DeveloperToolPolicy(
+        project_id=project_definition.project_id,
+        snapshot_id="snapshot.developer.mismatch",
+        files=WorkspaceFilePolicy(read_prefixes=("src",)),
+    )
+    provider_config = _provider_runtime_config()
+    cast(dict[str, object], provider_config["settings"])["developer_policies"] = [
+        json.loads(policy.policy_json)
+    ]
+    _write_provider_runtime_config(root, provider_config)
+    configuration_path = root / "configuration.sqlite"
+    catalog_path = root / "product-catalog.sqlite"
+    configuration_before = configuration_path.read_bytes()
+    catalog_before = catalog_path.read_bytes()
+
+    status, response, _, _ = invoke(
+        root,
+        "product-snapshot-build",
+        {
+            "project_id": project_definition.project_id,
+            "agent_ids": [agent.agent.agent_id],
+            "global_instructions": {
+                "bundle_id": "global.developer",
+                "revision": 1,
+                "text": "Synthetic global instructions",
+            },
+            "snapshot_id": policy.snapshot_id,
+            "created_at": "2026-10-25T08:00:00Z",
+            "expected_developer_tool_policy_sha256": "f" * 64,
+        },
+    )
+    assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
+    assert configuration_path.read_bytes() == configuration_before
+    assert catalog_path.read_bytes() == catalog_before
+    status, response, _, _ = invoke(
+        root,
+        "product-snapshot-build",
+        {
+            "project_id": project_definition.project_id,
+            "agent_ids": [agent.agent.agent_id],
+            "global_instructions": {
+                "bundle_id": "global.developer",
+                "revision": 1,
+                "text": "Synthetic global instructions",
+            },
+            "snapshot_id": "snapshot.developer.other",
+            "created_at": "2026-10-25T08:00:00Z",
+            "expected_developer_tool_policy_sha256": policy.sha256,
+        },
+    )
+    assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
+    assert configuration_path.read_bytes() == configuration_before
+    assert catalog_path.read_bytes() == catalog_before
+    configuration = SQLiteConfigurationStore(configuration_path, existing_only=True)
+    catalog = SQLiteProductCatalog(catalog_path, existing_only=True)
+    assert configuration.get_latest_project(project_definition.project_id) == project_definition
+    assert configuration.get_snapshot(project_definition.project_id, policy.snapshot_id) is None
+    assert (
+        configuration.get_snapshot(project_definition.project_id, "snapshot.developer.other")
+        is None
+    )
+    assert catalog.get_profile(profile_record.profile.profile_id) == profile_record
+    assert catalog.get_provenance(project_definition.project_id, policy.snapshot_id) is None
+    assert catalog.get_provenance(project_definition.project_id, "snapshot.developer.other") is None
+    assert not profiles_root.exists()
+
+
+def test_malformed_developer_policy_digest_refuses_before_opening_root(tmp_path: Path) -> None:
+    root = tmp_path / "product-root-not-created"
+    status, response, _, _ = invoke(
+        root,
+        "product-snapshot-build",
+        {
+            "project_id": "project.developer",
+            "agent_ids": ["agent.developer"],
+            "global_instructions": {
+                "bundle_id": "global.developer",
+                "revision": 1,
+                "text": "Synthetic global instructions",
+            },
+            "snapshot_id": "snapshot.developer.invalid",
+            "created_at": "2026-10-25T08:00:00Z",
+            "expected_developer_tool_policy_sha256": "not-a-sha256",
+        },
+    )
+    assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
+    assert not root.exists()
 
 
 def test_product_infrastructure_provision_discards_unpublished_partial_root(

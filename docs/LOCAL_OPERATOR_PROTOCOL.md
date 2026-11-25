@@ -147,6 +147,16 @@ fixed `task-workspace` binding; it does not create or approve catalog records
 or change Profile settings. The response includes the snapshot, immutable
 provenance, and the existing builder's per-write results.
 
+Optional `expected_developer_tool_policy_sha256` is a strict lowercase SHA-256
+and explicit opt-in. With this field, the operator safely loads the existing
+provider-runtime settings, resolves exactly one typed Developer policy for the
+request Project and snapshot using the existing policy codec, and checks its
+computed digest against the expected value. Without the field, settings policy
+matches are ignored and the snapshot stays unpinned. The builder still checks
+the policy's Project/snapshot identity and approved Developer Role/Agent. The
+response contains only the digest, not policy or provider-settings content;
+this pin creates no grant, activation, or execution authority.
+
 Build preserves the existing write sequence: provenance, Project revision,
 snapshot. An interruption can leave an orphan provenance record. An exact
 retry completes the remaining writes only while the relevant catalog and

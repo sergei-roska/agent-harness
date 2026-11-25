@@ -6469,3 +6469,7 @@ Added explicit Product snapshot build/read for an existing Project. Build wraps 
 ## 358. M2 offline settings-backed Developer policy reader (2026-11-25)
 
 Added an immutable reader that holds one provider-settings loader and pinned observation. Every exact Project/snapshot lookup revalidates that observation before returning its original policy digest; unknown keys return no digest and changed, removed, invalid, symlinked, or atomically replaced files deny without adopting new settings. Only explicit private `ProductOfflineComposition` test injection uses it; no live Runtime generation or operator wiring exists. Offline tests cover exact/unknown keys, repeated revalidation, source changes, byte-identical replacement and no adoption. Focused tests, Ruff, format, scoped mypy and diff checks passed. No Role activation, provider process or Task was run.
+
+## 359. M2 explicit Developer policy digest pin in Product snapshot operator (2026-11-25)
+
+Snapshot build accepts an optional expected Developer policy SHA-256 as explicit opt-in. When supplied, the operator safely resolves the exact Project/snapshot policy from provider settings using the existing strict codec, verifies the digest and revalidates the settings observation before builder writes; omitted digest leaves the snapshot unpinned. The output returns only the digest, not policy/settings content, and creates no grant or Role activation. Focused temporary-state tests cover opt-in, omission, mismatch, malformed digest and no policy text output; no provider or Task action was run.
