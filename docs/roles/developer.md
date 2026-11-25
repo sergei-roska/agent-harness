@@ -1,8 +1,10 @@
 # Role: Developer
 
 Status: Definition v1 approved by the user on 2026-11-04. The passive source definition and
-offline mediated command/file enforcement are independently reviewed. Catalog activation remains
-pending, and the Role is not active. Process: MASTER_PLAN section 6 (R0). Companion Role:
+offline mediated command/file enforcement are independently reviewed. On 2026-11-25, the owner
+activated Developer v1 in the Product catalog of the local Product root. The Role ran its first
+live Product Tasks through the Codex profile `codex-home` under the pinned Developer tool policy.
+Process: MASTER_PLAN section 6 (R0). Companion Role:
 Reviewer/Tester (separate document and approval).
 
 The source factory returns the immutable `RoleDefinition` contract and performs no registration,
