@@ -10,6 +10,7 @@ each account operation is composed here; the operations themselves live in codex
 
 from __future__ import annotations
 
+import shlex
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,16 +32,19 @@ _CREDIT_REASON = (
 
 def login_command(profiles_root: Path, codex_binary: Path, profile_id: str) -> str:
     """The exact terminal command that logs one profile in; the Harness never runs it."""
-    return f"env -i CODEX_HOME={profiles_root}/{profile_id}/codex {codex_binary} login"
+    home = shlex.quote(f"{profiles_root}/{profile_id}/codex")
+    return f"env -i CODEX_HOME={home} {shlex.quote(str(codex_binary))} login"
 
 
 def _commands(profiles_root: Path | None, codex_binary: Path | None) -> dict[str, str]:
     root = str(profiles_root) if profiles_root is not None else _ROOT_PLACEHOLDER
     binary = str(codex_binary) if codex_binary is not None else _BINARY_PLACEHOLDER
+    quoted_root = root if profiles_root is None else shlex.quote(root)
+    quoted_binary = binary if codex_binary is None else shlex.quote(binary)
     return {
-        "login": f"env -i CODEX_HOME={root}/<profile>/codex {binary} login",
-        "observe": f"{_OPERATOR} observe <profile> --profiles-root {root}",
-        "verify": f"{_OPERATOR} verify <profile> --profiles-root {root}",
+        "login": f"env -i CODEX_HOME={quoted_root}/<profile>/codex {quoted_binary} login",
+        "observe": f"{_OPERATOR} observe <profile> --profiles-root {quoted_root}",
+        "verify": f"{_OPERATOR} verify <profile> --profiles-root {quoted_root}",
     }
 
 

@@ -189,12 +189,18 @@ class CodexProfileOperations:
     def verify(self, profile_id: str) -> dict[str, Any]:
         factory = self._verifier_factory
         try:
-            _, root = self._context(profile_id)
+            item, root = self._context(profile_id)
             if factory is None:
                 _refuse(503, "codex_check_unavailable", "The login check is not composed here.")
             with self._locked(root, profile_id) as lock:
                 result = asyncio.run(
-                    verify_authentication(root, profile_id, lock, factory(root, profile_id, lock))
+                    verify_authentication(
+                        root,
+                        profile_id,
+                        lock,
+                        factory(root, profile_id, lock),
+                        expected_account_id_sha256=item.account_id_sha256,
+                    )
                 )
             return {
                 "profile_id": profile_id,
@@ -243,7 +249,7 @@ class CodexProfileOperations:
                     _refuse(
                         409,
                         "credential_changed_unresolved",
-                        "The auth file changed and is not reconciled. Run check, then observe.",
+                        "The auth file changed or is unsafe. Fix it, then run observe.",
                     )
                 current = self._profile(profile_id)
                 if not current.enabled:
