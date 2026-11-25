@@ -1971,3 +1971,26 @@ async def test_observed_account_differing_from_catalog_hash_refuses_selection(
         env.catalog, env.snapshot, env.observer, role_id=ROLE, role_revision=1
     )
     assert not isinstance(result, NoEligibleAgent)
+
+
+async def test_a_provider_retry_is_refused_by_admission_before_any_quota_observation(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path, profiles=("alpha",))
+    await submit(env)
+    refuse = False
+
+    def admission(*_args: Any) -> None:
+        if refuse:
+            raise RuntimeError("candidate refused")
+
+    def flip() -> None:
+        nonlocal refuse
+        refuse = True  # admission starts refusing during the failing turn
+
+    env.runner._candidate_admission = admission
+    env.factory_queue.append(_disabling_fake(env, flip))
+    env.factory_queue.append(env.fake("SUCCESS"))
+    with pytest.raises(RuntimeError, match="candidate refused"):
+        await env.runner.run(env.key())
+    assert env.observer.calls == ["profile.alpha"]  # selection only; the retry observed nothing

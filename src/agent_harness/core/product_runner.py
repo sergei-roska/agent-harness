@@ -2663,6 +2663,15 @@ class ProductRunner(ReviewerWorkflowMixin):
                 # Attempt (D8): a disabled profile or a revoked Role gets no second turn.
                 return await agent_permits(self._catalog, chosen, *step_role)
 
+            if self._candidate_admission is not None:
+                # Same refusal as selection: no quota observation for a candidate that admission
+                # would refuse (for example a Developer whose pinned policy changed).
+                retry_profile = next(
+                    (p for p in bundle.snapshot.profiles if p.profile_id == chosen.profile_id),
+                    None,
+                )
+                if retry_profile is not None:
+                    self._candidate_admission(bundle.snapshot, chosen, retry_profile)
             reading: QuotaReading | QuotaObservationFailure | None = (
                 await observe_quota(self._observer, last.profile_id) if await permitted() else None
             )
