@@ -596,10 +596,13 @@ async def test_changed_policy_cannot_rebind_same_run(tmp_path: Path) -> None:
         snapshot_id=policy.snapshot_id,
         files=WorkspaceFilePolicy(read_prefixes=("src",), write_prefixes=("src",)),
     )
+    changed_snapshot = broker._snapshot.model_copy(
+        update={"developer_tool_policy_sha256": changed.sha256}
+    )
     with pytest.raises(DeveloperToolBindingConflict):
         DeveloperTools(
             request=broker._request,
-            snapshot=broker._snapshot,
+            snapshot=changed_snapshot,
             workspace=workspace,
             policy=changed,
             bindings=broker._bindings,
