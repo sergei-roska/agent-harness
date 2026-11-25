@@ -16,7 +16,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
 
-from agent_harness.control_plane.codex_quota_observation import record_check_observation
+from agent_harness.control_plane.codex_quota_observation import (
+    observed_version_of,
+    record_check_observation,
+)
 from agent_harness.providers.codex.credential_eligibility import (
     CredentialRefusal,
     CredentialVerifier,
@@ -149,6 +152,7 @@ def run(argv: list[str], verifier_factory: VerifierFactory | None = None) -> int
             record_check_observation(profiles_root / profile_id, verifier)
             data = {"outcome": result.outcome, "state": result.state, "revision": result.revision}
             data["reason_code"] = result.reason_code
+            data["observed_cli_version"] = observed_version_of(verifier)
             _emit(command, "OK", data)
             return 0
         finally:

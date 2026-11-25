@@ -17,6 +17,7 @@ with `FRESHNESS_WINDOW`; a quota observation is always a past reading, never liv
 from __future__ import annotations
 
 import os
+import re
 import stat
 import tempfile
 from contextlib import suppress
@@ -92,6 +93,17 @@ def record_from_result(
         primary=_window(snapshot.primary) if snapshot is not None else None,
         secondary=_window(snapshot.secondary) if snapshot is not None else None,
     )
+
+
+_VERSION_TEXT = re.compile(r"^[A-Za-z0-9._+-]{1,32}$")
+
+
+def observed_version_of(verifier: object) -> str:
+    """The CLI version a verification observed, for display only; "unknown" when not usable."""
+    result = getattr(verifier, "observed_quota", None)
+    if isinstance(result, CodexQuotaResult) and _VERSION_TEXT.fullmatch(result.cli_version):
+        return result.cli_version
+    return "unknown"
 
 
 def record_check_observation(profile_dir: Path, verifier: object) -> bool:
@@ -186,6 +198,7 @@ __all__ = [
     "QuotaObservationRecord",
     "WindowUsage",
     "freshness",
+    "observed_version_of",
     "read_quota_observation",
     "record_check_observation",
     "record_from_result",

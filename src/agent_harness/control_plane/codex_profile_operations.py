@@ -41,7 +41,10 @@ from agent_harness.control_plane.codex_profile_commands import (
     ensure_credential_record,
 )
 from agent_harness.control_plane.codex_profile_status import login_command
-from agent_harness.control_plane.codex_quota_observation import record_check_observation
+from agent_harness.control_plane.codex_quota_observation import (
+    observed_version_of,
+    record_check_observation,
+)
 from agent_harness.providers.codex.credential_eligibility import (
     CredentialRefusal,
     observe_auth_file,
@@ -239,12 +242,14 @@ class CodexProfileOperations:
                     )
                 )
                 recorded = record_check_observation(root / profile_id, verifier)
+                observed_version = observed_version_of(verifier)
             return {
                 "profile_id": profile_id,
                 "action": "verify",
                 "outcome": result.outcome,
                 "credential": _credential(result.state, result.reason_code, result.revision),
                 "quota_observation_recorded": recorded,
+                "observed_cli_version": observed_version,
             }
         except CodexProfileOperationRefused:
             raise
