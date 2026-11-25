@@ -42,6 +42,7 @@ from agent_harness.runtime.product_process_controller import (
     ProductRuntimeProcessControllerError,
     ProductRuntimeProcessControllerInvalidInput,
 )
+from agent_harness.runtime.product_resources import ProductRuntimeManifest
 from agent_harness.state.interfaces import (
     ProjectRevisionConflict,
     ProjectRevisionMissing,
@@ -76,6 +77,8 @@ _OPERATIONS = (
     "product-profile-stage",
     "product-profile-read",
     "product-preparation-status",
+    "product-manifest-save",
+    "product-manifest-read",
     "product-attempt-reconcile",
 )
 _ID = TypeAdapter(OpaqueId)
@@ -142,6 +145,10 @@ class _ProductPreparationStatus(ContractModel):
         if len(self.profile_ids) != len(set(self.profile_ids)):
             raise ValueError("profile_ids must be unique")
         return self
+
+
+class _ProductManifestSave(ContractModel):
+    manifest: ProductRuntimeManifest
 
 
 class _ArgumentFailure(Exception):
@@ -276,6 +283,7 @@ def _validated_request(operation: str, raw: dict[str, Any], runtime_id: str) -> 
         "product-profile-stage": _ProductProfileStage,
         "product-profile-read": _ProductProfileRead,
         "product-preparation-status": _ProductPreparationStatus,
+        "product-manifest-save": _ProductManifestSave,
     }
     model = request_types[operation].model_validate(raw)
     if operation in (
@@ -486,8 +494,10 @@ def _product_catalog_data_for(
         if profile is None:
             return "NOT_FOUND", None, 3
         return "OK", _json(profile), 0
-    assert isinstance(model, _ProductPreparationStatus)
-    return "OK", service.preparation_status(model.project_id, model.profile_ids), 0
+    if isinstance(model, _ProductPreparationStatus):
+        return "OK", service.preparation_status(model.project_id, model.profile_ids), 0
+    assert isinstance(model, _ProductManifestSave)
+    return "OK", {"result": service.save_manifest(model.manifest)}, 0
 
 
 _MESSAGES = {
@@ -622,7 +632,10 @@ def main(argv: list[str] | None = None) -> int:
         _ID.validate_python(args.runtime_id, strict=True)
         input_paths = args.input or []
         inspect_operation = operation in ("runtime-inspect", "product-runtime-inspect")
-        no_input_operation = inspect_operation or operation == "product-runtime-provision"
+        no_input_operation = inspect_operation or operation in (
+            "product-runtime-provision",
+            "product-manifest-read",
+        )
         if (no_input_operation and input_paths) or (
             not no_input_operation and len(input_paths) != 1
         ):
@@ -656,10 +669,18 @@ def main(argv: list[str] | None = None) -> int:
             "product-profile-stage",
             "product-profile-read",
             "product-preparation-status",
+            "product-manifest-save",
         ):
             assert request is not None
             product_service = ProductRepositoryService(Path(args.state_root), args.runtime_id)
             status, data, exit_code = _product_catalog_data_for(operation, product_service, request)
+        elif operation == "product-manifest-read":
+            product_service = ProductRepositoryService(Path(args.state_root), args.runtime_id)
+            manifest = product_service.get_manifest()
+            if manifest is None:
+                status, data, exit_code = "NOT_FOUND", None, 3
+            else:
+                status, data, exit_code = "OK", manifest.model_dump(mode="json"), 0
         elif operation.startswith("product-runtime-"):
             composition = None
             if args.live_codex:

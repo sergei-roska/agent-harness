@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import ctypes
+import errno
+import hashlib
+import json
 import os
+import secrets
 import stat
 from pathlib import Path
 
@@ -11,12 +16,15 @@ from pydantic import TypeAdapter, ValidationError
 from agent_harness.contracts.common import OpaqueId
 from agent_harness.runtime.product_resources import (
     _STORE_FORMATS,
+    MAX_MANIFEST_BYTES,
     ProductManifestError,
     ProductResourceError,
+    ProductRuntimeManifest,
     ProductRuntimeManifestLoader,
     _check_resource_directories,
     _preflight_file,
     _preflight_sqlite,
+    _read_manifest,
     _safe_root,
     _validate_companions,
     derive_product_runtime_paths,
@@ -24,6 +32,7 @@ from agent_harness.runtime.product_resources import (
 from agent_harness.state.interfaces import SaveResult
 from agent_harness.state.product_catalog import (
     CatalogProfile,
+    ProductCatalogConflict,
     ProjectRepositoryRecord,
     StoredRole,
 )
@@ -134,6 +143,183 @@ class ProductRepositoryService:
             raise ProductRepositoryServiceInvalidInput("project_id is invalid") from error
         self._validate_existing_root(self._runtime_id)
         return self._catalog().get_repository(valid_id)
+
+    def save_manifest(self, manifest: ProductRuntimeManifest) -> str:
+        valid_manifest = self._validate_manifest(manifest)
+        payload = json.dumps(
+            valid_manifest.model_dump(mode="json"),
+            ensure_ascii=True,
+            separators=(",", ":"),
+            sort_keys=True,
+            allow_nan=False,
+        ).encode("ascii")
+        if len(payload) > MAX_MANIFEST_BYTES:
+            raise ProductRepositoryServiceInvalidInput("manifest exceeds the size limit")
+
+        store_identities = self._validate_existing_root(self._runtime_id)
+        existing = self._read_existing_manifest()
+        if existing is not None:
+            if existing[0] == payload:
+                return "unchanged"
+            raise ProductCatalogConflict("a different Product manifest already exists")
+
+        configuration = SQLiteConfigurationStore(
+            self._configuration_path,
+            existing_only=True,
+            read_only=True,
+            expected_identity=store_identities["configuration.sqlite"],
+        )
+        catalog = self._catalog()
+        self._validate_manifest_bindings(valid_manifest, configuration, catalog)
+        try:
+            self._publish_manifest(payload)
+        except FileExistsError:
+            existing = self._read_existing_manifest()
+            if existing is not None and existing[0] == payload:
+                return "unchanged"
+            raise ProductCatalogConflict("a different Product manifest already exists") from None
+        stored = self._read_existing_manifest()
+        if stored is None or stored[0] != payload:
+            raise ProductRepositoryServicePathError("published Product manifest did not verify")
+        return "created"
+
+    def get_manifest(self) -> ProductRuntimeManifest | None:
+        self._validate_existing_root(self._runtime_id)
+        existing = self._read_existing_manifest()
+        return None if existing is None else existing[1]
+
+    def _validate_manifest(self, manifest: ProductRuntimeManifest) -> ProductRuntimeManifest:
+        if not isinstance(manifest, ProductRuntimeManifest):
+            raise ProductRepositoryServiceInvalidInput("manifest is invalid")
+        try:
+            valid = ProductRuntimeManifest.model_validate(manifest.model_dump(mode="json"))
+        except (ValidationError, TypeError, ValueError) as error:
+            raise ProductRepositoryServiceInvalidInput("manifest is invalid") from error
+        if valid.runtime_id != self._runtime_id:
+            raise ProductRepositoryServiceInvalidInput("manifest Runtime ID does not match")
+        return valid
+
+    def _validate_manifest_bindings(
+        self,
+        manifest: ProductRuntimeManifest,
+        configuration: SQLiteConfigurationStore,
+        catalog: SQLiteProductCatalog,
+    ) -> None:
+        roles = catalog.list_roles()
+        latest_roles: dict[str, StoredRole] = {}
+        for candidate_role in roles:
+            role_definition = candidate_role.definition.role
+            previous = latest_roles.get(role_definition.role_id)
+            if previous is None or role_definition.revision > previous.definition.role.revision:
+                latest_roles[role_definition.role_id] = candidate_role
+        for binding in manifest.projects:
+            project = configuration.get_latest_project(binding.project_id)
+            if project is None or binding.role_id not in project.enabled_role_ids:
+                raise ProductRepositoryServiceInvalidInput(
+                    "manifest Role must be enabled in its existing Project"
+                )
+            latest_role = latest_roles.get(binding.role_id)
+            if (
+                latest_role is None
+                or latest_role.definition.status != "PRODUCT"
+                or latest_role.approval is None
+            ):
+                raise ProductRepositoryServiceInvalidInput(
+                    "manifest Role must have an approved PRODUCT revision"
+                )
+
+    def _read_existing_manifest(
+        self,
+    ) -> tuple[bytes, ProductRuntimeManifest] | None:
+        path = self._root / "product-runtime.json"
+        try:
+            payload, _identity = _read_manifest(self._root, self._root_identity)
+        except ProductManifestError as error:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                return None
+            except OSError as metadata_error:
+                raise ProductRepositoryServicePathError(
+                    "Product manifest metadata is unavailable"
+                ) from metadata_error
+            raise ProductRepositoryServicePathError(
+                "existing Product manifest is invalid or unsafe"
+            ) from error
+        try:
+            observation = ProductRuntimeManifestLoader(self._root).load(self._runtime_id)
+        except ProductManifestError as error:
+            raise ProductRepositoryServicePathError(
+                "existing Product manifest is invalid or unsafe"
+            ) from error
+        if hashlib.sha256(payload).hexdigest() != observation.digest:
+            raise ProductRepositoryServicePathError("Product manifest changed during read")
+        return payload, observation.manifest
+
+    def _publish_manifest(self, payload: bytes) -> None:
+        if os.name != "posix" or not hasattr(os, "O_NOFOLLOW"):
+            raise ProductRepositoryServicePathError(
+                "atomic Product manifest publication is unavailable"
+            )
+        root_fd = -1
+        temp_fd = -1
+        temp_name = f".product-runtime-{secrets.token_hex(16)}.tmp"
+        published = False
+        try:
+            root_fd = os.open(
+                self._root,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW,
+            )
+            root_info = os.fstat(root_fd)
+            if (root_info.st_dev, root_info.st_ino) != self._root_identity:
+                raise ProductRepositoryServicePathError("Product Runtime root identity changed")
+            temp_fd = os.open(
+                temp_name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=root_fd,
+            )
+            os.fchmod(temp_fd, 0o600)
+            temp_info = os.fstat(temp_fd)
+            if (
+                not stat.S_ISREG(temp_info.st_mode)
+                or temp_info.st_uid != os.getuid()
+                or stat.S_IMODE(temp_info.st_mode) != 0o600
+                or temp_info.st_nlink != 1
+            ):
+                raise ProductRepositoryServicePathError("temporary manifest is unsafe")
+            view = memoryview(payload)
+            while view:
+                written = os.write(temp_fd, view)
+                if written <= 0:
+                    raise OSError("manifest write made no progress")
+                view = view[written:]
+            os.fsync(temp_fd)
+            os.close(temp_fd)
+            temp_fd = -1
+            if _safe_root(self._root) != self._root_identity:
+                raise ProductRepositoryServicePathError("Product Runtime root identity changed")
+            _rename_file_noreplace(root_fd, temp_name, "product-runtime.json")
+            published = True
+            os.fsync(root_fd)
+        except FileExistsError:
+            raise
+        except ProductRepositoryServiceError:
+            raise
+        except OSError as error:
+            raise ProductRepositoryServicePathError(
+                "Product manifest could not be published safely"
+            ) from error
+        finally:
+            if temp_fd >= 0:
+                os.close(temp_fd)
+            if root_fd >= 0:
+                if not published:
+                    try:
+                        os.unlink(temp_name, dir_fd=root_fd)
+                    except FileNotFoundError:
+                        pass
+                os.close(root_fd)
 
     def preparation_status(
         self,
@@ -396,6 +582,36 @@ def _validate_existing_root(
         raise
     except (ProductResourceError, OSError, RuntimeError, ValueError) as error:
         raise ProductRepositoryServicePathError("Product Runtime root is unavailable") from error
+
+
+def _rename_file_noreplace(directory_fd: int, source: str, target: str) -> None:
+    try:
+        renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError as error:
+        raise ProductRepositoryServicePathError(
+            "atomic Product manifest publication is unavailable"
+        ) from error
+    renameat2.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+    ]
+    renameat2.restype = ctypes.c_int
+    result = renameat2(
+        directory_fd,
+        os.fsencode(source),
+        directory_fd,
+        os.fsencode(target),
+        1,
+    )
+    if result == 0:
+        return
+    error_number = ctypes.get_errno()
+    if error_number == errno.EEXIST:
+        raise FileExistsError(error_number, "Product manifest already exists", target)
+    raise OSError(error_number, "atomic Product manifest publication failed")
 
 
 __all__ = [

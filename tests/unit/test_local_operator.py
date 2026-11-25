@@ -36,15 +36,21 @@ from agent_harness.control_plane import product_catalog_operator_service as prod
 from agent_harness.runtime.empty_owner import EmptyOwnerCommandResult, EmptyOwnerInspection
 from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessInspection
-from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+from agent_harness.runtime.product_resources import (
+    ProductManifestProject,
+    ProductRuntimeManifest,
+    ProductRuntimeResourceFactory,
+)
 from agent_harness.state.interfaces import UnsupportedStorageFormat
 from agent_harness.state.product_catalog import (
     CatalogAgent,
     CatalogProfile,
     CatalogRole,
     ProjectRepositoryRecord,
+    RoleApprovalEvent,
 )
 from agent_harness.state.runtime_control import RuntimeControlHead
+from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
 from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 
 
@@ -143,6 +149,48 @@ def invoke(
 
 def encoded(model: object) -> dict[str, Any]:
     return cast(dict[str, Any], json.loads(model.model_dump_json()))  # type: ignore[attr-defined]
+
+
+def seed_synthetic_approved_manifest_binding(root: Path) -> ProductRuntimeManifest:
+    project_definition = ProjectDefinition(
+        project_id="project.manifest",
+        config_revision=1,
+        name="Manifest test",
+        workspace_ref="task-workspace",
+        project_type="test",
+        enabled_role_ids=("role.manifest",),
+    )
+    configuration = SQLiteConfigurationStore(root / "configuration.sqlite")
+    configuration.save_project_revision(project_definition, None)
+    catalog_path = root / "product-catalog.sqlite"
+    catalog = SQLiteProductCatalog(catalog_path, existing_only=True)
+    role = RoleDefinition(
+        role_id="role.manifest",
+        revision=1,
+        name="Synthetic manifest role",
+    )
+    catalog.put_role(CatalogRole(role=role, status="PRODUCT"), None)
+    event = RoleApprovalEvent(
+        role_id=role.role_id,
+        role_revision=role.revision,
+        sequence=1,
+        kind="APPROVED",
+        actor="actor.synthetic",
+        at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    with sqlite3.connect(catalog_path) as connection:
+        connection.execute(
+            "INSERT INTO role_events(role_id, role_revision, sequence, payload) "
+            "VALUES (?, ?, ?, ?)",
+            (role.role_id, role.revision, event.sequence, event.model_dump_json()),
+        )
+    return ProductRuntimeManifest(
+        format="agent-harness-product-runtime-v1",
+        runtime_id="runtime.operator",
+        projects=[
+            ProductManifestProject(project_id=project_definition.project_id, role_id=role.role_id),
+        ],
+    )
 
 
 def stop_owned_owner(root: Path) -> None:
@@ -810,6 +858,94 @@ def test_product_preparation_status_does_not_recreate_configuration_store_missin
     with pytest.raises(UnsupportedStorageFormat):
         service.preparation_status("project.operator")
     assert not configuration_path.exists()
+
+
+def test_product_manifest_operator_creates_once_reads_and_refuses_overwrite(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "product-root"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    manifest = seed_synthetic_approved_manifest_binding(root)
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite", existing_only=True)
+    role_before = catalog.get_role("role.manifest", 1)
+    assert role_before is not None and role_before.approval is not None
+    database_bytes = {path.name: path.read_bytes() for path in root.glob("*.sqlite")}
+    manifest_path = root / "product-runtime.json"
+    manifest_bytes = json.dumps(
+        manifest.model_dump(mode="json"),
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+        allow_nan=False,
+    ).encode("ascii")
+
+    invalid = ProductRuntimeManifest(
+        format="agent-harness-product-runtime-v1",
+        runtime_id="runtime.operator",
+        projects=[
+            ProductManifestProject(project_id="project.manifest", role_id="role.other"),
+        ],
+    )
+    status, response, _, _ = invoke(root, "product-manifest-save", {"manifest": encoded(invalid)})
+    assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
+    assert not manifest_path.exists()
+
+    status, response, _, _ = invoke(root, "product-manifest-save", {"manifest": encoded(manifest)})
+    assert status == 0 and response["data"] == {"result": "created"}
+    assert manifest_path.read_bytes() == manifest_bytes
+    assert stat.S_IMODE(manifest_path.stat().st_mode) == 0o600
+    assert manifest_path.stat().st_nlink == 1
+
+    status, response, _, _ = invoke(root, "product-manifest-read")
+    assert status == 0 and response["data"] == manifest.model_dump(mode="json")
+    status, response, _, _ = invoke(root, "product-manifest-save", {"manifest": encoded(manifest)})
+    assert status == 0 and response["data"] == {"result": "unchanged"}
+
+    different = ProductRuntimeManifest(
+        format="agent-harness-product-runtime-v1",
+        runtime_id="runtime.operator",
+        projects=[
+            ProductManifestProject(project_id="project.manifest", role_id="role.other"),
+        ],
+    )
+    status, response, _, _ = invoke(root, "product-manifest-save", {"manifest": encoded(different)})
+    assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
+    assert manifest_path.read_bytes() == manifest_bytes
+    assert catalog.get_role("role.manifest", 1) == role_before
+    assert {path.name: path.read_bytes() for path in root.glob("*.sqlite")} == database_bytes
+
+
+def test_product_manifest_operator_does_not_replace_a_concurrent_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "product-root"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    manifest = seed_synthetic_approved_manifest_binding(root)
+    service = product_catalog_service.ProductRepositoryService(root, "runtime.operator")
+    manifest_path = root / "product-runtime.json"
+    occupant = b"preserve concurrent manifest bytes"
+    original_rename = product_catalog_service._rename_file_noreplace
+
+    def publish_after_competitor(directory_fd: int, source: str, target: str) -> None:
+        descriptor = os.open(
+            target,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=directory_fd,
+        )
+        try:
+            os.write(descriptor, occupant)
+        finally:
+            os.close(descriptor)
+        original_rename(directory_fd, source, target)
+
+    monkeypatch.setattr(product_catalog_service, "_rename_file_noreplace", publish_after_competitor)
+    with pytest.raises(product_catalog_service.ProductRepositoryServicePathError):
+        service.save_manifest(manifest)
+    assert manifest_path.read_bytes() == occupant
+    assert not list(root.glob(".product-runtime-*.tmp"))
 
 
 def test_product_infrastructure_provision_discards_unpublished_partial_root(

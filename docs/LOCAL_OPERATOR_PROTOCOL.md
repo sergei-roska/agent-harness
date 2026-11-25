@@ -120,9 +120,21 @@ binding state. It omits instructions, Profile paths, credential-reference
 values and account-hash values; it reports only whether the latter two are set.
 It never reads Profile homes or authentication state. The result always reports startup readiness as `NOT_ASSESSED`; this is a
 status report, not a replacement for Product startup validation. A missing or
-invalid manifest, Role/Agent/Profile, repository setting, or requested snapshot
-is reported as incomplete. Provider configuration, credential usability, quota
-and checkout state remain unverified.
+invalid manifest, Role/Agent/Profile, or repository setting is reported as
+incomplete. Snapshot discovery remains unchecked. Provider configuration,
+credential usability, quota and checkout state remain unverified.
+
+The implementation also exposes `product-manifest-save` and
+`product-manifest-read`. Save accepts the strict `ProductRuntimeManifest` model
+and requires the manifest Runtime ID to match the CLI Runtime ID. It validates
+each binding against an existing Project with that Role ID already enabled and
+the latest catalog Role revision already approved as PRODUCT. Save does not
+write Project, catalog, Role, Agent, Profile, approval, snapshot or provider
+records. It creates the manifest only when absent, with same-directory atomic
+no-replace publication; exact canonical bytes retry as unchanged and different
+existing content is refused. Read takes no input and uses the existing safe
+manifest loader. This command is not a readiness or startup validator; Product
+START continues to perform complete resource and execution-basis checks.
 
 ## Output and exit status
 

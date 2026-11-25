@@ -6449,3 +6449,7 @@ Added `product-preparation-status` for a selected Project on an existing Product
 ## 353. M2 exact Developer policy admission pin (2026-11-25)
 
 Developer policy selection and direct broker lineage validation now require the policy SHA-256 to match the snapshot pin; absent and mismatched pins refuse before catalog restriction reads, adapter construction, workspace access, or retained binding setup. Non-Developer selection is unchanged. Focused private offline-composition and direct broker tests cover absent, mismatched and exact pins without dispatch. Ruff, format, scoped mypy and diff checks passed. No provider process or Task was run.
+
+## 354. M2 create-only Product manifest operator (2026-11-25)
+
+Added explicit manifest save/read for an existing Product root. Save requires the CLI-matching Runtime ID, an existing Project with the Role already enabled, and its latest approved PRODUCT catalog revision. It writes no Project or catalog records and atomically publishes only an absent `product-runtime.json`; exact retry is unchanged and conflicting existing content is refused. Product START remains authoritative for complete resource and basis validation. Focused tests use disposable synthetic approval facts without invoking Role approval, check byte preservation and concurrent no-replace publication, and perform no provider or Task action.

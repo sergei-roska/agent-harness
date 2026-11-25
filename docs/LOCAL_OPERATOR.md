@@ -2,7 +2,7 @@
 
 Status: independently accepted M1-05d2 local command boundary on 2026-10-25, extended with offline
 Product owner START/STOP, stopped-owner Attempt reconciliation, catalog settings,
-and preparation status.
+preparation status, and explicit Product manifest authoring.
 This module is a synchronous CLI facade over the accepted [local control service](LOCAL_CONTROL_SERVICE.md),
 [operator protocol](LOCAL_OPERATOR_PROTOCOL.md), and existing Product Runtime resources. Product
 catalog and preparation status commands use a separate existing-root facade and do not compose the
@@ -38,6 +38,8 @@ uv run --locked python -I -m agent_harness.control_plane.operator --state-root /
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-stage --input profile.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-read --input profile-read.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-preparation-status --input preparation-status.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-manifest-save --input manifest.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-manifest-read
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-inspect
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-start --input start.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-stop --input stop.json
@@ -173,6 +175,33 @@ checkout state, snapshot discovery, and full Product startup validation remain
 unchecked. The configuration database opens existing-only and read-only against
 the identity captured during Product root validation; a missing or replaced
 file is refused without initialization.
+
+### Authoring the Product Runtime manifest
+
+`product-manifest-save` accepts the strict manifest format and Runtime identity
+already required by Product START. For every binding it checks that the Project
+exists, the Project already enables the Role ID, and the latest catalog Role
+revision is PRODUCT and approved. It does not create or change Projects, Roles,
+Agents, Profiles, approvals, snapshots, or provider settings. Example:
+
+```json
+{
+  "manifest": {
+    "format": "agent-harness-product-runtime-v1",
+    "runtime_id": "runtime.main",
+    "projects": [
+      {"project_id": "project.example", "role_id": "role.example"}
+    ]
+  }
+}
+```
+
+Save creates `product-runtime.json` only when absent, using an atomic no-replace
+publish. An exact retry returns `unchanged`; a different existing manifest is
+refused without overwrite. `product-manifest-read` takes no input and uses the
+existing safe manifest loader. These commands do not claim start readiness:
+Product START still performs full resource validation, including Agent,
+repository, Profile and execution-basis eligibility.
 
 Product START defaults to `FIXED_FAKE_V1`. The explicit `--live-codex` option
 is available only on `product-runtime-start` and selects the owner-pinned
