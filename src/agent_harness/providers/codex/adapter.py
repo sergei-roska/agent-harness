@@ -813,6 +813,7 @@ class CodexAppServerAdapter:
                 policy,
                 bindings,
                 control.catalog,
+                control.grant_reader,
                 cast(Any, action_journal),
                 session.now,
                 session.stop,

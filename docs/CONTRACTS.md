@@ -60,6 +60,8 @@ An explicitly supplied global instruction bundle is embedded in each snapshot, s
 
 Every existing Developer control admission path now requires `snapshot.developer_tool_policy_sha256` to equal the selected `DeveloperToolPolicy.sha256`. Missing or different pins are refused before adapter construction or direct broker workspace/binding setup. This makes legacy unpinned Developer snapshots ineligible for mediated control; non-Developer admission is unchanged.
 
+Developer control settings and the broker also require an explicit synchronous current-policy digest reader keyed by exact Project and snapshot IDs. Admission and each existing live-permission boundary require that reader to return the pinned policy digest; absent, changed or unreadable current state refuses. The broker rechecks after command input copying before dispatch and before returning cached successful output, replacing a cached success with a denial when current policy or Role restrictions no longer permit it. This narrows stale-policy windows but is not an atomic revocation fence: authority may change after the last read. The private offline fixture requires an explicit reader; Product Runtime live composition does not wire one.
+
 ## Execution-record models (M0-02b)
 
 | Model | Fields and meaning |

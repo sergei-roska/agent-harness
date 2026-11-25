@@ -31,6 +31,13 @@ refuse missing or mismatched pins before provider handoff, workspace access, or 
 creation. Legacy snapshots without an explicit policy pin cannot enter mediated Developer control;
 ordinary non-Developer admission is unchanged.
 
+The existing control boundary also accepts only an explicit synchronous current-policy digest reader
+keyed by Project and snapshot. The broker rechecks the exact digest alongside current Role
+restrictions at its action boundaries, after command input copying and before returning cached
+successful output. A changed, absent or unreadable digest denies dispatch/output. This is not an
+atomic revocation fence; a policy can change after its final read. Only the private offline fixture
+can currently supply this reader; Product Runtime live composition remains unwired.
+
 ## Independent review and verification
 
 The independent final review approved the repaired final-tip boundary. It confirmed direct

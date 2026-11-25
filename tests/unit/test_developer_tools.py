@@ -127,6 +127,17 @@ class FakeCommandRunner:
         )
 
 
+class MemoryPolicyGrantReader:
+    def __init__(self) -> None:
+        self.digests: dict[tuple[str, str], str] = {}
+
+    def set_policy(self, policy: DeveloperToolPolicy) -> None:
+        self.digests[(policy.project_id, policy.snapshot_id)] = policy.sha256
+
+    def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None:
+        return self.digests.get((project_id, snapshot_id))
+
+
 class RevokingCatalog:
     def __init__(self, catalog: SQLiteProductCatalog) -> None:
         self.catalog = catalog
@@ -155,6 +166,7 @@ def fixture(
     journal: MemoryJournal | None = None,
     revoke_after_decision: bool = False,
     command_runner: FakeCommandRunner | None = None,
+    grant_reader: MemoryPolicyGrantReader | None = None,
 ) -> tuple[DeveloperTools, Path, DeveloperToolPolicy, MemoryJournal, SQLiteProductCatalog]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     workspace = tmp_path / "workspace"
@@ -241,6 +253,8 @@ def fixture(
         commands=commands,
     )
     snapshot = snapshot.model_copy(update={"developer_tool_policy_sha256": policy.sha256})
+    grant_reader = grant_reader or MemoryPolicyGrantReader()
+    grant_reader.set_policy(policy)
     action_journal = journal or MemoryJournal()
     broker = DeveloperTools(
         request=request,
@@ -249,6 +263,7 @@ def fixture(
         policy=policy,
         bindings=DeveloperToolBindings(bindings_root),
         catalog=selected_catalog,
+        grant_reader=grant_reader,
         action_journal=action_journal,
         clock=lambda: NOW,
         stop_event=asyncio.Event(),
@@ -575,6 +590,7 @@ async def test_persisted_action_is_not_replayed_by_a_new_broker(tmp_path: Path) 
         policy=policy,
         bindings=broker._bindings,
         catalog=broker._catalog,
+        grant_reader=broker._grant_reader,
         action_journal=journal,
         clock=lambda: NOW,
         stop_event=asyncio.Event(),
@@ -599,6 +615,7 @@ async def test_changed_policy_cannot_rebind_same_run(tmp_path: Path) -> None:
     changed_snapshot = broker._snapshot.model_copy(
         update={"developer_tool_policy_sha256": changed.sha256}
     )
+    cast(MemoryPolicyGrantReader, broker._grant_reader).set_policy(changed)
     with pytest.raises(DeveloperToolBindingConflict):
         DeveloperTools(
             request=broker._request,
@@ -607,6 +624,7 @@ async def test_changed_policy_cannot_rebind_same_run(tmp_path: Path) -> None:
             policy=changed,
             bindings=broker._bindings,
             catalog=broker._catalog,
+            grant_reader=broker._grant_reader,
             action_journal=broker._journal,
             clock=lambda: NOW,
             stop_event=asyncio.Event(),
@@ -684,6 +702,7 @@ async def test_broker_rejects_a_modified_developer_role_definition(tmp_path: Pat
             policy=policy,
             bindings=broker._bindings,
             catalog=broker._catalog,
+            grant_reader=broker._grant_reader,
             action_journal=journal,
             clock=lambda: NOW,
             stop_event=asyncio.Event(),
@@ -773,6 +792,88 @@ async def test_command_revocation_during_snapshot_copy_prevents_dispatch_and_cle
 
 
 @pytest.mark.asyncio
+async def test_changed_policy_during_command_snapshot_prevents_dispatch_and_effects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = CommandSpec(
+        command_id="test.run",
+        executable=Path(os.path.realpath("/usr/bin/true")),
+        arguments=(),
+        working_directory=Path("/workspace"),
+    )
+    runner = FakeCommandRunner()
+    grant_reader = MemoryPolicyGrantReader()
+    broker, workspace, policy, journal, _ = fixture(
+        tmp_path,
+        commands=(spec,),
+        command_runner=runner,
+        grant_reader=grant_reader,
+    )
+    create_snapshot = broker._create_snapshot
+
+    def create_then_change_grant() -> Path:
+        root = create_snapshot()
+        grant_reader.digests[(policy.project_id, policy.snapshot_id)] = "0" * 64
+        return root
+
+    monkeypatch.setattr(broker, "_create_snapshot", create_then_change_grant)
+    result = await broker.perform(
+        "call.run.changed-grant", "harness_run_command", {"command_id": "test.run"}
+    )
+
+    assert not result.success and result.action is not None
+    assert result.action.outcome == "FAILED"
+    assert result.action.dispatched_at is None
+    assert runner.roots == []
+    assert (workspace / "src" / "main.py").read_bytes() == b"print('ok')"
+    assert len(journal.entries) == 1 and journal.entries[0].kind == "INTENT"
+    assert list(broker._bindings.root.glob("harness-command-input-*")) == []
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_cached_success_is_not_returned_after_current_policy_changes(
+    tmp_path: Path,
+) -> None:
+    grant_reader = MemoryPolicyGrantReader()
+    broker, _, policy, _, _ = fixture(tmp_path, grant_reader=grant_reader)
+    first = await broker.perform("call.read.cached", "harness_read_file", {"path": "src/main.py"})
+    assert first.success and "print('ok')" in first.text
+
+    grant_reader.digests[(policy.project_id, policy.snapshot_id)] = "0" * 64
+    repeated = await broker.perform(
+        "call.read.cached", "harness_read_file", {"path": "src/main.py"}
+    )
+
+    assert not repeated.success
+    assert "print('ok')" not in repeated.text
+    assert repeated.action == first.action
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_broker_admission_requires_current_exact_policy_grant(tmp_path: Path) -> None:
+    grant_reader = MemoryPolicyGrantReader()
+    broker, workspace, policy, journal, _ = fixture(tmp_path, grant_reader=grant_reader)
+    grant_reader.digests[(policy.project_id, policy.snapshot_id)] = "0" * 64
+
+    with pytest.raises(DeveloperToolError, match="current Developer policy grant"):
+        DeveloperTools(
+            request=broker._request,
+            snapshot=broker._snapshot,
+            workspace=workspace,
+            policy=policy,
+            bindings=broker._bindings,
+            catalog=broker._catalog,
+            grant_reader=grant_reader,
+            action_journal=journal,
+            clock=lambda: NOW,
+            stop_event=asyncio.Event(),
+        )
+    await broker.close()
+
+
+@pytest.mark.asyncio
 async def test_stop_during_command_snapshot_prevents_dispatch_and_cleans_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -851,6 +952,7 @@ async def test_concurrent_brokers_only_dispatch_the_creator_of_local_claim(
         policy=policy,
         bindings=DeveloperToolBindings(first._bindings.root),
         catalog=first._catalog,
+        grant_reader=first._grant_reader,
         action_journal=journal,
         clock=lambda: NOW,
         stop_event=asyncio.Event(),

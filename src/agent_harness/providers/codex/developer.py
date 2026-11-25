@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_harness.contracts import AccountProfile, AgentDefinition, ConfigurationSnapshot
-from agent_harness.core.developer_tools import DeveloperToolPolicy
+from agent_harness.core.developer_tools import (
+    DeveloperPolicyGrantReader,
+    DeveloperToolPolicy,
+    current_policy_granted,
+)
 from agent_harness.roles.developer import DEVELOPER_REVISION, DEVELOPER_ROLE_ID, developer_role
 from agent_harness.state.developer_tool_bindings import DeveloperToolBindings
 from agent_harness.state.product_catalog import ProductCatalog
@@ -19,12 +23,15 @@ class DeveloperControlSettings:
     catalog: ProductCatalog
     binding_root: Path
     policies: tuple[DeveloperToolPolicy, ...]
+    grant_reader: DeveloperPolicyGrantReader
 
     def __post_init__(self) -> None:
         if not callable(getattr(self.catalog, "get_role", None)) or not callable(
             getattr(self.catalog, "get_live_restrictions", None)
         ):
             raise TypeError("catalog must provide Role and live restriction reads")
+        if not callable(getattr(self.grant_reader, "current_policy_sha256", None)):
+            raise TypeError("grant_reader must provide synchronous current policy digest reads")
         if not isinstance(self.binding_root, Path) or not self.binding_root.is_absolute():
             raise ValueError("binding_root must be an explicit absolute Path")
         if not isinstance(self.policies, tuple) or any(
@@ -66,7 +73,11 @@ def selected_developer_policy(
     if role != expected_role or profile.profile_id != agent.profile_id:
         return None
     policy = settings.policy_for(snapshot.project.project_id, snapshot.snapshot_id)
-    if policy is None or snapshot.developer_tool_policy_sha256 != policy.sha256:
+    if (
+        policy is None
+        or snapshot.developer_tool_policy_sha256 != policy.sha256
+        or not current_policy_granted(settings.grant_reader, policy)
+    ):
         return None
     try:
         stored = settings.catalog.get_role(DEVELOPER_ROLE_ID, DEVELOPER_REVISION)
@@ -90,6 +101,8 @@ def selected_developer_policy(
         or not restrictions.profile_present
         or not restrictions.profile_enabled
     ):
+        return None
+    if not current_policy_granted(settings.grant_reader, policy):
         return None
     return policy
 

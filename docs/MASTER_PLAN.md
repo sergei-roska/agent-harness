@@ -6453,3 +6453,7 @@ Developer policy selection and direct broker lineage validation now require the 
 ## 354. M2 create-only Product manifest operator (2026-11-25)
 
 Added explicit manifest save/read for an existing Product root. Save requires the CLI-matching Runtime ID, an existing Project with the Role already enabled, and its latest approved PRODUCT catalog revision. It writes no Project or catalog records and atomically publishes only an absent `product-runtime.json`; exact retry is unchanged and conflicting existing content is refused. Product START remains authoritative for complete resource and basis validation. Focused tests use disposable synthetic approval facts without invoking Role approval, check byte preservation and concurrent no-replace publication, and perform no provider or Task action.
+
+## 355. M2 dormant Developer grant rechecks (2026-11-25)
+
+Developer controls now require an explicit synchronous current-policy digest reader keyed by Project/snapshot. Selection and broker admission reject absent or changed policy; broker action checks repeat the exact digest alongside current Role restrictions, including after command input copying and before cached successful output. The private offline fixture requires this reader; live Product Runtime composition remains unwired. Offline tests cover policy change during command preparation, no command dispatch/workspace effect, and cached-output refusal. Focused tests, Ruff, format, scoped mypy and diff checks passed. No provider process or Task was run.

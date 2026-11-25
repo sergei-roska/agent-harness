@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from agent_harness.core.developer_tools import DeveloperToolPolicy
+from agent_harness.core.developer_tools import DeveloperPolicyGrantReader, DeveloperToolPolicy
 from agent_harness.providers.codex.cgroup_v2 import (
     CgroupSubtreePopulatedNonempty,
     CgroupV2ProfileScopeEntry,
@@ -116,6 +116,7 @@ class ProductOfflineComposition:
     _retained_processes: dict[int, asyncio.subprocess.Process] | None = None
     _developer_binding_root: Path | None = None
     _developer_policies: tuple[DeveloperToolPolicy, ...] = ()
+    _developer_grant_reader: DeveloperPolicyGrantReader | None = None
 
     def __post_init__(self) -> None:
         if self._launch_intents is None:
@@ -133,6 +134,12 @@ class ProductOfflineComposition:
             raise ValueError("offline Developer binding root must be an explicit absolute Path")
         if (self._developer_binding_root is None) != (not self._developer_policies):
             raise ValueError("offline Developer policy and binding root must be supplied together")
+        if (self._developer_grant_reader is None) != (not self._developer_policies):
+            raise ValueError("offline Developer policies require an explicit current grant reader")
+        if self._developer_grant_reader is not None and not callable(
+            getattr(self._developer_grant_reader, "current_policy_sha256", None)
+        ):
+            raise TypeError("offline Developer grant reader must expose current policy digests")
 
     def _developer_control_settings(self, catalog: Any) -> DeveloperControlSettings | None:
         """Build controls only from the explicit private offline fixture inputs."""
@@ -141,10 +148,12 @@ class ProductOfflineComposition:
         if not self._developer_policies:
             return None
         assert self._developer_binding_root is not None
+        assert self._developer_grant_reader is not None
         return DeveloperControlSettings(
             catalog=catalog,
             binding_root=self._developer_binding_root,
             policies=self._developer_policies,
+            grant_reader=self._developer_grant_reader,
         )
 
     def retain_launch_intent(

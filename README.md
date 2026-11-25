@@ -32,6 +32,10 @@ policy records, but no runtime control or execution path consumes them. See
 Developer control admission now requires an exact policy digest pin in the snapshot; legacy unpinned
 Developer snapshots refuse, while non-Developer admission is unchanged. See
 [MASTER_PLAN section 353](docs/MASTER_PLAN.md#353-m2-exact-developer-policy-admission-pin-2026-11-25).
+The private offline control seam also requires an explicit current-policy digest reader and
+rechecks it at selection and action boundaries, including before command dispatch and cached
+successful output. Product Runtime live composition remains unwired. See
+[MASTER_PLAN section 355](docs/MASTER_PLAN.md#355-m2-dormant-developer-grant-rechecks-2026-11-25).
 Task detail exposes a metadata-only review candidate when the selected result is unambiguous. A
 separate API reads its verified canonical report. The UI can show that report and explicitly approve
 or reject it; a rejected review closes the Task as FAILED. Exact decision retries retain their original

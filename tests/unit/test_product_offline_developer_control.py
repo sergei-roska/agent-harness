@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
 from test_product_runtime_resource_factory import (
     PROJECTS,
     RUNTIME,
@@ -47,6 +48,32 @@ class _CatalogStub:
         return None
 
 
+class _MemoryPolicyGrantReader:
+    def __init__(self, *policies: DeveloperToolPolicy) -> None:
+        self.digests = {
+            (policy.project_id, policy.snapshot_id): policy.sha256 for policy in policies
+        }
+
+    def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None:
+        return self.digests.get((project_id, snapshot_id))
+
+
+def test_private_offline_controls_require_explicit_current_policy_reader(tmp_path: Path) -> None:
+    binding_root = tmp_path / "developer-bindings"
+    binding_root.mkdir(mode=0o700)
+    policy = DeveloperToolPolicy(
+        project_id="project.offline",
+        snapshot_id="snapshot.offline",
+        files=WorkspaceFilePolicy(),
+    )
+
+    with pytest.raises(ValueError, match="explicit current grant reader"):
+        ProductOfflineComposition(
+            _developer_binding_root=binding_root,
+            _developer_policies=(policy,),
+        )
+
+
 def test_developer_controls_are_explicit_and_exclusive_to_offline_composition(
     tmp_path: Path,
 ) -> None:
@@ -64,6 +91,7 @@ def test_developer_controls_are_explicit_and_exclusive_to_offline_composition(
     composition = ProductOfflineComposition(
         _developer_binding_root=binding_root,
         _developer_policies=(policy,),
+        _developer_grant_reader=_MemoryPolicyGrantReader(policy),
     )
 
     settings = _offline_developer_control_settings(composition, catalog)
@@ -156,6 +184,7 @@ def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: P
     composition = ProductOfflineComposition(
         _developer_binding_root=binding_root,
         _developer_policies=(policy,),
+        _developer_grant_reader=_MemoryPolicyGrantReader(policy),
     )
     settings = composition._developer_control_settings(cast(ProductCatalog, catalog_facts))
     assert settings is not None
@@ -178,6 +207,11 @@ def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: P
     assert catalog_facts.reads == 0
     assert selected_developer_policy(settings, snapshot("0" * 64), agent, profile) is None
     assert catalog_facts.reads == 0
+    reader = cast(_MemoryPolicyGrantReader, settings.grant_reader)
+    reader.digests[(policy.project_id, policy.snapshot_id)] = "0" * 64
+    assert selected_developer_policy(settings, snapshot(policy.sha256), agent, profile) is None
+    assert catalog_facts.reads == 0
+    reader.digests[(policy.project_id, policy.snapshot_id)] = policy.sha256
     assert selected_developer_policy(settings, snapshot(policy.sha256), agent, profile) == policy
     assert catalog_facts.reads == 2
     non_developer = agent.model_copy(update={"role_id": "role.other"})
@@ -198,6 +232,7 @@ def test_startup_wires_offline_developer_controls_without_dispatch(tmp_path: Pat
     offline_composition = ProductOfflineComposition(
         _developer_binding_root=binding_root,
         _developer_policies=(policy,),
+        _developer_grant_reader=_MemoryPolicyGrantReader(policy),
     )
 
     generation = start_product_runtime(

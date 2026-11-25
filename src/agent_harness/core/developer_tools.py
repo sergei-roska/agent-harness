@@ -57,6 +57,12 @@ class _ReadableActionJournal(Protocol):
     async def get_live_actions(self) -> tuple[LiveActionEntry, ...]: ...
 
 
+class DeveloperPolicyGrantReader(Protocol):
+    """Read the currently granted policy digest for one exact Project/snapshot pair."""
+
+    def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None: ...
+
+
 class _CommandRunner(Protocol):
     async def run(self, command_id: str, input_directory: Path) -> CommandResult: ...
 
@@ -258,6 +264,14 @@ class DeveloperToolPolicy:
         return policy
 
 
+def current_policy_granted(reader: DeveloperPolicyGrantReader, policy: DeveloperToolPolicy) -> bool:
+    """Return false on absent, changed, or unreadable current policy state."""
+    try:
+        return reader.current_policy_sha256(policy.project_id, policy.snapshot_id) == policy.sha256
+    except Exception:
+        return False
+
+
 @dataclass(frozen=True, slots=True)
 class DeveloperToolResult:
     success: bool
@@ -277,12 +291,15 @@ class DeveloperTools:
         policy: DeveloperToolPolicy,
         bindings: DeveloperToolBindings,
         catalog: ProductCatalog,
+        grant_reader: DeveloperPolicyGrantReader,
         action_journal: _ReadableActionJournal,
         clock: Callable[[], datetime],
         stop_event: asyncio.Event,
         command_runner: _CommandRunner | None = None,
     ) -> None:
         self._validate_lineage(request, snapshot, policy)
+        if not current_policy_granted(grant_reader, policy):
+            raise DeveloperToolError("current Developer policy grant does not match the snapshot")
         if not isinstance(stop_event, asyncio.Event):
             raise TypeError("stop_event must be an asyncio.Event")
         if not callable(clock):
@@ -303,12 +320,17 @@ class DeveloperTools:
         self._policy = policy
         self._bindings = bindings
         self._catalog = catalog
+        self._grant_reader = grant_reader
         self._journal = action_journal
         self._clock = clock
         self._stop_event = stop_event
         self._command_runner = command_runner
         self._files = WorkspaceFiles(workspace, policy.files)
         try:
+            if not current_policy_granted(grant_reader, policy):
+                raise DeveloperToolError(
+                    "current Developer policy grant changed during broker admission"
+                )
             binding = bindings.pin(request.scope, request.snapshot_id, policy.policy_json)
         except BaseException:
             self._files.close()
@@ -335,6 +357,16 @@ class DeveloperTools:
             cached = self._cache.get(call_id)
             if cached is not None:
                 if cached[0] == signature:
+                    if cached[1].success:
+                        live_allowed, was_cancelled = await self._live_permits()
+                        if not live_allowed or was_cancelled or self._stop_event.is_set():
+                            result = DeveloperToolResult(
+                                False,
+                                "current authorization no longer permits the cached result",
+                                cached[1].action,
+                            )
+                            self._cache[call_id] = (signature, result)
+                            return result
                     return cached[1]
                 return DeveloperToolResult(False, "call ID was reused with different arguments")
             if self._closed:
@@ -545,7 +577,11 @@ class DeveloperTools:
             and role.definition.status == "PRODUCT"
             and role.approval is not None
         )
-        return bool(exact_role and restrictions.permits_attempt), cancelled
+        grant_allowed, was_cancelled = await _drain(
+            asyncio.to_thread(current_policy_granted, self._grant_reader, self._policy)
+        )
+        cancelled |= was_cancelled
+        return bool(grant_allowed and exact_role and restrictions.permits_attempt), cancelled
 
     async def _dispatch(
         self,

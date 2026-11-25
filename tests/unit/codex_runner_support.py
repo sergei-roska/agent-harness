@@ -49,6 +49,16 @@ AGENT = "agent.codex-runner"
 FAKE_SERVER = Path(__file__).resolve().parents[1] / "codex_fake_app_server.py"
 
 
+class _FixturePolicyGrantReader:
+    def __init__(self, policies: tuple[DeveloperToolPolicy, ...]) -> None:
+        self._digests = {
+            (policy.project_id, policy.snapshot_id): policy.sha256 for policy in policies
+        }
+
+    def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None:
+        return self._digests.get((project_id, snapshot_id))
+
+
 @dataclass
 class CodexRunnerEnv:
     base: Path
@@ -199,6 +209,7 @@ def build_codex_env(
             catalog=catalog,
             binding_root=bindings_root,
             policies=(developer_policy,),
+            grant_reader=_FixturePolicyGrantReader((developer_policy,)),
         )
     settings = CodexRunnerSettings(
         codex_binary=binary,
