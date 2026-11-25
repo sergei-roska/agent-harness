@@ -37,8 +37,8 @@ restrictions at its action boundaries, after command input copying and before re
 output. A changed, absent or unreadable digest denies dispatch/output. Cached successful, failed and
 ambiguous command results are all rechecked; caller cancellation during a drained check still raises
 cancellation and withholds the cached result. This is not an atomic revocation fence; a policy can
-change after its final read. Only the private offline fixture can currently supply this reader;
-Product Runtime live composition remains unwired.
+change after its final read. The private offline fixture and the pinned live composition
+(MASTER_PLAN section 363) supply this reader; the Developer Role is still not activated.
 
 The settings-backed fixture reader retains one immutable provider-settings observation and
 revalidates it on each lookup. It never adopts changed or replacement settings.
@@ -49,7 +49,8 @@ resource pin, independently of policy grants. Private offline Developer settings
 resources must use that path with exact mode `0700`. The broker rechecks the expected directory
 identity after awaited catalog and grant reads at permission boundaries, including after command
 input copying and before cached output. Explicit fixture paths without a resource pin retain their
-previous behavior. Live composition remains unwired.
+previous behavior. The pinned live composition derives these settings from the same pinned
+resources (MASTER_PLAN section 363); Role activation and live execution remain gated.
 
 Developer selection and broker admission also verify the exact snapshot provenance with
 `require_product_snapshot`, refusing any TEST_ONLY Role or Agent in that provenance, and pin the

@@ -91,8 +91,9 @@ observation, reloads the pinned source, and requires the parsed exact-key policy
 pinned observation before returning it. Missing keys return no digest; file changes, removal,
 invalid content, symlink replacement, atomically replaced files, and incoherent parsed observations
 fail closed. The reader never adopts a replacement observation. Only the private
-`ProductOfflineComposition` test seam accepts this reader; normal and live Product Runtime
-composition and operator paths remain unwired.
+`ProductOfflineComposition` test seam and the pinned `ProductLiveCodexComposition` accept this
+reader (MASTER_PLAN section 362); normal Product Runtime composition and operator paths remain
+unwired.
 
 Each policy entry is an object with the same exact fields as the canonical `policy_json` value. An
 empty default-deny policy has this shape:

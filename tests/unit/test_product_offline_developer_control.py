@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -25,15 +26,23 @@ from agent_harness.contracts import (
 from agent_harness.contracts.snapshot_digest import snapshot_sha256
 from agent_harness.core.developer_tools import DeveloperToolPolicy, current_policy_granted
 from agent_harness.core.product_runner import ProductRunner
+from agent_harness.core.product_runner_types import AdapterContext, CandidateAdmission
 from agent_harness.core.workspace_files import WorkspaceFilePolicy
+from agent_harness.providers.codex import runner as codex_runner
+from agent_harness.providers.codex.adapter import (
+    CodexAdapterSettings,
+    CodexRoleEnforcementUnavailableError,
+)
 from agent_harness.providers.codex.developer import (
     DeveloperControlSettings,
     selected_developer_policy,
 )
-from agent_harness.providers.codex.runner import CodexRunnerSettings
+from agent_harness.providers.codex.runner import CodexRunnerSettings, compose_codex_runner
 from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
+from agent_harness.runtime import product_generation
 from agent_harness.runtime.product_control import ProductRuntimeCommandService
 from agent_harness.runtime.product_generation import (
+    ProductRuntimeGeneration,
     ProductRuntimeGenerationError,
     _offline_developer_control_settings,
 )
@@ -42,6 +51,7 @@ from agent_harness.runtime.product_offline_composition import ProductOfflineComp
 from agent_harness.runtime.product_resources import (
     ProductProviderRuntimeConfigurationLoader,
     ProductProviderRuntimePolicyGrantReader,
+    ProductResourcePathError,
     ProductRuntimeResourceFactory,
 )
 from agent_harness.runtime.product_startup import start_product_runtime
@@ -74,6 +84,226 @@ class _MemoryPolicyGrantReader:
 
     def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None:
         return self.digests.get((project_id, snapshot_id))
+
+
+class _ApprovedDeveloperFacts:
+    """Synthetic read-only catalog facts for one approved, exactly pinned Developer snapshot."""
+
+    def __init__(
+        self,
+        *,
+        policy: DeveloperToolPolicy,
+        project: ProjectDefinition,
+        agent: AgentDefinition,
+        profile: AccountProfile,
+        approval: RoleApproval,
+        approved_at: datetime,
+    ) -> None:
+        self.policy = policy
+        self.project = project
+        self.agent = agent
+        self.profile = profile
+        self.approval = approval
+        self.approved_at = approved_at
+        self.reads = 0
+        self.current_approval: RoleApproval | None = approval
+        self.current_restriction_approval: RoleApproval | None = approval
+        self.agent_status = "PRODUCT"
+        self.stored = StoredRole(
+            definition=CatalogRole(role=developer_role(), status="PRODUCT"),
+            approval=approval,
+            approval_event_count=1,
+        )
+        self.restrictions = LiveRestrictions(
+            role_id=DEVELOPER_ROLE_ID,
+            role_revision=1,
+            profile_id=profile.profile_id,
+            profile_present=True,
+            profile_enabled=True,
+            allow_credit_use=False,
+            role_present=True,
+            role_status="PRODUCT",
+            role_approval=approval,
+            test_only_opt_in=False,
+            permits_attempt=True,
+            reasons=(),
+        )
+        pinned = self.snapshot(policy.sha256)
+        self.provenance = SnapshotProvenance(
+            project_id=policy.project_id,
+            snapshot_id=policy.snapshot_id,
+            snapshot_sha256=snapshot_sha256(pinned),
+            recorded_at=approved_at,
+            roles=(
+                ProvenanceRole(
+                    role_id=DEVELOPER_ROLE_ID,
+                    role_revision=1,
+                    status="PRODUCT",
+                    approval=approval,
+                ),
+            ),
+            agents=(
+                ProvenanceAgent(
+                    agent_id=agent.agent_id,
+                    agent_revision=agent.revision,
+                    role_id=agent.role_id,
+                    role_revision=agent.role_revision,
+                    profile_id=agent.profile_id,
+                    status="PRODUCT",
+                ),
+            ),
+        )
+
+    def snapshot(self, pin: str | None) -> ConfigurationSnapshot:
+        return ConfigurationSnapshot(
+            snapshot_id=self.policy.snapshot_id,
+            created_at=self.approved_at,
+            global_instructions=GlobalInstructionBundle(
+                bundle_id="global.offline", revision=1, text="Offline instructions"
+            ),
+            project=self.project,
+            roles=(developer_role(),),
+            agents=(self.agent,),
+            profiles=(self.profile,),
+            developer_tool_policy_sha256=pin,
+        )
+
+    def get_role(self, _role_id: str, _revision: int) -> StoredRole:
+        self.reads += 1
+        return self.stored.model_copy(
+            update={
+                "approval": self.current_approval,
+                "approval_event_count": (
+                    1 if self.current_approval is None else self.current_approval.sequence
+                ),
+            }
+        )
+
+    def get_live_restrictions(
+        self, _role_id: str, _revision: int, _profile_id: str
+    ) -> LiveRestrictions:
+        self.reads += 1
+        return self.restrictions.model_copy(
+            update={
+                "role_approval": self.current_restriction_approval,
+                "permits_attempt": self.current_restriction_approval is not None,
+            }
+        )
+
+    def get_provenance(self, project_id: str, snapshot_id: str) -> SnapshotProvenance | None:
+        provenance_key = (self.provenance.project_id, self.provenance.snapshot_id)
+        if (project_id, snapshot_id) == provenance_key:
+            return self.provenance
+        return None
+
+    def verify_provenance(self, provenance: SnapshotProvenance) -> None:
+        if (
+            provenance != self.provenance
+            or provenance.roles[0].approval != self.approval
+            or provenance.agents[0].status != self.agent_status
+        ):
+            raise ProvenanceClaimInvalid("synthetic snapshot provenance fact differs")
+
+
+def _approved_developer_facts(
+    policy: DeveloperToolPolicy,
+) -> tuple[_ApprovedDeveloperFacts, AgentDefinition, AccountProfile]:
+    profile = AccountProfile(
+        profile_id="profile.offline",
+        revision=1,
+        name="Offline Developer",
+        provider_id="provider.codex",
+    )
+    agent = AgentDefinition(
+        agent_id="agent.offline",
+        revision=1,
+        name="Developer",
+        role_id=DEVELOPER_ROLE_ID,
+        role_revision=1,
+        provider_id=profile.provider_id,
+        profile_id=profile.profile_id,
+    )
+    project = ProjectDefinition(
+        project_id=policy.project_id,
+        config_revision=1,
+        name="Offline project",
+        workspace_ref="task-workspace",
+        project_type="test",
+        enabled_role_ids=(DEVELOPER_ROLE_ID,),
+        enabled_agent_ids=(agent.agent_id,),
+    )
+    approved_at = datetime(2026, 11, 25, tzinfo=UTC)
+    approval = RoleApproval(
+        role_id=DEVELOPER_ROLE_ID,
+        role_revision=1,
+        sequence=1,
+        actor="offline-fact",
+        approved_at=approved_at,
+    )
+    facts = _ApprovedDeveloperFacts(
+        policy=policy,
+        project=project,
+        agent=agent,
+        profile=profile,
+        approval=approval,
+        approved_at=approved_at,
+    )
+    return facts, agent, profile
+
+
+def _live_developer_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[ProductRuntimeGeneration, Path, DeveloperToolPolicy, Path]:
+    """Start the pinned live composition with fake binary and manager ports; no process runs."""
+    root, command, _provider_digest, _initial_binding = _process_bound_start_inputs(tmp_path)
+    binding_root = root / "developer-tool-bindings"
+    binding_root.mkdir(mode=0o700)
+    policy = DeveloperToolPolicy(
+        project_id=PROJECTS[0],
+        snapshot_id="snapshot.live-developer-control",
+        files=WorkspaceFilePolicy(),
+    )
+    provider_value = json.loads((root / "product-provider-runtime.json").read_text("ascii"))
+    cast(dict[str, object], provider_value["settings"])["developer_policies"] = [
+        json.loads(policy.policy_json)
+    ]
+    _write_provider_runtime_config(root, cast(dict[str, object], provider_value))
+    launch_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding(
+        start_command_id=command.command_id
+    )
+    # The pinned release path and the real systemd manager are not present in tests; the fake
+    # binary and the offline manager capture stand in for them, and no process is spawned.
+    monkeypatch.setattr(
+        ProductLiveCodexComposition, "validate_binary", staticmethod(lambda _binary: None)
+    )
+    manager_capture = ProductOfflineComposition().capture_manager
+    monkeypatch.setattr(product_generation, "prelaunch_manager_root", manager_capture)
+    monkeypatch.setitem(
+        cast(Any, ProductRuntimeGeneration._prepare_process_bound_owner).__func__.__kwdefaults__,
+        "_manager_capture",
+        manager_capture,
+    )
+    generation = start_product_runtime(
+        root,
+        RUNTIME,
+        command.command_id,
+        expected_launch_binding=launch_binding,
+        _offline_composition=ProductLiveCodexComposition(),
+    )
+    return generation, binding_root, policy, root
+
+
+def _codex_runner_settings(generation: ProductRuntimeGeneration) -> CodexRunnerSettings:
+    runner = cast(ProductRunner, generation.bindings[0].runner)
+    factory = cast(Any, runner._adapter_factory)
+    closure = factory.__closure__
+    assert closure is not None
+    closure_values = dict(
+        zip(factory.__code__.co_freevars, (cell.cell_contents for cell in closure), strict=True)
+    )
+    settings = closure_values["settings"]
+    assert isinstance(settings, CodexRunnerSettings)
+    return settings
 
 
 def test_private_offline_controls_require_explicit_current_policy_reader(tmp_path: Path) -> None:
@@ -226,141 +456,9 @@ def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: P
     )
     binding_root = tmp_path / "developer-bindings"
     binding_root.mkdir(mode=0o700)
-    profile = AccountProfile(
-        profile_id="profile.offline",
-        revision=1,
-        name="Offline Developer",
-        provider_id="provider.codex",
-    )
-    agent = AgentDefinition(
-        agent_id="agent.offline",
-        revision=1,
-        name="Developer",
-        role_id=DEVELOPER_ROLE_ID,
-        role_revision=1,
-        provider_id=profile.provider_id,
-        profile_id=profile.profile_id,
-    )
-    project = ProjectDefinition(
-        project_id=policy.project_id,
-        config_revision=1,
-        name="Offline project",
-        workspace_ref="task-workspace",
-        project_type="test",
-        enabled_role_ids=(DEVELOPER_ROLE_ID,),
-        enabled_agent_ids=(agent.agent_id,),
-    )
-    approved_at = datetime(2026, 11, 25, tzinfo=UTC)
-    approval = RoleApproval(
-        role_id=DEVELOPER_ROLE_ID,
-        role_revision=1,
-        sequence=1,
-        actor="offline-fact",
-        approved_at=approved_at,
-    )
-
-    def snapshot(pin: str | None) -> ConfigurationSnapshot:
-        return ConfigurationSnapshot(
-            snapshot_id=policy.snapshot_id,
-            created_at=approved_at,
-            global_instructions=GlobalInstructionBundle(
-                bundle_id="global.offline", revision=1, text="Offline instructions"
-            ),
-            project=project,
-            roles=(developer_role(),),
-            agents=(agent,),
-            profiles=(profile,),
-            developer_tool_policy_sha256=pin,
-        )
-
-    class CatalogFacts:
-        def __init__(self) -> None:
-            self.reads = 0
-            self.current_approval = approval
-            self.current_restriction_approval = approval
-            self.agent_status = "PRODUCT"
-            self.stored = StoredRole(
-                definition=CatalogRole(role=developer_role(), status="PRODUCT"),
-                approval=approval,
-                approval_event_count=1,
-            )
-            self.restrictions = LiveRestrictions(
-                role_id=DEVELOPER_ROLE_ID,
-                role_revision=1,
-                profile_id=profile.profile_id,
-                profile_present=True,
-                profile_enabled=True,
-                allow_credit_use=False,
-                role_present=True,
-                role_status="PRODUCT",
-                role_approval=approval,
-                test_only_opt_in=False,
-                permits_attempt=True,
-                reasons=(),
-            )
-            pinned = snapshot(policy.sha256)
-            self.provenance = SnapshotProvenance(
-                project_id=policy.project_id,
-                snapshot_id=policy.snapshot_id,
-                snapshot_sha256=snapshot_sha256(pinned),
-                recorded_at=approved_at,
-                roles=(
-                    ProvenanceRole(
-                        role_id=DEVELOPER_ROLE_ID,
-                        role_revision=1,
-                        status="PRODUCT",
-                        approval=approval,
-                    ),
-                ),
-                agents=(
-                    ProvenanceAgent(
-                        agent_id=agent.agent_id,
-                        agent_revision=agent.revision,
-                        role_id=agent.role_id,
-                        role_revision=agent.role_revision,
-                        profile_id=agent.profile_id,
-                        status="PRODUCT",
-                    ),
-                ),
-            )
-
-        def get_role(self, _role_id: str, _revision: int) -> StoredRole:
-            self.reads += 1
-            return self.stored.model_copy(
-                update={
-                    "approval": self.current_approval,
-                    "approval_event_count": (
-                        1 if self.current_approval is None else self.current_approval.sequence
-                    ),
-                }
-            )
-
-        def get_live_restrictions(
-            self, _role_id: str, _revision: int, _profile_id: str
-        ) -> LiveRestrictions:
-            self.reads += 1
-            return self.restrictions.model_copy(
-                update={
-                    "role_approval": self.current_restriction_approval,
-                    "permits_attempt": self.current_restriction_approval is not None,
-                }
-            )
-
-        def get_provenance(self, project_id: str, snapshot_id: str) -> SnapshotProvenance | None:
-            provenance_key = (self.provenance.project_id, self.provenance.snapshot_id)
-            if (project_id, snapshot_id) == provenance_key:
-                return self.provenance
-            return None
-
-        def verify_provenance(self, provenance: SnapshotProvenance) -> None:
-            if (
-                provenance != self.provenance
-                or provenance.roles[0].approval != approval
-                or provenance.agents[0].status != self.agent_status
-            ):
-                raise ProvenanceClaimInvalid("synthetic snapshot provenance fact differs")
-
-    catalog_facts = CatalogFacts()
+    catalog_facts, agent, profile = _approved_developer_facts(policy)
+    approval = catalog_facts.approval
+    snapshot = catalog_facts.snapshot
     composition = ProductOfflineComposition(
         _developer_binding_root=binding_root,
         _developer_policies=(policy,),
@@ -498,3 +596,137 @@ def test_startup_wires_offline_developer_controls_without_dispatch(tmp_path: Pat
         assert offline_composition._retained_processes == {}
     finally:
         generation._owner_lock.close()
+
+
+def test_live_codex_startup_wires_pinned_developer_controls_from_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generation, binding_root, policy, _root = _live_developer_generation(tmp_path, monkeypatch)
+    try:
+        settings = _codex_runner_settings(generation).developer_control
+        assert isinstance(settings, DeveloperControlSettings)
+        assert settings.catalog is generation.resources.catalog
+        assert settings.binding_root == binding_root
+        assert (
+            settings.expected_binding_root_identity
+            == generation.resources.developer_binding_root_identity
+        )
+        assert settings.policies == (policy,)
+        assert (
+            settings.grant_reader.current_policy_sha256(policy.project_id, policy.snapshot_id)
+            == policy.sha256
+        )
+        # The live catalog has no approved Developer: an unpinned and a pinned candidate are
+        # both refused by the existing checks, and no ledger entry or adapter is created.
+        runner = cast(Any, generation.bindings[0].runner)
+        facts, agent, profile = _approved_developer_facts(policy)
+        with pytest.raises(CodexRoleEnforcementUnavailableError):
+            runner._candidate_admission(facts.snapshot(None), agent, profile)
+        with pytest.raises(CodexRoleEnforcementUnavailableError):
+            runner._candidate_admission(facts.snapshot(policy.sha256), agent, profile)
+        assert tuple(binding_root.iterdir()) == ()
+    finally:
+        generation._owner_lock.close()
+
+
+@dataclass(frozen=True)
+class _AdmittedLiveDeveloper:
+    generation: ProductRuntimeGeneration
+    binding_root: Path
+    provider_config: Path
+    policy: DeveloperToolPolicy
+    facts: _ApprovedDeveloperFacts
+    agent: AgentDefinition
+    profile: AccountProfile
+    pinned: ConfigurationSnapshot
+    approved: DeveloperControlSettings
+    admission: CandidateAdmission
+    built: list[CodexAdapterSettings]
+
+
+def _admit_approved_live_developer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> _AdmittedLiveDeveloper:
+    """Admit one approved, exactly pinned live Developer up to the fake adapter constructor."""
+    generation, binding_root, policy, root = _live_developer_generation(tmp_path, monkeypatch)
+    codex = _codex_runner_settings(generation)
+    live_control = codex.developer_control
+    assert live_control is not None
+    # Only the catalog facts are synthetic; the policy, binding root and grant reader are the
+    # live-derived settings, and the existing admission and factory code runs unchanged.
+    facts, agent, profile = _approved_developer_facts(policy)
+    approved = replace(live_control, catalog=cast(ProductCatalog, facts))
+    composition = compose_codex_runner(
+        replace(codex, developer_control=approved),
+        profile_lookup=lambda _profile_id: profile,
+    )
+    pinned = facts.snapshot(policy.sha256)
+    built: list[CodexAdapterSettings] = []
+
+    def recording_adapter(adapter_settings: CodexAdapterSettings) -> object:
+        built.append(adapter_settings)
+        return object()
+
+    monkeypatch.setattr(codex_runner, "CodexAppServerAdapter", recording_adapter)
+    composition.candidate_admission(pinned, agent, profile)
+    composition.adapter_factory(
+        AdapterContext(
+            task_key=cast(Any, None),
+            agent=agent,
+            profile=profile,
+            workspace_resolver=lambda _ref: binding_root,
+            snapshot=pinned,
+        )
+    )
+    assert len(built) == 1
+    assert built[0].developer_control is approved
+    return _AdmittedLiveDeveloper(
+        generation=generation,
+        binding_root=binding_root,
+        provider_config=root / "product-provider-runtime.json",
+        policy=policy,
+        facts=facts,
+        agent=agent,
+        profile=profile,
+        pinned=pinned,
+        approved=approved,
+        admission=composition.candidate_admission,
+        built=built,
+    )
+
+
+def test_live_codex_refuses_pinned_developer_after_settings_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admitted = _admit_approved_live_developer(tmp_path, monkeypatch)
+    try:
+        # Changed provider settings: the pinned digest is no longer granted.
+        provider_value = json.loads(admitted.provider_config.read_text("ascii"))
+        cast(dict[str, object], provider_value["settings"])["developer_policies"] = []
+        _write_provider_runtime_config(
+            admitted.provider_config.parent, cast(dict[str, object], provider_value)
+        )
+        with pytest.raises(CodexRoleEnforcementUnavailableError):
+            admitted.admission(admitted.pinned, admitted.agent, admitted.profile)
+        assert len(admitted.built) == 1
+    finally:
+        admitted.generation._owner_lock.close()
+
+
+def test_live_codex_refuses_pinned_developer_after_ledger_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admitted = _admit_approved_live_developer(tmp_path, monkeypatch)
+    try:
+        # Replaced ledger directory: the live grant reader fails on the fixed identity first.
+        admitted.binding_root.rmdir()
+        admitted.binding_root.mkdir(mode=0o700)
+        with pytest.raises(ProductResourcePathError):
+            admitted.approved.grant_reader.current_policy_sha256(
+                admitted.policy.project_id, admitted.policy.snapshot_id
+            )
+        with pytest.raises(CodexRoleEnforcementUnavailableError):
+            admitted.admission(admitted.pinned, admitted.agent, admitted.profile)
+        assert len(admitted.built) == 1
+    finally:
+        admitted.generation._owner_lock.close()

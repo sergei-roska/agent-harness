@@ -11,12 +11,13 @@ import threading
 import uuid
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
 from agent_harness.contracts import AccountProfile
 from agent_harness.contracts.runtime import RuntimeOwnerIdentity
+from agent_harness.core.developer_tools import DeveloperPolicyGrantReader
 from agent_harness.core.product_dispatch import GenerationDispatchHandoff
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import (
@@ -131,7 +132,7 @@ def _offline_developer_control_settings(
     catalog: ProductCatalog,
     resources: ProductRuntimeResources | None = None,
 ) -> DeveloperControlSettings | None:
-    """Keep Developer policy wiring exclusive to the private fake composition."""
+    """Return Developer controls only for the private fake composition (None otherwise)."""
     from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
 
     if type(offline_composition) is not ProductOfflineComposition:
@@ -197,6 +198,38 @@ def _product_resource_developer_control_settings(
     )
     revalidate()
     return settings
+
+
+@dataclass(frozen=True, slots=True)
+class _LedgerCheckedGrantReader:
+    """Refuse a live Developer grant read when the fixed ledger directory identity changed."""
+
+    resources: ProductRuntimeResources
+    reader: DeveloperPolicyGrantReader
+
+    def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None:
+        self.resources.validate_storage()
+        return self.reader.current_policy_sha256(project_id, snapshot_id)
+
+
+def _owner_developer_control_settings(
+    offline_composition: object,
+    resources: ProductRuntimeResources,
+) -> DeveloperControlSettings | None:
+    """Live composition derives Developer controls from pinned resources; offline is unchanged."""
+    from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
+
+    if type(offline_composition) is not ProductLiveCodexComposition:
+        return _offline_developer_control_settings(
+            offline_composition, resources.catalog, resources
+        )
+    settings = _product_resource_developer_control_settings(resources)
+    if settings is None:
+        return None
+    return replace(
+        settings,
+        grant_reader=_LedgerCheckedGrantReader(resources, settings.grant_reader),
+    )
 
 
 def _resolve_owner_profile_pin(
@@ -987,9 +1020,7 @@ class ProductRuntimeGeneration:
                 cli_version=provider.settings.cli_version,
                 scope=provider.settings.scope,
                 client_limits=provider.settings.client_limits,
-                developer_control=_offline_developer_control_settings(
-                    offline_composition, resources.catalog, resources
-                ),
+                developer_control=_owner_developer_control_settings(offline_composition, resources),
                 process_use_capsule=capsule,
                 process_use_journal=resources.invocations,
             )
