@@ -634,6 +634,11 @@ class ProductRuntimeGeneration:
                         if codex_composition is not None
                         else _fake_quota_observer
                     ),
+                    candidate_admission=(
+                        codex_composition.candidate_admission
+                        if codex_composition is not None
+                        else None
+                    ),
                     settings=(
                         codex_composition.runner_settings if codex_composition is not None else None
                     ),

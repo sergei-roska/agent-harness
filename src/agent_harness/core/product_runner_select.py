@@ -15,6 +15,7 @@ from datetime import datetime
 
 from agent_harness.contracts import AccountProfile, AgentDefinition, ConfigurationSnapshot
 from agent_harness.core.product_runner_types import (
+    CandidateAdmission,
     NoEligibleAgent,
     QuotaObservationFailure,
     QuotaObserver,
@@ -74,6 +75,7 @@ async def select_agent(
     hints: Collection[datetime] = (),
     attempted_profiles: set[str] | None = None,
     seen_accounts: set[str] | None = None,
+    candidate_admission: CandidateAdmission | None = None,
 ) -> Selection | NoEligibleAgent | QuotaObservationFailure:
     """Pick the first eligible Agent, observing lazily in priority order.
 
@@ -82,6 +84,7 @@ async def select_agent(
     restricts the candidates to one Agent. `hints` seeds the earliest-reset search with hints the
     caller already holds. The observation of a candidate is skipped when the catalog does not
     permit an Attempt for it, and the restrictions are read once more after the observation.
+    `candidate_admission` may refuse a candidate by raising; it runs before the observation.
     """
     excluded_accounts = {account_key(catalog, snapshot, item) for item in exclude_profile_ids}
     pinned_profiles = {profile.profile_id: profile for profile in snapshot.profiles}
@@ -110,6 +113,8 @@ async def select_agent(
             continue
         if not profile_matches_snapshot(catalog, agent.profile_id, profile):
             continue
+        if candidate_admission is not None:
+            candidate_admission(snapshot, agent, profile)
         # Remember known identities before observing so failures and unusable values are
         # still one observation per profile/account in this selection round.
         attempted.add(agent.profile_id)

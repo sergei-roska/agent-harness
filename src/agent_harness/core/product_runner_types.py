@@ -96,6 +96,9 @@ class ProductOwnerRequestPort(Protocol):
 AdapterFactory = Callable[[AdapterContext], ProviderAdapter]
 """Construct one adapter without starting a provider process or submitting work."""
 
+CandidateAdmission = Callable[[ConfigurationSnapshot, AgentDefinition, AccountProfile], None]
+"""Refuse a candidate Agent by raising, before any quota observation is requested."""
+
 
 @dataclass(frozen=True)
 class BoundaryProof:
@@ -307,6 +310,7 @@ __all__ = [
     "AdapterContext",
     "AdapterFactory",
     "BoundaryProof",
+    "CandidateAdmission",
     "ProcessBoundaryContext",
     "ProcessBoundaryProofV2",
     "ProcessBoundaryRequest",

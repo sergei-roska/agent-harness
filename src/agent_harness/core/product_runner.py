@@ -98,6 +98,7 @@ from agent_harness.core.product_runner_types import (
     AdapterContext,
     AdapterFactory,
     BoundaryProof,
+    CandidateAdmission,
     NoEligibleAgent,
     ProcessBoundary,
     ProcessBoundaryContext,
@@ -343,6 +344,7 @@ class ProductRunner(ReviewerWorkflowMixin):
         workspaces: WorkspaceManager,
         adapter_factory: AdapterFactory,
         quota_observer: QuotaObserver,
+        candidate_admission: CandidateAdmission | None = None,
         settings: ProductRunnerSettings | None = None,
         authorizer: ActionAuthorizer | None = None,
         clock: Callable[[], datetime] | None = None,
@@ -383,6 +385,7 @@ class ProductRunner(ReviewerWorkflowMixin):
         self._workspaces = workspaces
         self._adapter_factory = adapter_factory
         self._observer = quota_observer
+        self._candidate_admission = candidate_admission
         self._settings = settings if settings is not None else ProductRunnerSettings()
         self._authorizer = authorizer
         self._clock = clock
@@ -2817,6 +2820,7 @@ class ProductRunner(ReviewerWorkflowMixin):
             hints=tuple(hints),
             attempted_profiles=attempted_profiles,
             seen_accounts=seen_accounts,
+            candidate_admission=self._candidate_admission,
         )
 
     async def _quota_exclusions(self, bundle: ExecutionBundle) -> dict[str, datetime]:

@@ -345,3 +345,29 @@ async def test_approved_developer_role_refuses_before_step_attempt_invocation_or
     assert stored.bundle.attempts == ()
     assert env.invocation_store.get_invocation_for_attempt(scope, "attempt.1.1") is None
     assert not env.received_log.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not USER_MANAGER_AVAILABLE, reason="no disposable systemd user manager")
+async def test_unpinned_developer_candidate_is_refused_before_quota_observation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = build_codex_env(tmp_path, role_definition=developer_role())
+    observed: list[str] = []
+
+    async def available(profile_id: str) -> QuotaReading:
+        observed.append(profile_id)
+        return reading()
+
+    monkeypatch.setattr(env.runner, "_observer", available)
+    key = await env.runner.submit(
+        task_id="task.developer-unpinned",
+        goal="Must not observe quota.",
+        acceptance_criteria=("Quota is not observed for an unpinned Developer Agent.",),
+        snapshot_id="snapshot.codex-runner",
+    )
+
+    with pytest.raises(CodexRoleEnforcementUnavailableError):
+        await env.runner.run(key)
+
+    assert observed == []

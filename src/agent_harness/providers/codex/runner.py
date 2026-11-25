@@ -11,12 +11,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from agent_harness.contracts import AccountProfile
+from agent_harness.contracts import AccountProfile, AgentDefinition, ConfigurationSnapshot
 from agent_harness.contracts.providers import QuotaObservation
 from agent_harness.core.product_runner_types import (
     AdapterContext,
     AdapterFactory,
     BoundaryProof,
+    CandidateAdmission,
     ProcessBoundary,
     ProductRunnerSettings,
     QuotaObserver,
@@ -48,6 +49,7 @@ from agent_harness.providers.codex.quota import (
     scoped_quota_settings,
 )
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
+from agent_harness.roles.developer import DEVELOPER_ROLE_ID
 from agent_harness.runtime.product_process_use_requests import OwnerProcessUsePort
 from agent_harness.state.invocations import ProcessUseJournalStore
 
@@ -71,6 +73,26 @@ LIVE_VERIFICATION = {
 
 class CodexCompositionRefused(ValueError):
     """The explicit Codex composition inputs are not within the verified table."""
+
+
+def _require_developer_admission(
+    control: DeveloperControlSettings | None,
+    snapshot: ConfigurationSnapshot | None,
+    agent: AgentDefinition,
+    profile: AccountProfile,
+) -> None:
+    """Refuse a Developer Agent without its exact current pinned policy. Reads no quota."""
+    if agent.role_id != DEVELOPER_ROLE_ID:
+        return
+    policy = (
+        selected_developer_policy(control, snapshot, agent, profile)
+        if control is not None and snapshot is not None
+        else None
+    )
+    if policy is None:
+        raise CodexRoleEnforcementUnavailableError(
+            agent.role_id, agent.role_revision, profile.profile_id
+        )
 
 
 @dataclass(frozen=True)
@@ -118,6 +140,7 @@ class CodexRunnerComposition:
     observe_quota: QuotaObserver
     process_boundary: ProcessBoundary
     runner_settings: ProductRunnerSettings
+    candidate_admission: CandidateAdmission
 
 
 def compose_codex_runner(
@@ -159,19 +182,9 @@ def compose_codex_runner(
         ):
             raise CodexCompositionRefused("selected Agent and Profile are not Codex lineage")
         checked_profile(context.profile.profile_id, expected=context.profile)
-        if context.agent.role_id == "role.developer":
-            control = settings.developer_control
-            policy = (
-                selected_developer_policy(control, context.snapshot, context.agent, context.profile)
-                if control is not None and context.snapshot is not None
-                else None
-            )
-            if policy is None:
-                raise CodexRoleEnforcementUnavailableError(
-                    context.agent.role_id,
-                    context.agent.role_revision,
-                    context.profile.profile_id,
-                )
+        _require_developer_admission(
+            settings.developer_control, context.snapshot, context.agent, context.profile
+        )
         expected_account_hash = None
         if account_hash_lookup is not None:
             try:
@@ -195,6 +208,11 @@ def compose_codex_runner(
                 expected_account_id_sha256=expected_account_hash,
             )
         )
+
+    def candidate_admission(
+        snapshot: ConfigurationSnapshot, agent: AgentDefinition, profile: AccountProfile
+    ) -> None:
+        _require_developer_admission(settings.developer_control, snapshot, agent, profile)
 
     async def observe_quota(
         profile_id: str,
@@ -276,4 +294,5 @@ def compose_codex_runner(
             max_unverified_failure_retries=1,
             non_provider_errors=(CodexNonProviderError,),
         ),
+        candidate_admission=candidate_admission,
     )

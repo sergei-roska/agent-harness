@@ -251,6 +251,7 @@ def build_codex_env(
         workspaces=workspaces,
         adapter_factory=composition.adapter_factory,
         quota_observer=composition.observe_quota,
+        candidate_admission=composition.candidate_admission,
         process_boundary=composition.process_boundary,
         settings=composition.runner_settings,
         authorizer=allow_action,
