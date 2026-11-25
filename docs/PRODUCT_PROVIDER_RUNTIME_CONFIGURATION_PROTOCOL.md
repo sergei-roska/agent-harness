@@ -104,13 +104,20 @@ empty default-deny policy has this shape:
 }
 ```
 
-Every string value is nonempty ASCII of at most 4096 bytes and contains no NUL. Path values are
-absolute and contain no `..` component. The CLI version must equal the one code-owned supported
-version. All duration values are finite and in `(0, 3600]` seconds, except `poll_interval`, which
-is in `[0.001, 60]`. Client integer bounds are exact: `max_line_bytes` and `stderr_ring_bytes` are
-in `[1, 16777216]`; `max_buffered_notifications` is in `[1, 4096]`, and their product is at most
-`1073741824`; `max_pending_calls` and `max_abandoned_calls` are in `[1, 4096]`; and
-`max_concurrent_server_requests` is in `[1, 256]`. JSON integer fields reject booleans and floats.
+For the Codex process-setting fields above, every string is nonempty ASCII of at most 4096 bytes
+and contains no NUL. Their path values are absolute and contain no `..` component. The CLI version
+must equal the one code-owned supported version. All duration values are finite and in
+`(0, 3600]` seconds, except `poll_interval`, which is in `[0.001, 60]`. Client integer bounds are
+exact: `max_line_bytes` and `stderr_ring_bytes` are in `[1, 16777216]`; `max_buffered_notifications`
+is in `[1, 4096]`, and their product is at most `1073741824`; `max_pending_calls` and
+`max_abandoned_calls` are in `[1, 4096]`; and `max_concurrent_server_requests` is in `[1, 256]`.
+JSON integer fields reject booleans and floats.
+
+Developer policy values use the field-specific `WorkspaceFilePolicy` and `CommandSpec` contracts:
+workspace file prefixes are canonical relative paths; executable and working-directory paths are
+absolute and canonical; runtime roots are restricted by `CommandSpec`; and command arguments may
+be empty or Unicode but cannot contain NUL. The complete provider settings file remains bounded to
+65536 bytes.
 
 Profile IDs and Project/profile membership do not come from this file. A later Codex composition
 must derive them from validated Product catalog/configuration records and require each selected

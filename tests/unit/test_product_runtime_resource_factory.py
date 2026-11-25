@@ -948,6 +948,14 @@ def test_provider_runtime_settings_retain_bounded_developer_policy_records(
     assert observation.settings.developer_policies == (policy,)
     assert observation.settings.developer_policies[0].policy_json == policy.policy_json
 
+    unsafe_policy = json.loads(policy.policy_json)
+    unsafe_files = cast(dict[str, object], unsafe_policy["files"])
+    unsafe_files["read_prefixes"] = ["../outside"]
+    settings["developer_policies"] = [unsafe_policy]
+    _write_provider_runtime_config(root, value)
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        product_resources.ProductProviderRuntimeConfigurationLoader(root).load()
+
     settings["developer_policies"] = [json.loads(policy.policy_json)] * 33
     _write_provider_runtime_config(root, value)
     with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):

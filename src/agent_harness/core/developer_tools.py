@@ -192,16 +192,21 @@ class DeveloperToolPolicy:
             },
             "file policy",
         )
-        files = WorkspaceFilePolicy(
-            read_prefixes=_policy_string_tuple(file_values["read_prefixes"], "read_prefixes"),
-            write_prefixes=_policy_string_tuple(file_values["write_prefixes"], "write_prefixes"),
-            denied_read_paths=_policy_string_tuple(
-                file_values["denied_read_paths"], "denied_read_paths"
-            ),
-            protected_write_paths=_policy_string_tuple(
-                file_values["protected_write_paths"], "protected_write_paths"
-            ),
-        )
+        try:
+            files = WorkspaceFilePolicy(
+                read_prefixes=_policy_string_tuple(file_values["read_prefixes"], "read_prefixes"),
+                write_prefixes=_policy_string_tuple(
+                    file_values["write_prefixes"], "write_prefixes"
+                ),
+                denied_read_paths=_policy_string_tuple(
+                    file_values["denied_read_paths"], "denied_read_paths"
+                ),
+                protected_write_paths=_policy_string_tuple(
+                    file_values["protected_write_paths"], "protected_write_paths"
+                ),
+            )
+        except WorkspaceFileError:
+            raise ValueError("file policy paths are invalid") from None
         raw_commands = fields["commands"]
         if type(raw_commands) is not list:
             raise ValueError("commands must be an array")
