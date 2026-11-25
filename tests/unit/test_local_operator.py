@@ -590,6 +590,7 @@ def test_product_infrastructure_provision_creates_empty_non_start_ready_root(
             "runner-quota-waits",
             "runner-quota-observation-retries",
             "projects",
+            "developer-tool-bindings",
         )
     )
     catalog = SQLiteProductCatalog(root / "product-catalog.sqlite")

@@ -141,7 +141,12 @@ class ProductOfflineComposition:
         ):
             raise TypeError("offline Developer grant reader must expose current policy digests")
 
-    def _developer_control_settings(self, catalog: Any) -> DeveloperControlSettings | None:
+    def _developer_control_settings(
+        self,
+        catalog: Any,
+        *,
+        expected_binding_root_identity: tuple[int, int, int, int] | None = None,
+    ) -> DeveloperControlSettings | None:
         """Build controls only from the explicit private offline fixture inputs."""
         if self._fixed_identity != "PRODUCT_OFFLINE_FAKE_COMPOSITION_V1":
             raise ValueError("offline composition identity changed")
@@ -154,6 +159,7 @@ class ProductOfflineComposition:
             binding_root=self._developer_binding_root,
             policies=self._developer_policies,
             grant_reader=self._developer_grant_reader,
+            expected_binding_root_identity=expected_binding_root_identity,
         )
 
     def retain_launch_intent(

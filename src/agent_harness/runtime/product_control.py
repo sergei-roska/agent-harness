@@ -20,6 +20,7 @@ from agent_harness.runtime.product_resources import (
     ProductResourceStoreError,
     ProductRuntimeManifestLoader,
     _check_resource_directories,
+    _developer_tool_bindings_identity,
     _preflight_file,
     _preflight_owner_lock,
     _preflight_sqlite,
@@ -60,6 +61,10 @@ class ProductRuntimeCommandService:
             self._manifest: ProductManifestObservation = self._manifest_loader.load(runtime_id)
             self._provider_runtime_loader = ProductProviderRuntimeConfigurationLoader(state_root)
             self._root_identity = _safe_root(state_root)
+            paths = derive_product_runtime_paths(state_root)
+            self._developer_binding_root_identity = _developer_tool_bindings_identity(
+                paths.developer_tool_bindings
+            )
             self._control_path = state_root / "runtime-control.sqlite"
             self._control_identity = _preflight_file(self._control_path)
             _preflight_sqlite(
@@ -282,6 +287,11 @@ class ProductRuntimeCommandService:
             if set(_resource_directory_paths(paths, project_ids)) != set(directory_identities):
                 raise ProductResourcePathError("fixed Product Runtime directory set changed")
             owner_lock_identity = _preflight_owner_lock(self._state_root / "runtime-owner.lock")
+            if (
+                _developer_tool_bindings_identity(paths.developer_tool_bindings)
+                != self._developer_binding_root_identity
+            ):
+                raise ProductResourcePathError("Developer binding directory identity changed")
             resource_digest = product_runtime_resource_digest(
                 runtime_id=self._runtime_id,
                 project_ids=project_ids,
@@ -294,6 +304,7 @@ class ProductRuntimeCommandService:
                 database_identities=database_identities,
                 owner_lock_identity=owner_lock_identity,
                 directory_identities=directory_identities,
+                developer_binding_root_identity=self._developer_binding_root_identity,
             )
             return ProductRuntimeLaunchBinding(
                 root_device=root_device,
@@ -316,6 +327,12 @@ class ProductRuntimeCommandService:
         try:
             if _safe_root(self._state_root) != self._root_identity:
                 raise ProductResourcePathError("state root identity changed")
+            paths = derive_product_runtime_paths(self._state_root)
+            if (
+                _developer_tool_bindings_identity(paths.developer_tool_bindings)
+                != self._developer_binding_root_identity
+            ):
+                raise ProductResourcePathError("Developer binding directory identity changed")
             self._manifest_loader.revalidate(self._manifest)
             if _preflight_file(self._control_path) != self._control_identity:
                 raise ProductResourceStoreError("Runtime control identity changed")

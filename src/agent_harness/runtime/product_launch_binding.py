@@ -15,6 +15,7 @@ from agent_harness.contracts.runtime import RuntimeExecutionBasis
 _MAX_IDENTITY_VALUE = 2**64 - 1
 _OPAQUE_ID = TypeAdapter(OpaqueId)
 _RESOURCE_FORMAT = "agent-harness-product-fixed-resource-v4"
+_RESOURCE_FORMAT_WITH_DEVELOPER_BINDINGS = "agent-harness-product-fixed-resource-v5"
 _STORE_NAMES = (
     "artifacts.sqlite",
     "configuration.sqlite",
@@ -84,6 +85,7 @@ def product_runtime_resource_digest(
     database_identities: Mapping[str, tuple[int, int]],
     owner_lock_identity: tuple[int, int, int, int],
     directory_identities: Mapping[str, tuple[int, int, int, int]],
+    developer_binding_root_identity: tuple[int, int, int, int] | None = None,
 ) -> str:
     """Return the canonical digest of one fixed Product Runtime resource set."""
     _validate_opaque_id(runtime_id, "Runtime ID")
@@ -105,14 +107,20 @@ def product_runtime_resource_digest(
         raise ValueError("fixed directory identity set is invalid")
     for directory_identity in directory_identities.values():
         _validate_metadata_identity(directory_identity)
+    if developer_binding_root_identity is not None:
+        _validate_metadata_identity(developer_binding_root_identity)
 
     payload = {
-        "binding_format": 4,
+        "binding_format": 4 if developer_binding_root_identity is None else 5,
         "directories": [
             _metadata_identity(name, directory_identities[name])
             for name in sorted(directory_identities)
         ],
-        "format": _RESOURCE_FORMAT,
+        "format": (
+            _RESOURCE_FORMAT
+            if developer_binding_root_identity is None
+            else _RESOURCE_FORMAT_WITH_DEVELOPER_BINDINGS
+        ),
         "manifest": {
             "device": manifest_identity[0],
             "inode": manifest_identity[1],
@@ -132,6 +140,10 @@ def product_runtime_resource_digest(
             for name in _STORE_NAMES
         ],
     }
+    if developer_binding_root_identity is not None:
+        payload["developer_tool_bindings"] = _metadata_identity(
+            "developer-tool-bindings", developer_binding_root_identity
+        )
     canonical = json.dumps(
         payload,
         ensure_ascii=True,

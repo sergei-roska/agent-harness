@@ -25,6 +25,7 @@ class DeveloperControlSettings:
     binding_root: Path
     policies: tuple[DeveloperToolPolicy, ...]
     grant_reader: DeveloperPolicyGrantReader
+    expected_binding_root_identity: tuple[int, int, int, int] | None = None
 
     def __post_init__(self) -> None:
         if not callable(getattr(self.catalog, "get_role", None)) or not callable(
@@ -39,6 +40,15 @@ class DeveloperControlSettings:
             not isinstance(policy, DeveloperToolPolicy) for policy in self.policies
         ):
             raise TypeError("policies must be an immutable tuple of DeveloperToolPolicy values")
+        if self.expected_binding_root_identity is not None and (
+            not isinstance(self.expected_binding_root_identity, tuple)
+            or len(self.expected_binding_root_identity) != 4
+            or any(
+                type(value) is not int or value < 0 for value in self.expected_binding_root_identity
+            )
+            or self.expected_binding_root_identity[3] > 0o7777
+        ):
+            raise ValueError("expected binding root identity is invalid")
         keys = tuple((policy.project_id, policy.snapshot_id) for policy in self.policies)
         if len(keys) != len(set(keys)):
             raise ValueError("Developer policies must be unique per Project and snapshot")
@@ -55,7 +65,10 @@ class DeveloperControlSettings:
 
     def open_bindings(self) -> DeveloperToolBindings:
         """Open the explicit retained binding root only when a Developer Attempt starts."""
-        return DeveloperToolBindings(self.binding_root)
+        return DeveloperToolBindings(
+            self.binding_root,
+            expected_identity=self.expected_binding_root_identity,
+        )
 
 
 def selected_developer_policy(

@@ -607,6 +607,7 @@ class DeveloperTools:
     async def _live_permits(self) -> tuple[bool, bool]:
         cancelled = False
         try:
+            self._bindings.validate_identity()
             role, was_cancelled = await _drain(
                 asyncio.to_thread(
                     self._catalog.get_role, DEVELOPER_ROLE_ID, developer_role().revision

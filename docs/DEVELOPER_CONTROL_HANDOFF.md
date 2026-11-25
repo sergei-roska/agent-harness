@@ -43,6 +43,13 @@ Product Runtime live composition remains unwired.
 The settings-backed fixture reader retains one immutable provider-settings observation and
 revalidates it on each lookup. It never adopts changed or replacement settings.
 
+New Product roots provision a fixed private `developer-tool-bindings` directory. Existing roots
+observe it without creation; when present, its physical identity is part of the parent/child v5
+resource pin, independently of policy grants. Private offline Developer settings from pinned
+resources must use that path. The broker rechecks the expected directory identity at permission
+boundaries, including after command input copying and before cached output. Explicit fixture paths
+without a resource pin retain their previous behavior. Live composition remains unwired.
+
 Developer selection and broker admission also verify the exact snapshot provenance with
 `require_product_snapshot`, refusing any TEST_ONLY Role or Agent in that provenance, and pin the
 Developer approval event. The current stored Role approval and profile restriction approval must

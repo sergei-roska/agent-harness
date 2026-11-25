@@ -31,6 +31,7 @@ from agent_harness.providers.codex.developer import (
 )
 from agent_harness.providers.codex.runner import CodexRunnerSettings
 from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
+from agent_harness.runtime.product_control import ProductRuntimeCommandService
 from agent_harness.runtime.product_generation import _offline_developer_control_settings
 from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
 from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
@@ -330,10 +331,13 @@ def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: P
 
 
 def test_startup_wires_offline_developer_controls_without_dispatch(tmp_path: Path) -> None:
-    root, command, provider_digest, launch_binding = _process_bound_start_inputs(tmp_path)
-    snapshot_id = "snapshot.offline-developer-control"
-    binding_root = tmp_path / "developer-bindings"
+    root, command, _provider_digest, _initial_launch_binding = _process_bound_start_inputs(tmp_path)
+    binding_root = root / "developer-tool-bindings"
     binding_root.mkdir(mode=0o700)
+    launch_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding(
+        start_command_id=command.command_id
+    )
+    snapshot_id = "snapshot.offline-developer-control"
     policy = DeveloperToolPolicy(
         project_id=PROJECTS[0],
         snapshot_id=snapshot_id,
@@ -378,6 +382,10 @@ def test_startup_wires_offline_developer_controls_without_dispatch(tmp_path: Pat
         assert settings is not None
         assert settings.catalog is generation.resources.catalog
         assert settings.binding_root == binding_root
+        assert (
+            settings.expected_binding_root_identity
+            == generation.resources.developer_binding_root_identity
+        )
         assert settings.policies == (policy,)
         assert tuple(binding_root.iterdir()) == ()
         assert offline_composition._retained_processes == {}

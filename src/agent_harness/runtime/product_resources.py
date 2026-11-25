@@ -815,6 +815,7 @@ class ProductRuntimePaths:
     runner_quota_waits: Path
     runner_quota_observation_retries: Path
     projects: Path
+    developer_tool_bindings: Path
 
     def project_workspace_root(self, project_id: str) -> Path:
         try:
@@ -843,7 +844,58 @@ def derive_product_runtime_paths(state_root: Path) -> ProductRuntimePaths:
         runner_quota_waits=state_root / "runner-quota-waits",
         runner_quota_observation_retries=state_root / "runner-quota-observation-retries",
         projects=state_root / "projects",
+        developer_tool_bindings=state_root / "developer-tool-bindings",
     )
+
+
+def _developer_tool_bindings_identity(
+    path: Path,
+) -> tuple[int, int, int, int] | None:
+    """Observe an optional fixed Developer ledger directory without creating it."""
+    root_identity = _safe_root(path.parent)
+    try:
+        named = path.lstat()
+    except FileNotFoundError:
+        if _safe_root(path.parent) != root_identity:
+            raise ProductResourcePathError("Developer binding parent identity changed")
+        return None
+    except OSError as error:
+        raise ProductResourcePathError("Developer binding directory cannot be checked") from error
+    if (
+        not stat.S_ISDIR(named.st_mode)
+        or named.st_uid != os.getuid()
+        or named.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    ):
+        raise ProductResourcePathError("Developer binding directory metadata is unsafe")
+    descriptor: int | None = None
+    try:
+        descriptor = os.open(
+            path,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW,
+        )
+        opened = os.fstat(descriptor)
+        current = path.lstat()
+        identity = (opened.st_dev, opened.st_ino, opened.st_uid, stat.S_IMODE(opened.st_mode))
+        if (
+            not stat.S_ISDIR(opened.st_mode)
+            or identity
+            != (current.st_dev, current.st_ino, current.st_uid, stat.S_IMODE(current.st_mode))
+            or (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino)
+            or opened.st_uid != os.getuid()
+            or opened.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            or _safe_root(path.parent) != root_identity
+        ):
+            raise ProductResourcePathError("Developer binding directory identity changed")
+        return identity
+    except ProductResourceError:
+        raise
+    except OSError as error:
+        raise ProductResourcePathError(
+            "Developer binding directory cannot be opened safely"
+        ) from error
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
 
 
 @dataclass(frozen=True)
@@ -1033,6 +1085,7 @@ class ProductRuntimeResources:
     paths: ProductRuntimePaths
     root_device: int
     root_inode: int
+    developer_binding_root_identity: tuple[int, int, int, int] | None
     database_identities: tuple[tuple[str, int, int], ...]
     directory_identities: tuple[tuple[str, int, int, int, int], ...]
     manifest_loader: ProductRuntimeManifestLoader
@@ -1064,6 +1117,11 @@ class ProductRuntimeResources:
         self.validate_storage()
 
     def validate_storage(self) -> None:
+        if (
+            _developer_tool_bindings_identity(self.paths.developer_tool_bindings)
+            != self.developer_binding_root_identity
+        ):
+            raise ProductResourcePathError("Developer binding directory identity changed")
         _verify_pins(
             self.paths,
             (self.root_device, self.root_inode),
@@ -1293,6 +1351,7 @@ class ProductRuntimeResources:
                 name: (device, inode, owner, mode)
                 for name, device, inode, owner, mode in self.directory_identities
             },
+            developer_binding_root_identity=self.developer_binding_root_identity,
         )
 
 
@@ -1379,15 +1438,28 @@ class ProductRuntimeResourceFactory:
             )
 
         project_ids = tuple(binding.project_id for binding in observation.manifest.projects)
+        developer_binding_root_identity = _developer_tool_bindings_identity(
+            paths.developer_tool_bindings
+        )
         directory_identities = _check_resource_directories(paths, project_ids, allow_missing=False)
         _verify_pins(paths, root_identity, identities, project_ids, directory_identities)
 
         def construct(factory: Callable[[], _T]) -> _T:
             _verify_pins(paths, root_identity, identities, project_ids, directory_identities)
+            if (
+                _developer_tool_bindings_identity(paths.developer_tool_bindings)
+                != developer_binding_root_identity
+            ):
+                raise ProductResourcePathError("Developer binding directory identity changed")
             try:
                 return factory()
             finally:
                 _verify_pins(paths, root_identity, identities, project_ids, directory_identities)
+                if (
+                    _developer_tool_bindings_identity(paths.developer_tool_bindings)
+                    != developer_binding_root_identity
+                ):
+                    raise ProductResourcePathError("Developer binding directory identity changed")
 
         try:
             configuration = construct(lambda: SQLiteConfigurationStore(paths.configuration))
@@ -1519,6 +1591,7 @@ class ProductRuntimeResourceFactory:
             paths=paths,
             root_device=root_identity[0],
             root_inode=root_identity[1],
+            developer_binding_root_identity=developer_binding_root_identity,
             database_identities=tuple(
                 (name, identity[0], identity[1]) for name, identity in identities.items()
             ),

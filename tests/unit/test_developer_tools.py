@@ -5,6 +5,7 @@ import errno
 import hashlib
 import json
 import os
+import stat
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -301,6 +302,8 @@ def fixture(
     revoke_after_decision: bool = False,
     command_runner: FakeCommandRunner | None = None,
     grant_reader: MemoryPolicyGrantReader | None = None,
+    expected_binding_root_identity: tuple[int, int, int, int] | None = None,
+    pin_binding_root: bool = False,
 ) -> tuple[DeveloperTools, Path, DeveloperToolPolicy, MemoryJournal, ProductCatalog]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     workspace = tmp_path / "workspace"
@@ -312,6 +315,14 @@ def fixture(
     bindings_root = tmp_path / "bindings"
     bindings_root.mkdir(mode=0o700)
     bindings_root.chmod(0o700)
+    if pin_binding_root and expected_binding_root_identity is None:
+        info = bindings_root.stat()
+        expected_binding_root_identity = (
+            info.st_dev,
+            info.st_ino,
+            info.st_uid,
+            stat.S_IMODE(info.st_mode),
+        )
 
     provider_id = "provider.codex"
     profile = AccountProfile(
@@ -383,7 +394,10 @@ def fixture(
         snapshot=snapshot,
         workspace=workspace,
         policy=policy,
-        bindings=DeveloperToolBindings(bindings_root),
+        bindings=DeveloperToolBindings(
+            bindings_root,
+            expected_identity=expected_binding_root_identity,
+        ),
         catalog=selected_catalog,
         grant_reader=grant_reader,
         action_journal=action_journal,
@@ -914,6 +928,43 @@ async def test_command_revocation_during_snapshot_copy_prevents_dispatch_and_cle
     assert result.action.dispatched_at is None
     assert runner.roots == []
     assert list(broker._bindings.root.glob("harness-command-input-*")) == []
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_launch_pinned_binding_root_change_after_copy_prevents_command_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = CommandSpec(
+        command_id="test.run",
+        executable=Path(os.path.realpath("/usr/bin/true")),
+        arguments=(),
+        working_directory=Path("/workspace"),
+    )
+    runner = FakeCommandRunner()
+    broker, _, _, _, _ = fixture(
+        tmp_path,
+        commands=(spec,),
+        command_runner=runner,
+        pin_binding_root=True,
+    )
+    bindings_root = broker._bindings.root
+    copied = tmp_path / "prepared-command-input"
+    copied.mkdir(mode=0o700)
+
+    def replace_root_after_copy() -> Path:
+        bindings_root.rename(tmp_path / "bindings.moved")
+        bindings_root.mkdir(mode=0o700)
+        return copied
+
+    monkeypatch.setattr(broker, "_create_snapshot", replace_root_after_copy)
+    result = await broker.perform(
+        "call.pinned-root", "harness_run_command", {"command_id": "test.run"}
+    )
+
+    assert not result.success
+    assert runner.roots == []
+    assert not copied.exists()
     await broker.close()
 
 

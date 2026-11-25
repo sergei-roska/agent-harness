@@ -49,7 +49,8 @@ uv run --locked python -I -m agent_harness.control_plane.operator --state-root /
 
 `product-runtime-provision` is an explicit, offline infrastructure checkpoint
 for one absent state-root path. It creates the current empty Product stores,
-owner lock, and fixed shared directories in a private sibling staging directory,
+owner lock, fixed shared directories, and the empty private `developer-tool-bindings`
+directory in a private sibling staging directory,
 then publishes the complete directory atomically without replacing an existing
 target. It does not create a manifest, Project, repository binding, Role, Agent,
 profile, credential, Task, or provider configuration. Its response reports

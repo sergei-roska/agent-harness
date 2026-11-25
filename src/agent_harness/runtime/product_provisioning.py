@@ -19,6 +19,7 @@ from agent_harness.runtime.product_resources import (
     _STORE_FORMATS,
     ProductRuntimePaths,
     _check_resource_directories,
+    _developer_tool_bindings_identity,
     _preflight_file,
     _preflight_sqlite,
     derive_product_runtime_paths,
@@ -136,6 +137,7 @@ def _initialize_empty_root(paths: ProductRuntimePaths, runtime_id: str) -> None:
     paths.runner_quota_waits.mkdir(mode=0o700)
     paths.runner_quota_observation_retries.mkdir(mode=0o700)
     paths.projects.mkdir(mode=0o700)
+    paths.developer_tool_bindings.mkdir(mode=0o700)
 
     configuration = SQLiteConfigurationStore(paths.configuration)
     SQLiteProductCatalog(paths.product_catalog, test_only_opt_in=False)
@@ -170,6 +172,8 @@ def _validate_initialized_root(paths: ProductRuntimePaths, runtime_id: str) -> N
         identity = _preflight_file(path)
         _preflight_sqlite(path, identity, store_format, runtime_id)
     _check_resource_directories(paths, (), allow_missing=False)
+    if _developer_tool_bindings_identity(paths.developer_tool_bindings) is None:
+        raise ProductRuntimeProvisionError("Developer binding directory is missing")
     lock = paths.state_root / "runtime-owner.lock"
     info = lock.lstat()
     if (

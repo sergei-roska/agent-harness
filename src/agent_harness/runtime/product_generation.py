@@ -126,14 +126,26 @@ def _current_account_hash(resources: ProductRuntimeResources, profile_id: str) -
 
 
 def _offline_developer_control_settings(
-    offline_composition: object, catalog: ProductCatalog
+    offline_composition: object,
+    catalog: ProductCatalog,
+    resources: ProductRuntimeResources | None = None,
 ) -> DeveloperControlSettings | None:
     """Keep Developer policy wiring exclusive to the private fake composition."""
     from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
 
     if type(offline_composition) is not ProductOfflineComposition:
         return None
-    return offline_composition._developer_control_settings(catalog)
+    expected_identity = None if resources is None else resources.developer_binding_root_identity
+    if expected_identity is not None and offline_composition._developer_policies:
+        assert resources is not None
+        if offline_composition._developer_binding_root != resources.paths.developer_tool_bindings:
+            raise ProductRuntimeGenerationError(
+                "Developer binding root differs from the fixed launch-pinned directory"
+            )
+    return offline_composition._developer_control_settings(
+        catalog,
+        expected_binding_root_identity=expected_identity,
+    )
 
 
 def _resolve_owner_profile_pin(
@@ -920,7 +932,7 @@ class ProductRuntimeGeneration:
                 scope=provider.settings.scope,
                 client_limits=provider.settings.client_limits,
                 developer_control=_offline_developer_control_settings(
-                    offline_composition, resources.catalog
+                    offline_composition, resources.catalog, resources
                 ),
                 process_use_capsule=capsule,
                 process_use_journal=resources.invocations,

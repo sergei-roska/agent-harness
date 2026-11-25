@@ -65,9 +65,21 @@ class DeveloperToolAuthorization:
 class DeveloperToolBindings:
     """Create-only policy bindings under an explicit private directory."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        expected_identity: tuple[int, int, int, int] | None = None,
+    ) -> None:
         if not isinstance(root, Path) or not root.is_absolute():
             raise DeveloperToolBindingError("binding root must be an absolute path")
+        if expected_identity is not None and (
+            not isinstance(expected_identity, tuple)
+            or len(expected_identity) != 4
+            or any(type(value) is not int or value < 0 for value in expected_identity)
+            or expected_identity[3] > 0o7777
+        ):
+            raise DeveloperToolBindingError("binding root identity is invalid")
         root_text = str(root)
         if os.path.realpath(root_text) != root_text:
             raise DeveloperToolBindingError("binding root must be canonical and contain no symlink")
@@ -77,6 +89,14 @@ class DeveloperToolBindings:
                 raise DeveloperToolBindingError("binding root must be an owned directory")
             if info.st_mode & 0o022:
                 raise DeveloperToolBindingError("binding root has unsafe write permissions")
+            actual_identity = (
+                info.st_dev,
+                info.st_ino,
+                info.st_uid,
+                stat.S_IMODE(info.st_mode),
+            )
+            if expected_identity is not None and actual_identity != expected_identity:
+                raise DeveloperToolBindingError("binding root identity does not match launch pin")
             self._fd = os.open(
                 root_text, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
             )
@@ -86,8 +106,10 @@ class DeveloperToolBindings:
             raise DeveloperToolBindingError("binding root cannot be opened safely") from None
         self._root = root_text
         self._identity = (info.st_dev, info.st_ino)
+        self._expected_identity = expected_identity
         self._closed = False
         self._lock = threading.RLock()
+        self._ensure_open()
 
     def __enter__(self) -> DeveloperToolBindings:
         self._ensure_open()
@@ -98,6 +120,10 @@ class DeveloperToolBindings:
         """Return the explicit Harness-owned directory selected at construction."""
         self._ensure_open()
         return Path(self._root)
+
+    def validate_identity(self) -> None:
+        """Recheck the opened directory against its path and optional launch pin."""
+        self._ensure_open()
 
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         self.close()
@@ -476,6 +502,26 @@ class DeveloperToolBindings:
             or (current.st_dev, current.st_ino) != self._identity
             or current.st_uid != os.geteuid()
             or current.st_mode & 0o022
+            or (
+                self._expected_identity is not None
+                and (
+                    descriptor.st_dev,
+                    descriptor.st_ino,
+                    descriptor.st_uid,
+                    stat.S_IMODE(descriptor.st_mode),
+                )
+                != self._expected_identity
+            )
+            or (
+                self._expected_identity is not None
+                and (
+                    current.st_dev,
+                    current.st_ino,
+                    current.st_uid,
+                    stat.S_IMODE(current.st_mode),
+                )
+                != self._expected_identity
+            )
         ):
             self._force_close()
             raise DeveloperToolBindingError("binding root identity changed")

@@ -1,3 +1,4 @@
+import stat
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -79,6 +80,27 @@ def test_binding_root_symlink_and_replacement_are_refused(tmp_path: Path) -> Non
     try:
         with pytest.raises(DeveloperToolBindingError):
             bindings.pin(scope(), "snapshot.one", policy_json())
+    finally:
+        bindings.close()
+
+
+def test_binding_root_checks_launch_pinned_identity(tmp_path: Path) -> None:
+    root = tmp_path / "bindings"
+    root.mkdir(mode=0o700)
+    info = root.stat()
+    pinned = (info.st_dev, info.st_ino, info.st_uid, stat.S_IMODE(info.st_mode))
+    bindings = DeveloperToolBindings(root, expected_identity=pinned)
+    try:
+        bindings.validate_identity()
+        with pytest.raises(DeveloperToolBindingError, match="launch pin"):
+            DeveloperToolBindings(
+                root,
+                expected_identity=(info.st_dev, info.st_ino + 1, info.st_uid, 0o700),
+            )
+        root.rename(tmp_path / "bindings.moved")
+        root.mkdir(mode=0o700)
+        with pytest.raises(DeveloperToolBindingError, match="identity changed"):
+            bindings.validate_identity()
     finally:
         bindings.close()
 

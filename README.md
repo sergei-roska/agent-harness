@@ -44,6 +44,11 @@ An explicit offline-only policy reader can source digests from one pinned provid
 observation and refuses changes or replacement without adopting them. Normal/live composition and
 operator paths remain unwired. See
 [MASTER_PLAN section 358](docs/MASTER_PLAN.md#358-m2-offline-settings-backed-developer-policy-reader-2026-11-25).
+New Product roots provision an empty private Developer ledger directory. Existing roots only observe
+it; when present its physical identity is parent/child pinned in resource digest v5, while roots
+without it retain exact v4 digest bytes. Offline broker checks use that pin before effects and after
+command input copying. No live Developer wiring is added. See
+[MASTER_PLAN section 360](docs/MASTER_PLAN.md#360-m2-offline-developer-ledger-root-pin-2026-11-25).
 Task detail exposes a metadata-only review candidate when the selected result is unambiguous. A
 separate API reads its verified canonical report. The UI can show that report and explicitly approve
 or reject it; a rejected review closes the Task as FAILED. Exact decision retries retain their original

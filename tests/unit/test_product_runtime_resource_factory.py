@@ -120,7 +120,10 @@ from agent_harness.runtime.local import (
     LocalOwnerLockContended,
     read_current_process_identity,
 )
-from agent_harness.runtime.product_control import ProductRuntimeCommandService
+from agent_harness.runtime.product_control import (
+    ProductRuntimeCommandError,
+    ProductRuntimeCommandService,
+)
 from agent_harness.runtime.product_generation import (
     ProductRuntimeGeneration,
     ProductRuntimeGenerationError,
@@ -740,6 +743,38 @@ def test_replaced_cancellation_store_is_detected_by_open_resource_pins(tmp_path:
     assert ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding().resource_digest != (
         original_digest
     )
+
+
+def test_optional_developer_binding_root_is_pinned_by_parent_and_child(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    lease = LocalOwnerLock(root).acquire()
+    lease.close()
+    resources_without_root = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert resources_without_root.developer_binding_root_identity is None
+    assert not resources_without_root.paths.developer_tool_bindings.exists()
+    parent_without_root = ProductRuntimeCommandService(root, RUNTIME)
+    legacy_binding = parent_without_root.pin_launch_binding()
+    binding_root = root / "developer-tool-bindings"
+    binding_root.mkdir(mode=0o700)
+
+    with pytest.raises(ProductRuntimeCommandError):
+        parent_without_root.pin_launch_binding()
+
+    parent_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding()
+    resources = ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+    assert parent_binding.resource_digest != legacy_binding.resource_digest
+    assert resources.developer_binding_root_identity is not None
+    provider_settings = resources.provider_runtime_observation.settings
+    assert provider_settings is None or provider_settings.developer_policies == ()
+    lock = (root / "runtime-owner.lock").stat()
+    assert parent_binding.resource_digest == resources.fixed_resource_digest(
+        (lock.st_dev, lock.st_ino, lock.st_uid, stat.S_IMODE(lock.st_mode))
+    )
+
+    binding_root.rename(root / "developer-tool-bindings.moved")
+    binding_root.mkdir(mode=0o700)
+    with pytest.raises(ProductResourcePathError):
+        resources.validate()
 
 
 def test_missing_submission_store_is_not_created_and_explicit_setup_reopens(
@@ -6378,6 +6413,7 @@ def _resource_digest(
     database_identities: dict[str, tuple[int, int]] | None = None,
     owner_lock_identity: tuple[int, int, int, int] | None = None,
     directory_identities: dict[str, tuple[int, int, int, int]] | None = None,
+    developer_binding_root_identity: tuple[int, int, int, int] | None = None,
 ) -> str:
     return product_runtime_resource_digest(
         runtime_id=arguments["runtime_id"] if runtime_id is None else runtime_id,
@@ -6397,6 +6433,7 @@ def _resource_digest(
             if directory_identities is None
             else directory_identities
         ),
+        developer_binding_root_identity=developer_binding_root_identity,
     )
 
 
@@ -6499,6 +6536,17 @@ def test_fixed_resource_digest_is_canonical_and_covers_each_identity() -> None:
     assert _resource_digest(arguments, root_identity=(1, 22)) != digest
     assert _resource_digest(arguments, manifest_identity=(1, 3, "b" * 64)) != digest
     assert _resource_digest(arguments, owner_lock_identity=(1, 5, 1000, 0o600)) != digest
+    pinned_digest = _resource_digest(arguments, developer_binding_root_identity=(1, 6, 1000, 0o700))
+    assert pinned_digest != digest
+    for changed_identity in (
+        (1, 7, 1000, 0o700),
+        (1, 6, 1001, 0o700),
+        (1, 6, 1000, 0o750),
+    ):
+        assert (
+            _resource_digest(arguments, developer_binding_root_identity=changed_identity)
+            != pinned_digest
+        )
     maximum_id = "p" * 64
     assert _resource_digest(arguments, runtime_id=maximum_id)
     maximum_project_root = hashlib.sha256(maximum_id.encode("ascii")).hexdigest()
