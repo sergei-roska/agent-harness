@@ -192,9 +192,10 @@ def test_product_runtime_reads_are_explicit_only_and_race_guarded() -> None:
     route = script[
         script.index("function renderRoute()") : script.index("function updateSelector()")
     ]
+    # The Runtime loader ends where the Codex profile block begins; profile actions post by design.
     loader = script[
         script.index("function productRuntimeContextIsCurrent(request)") : script.index(
-            "function renderProductOverview()"
+            "const profileCredentialLabels = {"
         )
     ]
     poll = script[

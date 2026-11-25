@@ -93,6 +93,8 @@
     profilesData: null,
     profilesError: null,
     profilesLoading: false,
+    profileBusy: null,
+    profileNotice: null,
     detailRequest: 0,
     taskReadQueued: false,
     taskRowsStale: false,
@@ -502,6 +504,7 @@
       state.profilesData = null;
       state.profilesError = null;
       state.profilesLoading = false;
+      state.profileNotice = null;
     }
     const enteredProfilesPage = onProfilesPage && !state.profilesRoute;
     state.profilesRoute = onProfilesPage;
@@ -871,7 +874,16 @@
     STORE_UNAVAILABLE: 'The credential record store is unavailable.',
     PROFILE_ROOT_MISMATCH: 'The profile is bound to a different profiles root.',
     PROVIDER_RUNTIME_NOT_CONFIGURED: 'The provider runtime is not configured.',
+    CHECK_NOT_COMPOSED: 'The login check is not composed in this runtime.',
+    CODEX_BINARY_NOT_CONFIGURED: 'The pinned Codex binary is not configured.',
+    ALREADY_DISABLED: 'The profile is already disabled.',
   };
+  const profileActionNames = [
+    ['observe', 'Read login file'],
+    ['verify', 'Check login'],
+    ['login', 'Show login command'],
+    ['disable', 'Disable profile'],
+  ];
 
   function profileTimestamp(value) {
     return typeof value === 'string' && value.length <= 64 ? value : 'unknown';
@@ -925,15 +937,77 @@
     fact('Billing class', item.billing_class === 'SUBSCRIPTION_INCLUDED' || item.billing_class === 'METERED' ?
       item.billing_class.replaceAll('_', ' ').toLowerCase() : 'unknown');
     const credit = item.credit_use;
-    const creditButton = button('Allow credit use', () => {}, '', true);
+    const creditOn = credit.allowed === true;
+    // Enabling is never offered: the Spending Guard that would enforce it is not built. A flag set
+    // elsewhere can only be switched off here.
+    const creditButton = keyed(button(creditOn ? 'Turn off credit use' : 'Allow credit use',
+      () => runProfileAction(item, 'credit-use', { allowed: false }), '', profileActionBusy() || !creditOn), 'profile-' + item.profile_id + '-credit');
     creditButton.setAttribute('aria-describedby', 'profile-credit-reason-' + item.profile_id);
     fact('Credit use', el('span', { className: 'profile-credit' }, [
-      el('span', { text: credit.allowed === true ? 'Flag set in catalog (not enforced here)' : 'Off' }),
+      el('span', { text: creditOn ? 'On in catalog; not enforced here' : 'Off' }),
       creditButton,
       el('span', { className: 'help', id: 'profile-credit-reason-' + item.profile_id, text: String(credit.reason || 'Credit use is unavailable.') }),
     ]));
+    body.append(renderProfileActions(item));
+    const notice = renderProfileNotice(item);
+    if (notice) body.append(notice);
     const title = (typeof item.display_name === 'string' && item.display_name ? item.display_name : item.profile_id);
     return card(title, 'Codex profile ' + item.profile_id + (item.enabled === false ? ' (disabled in catalog)' : ''), body);
+  }
+
+  function profileActionBusy() {
+    return state.profileBusy !== null;
+  }
+
+  function renderProfileActions(item) {
+    const actions = item.actions || {};
+    const busy = profileActionBusy();
+    const group = el('div', { className: 'actions profile-actions' });
+    const reasons = [];
+    profileActionNames.forEach(([name, label]) => {
+      const entry = actions[name] || {};
+      const available = entry.available === true;
+      const reasonId = 'profile-' + item.profile_id + '-' + name + '-reason';
+      const control = keyed(button(label, () => runProfileAction(item, name), '', busy || !available),
+        'profile-' + item.profile_id + '-' + name);
+      if (!available) {
+        control.setAttribute('aria-describedby', reasonId);
+        reasons.push(el('span', { className: 'help', id: reasonId,
+          text: label + ': ' + (profileReasonText[entry.reason_code] || 'not available here.') }));
+      }
+      group.append(control);
+    });
+    return el('div', { className: 'profile-action-block' }, [group, ...reasons]);
+  }
+
+  function renderProfileNotice(item) {
+    const notice = state.profileNotice;
+    if (!notice || notice.profileId !== item.profile_id) return null;
+    const children = [el('p', { className: 'inline-message ' + notice.tone,
+      role: notice.tone === 'error' ? 'alert' : 'status', text: notice.text })];
+    if (notice.command) {
+      children.push(el('pre', { className: 'result-text', tabindex: 0, 'aria-label': 'Login command for ' + item.profile_id, text: notice.command }));
+    }
+    return el('div', { className: 'profile-notice runtime-summary' }, children);
+  }
+
+  function describeProfileResult(action, result) {
+    if (action === 'observe') {
+      const label = profileCredentialLabels[result.credential.state];
+      return { tone: 'success', text: 'Login file read. State: ' + (label ? label[0] : 'unknown') + '; reason ' + String(result.credential.reason_code) + '.' };
+    }
+    if (action === 'verify') {
+      const label = profileCredentialLabels[result.credential.state];
+      if (result.outcome === 'SUCCESS') return { tone: 'success', text: 'Login check passed. The profile is now eligible.' };
+      return { tone: 'warning', text: 'Login check ended with ' + String(result.outcome).replaceAll('_', ' ').toLowerCase() + '. State: ' + (label ? label[0] : 'unknown') + '.' };
+    }
+    if (action === 'login') {
+      return { tone: 'subtle', text: 'Run this command in a terminal to log in. This page did not start it.', command: String(result.command) };
+    }
+    if (action === 'disable') {
+      return { tone: 'success', text: result.outcome === 'OK' ? 'Profile disabled. Tasks will not select it.' : 'Profile was already disabled.' };
+    }
+    return { tone: 'success', text: result.outcome === 'OK' ? 'Credit use is off.' : 'Credit use was already off.' };
   }
 
   function renderProfileCommands(commands) {
@@ -945,14 +1019,14 @@
         el('pre', { className: 'result-text', tabindex: 0, 'aria-labelledby': id, text: String(commands[entry[1]] || '') }),
       ]));
     });
-    body.append(el('p', { className: 'help', text: 'Run these yourself in a terminal; this page never runs them. Replace <profile> with a profile ID. A token refresh during verify quarantines the profile; run observe and verify again.' }));
+    body.append(el('p', { className: 'help', text: 'Run these yourself in a terminal; this page never runs them. Replace <profile> with a profile ID. A change to the auth file made outside the Harness quarantines the profile; run observe and check again.' }));
     return card('Terminal commands', 'Display only', body);
   }
 
   function renderProfilesPage() {
     const refresh = state.mode === 'product' ? keyed(button('Refresh profiles', loadCodexProfiles, '', state.profilesLoading), 'profiles-refresh') : null;
     app.append(heading('Accounts', 'Codex profiles',
-      'Read-only state from local records. Nothing here logs in, calls the provider or changes an account.', refresh));
+      'Local records and explicit actions. Login runs in your terminal, a check makes no model turn, and credit use cannot be enabled here.', refresh));
     if (state.mode !== 'product') {
       app.append(el('article', { className: 'card empty-state' }, [
         el('h2', { text: 'Profiles unavailable' }),
@@ -990,17 +1064,22 @@
     return request === state.profilesRequest && state.mode === 'product' && state.profilesRoute && activeRoute() === 'profiles';
   }
 
-  async function loadCodexProfiles() {
+  // A quiet reload keeps the current cards on screen, so focus and the last action notice survive it.
+  async function loadCodexProfiles(options) {
     if (state.mode !== 'product' || !state.profilesRoute || activeRoute() !== 'profiles') return;
+    const quiet = Boolean(options && options.quiet === true);
     const request = ++state.profilesRequest;
-    state.profilesData = null;
-    state.profilesError = null;
-    state.profilesLoading = true;
-    renderKeepingFocus(app, renderRoute);
+    if (!quiet) {
+      state.profilesData = null;
+      state.profilesError = null;
+      state.profilesLoading = true;
+      renderKeepingFocus(app, renderRoute);
+    }
     try {
       const data = validateCodexProfiles(await api('/product/codex/profiles'));
       if (!profilesContextIsCurrent(request)) return;
       state.profilesData = data;
+      state.profilesError = null;
     } catch (error) {
       if (!profilesContextIsCurrent(request)) return;
       state.profilesError = error && error.status === 503 ?
@@ -1012,6 +1091,29 @@
         renderKeepingFocus(app, renderRoute);
       }
     }
+  }
+
+  // Runs one account operation for one profile. Only one operation runs at a time; the server
+  // refuses anything unsafe, and its refusal text is shown next to the profile.
+  async function runProfileAction(item, action, requestBody) {
+    if (profileActionBusy() || !state.profilesRoute || activeRoute() !== 'profiles') return;
+    const request = state.profilesRequest;
+    state.profileBusy = item.profile_id + ':' + action;
+    state.profileNotice = null;
+    renderKeepingFocus(app, renderRoute);
+    let outcome;
+    try {
+      const result = await api('/product/codex/profiles/' + encodeURIComponent(item.profile_id) + '/' + action,
+        { method: 'POST', body: requestBody || {} });
+      outcome = describeProfileResult(action, result);
+    } catch (error) {
+      outcome = { tone: 'error', text: describeError(error) };
+    }
+    state.profileBusy = null;
+    if (!profilesContextIsCurrent(request)) return;
+    state.profileNotice = { profileId: item.profile_id, ...outcome };
+    renderKeepingFocus(app, renderRoute);
+    await loadCodexProfiles({ quiet: true });
   }
 
   function renderProductOverview() {

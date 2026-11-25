@@ -755,6 +755,9 @@ input[type="number"] {
 .profile-command { display: grid; gap: 6px; min-width: 0; }
 .profile-command pre { margin: 0; overflow-x: auto; white-space: pre-wrap; }
 .profile-command pre:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.profile-action-block { display: grid; gap: 8px; min-width: 0; }
+.profile-action-block .actions { margin-top: 0; }
+.profile-notice .result-text { margin: 0; overflow-x: auto; white-space: pre-wrap; }
 @media(prefers-reduced-motion:reduce) {
   *,
   *:before,

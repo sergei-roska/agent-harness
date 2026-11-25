@@ -1,10 +1,11 @@
-"""Read-only Codex profile status for the Control Plane (M2-U2 minimum).
+"""Codex profile status for the Control Plane (M2-U2).
 
 Reads the catalog profile definitions and each profile's local credential eligibility record
 (state, fixed reason code and revision only). It never starts a process, never calls the provider,
 never reads auth.json and returns no paths other than the configured profiles root used in the
 displayed owner commands. Quota observations are not persisted by the Harness yet, so quota and
-billing are reported as unknown instead of being inferred.
+billing are reported as unknown instead of being inferred. The `actions` block states only whether
+each account operation is composed here; the operations themselves live in codex_profile_operations.
 """
 
 from __future__ import annotations
@@ -28,6 +29,11 @@ _CREDIT_REASON = (
 )
 
 
+def login_command(profiles_root: Path, codex_binary: Path, profile_id: str) -> str:
+    """The exact terminal command that logs one profile in; the Harness never runs it."""
+    return f"env -i CODEX_HOME={profiles_root}/{profile_id}/codex {codex_binary} login"
+
+
 def _commands(profiles_root: Path | None, codex_binary: Path | None) -> dict[str, str]:
     root = str(profiles_root) if profiles_root is not None else _ROOT_PLACEHOLDER
     binary = str(codex_binary) if codex_binary is not None else _BINARY_PLACEHOLDER
@@ -35,6 +41,34 @@ def _commands(profiles_root: Path | None, codex_binary: Path | None) -> dict[str
         "login": f"env -i CODEX_HOME={root}/<profile>/codex {binary} login",
         "observe": f"{_OPERATOR} observe <profile> --profiles-root {root}",
         "verify": f"{_OPERATOR} verify <profile> --profiles-root {root}",
+    }
+
+
+def _unavailable_action(reason: str | None) -> dict[str, Any]:
+    return {"available": reason is None, "reason_code": reason}
+
+
+def _actions(
+    item: Any,
+    profiles_root: Path | None,
+    codex_binary: Path | None,
+    verifier_composed: bool,
+) -> dict[str, Any]:
+    if profiles_root is None:
+        shared: str | None = "PROVIDER_RUNTIME_NOT_CONFIGURED"
+    elif item.profiles_root_ref != str(profiles_root):
+        shared = "PROFILE_ROOT_MISMATCH"
+    else:
+        shared = None
+    return {
+        "observe": _unavailable_action(shared),
+        "verify": _unavailable_action(
+            shared or (None if verifier_composed else "CHECK_NOT_COMPOSED")
+        ),
+        "login": _unavailable_action(
+            shared or (None if codex_binary is not None else "CODEX_BINARY_NOT_CONFIGURED")
+        ),
+        "disable": _unavailable_action(shared or (None if item.enabled else "ALREADY_DISABLED")),
     }
 
 
@@ -71,8 +105,8 @@ def _credential(profiles_root: Path | None, profile_id: str, root_ref: str) -> d
     }
 
 
-def read_codex_profiles(resources: Any) -> dict[str, Any]:
-    """Return the read-only Codex profile status document for the Product API."""
+def read_codex_profiles(resources: Any, *, verifier_composed: bool = False) -> dict[str, Any]:
+    """Return the Codex profile status document for the Product API."""
     observation = getattr(resources, "provider_runtime_observation", None)
     settings = getattr(observation, "settings", None)
     profiles_root: Path | None = getattr(settings, "profiles_root", None)
@@ -103,6 +137,7 @@ def read_codex_profiles(resources: Any) -> dict[str, Any]:
                     "control": "DISABLED",
                     "reason": _CREDIT_REASON,
                 },
+                "actions": _actions(item, profiles_root, codex_binary, verifier_composed),
             }
         )
     return {

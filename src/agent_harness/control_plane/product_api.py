@@ -20,7 +20,15 @@ from typing import Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 from starlette.concurrency import run_in_threadpool
 
 from agent_harness.contracts.common import (
@@ -41,6 +49,16 @@ from agent_harness.contracts.execution import (
 from agent_harness.contracts.product_submission import ProductTaskSubmissionRequest
 from agent_harness.contracts.product_task_cancellation import ProductTaskCancellationRequest
 from agent_harness.contracts.product_task_resume import ProductTaskResumeRequest
+from agent_harness.control_plane.codex_profile_commands import (
+    VerifierFactory,
+    default_verifier_factory,
+)
+from agent_harness.control_plane.codex_profile_operations import (
+    CodexLoginPort,
+    CodexProfileOperationRefused,
+    CodexProfileOperations,
+    TerminalCommandLoginPort,
+)
 from agent_harness.core.product_runner_types import (
     RunnerBlocked,
     RunnerBusy,
@@ -294,6 +312,14 @@ class ProductTaskSubmissionBody(BaseModel):
         return values
 
 
+class ProductCodexCreditUseBody(BaseModel):
+    """Requested credit-use switch value for one Codex profile."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    allowed: StrictBool
+
+
 class ProductTaskResumeBody(BaseModel):
     """Caller identity for one explicit resume request; Task scope comes from the route."""
 
@@ -404,6 +430,8 @@ class ProductTaskSubmissionService:
         snapshot_selector: ProductTaskSnapshotSelector,
         runtime_head_reader: _ProductRuntimeHeadReader | None = None,
         expected_runtime_id: str | None = None,
+        codex_verifier_factory: VerifierFactory | None = None,
+        codex_login_port: CodexLoginPort | None = None,
     ) -> None:
         if not callable(getattr(resources, "validate", None)):
             raise ValueError("existing Product Runtime resources are required")
@@ -424,17 +452,51 @@ class ProductTaskSubmissionService:
         self._snapshot_selector = snapshot_selector
         self._runtime_head_reader = runtime_head_reader
         self._expected_runtime_id = expected_runtime_id
+        self._codex_verifier_factory = codex_verifier_factory
+        self._codex_login_port: CodexLoginPort = codex_login_port or TerminalCommandLoginPort()
 
     def codex_profiles(self) -> dict[str, Any]:
-        """Return read-only Codex profile state; no provider call, process or secret bytes."""
+        """Return Codex profile state; reads records only, with no provider call or secret bytes."""
         from agent_harness.control_plane.codex_profile_status import read_codex_profiles
 
         try:
             self._resources.validate()
-            return read_codex_profiles(self._resources)
+            return read_codex_profiles(
+                self._resources, verifier_composed=self._codex_verifier_factory is not None
+            )
         except Exception as error:
             raise ProductTaskApiError(
                 503, "product_profiles_unavailable", "the Codex profile status is unavailable"
+            ) from error
+
+    def codex_profile_action(
+        self, profile_id: str, action: str, *, allowed: bool | None = None
+    ) -> dict[str, Any]:
+        """Run one supported Codex account operation; refusals carry fixed codes only."""
+        try:
+            self._resources.validate()
+            operations = CodexProfileOperations(
+                self._resources,
+                runtime_head_reader=self._runtime_head_reader,
+                verifier_factory=self._codex_verifier_factory,
+                login_port=self._codex_login_port,
+            )
+            if action == "observe":
+                return operations.observe(profile_id)
+            if action == "verify":
+                return operations.verify(profile_id)
+            if action == "login":
+                return operations.login(profile_id)
+            if action == "disable":
+                return operations.disable(profile_id)
+            if action == "credit_use" and allowed is not None:
+                return operations.set_credit_use(profile_id, allowed)
+            raise ValueError("unsupported Codex profile action")
+        except CodexProfileOperationRefused as error:
+            raise ProductTaskApiError(error.status, error.code, error.message) from None
+        except Exception as error:
+            raise ProductTaskApiError(
+                503, "codex_profile_unavailable", "the Codex profile operation is unavailable"
             ) from error
 
     def runtime_status(self) -> dict[str, Any]:
@@ -1409,6 +1471,7 @@ def open_existing_product_task_submission_service(
             snapshot_selector=snapshot_selector,
             runtime_head_reader=commands,
             expected_runtime_id=runtime_id,
+            codex_verifier_factory=default_verifier_factory,
         )
     except Exception as error:
         raise ProductTaskApiCompositionError(
@@ -1670,6 +1733,77 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
     async def get_codex_profiles(request: Request) -> JSONResponse:
         body = await run_in_threadpool(_service(request).codex_profiles)
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    @router.post(
+        "/codex/profiles/{profile_id}/observe",
+        summary="Observe a Codex profile's local login file",
+        description=(
+            "Reconciles the profile's local credential record with auth.json metadata under the "
+            "profile lock. It starts no process, makes no provider call and returns no file data."
+        ),
+    )
+    async def observe_codex_profile(request: Request, profile_id: str) -> JSONResponse:
+        body = await run_in_threadpool(
+            _service(request).codex_profile_action, profile_id, "observe"
+        )
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    @router.post(
+        "/codex/profiles/{profile_id}/verify",
+        summary="Check a Codex profile's login",
+        description=(
+            "Runs the non-turn authentication check for one profile under its lock. It never "
+            "starts a model turn. Refused when the check is not composed in this runtime."
+        ),
+    )
+    async def verify_codex_profile(request: Request, profile_id: str) -> JSONResponse:
+        body = await run_in_threadpool(_service(request).codex_profile_action, profile_id, "verify")
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    @router.post(
+        "/codex/profiles/{profile_id}/login",
+        summary="Show the terminal login command for a Codex profile",
+        description=(
+            "Returns the exact terminal command the owner runs to log in. This route starts no "
+            "process and never receives or returns credentials."
+        ),
+    )
+    async def login_codex_profile(request: Request, profile_id: str) -> JSONResponse:
+        body = await run_in_threadpool(_service(request).codex_profile_action, profile_id, "login")
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    @router.post(
+        "/codex/profiles/{profile_id}/disable",
+        summary="Disable a Codex profile",
+        description=(
+            "Sets the catalog profile to disabled. Refused while the profile is in use, while the "
+            "Product Runtime owner is active, or while a changed auth file is unreconciled."
+        ),
+    )
+    async def disable_codex_profile(request: Request, profile_id: str) -> JSONResponse:
+        body = await run_in_threadpool(
+            _service(request).codex_profile_action, profile_id, "disable"
+        )
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    @router.post(
+        "/codex/profiles/{profile_id}/credit-use",
+        summary="Set a Codex profile's credit-use switch",
+        description=(
+            "Only turning credit use off is supported. Enabling it is refused because the Spending "
+            "Guard that would enforce it is not implemented."
+        ),
+    )
+    async def set_codex_profile_credit_use(
+        request: Request, profile_id: str, body: ProductCodexCreditUseBody
+    ) -> JSONResponse:
+        result = await run_in_threadpool(
+            _service(request).codex_profile_action,
+            profile_id,
+            "credit_use",
+            allowed=body.allowed,
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @router.post("/projects/{project_id}/tasks")
     async def submit_product_task(
@@ -1938,6 +2072,7 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
 
 __all__ = [
     "PinnedProductTaskSnapshotSelector",
+    "ProductCodexCreditUseBody",
     "ProductTaskApiCompositionError",
     "ProductTaskApiError",
     "ProductTaskCancellationBody",

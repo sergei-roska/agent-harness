@@ -2107,9 +2107,12 @@ acceptance. See [MASTER_PLAN section 316](MASTER_PLAN.md#316-m2-u1-mobile-route-
 
 ### M2-U2. Implement supported account operations and UI
 
-Status: only the read-only slice exists (Codex profile status API and page; no mutations from the UI);
-see [MASTER_PLAN section 330](MASTER_PLAN.md#330-m2-u2-read-only-codex-profile-status-2026-11-24).
-Account operations, quota provenance storage and the credit-use control remain open.
+Status: offline slice implemented on `feat/m2-u2-account-operations`: observe, check (non-turn, injected
+verifier), terminal login command display, disable and credit-use off are Product API actions with
+UI controls; credit use cannot be enabled until the Spending Guard exists. See
+[MASTER_PLAN section 362](MASTER_PLAN.md#362-m2-u2-codex-profile-account-operations-2026-11-25) and the
+earlier read-only slice in [section 330](MASTER_PLAN.md#330-m2-u2-read-only-codex-profile-status-2026-11-24).
+Still open: create-profile, re-enable, remove, quota observation storage and duplicate-account handling.
 Depends on: U1, S1 and reviewed account API/secret-lifecycle contract; live account mutations need
 their existing explicit authorization. Boundary: provider-local supported auth operations,
 Control Plane profile service and account UI; no authentication bytes in ordinary config or logs.

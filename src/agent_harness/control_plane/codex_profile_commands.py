@@ -97,7 +97,8 @@ def _record_data(record: Any) -> dict[str, Any]:
     return {"state": record.state, "revision": record.revision, "reason_code": record.reason_code}
 
 
-def _ensure_record(profiles_root: Path, profile_id: str) -> None:
+def ensure_credential_record(profiles_root: Path, profile_id: str) -> None:
+    """Create the Harness-owned home and the ABSENT credential record when they are missing."""
     layout = prepare_profile_home(profiles_root, profile_id)
     try:
         CodexCredentialStore.open_existing(layout.profile_dir, profile_id)
@@ -122,7 +123,7 @@ def run(argv: list[str], verifier_factory: VerifierFactory | None = None) -> int
             return 7
         try:
             if command == "observe":
-                _ensure_record(profiles_root, profile_id)
+                ensure_credential_record(profiles_root, profile_id)
                 record = observe_auth_file(profiles_root, profile_id, lock)
                 _emit(command, "OK", _record_data(record))
                 return 0
