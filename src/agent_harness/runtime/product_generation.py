@@ -96,6 +96,7 @@ from agent_harness.runtime.product_process_use_requests import (
 from agent_harness.runtime.product_resources import (
     ProductManifestError,
     ProductProviderRuntimeConfigurationError,
+    ProductProviderRuntimePolicyGrantReader,
     ProductRuntimeResources,
     _fake_quota_observer,
 )
@@ -135,6 +136,12 @@ def _offline_developer_control_settings(
 
     if type(offline_composition) is not ProductOfflineComposition:
         return None
+    if offline_composition._use_product_resource_developer_controls:
+        if resources is None:
+            raise ProductRuntimeGenerationError(
+                "resource-backed Developer controls require pinned Product resources"
+            )
+        return _product_resource_developer_control_settings(resources)
     expected_identity = None if resources is None else resources.developer_binding_root_identity
     if expected_identity is not None and offline_composition._developer_policies:
         assert resources is not None
@@ -146,6 +153,50 @@ def _offline_developer_control_settings(
         catalog,
         expected_binding_root_identity=expected_identity,
     )
+
+
+def _product_resource_developer_control_settings(
+    resources: ProductRuntimeResources,
+) -> DeveloperControlSettings | None:
+    """Build private offline Developer settings from one pinned Product resource set."""
+
+    def revalidate() -> None:
+        try:
+            resources.validate()
+        except Exception as error:
+            raise ProductRuntimeGenerationError(
+                "Product Developer settings or ledger pin changed"
+            ) from error
+
+    revalidate()
+    observation = resources.provider_runtime_observation
+    provider_settings = observation.settings
+    binding_identity = resources.developer_binding_root_identity
+    if provider_settings is None or binding_identity is None:
+        revalidate()
+        return None
+    project_ids = {binding.project_id for binding in resources.bindings}
+    policies = tuple(
+        policy
+        for policy in provider_settings.developer_policies
+        if policy.project_id in project_ids
+    )
+    if not policies:
+        revalidate()
+        return None
+    settings = DeveloperControlSettings(
+        catalog=resources.catalog,
+        binding_root=resources.paths.developer_tool_bindings,
+        policies=policies,
+        grant_reader=ProductProviderRuntimePolicyGrantReader(
+            resources.provider_runtime_loader,
+            resources.provider_runtime_observation,
+            frozenset((policy.project_id, policy.snapshot_id) for policy in policies),
+        ),
+        expected_binding_root_identity=binding_identity,
+    )
+    revalidate()
+    return settings
 
 
 def _resolve_owner_profile_pin(

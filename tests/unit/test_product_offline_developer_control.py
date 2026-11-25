@@ -11,6 +11,7 @@ from test_product_runtime_resource_factory import (
     RUNTIME,
     _process_bound_start_inputs,
     _provider_runtime_config,
+    _valid_root,
     _write_provider_runtime_config,
 )
 
@@ -22,7 +23,7 @@ from agent_harness.contracts import (
     ProjectDefinition,
 )
 from agent_harness.contracts.snapshot_digest import snapshot_sha256
-from agent_harness.core.developer_tools import DeveloperToolPolicy
+from agent_harness.core.developer_tools import DeveloperToolPolicy, current_policy_granted
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.workspace_files import WorkspaceFilePolicy
 from agent_harness.providers.codex.developer import (
@@ -32,12 +33,16 @@ from agent_harness.providers.codex.developer import (
 from agent_harness.providers.codex.runner import CodexRunnerSettings
 from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
 from agent_harness.runtime.product_control import ProductRuntimeCommandService
-from agent_harness.runtime.product_generation import _offline_developer_control_settings
+from agent_harness.runtime.product_generation import (
+    ProductRuntimeGenerationError,
+    _offline_developer_control_settings,
+)
 from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
 from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
 from agent_harness.runtime.product_resources import (
     ProductProviderRuntimeConfigurationLoader,
     ProductProviderRuntimePolicyGrantReader,
+    ProductRuntimeResourceFactory,
 )
 from agent_harness.runtime.product_startup import start_product_runtime
 from agent_harness.state.product_catalog import (
@@ -130,6 +135,87 @@ def test_developer_controls_are_explicit_and_exclusive_to_offline_composition(
     with settings.open_bindings() as bindings:
         assert bindings.root == binding_root
     assert tuple(binding_root.iterdir()) == ()
+
+
+def test_resource_backed_controls_return_none_without_policy_or_ledger(tmp_path: Path) -> None:
+    policy = DeveloperToolPolicy(
+        project_id=PROJECTS[0],
+        snapshot_id="snapshot.resource",
+        files=WorkspaceFilePolicy(),
+    )
+
+    legacy_root = tmp_path / "legacy"
+    legacy_root.mkdir()
+    root_without_ledger = _valid_root(legacy_root)
+    value = _provider_runtime_config()
+    cast(dict[str, object], value["settings"])["developer_policies"] = [
+        json.loads(policy.policy_json)
+    ]
+    digest = _write_provider_runtime_config(root_without_ledger, value)
+    legacy_resources = ProductRuntimeResourceFactory(
+        root_without_ledger,
+        RUNTIME,
+        expected_provider_runtime_digest=digest,
+    ).open_existing()
+    opted_in = ProductOfflineComposition(_use_product_resource_developer_controls=True)
+
+    assert (
+        _offline_developer_control_settings(opted_in, legacy_resources.catalog, legacy_resources)
+        is None
+    )
+    assert not legacy_resources.paths.developer_tool_bindings.exists()
+
+    empty_root_parent = tmp_path / "empty-policy"
+    empty_root_parent.mkdir()
+    root_without_policy = _valid_root(empty_root_parent)
+    value = _provider_runtime_config()
+    digest = _write_provider_runtime_config(root_without_policy, value)
+    (root_without_policy / "developer-tool-bindings").mkdir(mode=0o700)
+    empty_resources = ProductRuntimeResourceFactory(
+        root_without_policy,
+        RUNTIME,
+        expected_provider_runtime_digest=digest,
+    ).open_existing()
+
+    assert (
+        _offline_developer_control_settings(opted_in, empty_resources.catalog, empty_resources)
+        is None
+    )
+
+
+def test_resource_backed_controls_reject_replaced_and_revoked_settings(tmp_path: Path) -> None:
+    parent = tmp_path / "state-root"
+    parent.mkdir()
+    root = _valid_root(parent)
+    ledger = root / "developer-tool-bindings"
+    ledger.mkdir(mode=0o700)
+    policy = DeveloperToolPolicy(
+        project_id=PROJECTS[0],
+        snapshot_id="snapshot.resource",
+        files=WorkspaceFilePolicy(read_prefixes=("src",)),
+    )
+    value = _provider_runtime_config()
+    cast(dict[str, object], value["settings"])["developer_policies"] = [
+        json.loads(policy.policy_json)
+    ]
+    digest = _write_provider_runtime_config(root, value)
+    resources = ProductRuntimeResourceFactory(
+        root,
+        RUNTIME,
+        expected_provider_runtime_digest=digest,
+    ).open_existing()
+    opted_in = ProductOfflineComposition(_use_product_resource_developer_controls=True)
+    settings = _offline_developer_control_settings(opted_in, resources.catalog, resources)
+
+    assert isinstance(settings, DeveloperControlSettings)
+    assert settings.grant_reader.current_policy_sha256(policy.project_id, policy.snapshot_id) == (
+        policy.sha256
+    )
+    revoked = _provider_runtime_config()
+    _write_provider_runtime_config(root, revoked)
+    assert not current_policy_granted(settings.grant_reader, policy)
+    with pytest.raises(ProductRuntimeGenerationError, match="settings or ledger pin changed"):
+        _offline_developer_control_settings(opted_in, resources.catalog, resources)
 
 
 def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: Path) -> None:
@@ -343,11 +429,22 @@ def test_startup_wires_offline_developer_controls_without_dispatch(tmp_path: Pat
         snapshot_id=snapshot_id,
         files=WorkspaceFilePolicy(),
     )
-    offline_composition = ProductOfflineComposition(
-        _developer_binding_root=binding_root,
-        _developer_policies=(policy,),
-        _developer_grant_reader=_MemoryPolicyGrantReader(policy),
+    unbound_policy = DeveloperToolPolicy(
+        project_id="project.unbound",
+        snapshot_id="snapshot.unbound",
+        files=WorkspaceFilePolicy(),
     )
+    provider_value = json.loads((root / "product-provider-runtime.json").read_text("ascii"))
+    provider_settings = cast(dict[str, object], provider_value["settings"])
+    provider_settings["developer_policies"] = [
+        json.loads(policy.policy_json),
+        json.loads(unbound_policy.policy_json),
+    ]
+    _write_provider_runtime_config(root, cast(dict[str, object], provider_value))
+    launch_binding = ProductRuntimeCommandService(root, RUNTIME).pin_launch_binding(
+        start_command_id=command.command_id
+    )
+    offline_composition = ProductOfflineComposition(_use_product_resource_developer_controls=True)
 
     generation = start_product_runtime(
         root,
@@ -387,6 +484,16 @@ def test_startup_wires_offline_developer_controls_without_dispatch(tmp_path: Pat
             == generation.resources.developer_binding_root_identity
         )
         assert settings.policies == (policy,)
+        assert (
+            settings.grant_reader.current_policy_sha256(policy.project_id, policy.snapshot_id)
+            == policy.sha256
+        )
+        assert (
+            settings.grant_reader.current_policy_sha256(
+                unbound_policy.project_id, unbound_policy.snapshot_id
+            )
+            is None
+        )
         assert tuple(binding_root.iterdir()) == ()
         assert offline_composition._retained_processes == {}
     finally:

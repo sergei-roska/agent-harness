@@ -6477,3 +6477,7 @@ Snapshot build accepts an optional expected Developer policy SHA-256 as explicit
 ## 360. M2 offline Developer ledger root pin (2026-11-25)
 
 Newly provisioned roots include an empty private `developer-tool-bindings` directory with exact mode 0700. Existing roots inspect it without creation; when present, parent and child bind its physical metadata in tagged resource digest v5 independently of grants. Absence preserves exact legacy v4 digest bytes. Private offline Developer settings sourced from pinned resources use this fixed path, and broker permission checks revalidate its identity after awaited catalog/grant reads at permission boundaries, including after command input copying and before cached output. Older explicit offline fixtures without a pin retain supplied-path behavior. Focused parent/child, startup, provisioning and no-dispatch tests pass; no Role activation, provider, or Task action was run.
+
+## 361. WIP: resource-backed offline Developer controls (2026-11-25)
+
+Incomplete checkpoint on `feat/m2-offline-developer-control-resources`: a private fake composition can construct Developer controls from pinned Product resources. Implementation and tests are unreviewed and incomplete; do not treat this branch as accepted or live-ready. The next required investigation is to refuse unbound Developer candidates before quota observation, which currently precedes adapter admission. No live provider or Task was run.

@@ -117,12 +117,23 @@ class ProductOfflineComposition:
     _developer_binding_root: Path | None = None
     _developer_policies: tuple[DeveloperToolPolicy, ...] = ()
     _developer_grant_reader: DeveloperPolicyGrantReader | None = None
+    _use_product_resource_developer_controls: bool = False
 
     def __post_init__(self) -> None:
         if self._launch_intents is None:
             self._launch_intents = {}
         if self._retained_processes is None:
             self._retained_processes = {}
+        if type(self._use_product_resource_developer_controls) is not bool:
+            raise TypeError("resource-backed Developer opt-in must be a bool")
+        if self._use_product_resource_developer_controls and (
+            self._developer_binding_root is not None
+            or self._developer_policies
+            or self._developer_grant_reader is not None
+        ):
+            raise ValueError(
+                "resource-backed Developer controls cannot mix explicit fixture inputs"
+            )
         if not isinstance(self._developer_policies, tuple) or any(
             not isinstance(policy, DeveloperToolPolicy) for policy in self._developer_policies
         ):
@@ -150,6 +161,8 @@ class ProductOfflineComposition:
         """Build controls only from the explicit private offline fixture inputs."""
         if self._fixed_identity != "PRODUCT_OFFLINE_FAKE_COMPOSITION_V1":
             raise ValueError("offline composition identity changed")
+        if self._use_product_resource_developer_controls:
+            raise ValueError("resource-backed Developer controls require pinned Product resources")
         if not self._developer_policies:
             return None
         assert self._developer_binding_root is not None

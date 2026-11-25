@@ -757,12 +757,23 @@ class ProductProviderRuntimePolicyGrantReader:
 
     loader: ProductProviderRuntimeConfigurationLoader
     observation: ProductProviderRuntimeObservation
+    allowed_policy_keys: frozenset[tuple[str, str]] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.loader, ProductProviderRuntimeConfigurationLoader):
             raise TypeError("loader must be a ProductProviderRuntimeConfigurationLoader")
         if not isinstance(self.observation, ProductProviderRuntimeObservation):
             raise TypeError("observation must be a ProductProviderRuntimeObservation")
+        if self.allowed_policy_keys is not None and (
+            type(self.allowed_policy_keys) is not frozenset
+            or any(
+                not isinstance(key, tuple)
+                or len(key) != 2
+                or any(type(value) is not str for value in key)
+                for key in self.allowed_policy_keys
+            )
+        ):
+            raise TypeError("allowed policy keys must be an immutable pair set")
 
     def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None:
         self.loader.revalidate(self.observation)
@@ -793,6 +804,15 @@ class ProductProviderRuntimePolicyGrantReader:
             raise ProductProviderRuntimeConfigurationError(
                 "pinned policy does not match provider settings"
             )
+        if (
+            self.allowed_policy_keys is not None
+            and (
+                project_id,
+                snapshot_id,
+            )
+            not in self.allowed_policy_keys
+        ):
+            return None
         if current.settings is None:
             return None
         return current_digest
