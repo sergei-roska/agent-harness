@@ -40,6 +40,13 @@ cancellation and withholds the cached result. This is not an atomic revocation f
 change after its final read. Only the private offline fixture can currently supply this reader;
 Product Runtime live composition remains unwired.
 
+Developer selection and broker admission also verify the exact snapshot provenance and pin its
+Developer approval event. The current stored Role approval and profile restriction approval must
+both equal that event at selection, broker setup, each live action boundary, and before cached
+output. A later approval event cannot authorize a snapshot that records an earlier approval.
+Approval can still change after its final check; this is not an atomic revocation fence.
+Non-Developer admission is unchanged.
+
 ## Independent review and verification
 
 The independent final review approved the repaired final-tip boundary. It confirmed direct

@@ -11,6 +11,7 @@ from agent_harness.core.developer_tools import (
     DeveloperToolPolicy,
     current_policy_granted,
 )
+from agent_harness.core.product_snapshot import check_snapshot_provenance
 from agent_harness.roles.developer import DEVELOPER_REVISION, DEVELOPER_ROLE_ID, developer_role
 from agent_harness.state.developer_tool_bindings import DeveloperToolBindings
 from agent_harness.state.product_catalog import ProductCatalog
@@ -80,6 +81,22 @@ def selected_developer_policy(
     ):
         return None
     try:
+        provenance = check_snapshot_provenance(settings.catalog, snapshot)
+        provenance_role = next(
+            (
+                item
+                for item in provenance.roles
+                if item.role_id == DEVELOPER_ROLE_ID and item.role_revision == DEVELOPER_REVISION
+            ),
+            None,
+        )
+        if (
+            provenance_role is None
+            or provenance_role.status != "PRODUCT"
+            or provenance_role.approval is None
+        ):
+            return None
+        pinned_approval = provenance_role.approval
         stored = settings.catalog.get_role(DEVELOPER_ROLE_ID, DEVELOPER_REVISION)
         restrictions = settings.catalog.get_live_restrictions(
             DEVELOPER_ROLE_ID, DEVELOPER_REVISION, profile.profile_id
@@ -90,19 +107,18 @@ def selected_developer_policy(
         stored is None
         or stored.definition.role != expected_role
         or stored.definition.status != "PRODUCT"
-        or stored.approval is None
-        or stored.approval.role_id != DEVELOPER_ROLE_ID
-        or stored.approval.role_revision != DEVELOPER_REVISION
+        or stored.approval != pinned_approval
         or not restrictions.permits_attempt
         or restrictions.role_status != "PRODUCT"
-        or restrictions.role_approval is None
-        or restrictions.role_approval != stored.approval
+        or restrictions.role_approval != pinned_approval
         or restrictions.profile_id != profile.profile_id
         or not restrictions.profile_present
         or not restrictions.profile_enabled
     ):
         return None
     if not current_policy_granted(settings.grant_reader, policy):
+        return None
+    if stored.approval != pinned_approval or restrictions.role_approval != pinned_approval:
         return None
     return policy
 

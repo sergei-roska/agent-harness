@@ -37,7 +37,7 @@ from agent_harness.core.workspace_files import (
 from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
 from agent_harness.state.developer_tool_bindings import DeveloperToolBindings
 from agent_harness.state.invocations import LiveActionEntry
-from agent_harness.state.product_catalog import ProductCatalog
+from agent_harness.state.product_catalog import ProductCatalog, RoleApproval
 
 _OPAQUE_ID = TypeAdapter(OpaqueId)
 _MAX_TOOL_CONTENT_BYTES: Final = 1_048_576
@@ -272,6 +272,49 @@ def current_policy_granted(reader: DeveloperPolicyGrantReader, policy: Developer
         return False
 
 
+def _snapshot_developer_approval(
+    catalog: ProductCatalog, snapshot: ConfigurationSnapshot
+) -> RoleApproval:
+    from agent_harness.core.product_snapshot import check_snapshot_provenance
+
+    provenance = check_snapshot_provenance(catalog, snapshot)
+    entry = next(
+        (
+            role
+            for role in provenance.roles
+            if role.role_id == DEVELOPER_ROLE_ID and role.role_revision == developer_role().revision
+        ),
+        None,
+    )
+    if entry is None or entry.status != "PRODUCT" or entry.approval is None:
+        raise DeveloperToolError("snapshot provenance does not pin a PRODUCT Developer approval")
+    return entry.approval
+
+
+def _current_developer_approval_matches(
+    catalog: ProductCatalog, profile_id: str, pinned_approval: RoleApproval
+) -> bool:
+    try:
+        stored = catalog.get_role(DEVELOPER_ROLE_ID, developer_role().revision)
+        restrictions = catalog.get_live_restrictions(
+            DEVELOPER_ROLE_ID, developer_role().revision, profile_id
+        )
+    except Exception:
+        return False
+    return bool(
+        stored is not None
+        and stored.definition.role == developer_role()
+        and stored.definition.status == "PRODUCT"
+        and stored.approval == pinned_approval
+        and restrictions.role_status == "PRODUCT"
+        and restrictions.role_approval == pinned_approval
+        and restrictions.permits_attempt
+        and restrictions.profile_id == profile_id
+        and restrictions.profile_present
+        and restrictions.profile_enabled
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class DeveloperToolResult:
     success: bool
@@ -298,6 +341,14 @@ class DeveloperTools:
         command_runner: _CommandRunner | None = None,
     ) -> None:
         self._validate_lineage(request, snapshot, policy)
+        try:
+            approval_pin = _snapshot_developer_approval(catalog, snapshot)
+        except Exception:
+            raise DeveloperToolError(
+                "snapshot provenance does not pin Developer approval"
+            ) from None
+        if not _current_developer_approval_matches(catalog, request.profile_id, approval_pin):
+            raise DeveloperToolError("current Developer approval differs from snapshot provenance")
         if not current_policy_granted(grant_reader, policy):
             raise DeveloperToolError("current Developer policy grant does not match the snapshot")
         if not isinstance(stop_event, asyncio.Event):
@@ -308,16 +359,12 @@ class DeveloperTools:
             raise TypeError("action_journal must provide readable invocation history")
         if policy.commands and command_runner is None:
             raise DeveloperToolError("a configured command runner is required")
-        stored_role = catalog.get_role(DEVELOPER_ROLE_ID, developer_role().revision)
-        if stored_role is None or stored_role.definition.role != developer_role():
-            raise DeveloperToolError("the exact Developer source definition is not stored")
-        if stored_role.definition.status != "PRODUCT":
-            raise DeveloperToolError("the Developer source definition is not a PRODUCT Role")
         if not isinstance(workspace, Path) or not workspace.is_absolute():
             raise DeveloperToolError("workspace must be an explicit absolute path")
         self._request = request
         self._snapshot = snapshot
         self._policy = policy
+        self._approval_pin = approval_pin
         self._bindings = bindings
         self._catalog = catalog
         self._grant_reader = grant_reader
@@ -327,6 +374,10 @@ class DeveloperTools:
         self._command_runner = command_runner
         self._files = WorkspaceFiles(workspace, policy.files)
         try:
+            if not _current_developer_approval_matches(catalog, request.profile_id, approval_pin):
+                raise DeveloperToolError(
+                    "current Developer approval changed during broker admission"
+                )
             if not current_policy_granted(grant_reader, policy):
                 raise DeveloperToolError(
                     "current Developer policy grant changed during broker admission"
@@ -577,13 +628,22 @@ class DeveloperTools:
             role is not None
             and role.definition.role == developer_role()
             and role.definition.status == "PRODUCT"
-            and role.approval is not None
+            and role.approval == self._approval_pin
         )
+        exact_restriction_approval = restrictions.role_approval == self._approval_pin
         grant_allowed, was_cancelled = await _drain(
             asyncio.to_thread(current_policy_granted, self._grant_reader, self._policy)
         )
         cancelled |= was_cancelled
-        return bool(grant_allowed and exact_role and restrictions.permits_attempt), cancelled
+        return bool(
+            grant_allowed
+            and exact_role
+            and exact_restriction_approval
+            and restrictions.permits_attempt
+            and restrictions.profile_present
+            and restrictions.profile_enabled
+            and restrictions.profile_id == self._request.profile_id
+        ), cancelled
 
     async def _dispatch(
         self,

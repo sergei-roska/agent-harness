@@ -18,6 +18,7 @@ from agent_harness.contracts import (
     GlobalInstructionBundle,
     ProjectDefinition,
 )
+from agent_harness.contracts.snapshot_digest import snapshot_sha256
 from agent_harness.core.developer_tools import DeveloperToolPolicy
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.workspace_files import WorkspaceFilePolicy
@@ -35,7 +36,11 @@ from agent_harness.state.product_catalog import (
     CatalogRole,
     LiveRestrictions,
     ProductCatalog,
+    ProvenanceAgent,
+    ProvenanceClaimInvalid,
+    ProvenanceRole,
     RoleApproval,
+    SnapshotProvenance,
     StoredRole,
 )
 
@@ -147,9 +152,25 @@ def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: P
         approved_at=approved_at,
     )
 
+    def snapshot(pin: str | None) -> ConfigurationSnapshot:
+        return ConfigurationSnapshot(
+            snapshot_id=policy.snapshot_id,
+            created_at=approved_at,
+            global_instructions=GlobalInstructionBundle(
+                bundle_id="global.offline", revision=1, text="Offline instructions"
+            ),
+            project=project,
+            roles=(developer_role(),),
+            agents=(agent,),
+            profiles=(profile,),
+            developer_tool_policy_sha256=pin,
+        )
+
     class CatalogFacts:
         def __init__(self) -> None:
             self.reads = 0
+            self.current_approval = approval
+            self.current_restriction_approval = approval
             self.stored = StoredRole(
                 definition=CatalogRole(role=developer_role(), status="PRODUCT"),
                 approval=approval,
@@ -169,16 +190,63 @@ def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: P
                 permits_attempt=True,
                 reasons=(),
             )
+            pinned = snapshot(policy.sha256)
+            self.provenance = SnapshotProvenance(
+                project_id=policy.project_id,
+                snapshot_id=policy.snapshot_id,
+                snapshot_sha256=snapshot_sha256(pinned),
+                recorded_at=approved_at,
+                roles=(
+                    ProvenanceRole(
+                        role_id=DEVELOPER_ROLE_ID,
+                        role_revision=1,
+                        status="PRODUCT",
+                        approval=approval,
+                    ),
+                ),
+                agents=(
+                    ProvenanceAgent(
+                        agent_id=agent.agent_id,
+                        agent_revision=agent.revision,
+                        role_id=agent.role_id,
+                        role_revision=agent.role_revision,
+                        profile_id=agent.profile_id,
+                        status="PRODUCT",
+                    ),
+                ),
+            )
 
         def get_role(self, _role_id: str, _revision: int) -> StoredRole:
             self.reads += 1
-            return self.stored
+            return self.stored.model_copy(
+                update={
+                    "approval": self.current_approval,
+                    "approval_event_count": (
+                        1 if self.current_approval is None else self.current_approval.sequence
+                    ),
+                }
+            )
 
         def get_live_restrictions(
             self, _role_id: str, _revision: int, _profile_id: str
         ) -> LiveRestrictions:
             self.reads += 1
-            return self.restrictions
+            return self.restrictions.model_copy(
+                update={
+                    "role_approval": self.current_restriction_approval,
+                    "permits_attempt": self.current_restriction_approval is not None,
+                }
+            )
+
+        def get_provenance(self, project_id: str, snapshot_id: str) -> SnapshotProvenance | None:
+            provenance_key = (self.provenance.project_id, self.provenance.snapshot_id)
+            if (project_id, snapshot_id) == provenance_key:
+                return self.provenance
+            return None
+
+        def verify_provenance(self, provenance: SnapshotProvenance) -> None:
+            if provenance != self.provenance or provenance.roles[0].approval != approval:
+                raise ProvenanceClaimInvalid("synthetic snapshot provenance fact differs")
 
     catalog_facts = CatalogFacts()
     composition = ProductOfflineComposition(
@@ -189,23 +257,14 @@ def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: P
     settings = composition._developer_control_settings(cast(ProductCatalog, catalog_facts))
     assert settings is not None
 
-    def snapshot(pin: str | None) -> ConfigurationSnapshot:
-        return ConfigurationSnapshot(
-            snapshot_id=policy.snapshot_id,
-            created_at=approved_at,
-            global_instructions=GlobalInstructionBundle(
-                bundle_id="global.offline", revision=1, text="Offline instructions"
-            ),
-            project=project,
-            roles=(developer_role(),),
-            agents=(agent,),
-            profiles=(profile,),
-            developer_tool_policy_sha256=pin,
-        )
-
     assert selected_developer_policy(settings, snapshot(None), agent, profile) is None
     assert catalog_facts.reads == 0
     assert selected_developer_policy(settings, snapshot("0" * 64), agent, profile) is None
+    assert catalog_facts.reads == 0
+    changed_snapshot = snapshot(policy.sha256).model_copy(
+        update={"created_at": datetime(2026, 11, 26, tzinfo=UTC)}
+    )
+    assert selected_developer_policy(settings, changed_snapshot, agent, profile) is None
     assert catalog_facts.reads == 0
     reader = cast(_MemoryPolicyGrantReader, settings.grant_reader)
     reader.digests[(policy.project_id, policy.snapshot_id)] = "0" * 64
@@ -214,6 +273,19 @@ def test_private_offline_admission_accepts_only_the_exact_policy_pin(tmp_path: P
     reader.digests[(policy.project_id, policy.snapshot_id)] = policy.sha256
     assert selected_developer_policy(settings, snapshot(policy.sha256), agent, profile) == policy
     assert catalog_facts.reads == 2
+    later_approval = RoleApproval(
+        role_id=DEVELOPER_ROLE_ID,
+        role_revision=1,
+        sequence=3,
+        actor="offline.reapproved",
+        approved_at=datetime(2026, 11, 26, tzinfo=UTC),
+    )
+    catalog_facts.current_restriction_approval = later_approval
+    assert selected_developer_policy(settings, snapshot(policy.sha256), agent, profile) is None
+    catalog_facts.current_restriction_approval = approval
+    catalog_facts.current_approval = later_approval
+    catalog_facts.current_restriction_approval = later_approval
+    assert selected_developer_policy(settings, snapshot(policy.sha256), agent, profile) is None
     non_developer = agent.model_copy(update={"role_id": "role.other"})
     assert selected_developer_policy(settings, snapshot(None), non_developer, profile) is None
     assert tuple(binding_root.iterdir()) == ()

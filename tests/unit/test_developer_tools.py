@@ -24,6 +24,7 @@ from agent_harness.contracts import (
     ProviderIdentity,
     RunScope,
 )
+from agent_harness.contracts.snapshot_digest import snapshot_sha256
 from agent_harness.core.command_sandbox import CommandResult, CommandSpec
 from agent_harness.core.developer_tools import (
     DeveloperToolError,
@@ -44,14 +45,16 @@ from agent_harness.state.invocations import (
     ProviderInvocationRecord,
 )
 from agent_harness.state.product_catalog import (
-    CatalogAgent,
-    CatalogProfile,
     CatalogRole,
     LiveRestrictions,
     ProductCatalog,
+    ProvenanceAgent,
+    ProvenanceClaimInvalid,
+    ProvenanceRole,
+    RoleApproval,
+    SnapshotProvenance,
     StoredRole,
 )
-from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 from agent_harness.state.tasks import unknown_outcome_action_ids
 
 NOW = datetime(2026, 11, 5, 12, tzinfo=UTC)
@@ -167,7 +170,7 @@ class BlockingMemoryPolicyGrantReader(MemoryPolicyGrantReader):
 
 
 class RevokingCatalog:
-    def __init__(self, catalog: SQLiteProductCatalog) -> None:
+    def __init__(self, catalog: ReadOnlyDeveloperCatalog) -> None:
         self.catalog = catalog
         self.reads = 0
 
@@ -179,11 +182,100 @@ class RevokingCatalog:
     ) -> LiveRestrictions:
         self.reads += 1
         restrictions = self.catalog.get_live_restrictions(role_id, revision, profile_id)
-        if self.reads >= 2:
+        if self.reads >= 4:
             return restrictions.model_copy(
                 update={"permits_attempt": False, "profile_enabled": False}
             )
         return restrictions
+
+    def get_provenance(self, project_id: str, snapshot_id: str) -> SnapshotProvenance | None:
+        return self.catalog.get_provenance(project_id, snapshot_id)
+
+    def verify_provenance(self, provenance: SnapshotProvenance) -> None:
+        self.catalog.verify_provenance(provenance)
+
+
+class ReadOnlyDeveloperCatalog:
+    def __init__(self, snapshot: ConfigurationSnapshot) -> None:
+        self._snapshot = snapshot
+        self.snapshot_approval = RoleApproval(
+            role_id=DEVELOPER_ROLE_ID,
+            role_revision=1,
+            sequence=1,
+            actor="offline.fixture",
+            approved_at=NOW,
+        )
+        self.current_approval: RoleApproval | None = self.snapshot_approval
+        self.current_restriction_approval: RoleApproval | None = self.snapshot_approval
+        self._provenance = SnapshotProvenance(
+            project_id=snapshot.project.project_id,
+            snapshot_id=snapshot.snapshot_id,
+            snapshot_sha256=snapshot_sha256(snapshot),
+            recorded_at=snapshot.created_at,
+            roles=(
+                ProvenanceRole(
+                    role_id=DEVELOPER_ROLE_ID,
+                    role_revision=1,
+                    status="PRODUCT",
+                    approval=self.snapshot_approval,
+                ),
+            ),
+            agents=(
+                ProvenanceAgent(
+                    agent_id="agent.dev",
+                    agent_revision=1,
+                    role_id=DEVELOPER_ROLE_ID,
+                    role_revision=1,
+                    profile_id="profile.dev",
+                    status="PRODUCT",
+                ),
+            ),
+        )
+
+    def get_role(self, role_id: str, revision: int) -> StoredRole | None:
+        if role_id != DEVELOPER_ROLE_ID or revision != 1:
+            return None
+        return StoredRole(
+            definition=CatalogRole(role=developer_role(), status="PRODUCT"),
+            approval=self.current_approval,
+            approval_event_count=max(1, self.current_approval.sequence)
+            if self.current_approval is not None
+            else 1,
+        )
+
+    def get_live_restrictions(
+        self, role_id: str, revision: int, profile_id: str
+    ) -> LiveRestrictions:
+        present = role_id == DEVELOPER_ROLE_ID and revision == 1
+        profile_present = profile_id == "profile.dev"
+        return LiveRestrictions(
+            role_id=role_id,
+            role_revision=revision,
+            profile_id=profile_id,
+            profile_present=profile_present,
+            profile_enabled=profile_present,
+            allow_credit_use=False,
+            role_present=present,
+            role_status="PRODUCT" if present else None,
+            role_approval=self.current_restriction_approval if present else None,
+            test_only_opt_in=False,
+            permits_attempt=present and profile_present and self.current_approval is not None,
+            reasons=(),
+        )
+
+    def get_provenance(self, project_id: str, snapshot_id: str) -> SnapshotProvenance | None:
+        if (project_id, snapshot_id) != (
+            self._provenance.project_id,
+            self._provenance.snapshot_id,
+        ):
+            return None
+        return self._provenance
+
+    def verify_provenance(self, provenance: SnapshotProvenance) -> None:
+        if provenance != self._provenance:
+            raise ProvenanceClaimInvalid("synthetic provenance does not match the saved fact")
+        if provenance.roles[0].approval != self.snapshot_approval:
+            raise ProvenanceClaimInvalid("synthetic provenance approval is not an event fact")
 
 
 def fixture(
@@ -195,7 +287,7 @@ def fixture(
     revoke_after_decision: bool = False,
     command_runner: FakeCommandRunner | None = None,
     grant_reader: MemoryPolicyGrantReader | None = None,
-) -> tuple[DeveloperTools, Path, DeveloperToolPolicy, MemoryJournal, SQLiteProductCatalog]:
+) -> tuple[DeveloperTools, Path, DeveloperToolPolicy, MemoryJournal, ProductCatalog]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     workspace = tmp_path / "workspace"
     workspace.mkdir(mode=0o700)
@@ -258,22 +350,6 @@ def fixture(
         workspace_ref=snapshot.project.workspace_ref,
         timeout_seconds=30,
     )
-    catalog = SQLiteProductCatalog(tmp_path / "catalog.sqlite")
-    catalog.put_role(CatalogRole(role=developer_role(), status="PRODUCT"), None)
-    catalog.approve_role(DEVELOPER_ROLE_ID, 1, actor="user.owner", at=NOW, expected_events=0)
-    catalog.put_profile(
-        CatalogProfile(
-            settings_revision=1,
-            profile=profile,
-            profiles_root_ref="/var/lib/harness/profiles",
-            enabled=True,
-        ),
-        None,
-    )
-    catalog.put_agent(CatalogAgent(agent=agent, status="PRODUCT"), None)
-    selected_catalog = (
-        cast(ProductCatalog, RevokingCatalog(catalog)) if revoke_after_decision else catalog
-    )
     policy = DeveloperToolPolicy(
         project_id=snapshot.project.project_id,
         snapshot_id=snapshot.snapshot_id,
@@ -281,6 +357,10 @@ def fixture(
         commands=commands,
     )
     snapshot = snapshot.model_copy(update={"developer_tool_policy_sha256": policy.sha256})
+    catalog = ReadOnlyDeveloperCatalog(snapshot)
+    selected_catalog = cast(
+        ProductCatalog, RevokingCatalog(catalog) if revoke_after_decision else catalog
+    )
     grant_reader = grant_reader or MemoryPolicyGrantReader()
     grant_reader.set_policy(policy)
     action_journal = journal or MemoryJournal()
@@ -297,7 +377,7 @@ def fixture(
         stop_event=asyncio.Event(),
         command_runner=command_runner,
     )
-    return broker, workspace, policy, action_journal, catalog
+    return broker, workspace, policy, action_journal, cast(ProductCatalog, catalog)
 
 
 def test_developer_broker_requires_the_exact_snapshot_policy_pin() -> None:
@@ -644,7 +724,7 @@ async def test_changed_policy_cannot_rebind_same_run(tmp_path: Path) -> None:
         update={"developer_tool_policy_sha256": changed.sha256}
     )
     cast(MemoryPolicyGrantReader, broker._grant_reader).set_policy(changed)
-    with pytest.raises(DeveloperToolBindingConflict):
+    with pytest.raises(DeveloperToolError, match="snapshot provenance"):
         DeveloperTools(
             request=broker._request,
             snapshot=changed_snapshot,
@@ -656,6 +736,10 @@ async def test_changed_policy_cannot_rebind_same_run(tmp_path: Path) -> None:
             action_journal=broker._journal,
             clock=lambda: NOW,
             stop_event=asyncio.Event(),
+        )
+    with pytest.raises(DeveloperToolBindingConflict):
+        broker._bindings.pin(
+            broker._request.scope, broker._request.snapshot_id, changed.policy_json
         )
     await broker.close()
 
@@ -876,6 +960,101 @@ async def test_cached_success_is_not_returned_after_current_policy_changes(
     assert not repeated.success
     assert "print('ok')" not in repeated.text
     assert repeated.action == first.action
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_cached_output_and_new_effect_refuse_later_role_reapproval(
+    tmp_path: Path,
+) -> None:
+    broker, workspace, _, _, catalog = fixture(tmp_path)
+    catalog_facts = cast(ReadOnlyDeveloperCatalog, catalog)
+    first = await broker.perform("call.read.approval", "harness_read_file", {"path": "src/main.py"})
+    assert first.success and "print('ok')" in first.text
+
+    later_approval = RoleApproval(
+        role_id=DEVELOPER_ROLE_ID,
+        role_revision=1,
+        sequence=3,
+        actor="offline.reapproved",
+        approved_at=datetime(2026, 11, 26, tzinfo=UTC),
+    )
+    catalog_facts.current_restriction_approval = later_approval
+    repeated = await broker.perform(
+        "call.read.approval", "harness_read_file", {"path": "src/main.py"}
+    )
+    catalog_facts.current_approval = later_approval
+    denied_write = await broker.perform(
+        "call.write.approval", "harness_write_file", {"path": "src/new.txt", "content": "no"}
+    )
+
+    assert not repeated.success and "print('ok')" not in repeated.text
+    assert repeated.action == first.action
+    assert not denied_write.success and denied_write.action is not None
+    assert denied_write.action.outcome == "FAILED"
+    assert not (workspace / "src" / "new.txt").exists()
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_broker_admission_refuses_later_approval_for_old_snapshot(
+    tmp_path: Path,
+) -> None:
+    broker, workspace, policy, journal, catalog = fixture(tmp_path)
+    catalog_facts = cast(ReadOnlyDeveloperCatalog, catalog)
+    changed_snapshot = broker._snapshot.model_copy(
+        update={"created_at": datetime(2026, 11, 26, tzinfo=UTC)}
+    )
+    with pytest.raises(DeveloperToolError, match="snapshot provenance"):
+        DeveloperTools(
+            request=broker._request,
+            snapshot=changed_snapshot,
+            workspace=workspace,
+            policy=policy,
+            bindings=broker._bindings,
+            catalog=catalog,
+            grant_reader=broker._grant_reader,
+            action_journal=journal,
+            clock=lambda: NOW,
+            stop_event=asyncio.Event(),
+        )
+    later_approval = RoleApproval(
+        role_id=DEVELOPER_ROLE_ID,
+        role_revision=1,
+        sequence=3,
+        actor="offline.reapproved",
+        approved_at=datetime(2026, 11, 26, tzinfo=UTC),
+    )
+
+    catalog_facts.current_restriction_approval = later_approval
+    with pytest.raises(DeveloperToolError, match="current Developer approval differs"):
+        DeveloperTools(
+            request=broker._request,
+            snapshot=broker._snapshot,
+            workspace=workspace,
+            policy=policy,
+            bindings=broker._bindings,
+            catalog=catalog,
+            grant_reader=broker._grant_reader,
+            action_journal=journal,
+            clock=lambda: NOW,
+            stop_event=asyncio.Event(),
+        )
+    catalog_facts.current_restriction_approval = catalog_facts.snapshot_approval
+    catalog_facts.current_approval = later_approval
+    with pytest.raises(DeveloperToolError, match="current Developer approval differs"):
+        DeveloperTools(
+            request=broker._request,
+            snapshot=broker._snapshot,
+            workspace=workspace,
+            policy=policy,
+            bindings=broker._bindings,
+            catalog=catalog,
+            grant_reader=broker._grant_reader,
+            action_journal=journal,
+            clock=lambda: NOW,
+            stop_event=asyncio.Event(),
+        )
     await broker.close()
 
 
