@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -9,6 +10,8 @@ from test_product_runtime_resource_factory import (
     PROJECTS,
     RUNTIME,
     _process_bound_start_inputs,
+    _provider_runtime_config,
+    _write_provider_runtime_config,
 )
 
 from agent_harness.contracts import (
@@ -31,6 +34,10 @@ from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
 from agent_harness.runtime.product_generation import _offline_developer_control_settings
 from agent_harness.runtime.product_live_composition import ProductLiveCodexComposition
 from agent_harness.runtime.product_offline_composition import ProductOfflineComposition
+from agent_harness.runtime.product_resources import (
+    ProductProviderRuntimeConfigurationLoader,
+    ProductProviderRuntimePolicyGrantReader,
+)
 from agent_harness.runtime.product_startup import start_product_runtime
 from agent_harness.state.product_catalog import (
     CatalogRole,
@@ -93,10 +100,19 @@ def test_developer_controls_are_explicit_and_exclusive_to_offline_composition(
         snapshot_id="snapshot.offline",
         files=WorkspaceFilePolicy(),
     )
+    provider_settings_root = tmp_path / "provider-settings"
+    provider_settings_root.mkdir(mode=0o700)
+    provider_value = _provider_runtime_config()
+    provider_settings = cast(dict[str, object], provider_value["settings"])
+    provider_settings["developer_policies"] = [json.loads(policy.policy_json)]
+    _write_provider_runtime_config(provider_settings_root, provider_value)
+    provider_loader = ProductProviderRuntimeConfigurationLoader(provider_settings_root)
+    provider_observation = provider_loader.load()
+    grant_reader = ProductProviderRuntimePolicyGrantReader(provider_loader, provider_observation)
     composition = ProductOfflineComposition(
         _developer_binding_root=binding_root,
         _developer_policies=(policy,),
-        _developer_grant_reader=_MemoryPolicyGrantReader(policy),
+        _developer_grant_reader=grant_reader,
     )
 
     settings = _offline_developer_control_settings(composition, catalog)
@@ -106,6 +122,10 @@ def test_developer_controls_are_explicit_and_exclusive_to_offline_composition(
     assert settings.binding_root == binding_root
     assert settings.policies == (policy,)
     assert settings.policies[0].commands == ()
+    assert settings.grant_reader.current_policy_sha256(policy.project_id, policy.snapshot_id) == (
+        policy.sha256
+    )
+    assert settings.grant_reader.current_policy_sha256(policy.project_id, "snapshot.other") is None
     with settings.open_bindings() as bindings:
         assert bindings.root == binding_root
     assert tuple(binding_root.iterdir()) == ()

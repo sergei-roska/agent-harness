@@ -85,6 +85,14 @@ records are not passed as `CodexRunnerSettings` process inputs. The optional `de
 setting remains forbidden. Runtime UID and username remain code-owned and are not configurable in
 this file.
 
+The explicit offline fixture can construct a `ProductProviderRuntimePolicyGrantReader` from one
+loader and its exact immutable observation. Every Project/snapshot lookup revalidates that same
+observation, then reads a digest only from its original settings tuple. Missing keys return no
+digest; file changes, removal, invalid content, symlink replacement, or even byte-identical atomic
+replacement fail closed. The reader never adopts a replacement observation. Only the private
+`ProductOfflineComposition` test seam accepts this reader; normal and live Product Runtime
+composition and operator paths remain unwired.
+
 Each policy entry is an object with the same exact fields as the canonical `policy_json` value. An
 empty default-deny policy has this shape:
 

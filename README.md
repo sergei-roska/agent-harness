@@ -40,6 +40,10 @@ Developer control also pins the approved event recorded in exact snapshot proven
 Roles or Agents refuse, and later reapproval does not authorize old snapshots. This check remains on
 the dormant offline boundary.
 See [MASTER_PLAN section 356](docs/MASTER_PLAN.md#356-m2-developer-approval-provenance-pin-2026-11-25).
+An explicit offline-only policy reader can source digests from one pinned provider-settings
+observation and refuses changes or replacement without adopting them. Normal/live composition and
+operator paths remain unwired. See
+[MASTER_PLAN section 358](docs/MASTER_PLAN.md#358-m2-offline-settings-backed-developer-policy-reader-2026-11-25).
 Task detail exposes a metadata-only review candidate when the selected result is unambiguous. A
 separate API reads its verified canonical report. The UI can show that report and explicitly approve
 or reject it; a rejected review closes the Task as FAILED. Exact decision retries retain their original

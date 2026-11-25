@@ -752,6 +752,35 @@ class ProductProviderRuntimeConfigurationLoader:
 
 
 @dataclass(frozen=True)
+class ProductProviderRuntimePolicyGrantReader:
+    """Revalidate one pinned provider-settings observation before reading a policy digest."""
+
+    loader: ProductProviderRuntimeConfigurationLoader
+    observation: ProductProviderRuntimeObservation
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.loader, ProductProviderRuntimeConfigurationLoader):
+            raise TypeError("loader must be a ProductProviderRuntimeConfigurationLoader")
+        if not isinstance(self.observation, ProductProviderRuntimeObservation):
+            raise TypeError("observation must be a ProductProviderRuntimeObservation")
+
+    def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None:
+        self.loader.revalidate(self.observation)
+        settings = self.observation.settings
+        if settings is None:
+            return None
+        policy = next(
+            (
+                item
+                for item in settings.developer_policies
+                if item.project_id == project_id and item.snapshot_id == snapshot_id
+            ),
+            None,
+        )
+        return None if policy is None else policy.sha256
+
+
+@dataclass(frozen=True)
 class ProductRuntimePaths:
     state_root: Path
     runtime_control: Path

@@ -55,7 +55,7 @@ from agent_harness.contracts.runtime import (
     RuntimeOwnerIdentity,
 )
 from agent_harness.core.command_sandbox import CommandSpec
-from agent_harness.core.developer_tools import DeveloperToolPolicy
+from agent_harness.core.developer_tools import DeveloperToolPolicy, current_policy_granted
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.core.product_runner_types import (
     AdapterContext,
@@ -968,6 +968,98 @@ def test_provider_runtime_settings_retain_bounded_developer_policy_records(
     _write_provider_runtime_config(root, value)
     with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
         product_resources.ProductProviderRuntimeConfigurationLoader(root).load()
+
+
+def _provider_policy_reader(
+    root: Path, policy: DeveloperToolPolicy
+) -> tuple[
+    product_resources.ProductProviderRuntimeConfigurationLoader,
+    product_resources.ProductProviderRuntimeObservation,
+    product_resources.ProductProviderRuntimePolicyGrantReader,
+]:
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+    value = _provider_runtime_config()
+    settings = cast(dict[str, object], value["settings"])
+    settings["developer_policies"] = [json.loads(policy.policy_json)]
+    _write_provider_runtime_config(root, value)
+    loader = product_resources.ProductProviderRuntimeConfigurationLoader(root)
+    observation = loader.load()
+    return (
+        loader,
+        observation,
+        product_resources.ProductProviderRuntimePolicyGrantReader(loader, observation),
+    )
+
+
+def test_provider_policy_reader_revalidates_exact_and_unknown_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy = DeveloperToolPolicy(
+        project_id="project.alpha",
+        snapshot_id="snapshot.alpha",
+        files=WorkspaceFilePolicy(read_prefixes=("src",)),
+    )
+    loader, observation, reader = _provider_policy_reader(tmp_path / "settings", policy)
+    read_count = 0
+    original_revalidate = loader.revalidate
+
+    def count_revalidation(pinned: product_resources.ProductProviderRuntimeObservation) -> None:
+        nonlocal read_count
+        read_count += 1
+        original_revalidate(pinned)
+
+    monkeypatch.setattr(loader, "revalidate", count_revalidation)
+    assert reader.current_policy_sha256("project.alpha", "snapshot.alpha") == policy.sha256
+    assert reader.current_policy_sha256("project.alpha", "snapshot.other") is None
+    assert read_count == 2
+    assert observation.settings is not None
+    assert observation.settings.developer_policies == (policy,)
+
+
+@pytest.mark.parametrize("change", ["mutation", "removal", "replacement", "symlink", "invalid"])
+def test_provider_policy_reader_denies_changed_source_without_adoption(
+    tmp_path: Path, change: str
+) -> None:
+    policy = DeveloperToolPolicy(
+        project_id="project.alpha",
+        snapshot_id="snapshot.alpha",
+        files=WorkspaceFilePolicy(read_prefixes=("src",)),
+    )
+    root = tmp_path / "settings"
+    loader, observation, reader = _provider_policy_reader(root, policy)
+    path = root / "product-provider-runtime.json"
+    payload = path.read_bytes()
+
+    if change == "mutation":
+        value = _provider_runtime_config()
+        settings = cast(dict[str, object], value["settings"])
+        settings["developer_policies"] = []
+        _write_provider_runtime_config(root, value)
+    elif change == "removal":
+        path.unlink()
+    elif change == "replacement":
+        replacement = root / "replacement.json"
+        replacement.write_bytes(payload)
+        replacement.chmod(0o600)
+        os.replace(replacement, path)
+    elif change == "symlink":
+        path.unlink()
+        target = tmp_path / "provider-settings-target.json"
+        target.write_bytes(payload)
+        target.chmod(0o600)
+        path.symlink_to(target)
+    else:
+        path.write_bytes(b"{")
+        path.chmod(0o600)
+
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        reader.current_policy_sha256("project.alpha", "snapshot.alpha")
+    assert not current_policy_granted(reader, policy)
+    assert observation.settings is not None
+    assert observation.settings.developer_policies == (policy,)
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        loader.revalidate(observation)
 
 
 @pytest.mark.parametrize(
