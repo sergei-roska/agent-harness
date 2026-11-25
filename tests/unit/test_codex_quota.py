@@ -1096,6 +1096,13 @@ async def test_owner_quota_uses_exact_observation_and_external_streams(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings, capsule = _owner_quota_settings(tmp_path)
+    sink_calls: list[tuple[CodexQuotaResult, bool]] = []
+    settings = replace(
+        settings,
+        observation_sink=lambda seen: sink_calls.append(
+            (seen, port.lock is not None and port.lock.held)
+        ),
+    )
     streams = _owner_streams()
     port = _QuotaPort(streams)
     close_calls: list[bool] = []
@@ -1157,6 +1164,8 @@ async def test_owner_quota_uses_exact_observation_and_external_streams(
     )
     assert result.cli_version == "0.166.0"
     assert result.observation.availability == "AVAILABLE"
+    # The sink saw this observation exactly once, while the profile lock was still held.
+    assert [(seen is result, held) for seen, held in sink_calls] == [(True, True)]
     assert [method for method, _params in protocol_calls] == [
         "config/read",
         "account/read",
@@ -1470,3 +1479,52 @@ async def test_quota_observation_never_changes_a_healthy_eligible_record(tmp_pat
     before = CodexCredentialStore.open_existing(rig.root / "p1", "p1").read()
     await rig.observe({"account": CHATGPT, "rateLimits": body()})
     assert CodexCredentialStore.open_existing(rig.root / "p1", "p1").read() == before
+
+
+class _FakeProfileLock:
+    def __init__(self) -> None:
+        self.held = True
+
+    def release(self) -> None:
+        self.held = False
+
+
+@pytest.mark.parametrize("sink_fails", [False, True])
+async def test_runner_observation_sink_runs_under_the_lock_and_cannot_change_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sink_fails: bool
+) -> None:
+    lock = _FakeProfileLock()
+    result = CodexQuotaResult(
+        observation=QuotaObservation(availability="UNKNOWN", observed_at=NOW),
+        snapshot=None,
+        unknown_reason="AUTH_REQUIRED",
+        cli_version="0.166.0",
+        observed_at=NOW,
+    )
+    sink_lock_states: list[bool] = []
+
+    def sink(observed: CodexQuotaResult) -> None:
+        assert observed is result
+        sink_lock_states.append(lock.held)
+        if sink_fails:
+            raise OSError("store unavailable")
+
+    async def acquire(*_args: Any) -> _FakeProfileLock:
+        return lock
+
+    async def observe_locked(*_args: Any) -> CodexQuotaResult:
+        return result
+
+    monkeypatch.setattr(quota_module, "acquire_profile", acquire)
+    monkeypatch.setattr(quota_module, "_observe_locked", observe_locked)
+    settings = CodexQuotaSettings(
+        Path("/unused/codex"),
+        tmp_path,
+        "/usr/bin:/bin",
+        scope=ScopeSettings(),
+        observation_sink=sink,
+    )
+    returned = await observe_codex_quota(settings, "p1", clock=lambda: NOW)
+    assert returned is result
+    assert sink_lock_states == [True]
+    assert not lock.held

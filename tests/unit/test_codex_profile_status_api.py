@@ -12,13 +12,21 @@ from codex_credential_support import AUTH_MARKER, seed_eligible
 from product_catalog_fixtures import profile as catalog_profile
 from test_product_task_submission_api import make_app, make_service, request
 
+from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
 from agent_harness.control_plane.codex_quota_observation import (
     QuotaObservationRecord,
     freshness,
+    read_quota_observation,
+    record_runner_observation,
     write_quota_observation,
 )
 from agent_harness.providers.codex.credential_store import CodexCredentialStore
 from agent_harness.providers.codex.profile_home import prepare_profile_home
+from agent_harness.providers.codex.quota import (
+    CodexQuotaResult,
+    CodexQuotaSnapshot,
+    CodexQuotaWindow,
+)
 
 CODEX = "provider.codex"
 SECRET = "SYNTHETIC-SECRET-MARKER-9137"
@@ -171,3 +179,66 @@ def test_profiles_sharing_an_account_bucket_name_each_other_without_the_hash(
         "shared": False,
         "shared_with_profile_ids": [],
     }
+
+
+def test_runner_observation_is_stored_with_its_origin_and_no_account_identifier(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_eligible(root, "profile.runner")
+    observed = datetime.now(UTC) - timedelta(minutes=1)
+    account_hash = "9" * 64
+    evidence = ProviderObservationEvidence(
+        source="READ_ONLY_SNAPSHOT",
+        reference="codex app-server account/rateLimits/read 0.166.0",
+        observed_at=observed,
+    )
+    result = CodexQuotaResult(
+        observation=QuotaObservation(
+            availability="AVAILABLE",
+            billing="SUBSCRIPTION_INCLUDED",
+            observed_at=observed,
+            quota_evidence=evidence,
+            billing_evidence=evidence,
+        ),
+        snapshot=CodexQuotaSnapshot(
+            account_kind="chatgpt",
+            plan_type="plus",
+            limit_id="codex",
+            primary=CodexQuotaWindow(used_percent=40, window_duration_mins=300, resets_at=None),
+            secondary=None,
+            rate_limit_reached_type=None,
+            ordinary_usage_allowed=True,
+            has_credits=False,
+            credits_unlimited=False,
+            spend_control_reached=False,
+            account_id_sha256=account_hash,
+        ),
+        unknown_reason=None,
+        cli_version="0.166.0",
+        observed_at=observed,
+    )
+    assert record_runner_observation(root / "profile.runner", result) is True
+    raw = (root / "profile.runner" / "quota-observation.json").read_text(encoding="ascii")
+    assert account_hash not in raw and "plus" not in raw
+    stored = read_quota_observation(root / "profile.runner")
+    assert stored is not None
+    assert (stored.origin, stored.availability, stored.billing) == (
+        "RUNNER_OBSERVATION",
+        "AVAILABLE",
+        "SUBSCRIPTION_INCLUDED",
+    )
+    assert stored.primary is not None and stored.primary.used_percent == 40
+    service, resources, _ = make_service()
+    resources.catalog = _Catalog(  # type: ignore[assignment]
+        [_profile(root, "profile.runner")]
+    )
+    resources.provider_runtime_observation = SimpleNamespace(  # type: ignore[attr-defined]
+        settings=SimpleNamespace(profiles_root=root, codex_binary=Path("/pinned/codex"))
+    )
+    body = request(make_app(service), "GET", "/api/v1/product/codex/profiles").json()
+    quota = body["profiles"][0]["quota"]
+    assert quota["status"] == "OBSERVED" and quota["origin"] == "RUNNER_OBSERVATION"
+    # A failed write only reports that nothing was recorded; it never raises.
+    assert record_runner_observation(tmp_path / "missing", result) is False

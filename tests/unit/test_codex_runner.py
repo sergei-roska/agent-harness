@@ -541,3 +541,33 @@ async def test_busy_profile_boundary_does_not_touch_units(
     monkeypatch.setattr(launch_module, "stop_unit_and_prove_empty", forbidden_stop)
     proof = await compose_codex_runner(settings(tmp_path)).process_boundary("profile.codex")
     assert proof.empty is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observed_version", ["0.166.0", "0.167.0"])
+async def test_runner_observation_is_recorded_only_for_the_pinned_cli_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, observed_version: str
+) -> None:
+    profile_dir = tmp_path / "profiles" / "profile.codex"
+    profile_dir.mkdir(parents=True)
+    result = CodexQuotaResult(
+        observation=QuotaObservation(availability="UNKNOWN", observed_at=NOW),
+        snapshot=None,
+        unknown_reason="AUTH_REQUIRED",
+        cli_version=observed_version,
+        observed_at=NOW,
+    )
+
+    async def scoped(quota_settings: Any, profile_id: str) -> CodexQuotaResult:
+        assert profile_id == "profile.codex"
+        quota_settings.observation_sink(result)
+        return result
+
+    monkeypatch.setattr(runner_module, "observe_codex_quota_scoped", scoped)
+    reading = await compose_codex_runner(settings(tmp_path)).observe_quota("profile.codex")
+    assert reading.observation.availability == "UNKNOWN"
+    stored = profile_dir / "quota-observation.json"
+    if observed_version == "0.166.0":
+        assert stored.exists() and '"origin":"RUNNER_OBSERVATION"' in stored.read_text("ascii")
+    else:
+        assert not stored.exists()

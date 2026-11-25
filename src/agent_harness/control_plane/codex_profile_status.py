@@ -3,11 +3,11 @@
 Reads the catalog profile definitions and each profile's local credential eligibility record
 (state, fixed reason code and revision only). It never starts a process, never calls the provider,
 never reads auth.json and returns no paths other than the configured profiles root used in the
-displayed owner commands. The quota block shows only the latest stored Check login observation
-(see codex_quota_observation) with its provenance and freshness; without one, quota and billing are
-unknown. Profiles that share a catalog account hash are listed by profile ID only; the hash itself
-is never returned. The `actions` block states only whether each account operation is composed here;
-the operations themselves live in codex_profile_operations.
+displayed owner commands. The quota block shows only the latest stored observation (a Check login or
+a runner observation, see codex_quota_observation) with its provenance and freshness; without one,
+quota and billing are unknown. Profiles that share a catalog account hash are listed by profile ID
+only; the hash itself is never returned. The `actions` block states only whether each account
+operation is composed here; the operations themselves live in codex_profile_operations.
 """
 
 from __future__ import annotations
@@ -125,7 +125,7 @@ def _window_json(window: Any) -> dict[str, Any] | None:
 def _quota(
     profiles_root: Path | None, profile_id: str, root_ref: str, now: datetime
 ) -> tuple[dict[str, Any], str]:
-    """Quota block and billing class: the stored Check login observation, or an explicit reason."""
+    """Quota block and billing class: the stored observation, or an explicit reason."""
     if profiles_root is None:
         return _quota_unavailable("PROVIDER_RUNTIME_NOT_CONFIGURED"), "UNKNOWN"
     if root_ref != str(profiles_root):

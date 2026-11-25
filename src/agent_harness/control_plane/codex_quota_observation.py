@@ -1,12 +1,14 @@
 """Latest persisted Codex quota observation per profile (M2-U2), metadata only.
 
-The explicit Check login path (`verify`) already performs one read-only `account/rateLimits/read`.
-When that read returns a snapshot, its availability, billing class, reset hint and window usage are
-kept here as the profile's latest observation. The file is
+Two paths record an observation, both already performing one read-only `account/rateLimits/read`:
+the explicit Check login path (`verify`, origin CHECK_LOGIN) and the Codex runner's quota observer
+(origin RUNNER_OBSERVATION). When that read completes, its availability, billing class, reset hint
+and window usage are kept here as the profile's latest observation. The file is
 `<profiles_root>/<profile_id>/quota-observation.json`; it holds no credential bytes, no account
 identifier (the catalog hash stays in the catalog), no plan or workspace names and no paths.
 
-Writes replace the file atomically (temporary file, fsync, rename) and run under the profile lock.
+Writes replace the file atomically (temporary file, fsync, rename) and always run while the caller
+holds the profile lock; the runner records from inside its observer, before the lock is released.
 Reads never trust the file: a missing file means no observation, an invalid one is reported as
 corrupt, and nothing is inferred from either. Freshness is computed at read time from `observed_at`
 with `FRESHNESS_WINDOW`; a quota observation is always a past reading, never live remaining quota.
@@ -51,7 +53,7 @@ class QuotaObservationRecord(BaseModel):
 
     schema_version: Literal[1]
     observed_at: AwareDatetime
-    origin: Literal["CHECK_LOGIN"]
+    origin: Literal["CHECK_LOGIN", "RUNNER_OBSERVATION"]
     source: Literal["READ_ONLY_SNAPSHOT"]
     availability: Literal["AVAILABLE", "EXHAUSTED", "UNKNOWN"]
     billing: Literal["SUBSCRIPTION_INCLUDED", "METERED", "UNKNOWN"]
@@ -70,8 +72,10 @@ def _window(window: CodexQuotaWindow | None) -> WindowUsage | None:
     return WindowUsage(used_percent=window.used_percent, window_minutes=minutes)
 
 
-def record_from_check(result: CodexQuotaResult) -> QuotaObservationRecord | None:
-    """The observation a Check login read produced, or None when no rate-limit read completed."""
+def record_from_result(
+    result: CodexQuotaResult, origin: Literal["CHECK_LOGIN", "RUNNER_OBSERVATION"]
+) -> QuotaObservationRecord | None:
+    """The observation a quota read produced, or None when no rate-limit read completed."""
     observation = result.observation
     if observation.observed_at is None:
         return None
@@ -79,7 +83,7 @@ def record_from_check(result: CodexQuotaResult) -> QuotaObservationRecord | None
     return QuotaObservationRecord(
         schema_version=1,
         observed_at=observation.observed_at,
-        origin="CHECK_LOGIN",
+        origin=origin,
         source="READ_ONLY_SNAPSHOT",
         availability=observation.availability,
         billing=observation.billing,
@@ -99,8 +103,25 @@ def record_check_observation(profile_dir: Path, verifier: object) -> bool:
     result = getattr(verifier, "observed_quota", None)
     if not isinstance(result, CodexQuotaResult):
         return False
+    return _persist(profile_dir, result, "CHECK_LOGIN")
+
+
+def record_runner_observation(profile_dir: Path, result: CodexQuotaResult) -> bool:
+    """Persist the read-only rate-limit snapshot the runner's quota observer just read.
+
+    Called under the profile lock by the observer itself, never with a new read. Best effort:
+    returns False on any write failure and never raises, so the observer result is unaffected.
+    """
+    return _persist(profile_dir, result, "RUNNER_OBSERVATION")
+
+
+def _persist(
+    profile_dir: Path,
+    result: CodexQuotaResult,
+    origin: Literal["CHECK_LOGIN", "RUNNER_OBSERVATION"],
+) -> bool:
     try:
-        record = record_from_check(result)
+        record = record_from_result(result, origin)
         if record is None:
             return False
         write_quota_observation(profile_dir, record)
@@ -167,6 +188,7 @@ __all__ = [
     "freshness",
     "read_quota_observation",
     "record_check_observation",
-    "record_from_check",
+    "record_from_result",
+    "record_runner_observation",
     "write_quota_observation",
 ]

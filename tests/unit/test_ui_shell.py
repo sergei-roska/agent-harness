@@ -1829,3 +1829,12 @@ def test_product_cancellation_unknown_outcome_keeps_exact_retry_and_warned_disca
     assert "window.confirm(" in discard
     assert "does not withdraw the original request" in discard
     assert "state.productCancellationInFlight = true;" in send
+
+
+def test_codex_profile_quota_origin_labels_keep_runner_observations_distinct() -> None:
+    with TestClient(app) as client:
+        script = client.get("/ui/app.js").text
+
+    assert "CHECK_LOGIN: 'Check login read-only snapshot'" in script
+    assert "RUNNER_OBSERVATION: 'Runner observation" in script
+    assert "profileQuotaOriginLabels[quota.origin] || 'Stored observation'" in script

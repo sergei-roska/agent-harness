@@ -2115,7 +2115,11 @@ earlier read-only slice in [section 330](MASTER_PLAN.md#330-m2-u2-read-only-code
 Update 2026-11-25 ([section 364](MASTER_PLAN.md#364-m2-u2-quota-observation-re-enable-and-account-bucket-display-2026-11-25)):
 the Check login read-only snapshot is persisted as the profile's latest quota observation with freshness
 at read time, re-enable is offered for ELIGIBLE profiles only, and shared catalog account buckets are shown.
-Still open: create-profile, remove, and a runner-side quota writer (ProductRunner observations are not persisted).
+Update 2026-11-25 ([section 365](MASTER_PLAN.md#365-m2-u2-runner-quota-observation-persistence-2026-11-25)):
+the Codex runner's own read-only quota observation is persisted as the latest observation (origin
+RUNNER_OBSERVATION) each time a Task run's quota observation completes, so the status page can show a
+current reading without a manual Check login.
+Still open: create-profile and remove.
 Depends on: U1, S1 and reviewed account API/secret-lifecycle contract; live account mutations need
 their existing explicit authorization. Boundary: provider-local supported auth operations,
 Control Plane profile service and account UI; no authentication bytes in ordinary config or logs.

@@ -881,15 +881,19 @@
     CREDENTIAL_NOT_ELIGIBLE: 'Enabling needs an ELIGIBLE credential. Read the login file and check the login first.',
   };
   const profileQuotaReasonText = {
-    NO_STORED_OBSERVATION: 'No stored observation. Run Check login to record one.',
-    RECORD_CORRUPT: 'The stored observation cannot be read. Run Check login again.',
+    NO_STORED_OBSERVATION: 'No stored observation yet. A Task run or Check login records one.',
+    RECORD_CORRUPT: 'The stored observation cannot be read. The next Task run or Check login replaces it.',
     PROVIDER_RUNTIME_NOT_CONFIGURED: 'The provider runtime is not configured.',
     PROFILE_ROOT_MISMATCH: 'The profile is bound to a different profiles root.',
   };
+  const profileQuotaOriginLabels = {
+    CHECK_LOGIN: 'Check login read-only snapshot',
+    RUNNER_OBSERVATION: 'Runner observation (read-only snapshot taken before a Task)',
+  };
   const profileAvailabilityLabels = {
-    AVAILABLE: ['Available', 'connected', 'The last Check login read reported ordinary usage allowed.'],
-    EXHAUSTED: ['Exhausted', 'unavailable', 'The last Check login read reported the limit reached.'],
-    UNKNOWN: ['Unknown', 'unknown', 'The last Check login read could not establish availability.'],
+    AVAILABLE: ['Available', 'connected', 'The last stored read reported ordinary usage allowed.'],
+    EXHAUSTED: ['Exhausted', 'unavailable', 'The last stored read reported the limit reached.'],
+    UNKNOWN: ['Unknown', 'unknown', 'The last stored read could not establish availability.'],
   };
   const profileActionNames = [
     ['observe', 'Read login file'],
@@ -945,8 +949,9 @@
     const freshness = quota.freshness === 'FRESH' || quota.freshness === 'STALE' ? quota.freshness.toLowerCase() : 'unknown';
     const windows = [['Primary window', quota.primary], ['Secondary window', quota.secondary]]
       .filter(entry => isPlainProductObject(entry[1]));
+    const originLabel = profileQuotaOriginLabels[quota.origin] || 'Stored observation';
     const quotaNote = observed ?
-      'Check login read-only snapshot at ' + profileTimestamp(quota.observed_at) + ', freshness ' + freshness +
+      originLabel + ' at ' + profileTimestamp(quota.observed_at) + ', freshness ' + freshness +
         (freshness === 'stale' ? ' (older than ' + Math.round(quota.freshness_window_seconds / 60) + ' minutes)' : '') +
         '. A past observation, never exact remaining quota or a confirmed reset.' :
       (profileQuotaReasonText[quota.reason_code] || 'No stored observation. Quota is unknown, not zero and not available.');

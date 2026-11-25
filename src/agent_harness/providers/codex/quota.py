@@ -18,6 +18,7 @@ import re
 import secrets
 import stat
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -171,6 +172,9 @@ class CodexQuotaSettings:
     process_use_journal: ProcessUseJournalStore | None = None
     # Catalog account hash of the profile; None means no hash is recorded (no check).
     expected_account_id_sha256: str | None = None
+    # Receives a completed observation while the profile lock is still held. Its failures are
+    # suppressed: they never change, delay or raise out of the observation.
+    observation_sink: Callable[[CodexQuotaResult], None] | None = None
 
     def __post_init__(self) -> None:
         if (self.process_use_capsule is None) != (self.process_use_journal is None):
@@ -189,6 +193,7 @@ def scoped_quota_settings(
     process_use_capsule: RecoveryCapsuleV2 | None = None,
     process_use_journal: ProcessUseJournalStore | None = None,
     expected_account_id_sha256: str | None = None,
+    observation_sink: Callable[[CodexQuotaResult], None] | None = None,
 ) -> CodexQuotaSettings:
     """The construction path for any live use: the scope is always set (default settings)."""
     return CodexQuotaSettings(
@@ -200,6 +205,7 @@ def scoped_quota_settings(
         process_use_capsule=process_use_capsule,
         process_use_journal=process_use_journal,
         expected_account_id_sha256=expected_account_id_sha256,
+        observation_sink=observation_sink,
     )
 
 
@@ -643,10 +649,22 @@ async def observe_codex_quota(
             raise CodexQuotaProfileBusyError(acquired.profile_id, acquired.holder)
         lock = acquired
     try:
-        return await _observe_locked(settings, profile_id, clock, lock)
+        result = await _observe_locked(settings, profile_id, clock, lock)
+        if lock is not None:
+            _publish_observation(settings, result)
+        return result
     finally:
         if lock is not None:
             lock.release()
+
+
+def _publish_observation(settings: CodexQuotaSettings, result: CodexQuotaResult) -> None:
+    """Hand a completed observation to the sink; called only while the profile lock is held."""
+    sink = settings.observation_sink
+    if sink is None:
+        return
+    with suppress(Exception):
+        sink(result)
 
 
 async def observe_codex_quota_scoped(
@@ -850,6 +868,7 @@ async def observe_codex_quota_owner(
         if failure is not None:
             raise failure
         assert observation is not None
+        _publish_observation(settings, observation)
         return observation
     finally:
         if not launch_entered or launch_refused or resolved:

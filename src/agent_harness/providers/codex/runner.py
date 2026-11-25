@@ -13,6 +13,7 @@ from typing import cast
 
 from agent_harness.contracts import AccountProfile, AgentDefinition, ConfigurationSnapshot
 from agent_harness.contracts.providers import QuotaObservation
+from agent_harness.control_plane.codex_quota_observation import record_runner_observation
 from agent_harness.core.product_runner_types import (
     AdapterContext,
     AdapterFactory,
@@ -44,6 +45,7 @@ from agent_harness.providers.codex.launch import (
 )
 from agent_harness.providers.codex.quota import (
     CodexQuotaBoundaryError,
+    CodexQuotaResult,
     observe_codex_quota_owner,
     observe_codex_quota_scoped,
     scoped_quota_settings,
@@ -230,6 +232,12 @@ def compose_codex_runner(
             raise CodexQuotaBoundaryError(
                 "owner quota port and observation ID must be supplied together"
             )
+
+        def record_observation(result: CodexQuotaResult) -> None:
+            # Runs under the held profile lock. Only a version-matched read is trusted and stored.
+            if result.cli_version == settings.cli_version:
+                record_runner_observation(settings.profiles_root / profile_id, result)
+
         quota_settings = scoped_quota_settings(
             settings.codex_binary,
             settings.profiles_root,
@@ -239,6 +247,7 @@ def compose_codex_runner(
             process_use_capsule=settings.process_use_capsule,
             process_use_journal=settings.process_use_journal,
             expected_account_id_sha256=expected_hash,
+            observation_sink=record_observation,
         )
         if owner_mode[0]:
             assert owner_process_use_port is not None
