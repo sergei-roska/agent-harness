@@ -59,7 +59,9 @@ class ProductRepositoryService:
         try:
             paths = derive_product_runtime_paths(state_root)
             self._root_identity = _safe_root(state_root)
-            _validate_existing_root(paths.state_root, self._root_identity, self._runtime_id)
+            self._store_identities = _validate_existing_root(
+                paths.state_root, self._root_identity, self._runtime_id
+            )
         except ProductRepositoryServiceError:
             raise
         except (ProductResourceError, OSError, RuntimeError, ValidationError, ValueError) as error:
@@ -151,8 +153,13 @@ class ProductRepositoryService:
         if len(valid_profile_ids) != len(set(valid_profile_ids)):
             raise ProductRepositoryServiceInvalidInput("profile_ids must be unique")
 
-        self._validate_existing_root(self._runtime_id)
-        configuration = SQLiteConfigurationStore(self._configuration_path)
+        store_identities = self._validate_existing_root(self._runtime_id)
+        configuration = SQLiteConfigurationStore(
+            self._configuration_path,
+            existing_only=True,
+            read_only=True,
+            expected_identity=store_identities["configuration.sqlite"],
+        )
         catalog = self._catalog()
         project = configuration.get_latest_project(valid_project_id)
         repository = catalog.get_repository(valid_project_id)
@@ -339,14 +346,19 @@ class ProductRepositoryService:
         except (OSError, RuntimeError, ValueError) as error:
             raise ProductRepositoryServicePathError("Product catalog is unavailable") from error
 
-    def _validate_existing_root(self, runtime_id: str) -> None:
+    def _validate_existing_root(self, runtime_id: str) -> dict[str, tuple[int, int]]:
         if _safe_root(self._root) != self._root_identity:
             raise ProductRepositoryServicePathError("Product Runtime root identity changed")
         paths = derive_product_runtime_paths(self._root)
-        _validate_existing_root(paths.state_root, self._root_identity, runtime_id)
+        identities = _validate_existing_root(paths.state_root, self._root_identity, runtime_id)
+        if identities != self._store_identities:
+            raise ProductRepositoryServicePathError("Product Runtime store identity changed")
+        return identities
 
 
-def _validate_existing_root(root: Path, root_identity: tuple[int, int], runtime_id: str) -> None:
+def _validate_existing_root(
+    root: Path, root_identity: tuple[int, int], runtime_id: str
+) -> dict[str, tuple[int, int]]:
     try:
         paths = derive_product_runtime_paths(root)
         if _safe_root(root) != root_identity:
@@ -379,6 +391,7 @@ def _validate_existing_root(root: Path, root_identity: tuple[int, int], runtime_
         head = control.get_head()
         if head.runtime_id != runtime_id:
             raise ProductRepositoryServicePathError("Runtime identity does not match")
+        return identities
     except ProductRepositoryServiceError:
         raise
     except (ProductResourceError, OSError, RuntimeError, ValueError) as error:

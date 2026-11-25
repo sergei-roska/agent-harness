@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import math
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TypeVar
+from urllib.parse import quote
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -50,16 +52,46 @@ _SCHEMA = {
 
 
 class SQLiteConfigurationStore:
-    """Persist immutable configuration records in one caller-selected SQLite file."""
+    """Persist records or inspect an existing configuration database read-only."""
 
-    def __init__(self, path: Path, *, timeout: float = 1.0) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        timeout: float = 1.0,
+        existing_only: bool = False,
+        read_only: bool = False,
+        expected_identity: tuple[int, int] | None = None,
+    ) -> None:
         if not isinstance(path, Path):
             raise TypeError("path must be an explicit pathlib.Path")
         if type(timeout) not in (int, float) or not 0 < timeout <= 30 or not math.isfinite(timeout):
             raise ValueError("timeout must be finite and between 0 and 30 seconds")
-        self._path = path.resolve()
+        if type(existing_only) is not bool or type(read_only) is not bool:
+            raise TypeError("existing_only and read_only must be bool values")
+        if read_only and not existing_only:
+            raise ValueError("read_only requires existing_only")
+        if existing_only and (
+            not path.is_absolute() or ".." in path.parts or path.resolve(strict=False) != path
+        ):
+            raise ValueError("existing-only path must be absolute and canonical")
+        if expected_identity is not None and (
+            type(expected_identity) is not tuple
+            or len(expected_identity) != 2
+            or any(type(item) is not int or item < 0 for item in expected_identity)
+        ):
+            raise ValueError("expected_identity must be a device/inode pair")
+        self._path = path if existing_only else path.resolve()
         self._timeout = float(timeout)
-        self._initialize_or_validate()
+        self._existing_only = existing_only
+        self._read_only = read_only
+        self._expected_identity = expected_identity
+        if self._existing_only:
+            self._check_existing_identity()
+        if self._read_only:
+            self._validate_read_only()
+        else:
+            self._initialize_or_validate()
 
     def save_project_revision(
         self, project: ProjectDefinition, expected_previous_revision: int | None
@@ -245,6 +277,8 @@ class SQLiteConfigurationStore:
                     raise UnsupportedStorageFormat(
                         "database format identity or version is unsupported"
                     )
+                if self._existing_only:
+                    raise UnsupportedStorageFormat("configuration database is not initialized")
 
                 connection.execute(_SCHEMA["metadata"])
                 connection.executemany(
@@ -308,6 +342,21 @@ class SQLiteConfigurationStore:
         except sqlite3.DatabaseError as error:
             raise StorageCorruptionError("configuration database schema cannot be read") from error
 
+    def _validate_read_only(self) -> None:
+        with self._connection(validate=False) as connection:
+            app_id = connection.execute("PRAGMA application_id").fetchone()[0]
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if app_id != _FORMAT_APPLICATION_ID or version != _FORMAT_VERSION:
+                raise UnsupportedStorageFormat("configuration database format is unsupported")
+            objects = {
+                (row[0], row[1])
+                for row in connection.execute(
+                    "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                )
+            }
+            tables = {name for kind, name in objects if kind == "table"}
+            self._validate_existing_schema(connection, tables)
+
     @staticmethod
     def _has_composite_foreign_key(connection: sqlite3.Connection, table: str) -> bool:
         rows = connection.execute(f"PRAGMA foreign_key_list({table})").fetchall()
@@ -322,10 +371,26 @@ class SQLiteConfigurationStore:
     def _connection(self, *, validate: bool = True) -> Iterator[sqlite3.Connection]:
         connection: sqlite3.Connection | None = None
         try:
-            connection = sqlite3.connect(self._path, timeout=self._timeout, isolation_level=None)
+            if self._existing_only:
+                self._check_existing_identity()
+                mode = "ro" if self._read_only else "rw"
+                uri_path = quote(str(self._path), safe="/")
+                connection = sqlite3.connect(
+                    f"file:{uri_path}?mode={mode}",
+                    uri=True,
+                    timeout=self._timeout,
+                    isolation_level=None,
+                )
+                self._check_existing_identity()
+            else:
+                connection = sqlite3.connect(
+                    self._path, timeout=self._timeout, isolation_level=None
+                )
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute(f"PRAGMA busy_timeout = {int(self._timeout * 1000)}")
+            if self._read_only:
+                connection.execute("PRAGMA query_only = ON")
             if validate:
                 app_id = connection.execute("PRAGMA application_id").fetchone()[0]
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -339,6 +404,19 @@ class SQLiteConfigurationStore:
         finally:
             if connection is not None:
                 connection.close()
+
+    def _check_existing_identity(self) -> None:
+        try:
+            info = self._path.lstat()
+        except OSError as error:
+            raise UnsupportedStorageFormat("configuration database is unavailable") from error
+        if not stat.S_ISREG(info.st_mode):
+            raise UnsupportedStorageFormat("configuration database path is unsafe")
+        actual_identity = info.st_dev, info.st_ino
+        if self._expected_identity is not None and actual_identity != self._expected_identity:
+            raise UnsupportedStorageFormat("configuration database identity changed")
+        if self._expected_identity is None:
+            self._expected_identity = actual_identity
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:

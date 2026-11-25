@@ -32,10 +32,12 @@ from agent_harness.contracts.runtime import (
     RuntimeOwnerRecord,
 )
 from agent_harness.control_plane import operator
+from agent_harness.control_plane import product_catalog_operator_service as product_catalog_service
 from agent_harness.runtime.empty_owner import EmptyOwnerCommandResult, EmptyOwnerInspection
 from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessInspection
 from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
+from agent_harness.state.interfaces import UnsupportedStorageFormat
 from agent_harness.state.product_catalog import (
     CatalogAgent,
     CatalogProfile,
@@ -783,6 +785,31 @@ def test_product_preparation_status_reports_incomplete_without_secret_or_state_c
     assert b"operator instructions" not in stdout
     assert not profiles_root.exists()
     assert {path.name: path.read_bytes() for path in root.glob("*.sqlite")} == database_bytes
+
+
+def test_product_preparation_status_does_not_recreate_configuration_store_missing_after_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "product-root"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    service = product_catalog_service.ProductRepositoryService(root, "runtime.operator")
+    configuration_path = root / "configuration.sqlite"
+    original_store = product_catalog_service.SQLiteConfigurationStore
+
+    def remove_after_preflight(path: Path, **options: Any) -> Any:
+        assert path == configuration_path
+        path.unlink()
+        return original_store(path, **options)
+
+    monkeypatch.setattr(
+        product_catalog_service,
+        "SQLiteConfigurationStore",
+        remove_after_preflight,
+    )
+    with pytest.raises(UnsupportedStorageFormat):
+        service.preparation_status("project.operator")
+    assert not configuration_path.exists()
 
 
 def test_product_infrastructure_provision_discards_unpublished_partial_root(

@@ -169,7 +169,10 @@ The result reports missing and unknown inputs and always sets
 `startup_readiness` to `NOT_ASSESSED`. A valid manifest, approved Role, or
 enabled Profile in this report does not establish that Product START will
 succeed. Provider availability, credential usability, quota, repository
-checkout state, and full Product startup validation remain unchecked.
+checkout state, snapshot discovery, and full Product startup validation remain
+unchecked. The configuration database opens existing-only and read-only against
+the identity captured during Product root validation; a missing or replaced
+file is refused without initialization.
 
 Product START defaults to `FIXED_FAKE_V1`. The explicit `--live-codex` option
 is available only on `product-runtime-start` and selects the owner-pinned
