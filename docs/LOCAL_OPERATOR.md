@@ -247,6 +247,14 @@ configuration writes. The response includes only the policy digest inside the
 snapshot, never policy or settings content; this pin does not create grants,
 activate a Role, or authorize Developer execution.
 
+The settings observation and snapshot writes are not atomic. Settings can
+change after the last revalidation and before the builder persists the snapshot;
+the snapshot may then contain the explicitly requested historical digest. The
+existing runtime Developer grant gate refuses when the current exact
+Project/snapshot policy digest is absent or changed. Product live composition
+does not yet wire that gate, so this command does not establish live execution
+eligibility or an atomic source-to-snapshot binding.
+
 The builder writes provenance first, then the Project revision, then the
 snapshot. An interruption can leave provenance without the other records; an
 exact retry completes that sequence when the catalog and Project inputs remain

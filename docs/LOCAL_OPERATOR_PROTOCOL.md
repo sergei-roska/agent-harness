@@ -157,6 +157,14 @@ the policy's Project/snapshot identity and approved Developer Role/Agent. The
 response contains only the digest, not policy or provider-settings content;
 this pin creates no grant, activation, or execution authority.
 
+The safely loaded settings observation is revalidated before the builder writes,
+but that check and the snapshot writes are not atomic. A settings change in the
+gap can leave the snapshot pinned to the explicitly requested historical
+digest. The runtime Developer grant gate refuses absent or changed current
+Project/snapshot policy digests; Product live composition does not yet wire that
+gate. This operator therefore does not claim an atomic source-to-snapshot
+binding or establish live eligibility.
+
 Build preserves the existing write sequence: provenance, Project revision,
 snapshot. An interruption can leave an orphan provenance record. An exact
 retry completes the remaining writes only while the relevant catalog and
