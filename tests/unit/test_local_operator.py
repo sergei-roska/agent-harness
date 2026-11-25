@@ -187,10 +187,60 @@ def seed_synthetic_approved_manifest_binding(root: Path) -> ProductRuntimeManife
     return ProductRuntimeManifest(
         format="agent-harness-product-runtime-v1",
         runtime_id="runtime.operator",
-        projects=[
+        projects=(
             ProductManifestProject(project_id=project_definition.project_id, role_id=role.role_id),
-        ],
+        ),
     )
+
+
+def seed_synthetic_product_snapshot_catalog(
+    root: Path, profiles_root: Path, *, profile_enabled: bool = True
+) -> tuple[ProjectDefinition, CatalogProfile, CatalogRole, CatalogAgent]:
+    project_definition = project()
+    configuration = SQLiteConfigurationStore(root / "configuration.sqlite")
+    configuration.save_project_revision(project_definition, None)
+
+    catalog_path = root / "product-catalog.sqlite"
+    catalog = SQLiteProductCatalog(catalog_path, existing_only=True)
+    profile_record = staged_profile(profiles_root, enabled=profile_enabled)
+    catalog.put_profile(profile_record, None)
+    role = CatalogRole(
+        role=RoleDefinition(
+            role_id="role.snapshot",
+            revision=1,
+            name="Synthetic snapshot role",
+        ),
+        status="PRODUCT",
+    )
+    catalog.put_role(role, None)
+    event = RoleApprovalEvent(
+        role_id=role.role.role_id,
+        role_revision=role.role.revision,
+        sequence=1,
+        kind="APPROVED",
+        actor="actor.synthetic",
+        at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    with sqlite3.connect(catalog_path) as connection:
+        connection.execute(
+            "INSERT INTO role_events(role_id, role_revision, sequence, payload) "
+            "VALUES (?, ?, ?, ?)",
+            (role.role.role_id, role.role.revision, event.sequence, event.model_dump_json()),
+        )
+    agent = CatalogAgent(
+        agent=AgentDefinition(
+            agent_id="agent.snapshot",
+            revision=1,
+            name="Synthetic snapshot agent",
+            role_id=role.role.role_id,
+            role_revision=role.role.revision,
+            provider_id="provider.codex",
+            profile_id=profile_record.profile.profile_id,
+        ),
+        status="PRODUCT",
+    )
+    catalog.put_agent(agent, None)
+    return project_definition, profile_record, role, agent
 
 
 def stop_owned_owner(root: Path) -> None:
@@ -843,7 +893,7 @@ def test_product_preparation_status_does_not_recreate_configuration_store_missin
     assert status == 0
     service = product_catalog_service.ProductRepositoryService(root, "runtime.operator")
     configuration_path = root / "configuration.sqlite"
-    original_store = product_catalog_service.SQLiteConfigurationStore
+    original_store = SQLiteConfigurationStore
 
     def remove_after_preflight(path: Path, **options: Any) -> Any:
         assert path == configuration_path
@@ -883,9 +933,7 @@ def test_product_manifest_operator_creates_once_reads_and_refuses_overwrite(
     invalid = ProductRuntimeManifest(
         format="agent-harness-product-runtime-v1",
         runtime_id="runtime.operator",
-        projects=[
-            ProductManifestProject(project_id="project.manifest", role_id="role.other"),
-        ],
+        projects=(ProductManifestProject(project_id="project.manifest", role_id="role.other"),),
     )
     status, response, _, _ = invoke(root, "product-manifest-save", {"manifest": encoded(invalid)})
     assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
@@ -905,9 +953,7 @@ def test_product_manifest_operator_creates_once_reads_and_refuses_overwrite(
     different = ProductRuntimeManifest(
         format="agent-harness-product-runtime-v1",
         runtime_id="runtime.operator",
-        projects=[
-            ProductManifestProject(project_id="project.manifest", role_id="role.other"),
-        ],
+        projects=(ProductManifestProject(project_id="project.manifest", role_id="role.other"),),
     )
     status, response, _, _ = invoke(root, "product-manifest-save", {"manifest": encoded(different)})
     assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
@@ -946,6 +992,143 @@ def test_product_manifest_operator_does_not_replace_a_concurrent_manifest(
         service.save_manifest(manifest)
     assert manifest_path.read_bytes() == occupant
     assert not list(root.glob(".product-runtime-*.tmp"))
+
+
+def test_product_snapshot_operator_builds_retries_and_reads_verified_provenance(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "product-root"
+    profiles_root = tmp_path / "profile-home-not-created"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    original_project, original_profile, original_role, original_agent = (
+        seed_synthetic_product_snapshot_catalog(root, profiles_root)
+    )
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite", existing_only=True)
+    stored_role_before_build = catalog.get_role(
+        original_role.role.role_id, original_role.role.revision
+    )
+    assert stored_role_before_build is not None and stored_role_before_build.approval is not None
+    request = {
+        "project_id": original_project.project_id,
+        "agent_ids": [original_agent.agent.agent_id],
+        "global_instructions": {
+            "bundle_id": "global.snapshot",
+            "revision": 1,
+            "text": "Synthetic global instructions",
+        },
+        "snapshot_id": "snapshot.product",
+        "created_at": "2026-10-25T08:00:00Z",
+    }
+
+    status, response, _, _ = invoke(root, "product-snapshot-build", request)
+    assert status == 0
+    data = response["data"]
+    assert data["saved"] == {
+        "provenance": "created",
+        "project": "created",
+        "snapshot": "created",
+    }
+    built_snapshot = ConfigurationSnapshot.model_validate(data["snapshot"])
+    assert built_snapshot.project.config_revision == 2
+    assert built_snapshot.project.enabled_role_ids == (original_role.role.role_id,)
+    assert built_snapshot.project.enabled_agent_ids == (original_agent.agent.agent_id,)
+    assert data["provenance"]["snapshot_sha256"]
+    status, retry, _, _ = invoke(root, "product-snapshot-build", request)
+    assert status == 0
+    assert retry["data"]["saved"] == {
+        "provenance": "unchanged",
+        "project": "unchanged",
+        "snapshot": "unchanged",
+    }
+    status, readback, _, _ = invoke(
+        root,
+        "product-snapshot-read",
+        {"project_id": original_project.project_id, "snapshot_id": "snapshot.product"},
+    )
+    assert status == 0
+    assert readback["data"] == {
+        "snapshot": data["snapshot"],
+        "provenance": data["provenance"],
+    }
+
+    configuration = SQLiteConfigurationStore(root / "configuration.sqlite", existing_only=True)
+    assert configuration.get_latest_project(original_project.project_id) == built_snapshot.project
+    assert catalog.get_profile(original_profile.profile.profile_id) == original_profile
+    assert catalog.get_role(original_role.role.role_id, original_role.role.revision) == (
+        stored_role_before_build
+    )
+    assert catalog.get_agent(original_agent.agent.agent_id) == original_agent
+    assert not profiles_root.exists()
+    assert not (root / "profiles").exists()
+    assert not (root / "product-runtime.json").exists()
+
+
+def test_product_snapshot_operator_refuses_disabled_profile_without_writes(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "product-root"
+    profiles_root = tmp_path / "profile-home-not-created"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    project_definition, profile_record, role, agent = seed_synthetic_product_snapshot_catalog(
+        root, profiles_root, profile_enabled=False
+    )
+    configuration_bytes = (root / "configuration.sqlite").read_bytes()
+    catalog_bytes = (root / "product-catalog.sqlite").read_bytes()
+
+    status, response, _, _ = invoke(
+        root,
+        "product-snapshot-build",
+        {
+            "project_id": project_definition.project_id,
+            "agent_ids": [agent.agent.agent_id],
+            "global_instructions": {
+                "bundle_id": "global.snapshot",
+                "revision": 1,
+                "text": "Synthetic global instructions",
+            },
+            "snapshot_id": "snapshot.disabled",
+            "created_at": "2026-10-25T08:00:00Z",
+        },
+    )
+    assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
+    assert (root / "configuration.sqlite").read_bytes() == configuration_bytes
+    assert (root / "product-catalog.sqlite").read_bytes() == catalog_bytes
+    configuration = SQLiteConfigurationStore(root / "configuration.sqlite", existing_only=True)
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite", existing_only=True)
+    assert configuration.get_latest_project(project_definition.project_id) == project_definition
+    assert configuration.get_snapshot(project_definition.project_id, "snapshot.disabled") is None
+    assert catalog.get_profile(profile_record.profile.profile_id) == profile_record
+    assert catalog.get_role(role.role.role_id, role.role.revision) is not None
+    assert catalog.get_agent(agent.agent.agent_id) == agent
+    assert catalog.get_provenance(project_definition.project_id, "snapshot.disabled") is None
+    assert not profiles_root.exists()
+
+
+def test_product_snapshot_read_refuses_snapshot_without_provenance(tmp_path: Path) -> None:
+    root = tmp_path / "product-root"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+    project_definition = project()
+    configuration = SQLiteConfigurationStore(root / "configuration.sqlite", existing_only=True)
+    configuration.save_project_revision(project_definition, None)
+    raw_snapshot = ConfigurationSnapshot(
+        snapshot_id="snapshot.unprovenanced",
+        created_at=datetime(2026, 10, 25, 8, tzinfo=UTC),
+        global_instructions=GlobalInstructionBundle(
+            bundle_id="global.snapshot", revision=1, text="Synthetic global instructions"
+        ),
+        project=project_definition,
+    )
+    configuration.save_snapshot(raw_snapshot)
+
+    status, response, _, _ = invoke(
+        root,
+        "product-snapshot-read",
+        {"project_id": project_definition.project_id, "snapshot_id": raw_snapshot.snapshot_id},
+    )
+    assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
 
 
 def test_product_infrastructure_provision_discards_unpublished_partial_root(

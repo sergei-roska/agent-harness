@@ -9,11 +9,18 @@ import json
 import os
 import secrets
 import stat
+from datetime import datetime
 from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
+from agent_harness.contracts import ConfigurationSnapshot, GlobalInstructionBundle
 from agent_harness.contracts.common import OpaqueId
+from agent_harness.core.product_snapshot import (
+    ProductSnapshotBuild,
+    build_product_snapshot,
+    check_snapshot_provenance,
+)
 from agent_harness.runtime.product_resources import (
     _STORE_FORMATS,
     MAX_MANIFEST_BYTES,
@@ -34,6 +41,7 @@ from agent_harness.state.product_catalog import (
     CatalogProfile,
     ProductCatalogConflict,
     ProjectRepositoryRecord,
+    SnapshotProvenance,
     StoredRole,
 )
 from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
@@ -53,6 +61,10 @@ class ProductRepositoryServicePathError(ProductRepositoryServiceError):
 
 class ProductRepositoryServiceInvalidInput(ProductRepositoryServiceError):
     """A Product repository operator argument is invalid."""
+
+
+class ProductSnapshotMissingProject(ProductRepositoryServiceError):
+    """The requested Project does not exist in the existing Product root."""
 
 
 class ProductRepositoryService:
@@ -187,6 +199,62 @@ class ProductRepositoryService:
         self._validate_existing_root(self._runtime_id)
         existing = self._read_existing_manifest()
         return None if existing is None else existing[1]
+
+    def build_snapshot(
+        self,
+        *,
+        project_id: str,
+        agent_ids: tuple[str, ...],
+        global_instructions: GlobalInstructionBundle,
+        snapshot_id: str,
+        created_at: datetime,
+    ) -> ProductSnapshotBuild:
+        """Build one snapshot from already-enabled Product catalog records."""
+        store_identities = self._validate_existing_root(self._runtime_id)
+        read_configuration = SQLiteConfigurationStore(
+            self._configuration_path,
+            existing_only=True,
+            read_only=True,
+            expected_identity=store_identities["configuration.sqlite"],
+        )
+        if read_configuration.get_latest_project(project_id) is None:
+            raise ProductSnapshotMissingProject("Project does not exist")
+        configuration = SQLiteConfigurationStore(
+            self._configuration_path,
+            existing_only=True,
+            expected_identity=store_identities["configuration.sqlite"],
+        )
+        try:
+            return build_product_snapshot(
+                self._catalog(),
+                configuration,
+                project_id=project_id,
+                agent_ids=agent_ids,
+                global_instructions=global_instructions,
+                snapshot_id=snapshot_id,
+                created_at=created_at,
+            )
+        except ValueError as error:
+            raise ProductCatalogConflict(
+                "Product snapshot inputs conflict with current Project"
+            ) from error
+
+    def get_verified_snapshot(
+        self, project_id: str, snapshot_id: str
+    ) -> tuple[ConfigurationSnapshot, SnapshotProvenance] | None:
+        """Read a Product snapshot only when its exact catalog provenance verifies."""
+        store_identities = self._validate_existing_root(self._runtime_id)
+        configuration = SQLiteConfigurationStore(
+            self._configuration_path,
+            existing_only=True,
+            read_only=True,
+            expected_identity=store_identities["configuration.sqlite"],
+        )
+        snapshot = configuration.get_snapshot(project_id, snapshot_id)
+        if snapshot is None:
+            return None
+        provenance = check_snapshot_provenance(self._catalog(), snapshot)
+        return snapshot, provenance
 
     def _validate_manifest(self, manifest: ProductRuntimeManifest) -> ProductRuntimeManifest:
         if not isinstance(manifest, ProductRuntimeManifest):

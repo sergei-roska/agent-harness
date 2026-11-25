@@ -12,7 +12,12 @@ from typing import Any, NoReturn
 
 from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
-from agent_harness.contracts import ConfigurationSnapshot, ProjectDefinition
+from agent_harness.contracts import (
+    AwareUtcTimestamp,
+    ConfigurationSnapshot,
+    GlobalInstructionBundle,
+    ProjectDefinition,
+)
 from agent_harness.contracts.common import ContractModel, OpaqueId
 from agent_harness.contracts.execution import ReconciliationReason
 from agent_harness.contracts.runtime import RuntimeCommand
@@ -26,7 +31,9 @@ from agent_harness.control_plane.product_catalog_operator_service import (
     ProductRepositoryServiceError,
     ProductRepositoryServiceInvalidInput,
     ProductRepositoryServicePathError,
+    ProductSnapshotMissingProject,
 )
+from agent_harness.core.product_snapshot import ProductSnapshotError
 from agent_harness.runtime.empty_owner import (
     EmptyOwnerInvalidInput,
     EmptyOwnerPathError,
@@ -52,7 +59,9 @@ from agent_harness.state.interfaces import (
     UnsupportedStorageFormat,
 )
 from agent_harness.state.product_catalog import (
+    CatalogEnablementRefused,
     CatalogProfile,
+    CatalogReferenceError,
     ProductCatalogConflict,
     ProjectRepositoryRecord,
 )
@@ -79,6 +88,8 @@ _OPERATIONS = (
     "product-preparation-status",
     "product-manifest-save",
     "product-manifest-read",
+    "product-snapshot-build",
+    "product-snapshot-read",
     "product-attempt-reconcile",
 )
 _ID = TypeAdapter(OpaqueId)
@@ -149,6 +160,25 @@ class _ProductPreparationStatus(ContractModel):
 
 class _ProductManifestSave(ContractModel):
     manifest: ProductRuntimeManifest
+
+
+class _ProductSnapshotBuild(ContractModel):
+    project_id: OpaqueId
+    agent_ids: tuple[OpaqueId, ...] = Field(min_length=1, max_length=64)
+    global_instructions: GlobalInstructionBundle
+    snapshot_id: OpaqueId
+    created_at: AwareUtcTimestamp
+
+    @model_validator(mode="after")
+    def validate_agent_ids(self) -> _ProductSnapshotBuild:
+        if len(self.agent_ids) != len(set(self.agent_ids)):
+            raise ValueError("agent_ids must be unique")
+        return self
+
+
+class _ProductSnapshotRead(ContractModel):
+    project_id: OpaqueId
+    snapshot_id: OpaqueId
 
 
 class _ArgumentFailure(Exception):
@@ -284,6 +314,8 @@ def _validated_request(operation: str, raw: dict[str, Any], runtime_id: str) -> 
         "product-profile-read": _ProductProfileRead,
         "product-preparation-status": _ProductPreparationStatus,
         "product-manifest-save": _ProductManifestSave,
+        "product-snapshot-build": _ProductSnapshotBuild,
+        "product-snapshot-read": _ProductSnapshotRead,
     }
     model = request_types[operation].model_validate(raw)
     if operation in (
@@ -496,8 +528,38 @@ def _product_catalog_data_for(
         return "OK", _json(profile), 0
     if isinstance(model, _ProductPreparationStatus):
         return "OK", service.preparation_status(model.project_id, model.profile_ids), 0
-    assert isinstance(model, _ProductManifestSave)
-    return "OK", {"result": service.save_manifest(model.manifest)}, 0
+    if isinstance(model, _ProductManifestSave):
+        return "OK", {"result": service.save_manifest(model.manifest)}, 0
+    if isinstance(model, _ProductSnapshotBuild):
+        try:
+            snapshot_build = service.build_snapshot(
+                project_id=model.project_id,
+                agent_ids=model.agent_ids,
+                global_instructions=model.global_instructions,
+                snapshot_id=model.snapshot_id,
+                created_at=model.created_at,
+            )
+        except ProductSnapshotMissingProject:
+            return "NOT_FOUND", None, 3
+        return (
+            "OK",
+            {
+                "snapshot": _json(snapshot_build.snapshot),
+                "provenance": _json(snapshot_build.provenance),
+                "saved": {
+                    "provenance": snapshot_build.provenance_saved.value,
+                    "project": snapshot_build.project_saved.value,
+                    "snapshot": snapshot_build.snapshot_saved.value,
+                },
+            },
+            0,
+        )
+    assert isinstance(model, _ProductSnapshotRead)
+    verified = service.get_verified_snapshot(model.project_id, model.snapshot_id)
+    if verified is None:
+        return "NOT_FOUND", None, 3
+    snapshot, provenance = verified
+    return "OK", {"snapshot": _json(snapshot), "provenance": _json(provenance)}, 0
 
 
 _MESSAGES = {
@@ -550,7 +612,17 @@ def _error_code(error: Exception) -> str:
         ),
     ):
         return error.code if isinstance(error, _InputError) else "INVALID_REQUEST"
-    if isinstance(error, (ProjectRevisionConflict, SnapshotConflict, ProductCatalogConflict)):
+    if isinstance(
+        error,
+        (
+            ProjectRevisionConflict,
+            SnapshotConflict,
+            ProductCatalogConflict,
+            CatalogEnablementRefused,
+            CatalogReferenceError,
+            ProductSnapshotError,
+        ),
+    ):
         return "CONFIGURATION_CONFLICT"
     if isinstance(error, ProjectRevisionMissing):
         return "PROJECT_REVISION_MISSING"
@@ -670,6 +742,8 @@ def main(argv: list[str] | None = None) -> int:
             "product-profile-read",
             "product-preparation-status",
             "product-manifest-save",
+            "product-snapshot-build",
+            "product-snapshot-read",
         ):
             assert request is not None
             product_service = ProductRepositoryService(Path(args.state_root), args.runtime_id)

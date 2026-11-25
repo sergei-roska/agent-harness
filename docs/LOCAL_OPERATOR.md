@@ -2,7 +2,7 @@
 
 Status: independently accepted M1-05d2 local command boundary on 2026-10-25, extended with offline
 Product owner START/STOP, stopped-owner Attempt reconciliation, catalog settings,
-preparation status, and explicit Product manifest authoring.
+preparation status, and explicit Product manifest and snapshot authoring.
 This module is a synchronous CLI facade over the accepted [local control service](LOCAL_CONTROL_SERVICE.md),
 [operator protocol](LOCAL_OPERATOR_PROTOCOL.md), and existing Product Runtime resources. Product
 catalog and preparation status commands use a separate existing-root facade and do not compose the
@@ -40,6 +40,8 @@ uv run --locked python -I -m agent_harness.control_plane.operator --state-root /
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-preparation-status --input preparation-status.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-manifest-save --input manifest.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-manifest-read
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-snapshot-build --input snapshot-build.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-snapshot-read --input snapshot-read.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-inspect
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-start --input start.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-stop --input stop.json
@@ -203,14 +205,60 @@ existing safe manifest loader. These commands do not claim start readiness:
 Product START still performs full resource validation, including Agent,
 repository, Profile and execution-basis eligibility.
 
+### Building a Product snapshot
+
+`product-snapshot-build` wraps the existing catalog snapshot builder for an
+already provisioned Product root and an existing Project. The request names
+the exact Project and non-empty Agent ID list, supplies the immutable snapshot
+ID and timestamp, and embeds the selected global instruction bundle:
+
+```json
+{
+  "project_id": "project.example",
+  "agent_ids": ["agent.example"],
+  "global_instructions": {
+    "bundle_id": "global.example",
+    "revision": 1,
+    "text": "Harness-owned global instructions."
+  },
+  "snapshot_id": "snapshot.example",
+  "created_at": "2026-10-25T08:00:00Z"
+}
+```
+
+Every selected Agent, its PRODUCT Role revision, and its already-enabled
+Profile must exist and satisfy the catalog's current rules. The operation
+approves no Role, enables no Profile, adds no Agent, and reads no Profile home,
+authentication file, provider setting, credential, or quota. It does update
+the Project revision when the selected enabled Role/Agent set or fixed
+`task-workspace` binding changes. Review the returned snapshot and provenance
+before proceeding to manifest authoring.
+
+The builder writes provenance first, then the Project revision, then the
+snapshot. An interruption can leave provenance without the other records; an
+exact retry completes that sequence when the catalog and Project inputs remain
+unchanged. If either head changes after provenance is recorded, the immutable
+provenance key can block another build with the same snapshot ID; inspect the
+stored state, then use a new snapshot ID for current facts instead of changing
+content under the old ID. In particular, a Project CAS race after the provenance
+write can leave an orphan provenance record, and retrying that ID can conflict.
+A conflicting snapshot ID or a changed Project/catalog head is refused rather
+than overwritten. The command reports each write result and is not a readiness
+check.
+`product-snapshot-read` accepts `project_id` and
+`snapshot_id` and returns the snapshot only when its digest and provenance
+claims verify against the current catalog. Generic `snapshot-read` does not
+perform this Product provenance check.
+
 Product START defaults to `FIXED_FAKE_V1`. The explicit `--live-codex` option
 is available only on `product-runtime-start` and selects the owner-pinned
 `CODEX_PROCESS_BOUND_V1` composition, which accepts only the configured pinned
 Codex 0.166.0 release binary. Replaying a live START requires the same option
 and the exact same immutable request. STOP does not need a provider selector.
-Except for the infrastructure-only absent-root checkpoint and repository
-settings commands above, no command provisions Role or Agent bindings, repairs,
-or migrates Product resources. START targets
+`product-snapshot-build` can project explicitly selected existing Agents and
+their already-approved Roles into the Project's enabled set. No command
+creates Role or Agent catalog definitions, approves a Role, repairs, or
+migrates Product resources. START targets
 the inspected `last_generation`; STOP targets the current owner generation.
 Inspect is a non-atomic observation. An absent or unresolved command response
 does not prove non-persistence; retry only the same request.

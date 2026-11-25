@@ -22,7 +22,7 @@ from agent_harness.contracts import (
 )
 from agent_harness.core.developer_tools import DeveloperToolPolicy
 from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
-from agent_harness.state.interfaces import ConfigurationStore, SaveResult
+from agent_harness.state.interfaces import ConfigurationStore, SaveResult, SnapshotConflict
 from agent_harness.state.product_catalog import (
     ProductCatalog,
     ProvenanceAgent,
@@ -103,6 +103,10 @@ def build_product_snapshot(
         ),
     )
     provenance = _provenance_for(resolved, snapshot)
+
+    existing_snapshot = configuration_store.get_snapshot(project_id, snapshot_id)
+    if existing_snapshot is not None and existing_snapshot != snapshot:
+        raise SnapshotConflict("snapshot key already contains different data")
 
     provenance_saved = catalog.put_provenance(provenance)
     if latest is not None and project.config_revision == latest.config_revision:

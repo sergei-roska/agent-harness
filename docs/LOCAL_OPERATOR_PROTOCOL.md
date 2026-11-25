@@ -136,6 +136,31 @@ existing content is refused. Read takes no input and uses the existing safe
 manifest loader. This command is not a readiness or startup validator; Product
 START continues to perform complete resource and execution-basis checks.
 
+The implementation also exposes `product-snapshot-build` and
+`product-snapshot-read` for an existing Project on an existing Product root.
+Build accepts `project_id`, a non-empty unique `agent_ids` array,
+`global_instructions: GlobalInstructionBundle`, `snapshot_id`, and an aware
+`created_at`. It wraps `build_product_snapshot`, which requires selected
+PRODUCT Agents, approved PRODUCT Role revisions, and already-enabled Profiles.
+It may save a new Project revision to pin the selected Role/Agent set and the
+fixed `task-workspace` binding; it does not create or approve catalog records
+or change Profile settings. The response includes the snapshot, immutable
+provenance, and the existing builder's per-write results.
+
+Build preserves the existing write sequence: provenance, Project revision,
+snapshot. An interruption can leave an orphan provenance record. An exact
+retry completes the remaining writes only while the relevant catalog and
+Project facts remain unchanged. A Project CAS race after provenance was written
+can leave an orphan provenance record; retrying the same snapshot ID can then
+conflict, so inspect state and use a new ID for changed facts. Changed heads or
+conflicting immutable keys are refused. The builder checks for a conflicting
+pre-existing snapshot before creating provenance. Read accepts `project_id` and
+`snapshot_id`; it returns both records only after `check_snapshot_provenance`
+verifies the exact snapshot digest and current catalog claims. Missing or
+mismatched provenance is refused.
+Neither operation accesses authentication or provider state, approves Roles,
+enables Profiles, starts Runtime, or asserts startup readiness.
+
 ## Output and exit status
 
 Except for successful --help (ordinary ASCII usage text and exit 0), stdout is

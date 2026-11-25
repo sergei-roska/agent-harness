@@ -130,10 +130,41 @@ def test_retry_is_idempotent_and_conflicts_are_detected(tmp_path: Path) -> None:
         SaveResult.UNCHANGED,
     ) * 3
 
-    # Same snapshot id with different content: the provenance key already holds other data.
-    with pytest.raises(ProductCatalogConflict):
+    # Same snapshot id with different content is refused before provenance is touched.
+    with pytest.raises(SnapshotConflict):
         build(catalog, store, ["agent.home"], created_at=NOW + timedelta(seconds=1))
     assert store.get_snapshot("project.alpha", "snapshot.one") == first.snapshot
+    assert catalog.get_provenance("project.alpha", "snapshot.one") == first.provenance
+
+
+def test_conflicting_unprovenanced_snapshot_is_refused_before_provenance_write(
+    tmp_path: Path,
+) -> None:
+    catalog = open_catalog(tmp_path)
+    seed_product(catalog)
+    store = config_store(tmp_path)
+    project = ProjectDefinition(
+        project_id="project.alpha",
+        config_revision=1,
+        name="Alpha",
+        workspace_ref=PRODUCT_WORKSPACE_REF,
+        project_type="software",
+    )
+    store.save_project_revision(project, None)
+    existing = ConfigurationSnapshot(
+        snapshot_id="snapshot.one",
+        created_at=NOW,
+        global_instructions=GLOBAL,
+        project=project,
+    )
+    store.save_snapshot(existing)
+
+    with pytest.raises(SnapshotConflict):
+        build(catalog, store, ["agent.home"])
+
+    assert store.get_snapshot("project.alpha", "snapshot.one") == existing
+    assert store.get_latest_project("project.alpha") == project
+    assert catalog.get_provenance("project.alpha", "snapshot.one") is None
 
 
 def test_project_revision_changes_only_when_the_enabled_set_changes(tmp_path: Path) -> None:
@@ -244,6 +275,12 @@ def test_stale_project_revision_race_raises_the_config_store_conflict(tmp_path: 
 
     with pytest.raises(ProjectRevisionConflict):
         build(catalog, Racing(), ["agent.home", "agent.work"], snapshot_id="snapshot.race")  # type: ignore[arg-type]
+
+    orphan = catalog.get_provenance("project.alpha", "snapshot.race")
+    assert orphan is not None
+    with pytest.raises(ProductCatalogConflict):
+        build(catalog, store, ["agent.home", "agent.work"], snapshot_id="snapshot.race")
+    assert store.get_snapshot("project.alpha", "snapshot.race") is None
 
 
 # Refusals
