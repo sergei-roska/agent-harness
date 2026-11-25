@@ -1851,41 +1851,16 @@ async def test_unexpected_config_layer_refuses_before_a_thread(rig: Rig, layers:
 @pytest.mark.parametrize(
     "user_agent",
     [
-        "codex_cli_rs/0.165.0 (Linux; x86_64) terminal",
-        "codex_cli_rs/0.166.1 (Linux; x86_64) terminal",
-        "codex_cli_rs/0.166.0-alpha.1 (Linux; x86_64) terminal",
-        "codex_cli_rs/1.166.0",
+        "codex_cli_rs/0.0.0-fake (Linux; x86_64) terminal",
+        "codex_cli_rs/9.9.9-other (Linux; x86_64) terminal",
         "codex_cli_rs (no version)",
         "fake/0",
         "",
-        "0.166.0",
+        None,
     ],
 )
-async def test_other_or_unreadable_cli_version_is_refused_before_account_read(
-    rig: Rig, user_agent: str
-) -> None:
-    rig.scenario(user_agent=user_agent)
-    result = result_of(await rig.run())
-    assert result.outcome == "FAILED" and result.effects == "NONE"
-    assert result.error is not None and result.error.kind == "UNSUPPORTED_CAPABILITY"
-    assert result.error.native_code == "codex.cli_version_unsupported"
-    assert "0.166.0" in result.error.message
-    assert result.started_at is None and result.process_terminated is True
-    assert rig.methods() == ["initialize", "initialized"]
-
-
-async def test_missing_user_agent_is_refused(rig: Rig) -> None:
-    rig.scenario(user_agent=None)
-    result = result_of(await rig.run())
-    assert result.error is not None and result.error.kind == "UNSUPPORTED_CAPABILITY"
-    assert rig.methods() == ["initialize", "initialized"]
-
-
-@pytest.mark.parametrize(
-    "user_agent",
-    ["codex_cli_rs/0.166.0 (Linux; x86_64) terminal", "agent-harness/0.166.0", "x/0.166.0"],
-)
-async def test_declared_cli_version_proceeds(rig: Rig, user_agent: str) -> None:
+async def test_any_or_unreadable_cli_version_proceeds(rig: Rig, user_agent: str | None) -> None:
+    # The CLI version is observed for audit only; it is never compared with a constant.
     rig.scenario(user_agent=user_agent, turn=[{"op": "complete", "status": "completed"}])
     assert result_of(await rig.run()).outcome == "SUCCEEDED"
 
@@ -1897,7 +1872,7 @@ def test_identity_constants_are_shared_from_the_identity_module() -> None:
     assert identity.IDENTITY.provider_id == identity.PROVIDER_ID == "provider.codex"
     assert identity.IDENTITY.adapter_id == identity.ADAPTER_ID
     assert identity.IDENTITY.adapter_version == identity.ADAPTER_VERSION
-    assert identity.IDENTITY.provider_version == identity.PROVIDER_VERSION == "0.166.0"
+    assert identity.IDENTITY.provider_version is None
 
 
 @pytest.mark.parametrize(

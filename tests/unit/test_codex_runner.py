@@ -39,12 +39,11 @@ from agent_harness.state.invocations import ProcessUseJournalStore
 NOW = datetime(2026, 11, 4, tzinfo=UTC)
 
 
-def settings(tmp_path: Path, *, version: str = "0.166.0") -> CodexRunnerSettings:
+def settings(tmp_path: Path) -> CodexRunnerSettings:
     return CodexRunnerSettings(
         codex_binary=tmp_path / "codex",
         profiles_root=tmp_path / "profiles",
         path="/usr/bin:/bin",
-        cli_version=version,
         scope=ScopeSettings(),
     )
 
@@ -147,7 +146,6 @@ def test_composition_passes_explicit_process_use_context_to_task_adapter(tmp_pat
         codex_binary=tmp_path / "codex",
         profiles_root=tmp_path / "profiles",
         path="/usr/bin:/bin",
-        cli_version="0.166.0",
         scope=ScopeSettings(),
         process_use_capsule=capsule,
         process_use_journal=journal,
@@ -166,7 +164,6 @@ def test_composition_passes_owner_process_use_port_to_task_adapter(tmp_path: Pat
         codex_binary=Path(capsule.executables[1].identity.physical.path),
         profiles_root=Path(capsule.profiles_root.path),
         path="/usr/bin:/bin",
-        cli_version="0.166.0",
         scope=ScopeSettings(
             systemd_run=Path(capsule.scope.systemd_run),
             systemctl=Path(capsule.scope.systemctl),
@@ -207,7 +204,6 @@ async def test_composition_passes_explicit_process_use_context_to_quota(
         codex_binary=tmp_path / "codex",
         profiles_root=tmp_path / "profiles",
         path="/usr/bin:/bin",
-        cli_version="0.166.0",
         scope=ScopeSettings(),
         process_use_capsule=capsule,
         process_use_journal=journal,
@@ -222,7 +218,7 @@ async def test_composition_passes_explicit_process_use_context_to_quota(
             ),
             snapshot=None,
             unknown_reason="OTHER_BUCKET_REACHED",
-            cli_version="0.166.0",
+            cli_version="0.0.0-fake",
             observed_at=NOW,
         )
 
@@ -283,7 +279,6 @@ async def test_composition_forwards_exact_owner_quota_identity_and_port(
         codex_binary=tmp_path / "codex",
         profiles_root=tmp_path / "profiles",
         path="/usr/bin:/bin",
-        cli_version="0.166.0",
         scope=ScopeSettings(),
         process_use_capsule=capsule,
         process_use_journal=journal,
@@ -300,7 +295,7 @@ async def test_composition_forwards_exact_owner_quota_identity_and_port(
         ),
         snapshot=None,
         unknown_reason=None,
-        cli_version="0.166.0",
+        cli_version="0.0.0-fake",
         observed_at=NOW,
     )
 
@@ -356,12 +351,6 @@ async def test_composition_refuses_partial_owner_quota_context_before_observer(
                 "profile.codex", owner_process_use_port=cast(Any, object())
             )
     assert calls == []
-
-
-@pytest.mark.parametrize("version", ["0.165.0", "0.166.1", "unknown"])
-def test_composition_refuses_versions_outside_live_table(tmp_path: Path, version: str) -> None:
-    with pytest.raises(CodexCompositionRefused, match="live-verification table"):
-        settings(tmp_path, version=version)
 
 
 def test_factory_refuses_foreign_provider_lineage(tmp_path: Path) -> None:
@@ -420,7 +409,7 @@ async def test_quota_uses_scoped_entry_and_maximum_across_all_windows(
 
     async def scoped(quota_settings: object, profile_id: str) -> Any:
         calls.append((quota_settings, profile_id))
-        return SimpleNamespace(cli_version="0.166.0", snapshot=snapshot, observation=obs)
+        return SimpleNamespace(cli_version="0.0.0-fake", snapshot=snapshot, observation=obs)
 
     monkeypatch.setattr(runner_module, "observe_codex_quota_scoped", scoped)
     composed = compose_codex_runner(settings(tmp_path))
@@ -433,25 +422,6 @@ async def test_quota_uses_scoped_entry_and_maximum_across_all_windows(
 
 
 @pytest.mark.asyncio
-async def test_unverified_quota_version_becomes_unknown(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def scoped(*args: object) -> Any:
-        return SimpleNamespace(
-            cli_version="0.167.0",
-            snapshot=SimpleNamespace(primary=SimpleNamespace(used_percent=1)),
-            observation=QuotaObservation(availability="UNKNOWN", observed_at=NOW),
-            observed_at=NOW,
-        )
-
-    monkeypatch.setattr(runner_module, "observe_codex_quota_scoped", scoped)
-    reading = await compose_codex_runner(settings(tmp_path)).observe_quota("profile.codex")
-    assert reading.observation.availability == "UNKNOWN"
-    assert reading.observation.billing == "UNKNOWN"
-    assert reading.max_used_percent is None
-
-
-@pytest.mark.asyncio
 async def test_quota_with_no_windows_has_unknown_maximum(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -459,7 +429,6 @@ async def test_quota_with_no_windows_has_unknown_maximum(
 
     async def scoped(*args: object) -> Any:
         return SimpleNamespace(
-            cli_version="0.166.0",
             snapshot=SimpleNamespace(
                 primary=None, secondary=None, buckets=(), account_id_sha256="b" * 64
             ),
@@ -544,8 +513,8 @@ async def test_busy_profile_boundary_does_not_touch_units(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("observed_version", ["0.166.0", "0.167.0"])
-async def test_runner_observation_is_recorded_only_for_the_pinned_cli_version(
+@pytest.mark.parametrize("observed_version", ["0.0.0-fake", "unknown"])
+async def test_runner_observation_is_recorded_whatever_cli_version_was_observed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, observed_version: str
 ) -> None:
     profile_dir = tmp_path / "profiles" / "profile.codex"
@@ -567,7 +536,4 @@ async def test_runner_observation_is_recorded_only_for_the_pinned_cli_version(
     reading = await compose_codex_runner(settings(tmp_path)).observe_quota("profile.codex")
     assert reading.observation.availability == "UNKNOWN"
     stored = profile_dir / "quota-observation.json"
-    if observed_version == "0.166.0":
-        assert stored.exists() and '"origin":"RUNNER_OBSERVATION"' in stored.read_text("ascii")
-    else:
-        assert not stored.exists()
+    assert stored.exists() and '"origin":"RUNNER_OBSERVATION"' in stored.read_text("ascii")

@@ -33,7 +33,7 @@ IdentityStatus = Literal["MATCHED", "OBSERVED_ONLY", "CONFIGURED_ONLY", "UNAVAIL
 _MAX_CANONICAL_BYTES = 4096
 _CODEX_EVIDENCE = (
     "READ_ONLY_SNAPSHOT",
-    "codex app-server account/rateLimits/read 0.166.0",
+    "codex app-server account/rateLimits/read",
 )
 _FIXTURE_EVIDENCE = ("TEST_FIXTURE", "runner test observation")
 

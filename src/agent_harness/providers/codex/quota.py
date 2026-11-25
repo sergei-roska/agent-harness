@@ -275,7 +275,7 @@ def _token_or_none(value: object) -> str | None:
     return value if isinstance(value, str) and _TOKEN.match(value) else None
 
 
-def _cli_version(initialize_result: Mapping[str, Any] | None) -> str:
+def observed_cli_version(initialize_result: Mapping[str, Any] | None) -> str:
     agent = initialize_result.get("userAgent") if initialize_result is not None else None
     if isinstance(agent, str):
         match = _VERSION.search(agent.split(" ", 1)[0])
@@ -444,8 +444,8 @@ def _map_rate_limits(
     snap = _mapping(body.get("rateLimits")) if body is not None else None
     if body is None or snap is None:
         raise CodexQuotaProtocolError("account/rateLimits/read result has no rateLimits object")
-    reference = f"codex app-server account/rateLimits/read {cli_version}"
-    billing_reference = f"codex app-server account/read + account/rateLimits/read {cli_version}"
+    reference = "codex app-server account/rateLimits/read"
+    billing_reference = "codex app-server account/read + account/rateLimits/read"
 
     plan = _token_or_none(snap.get("planType")) or _token_or_none(account.get("planType"))
     reached = snap.get("rateLimitReachedType")
@@ -1007,7 +1007,7 @@ async def _observe(
 ) -> CodexQuotaResult:
     try:
         initialize_result = await client.start()
-        cli_version = _cli_version(initialize_result)
+        cli_version = observed_cli_version(initialize_result)
         config = await client.call("config/read", {"includeLayers": True})
         config_map = _mapping(config)
         if config_map is None:
@@ -1048,7 +1048,7 @@ async def _observe(
                 cli_version=cli_version,
                 now=now,
                 snapshot=detail,
-                metered_evidence=f"codex app-server account/read {cli_version}",
+                metered_evidence="codex app-server account/read",
             )
         try:
             limits = await client.call(

@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import cast
 
 from agent_harness.contracts import AccountProfile, AgentDefinition, ConfigurationSnapshot
-from agent_harness.contracts.providers import QuotaObservation
 from agent_harness.control_plane.codex_quota_observation import record_runner_observation
 from agent_harness.core.product_runner_types import (
     AdapterContext,
@@ -35,7 +34,7 @@ from agent_harness.providers.codex.developer import (
     DeveloperControlSettings,
     selected_developer_policy,
 )
-from agent_harness.providers.codex.identity import PROVIDER_ID, PROVIDER_VERSION
+from agent_harness.providers.codex.identity import PROVIDER_ID
 from agent_harness.providers.codex.launch import (
     LaunchBoundaryUnavailableError,
     LeftoverUnitError,
@@ -55,26 +54,9 @@ from agent_harness.roles.developer import DEVELOPER_ROLE_ID
 from agent_harness.runtime.product_process_use_requests import OwnerProcessUsePort
 from agent_harness.state.invocations import ProcessUseJournalStore
 
-LIVE_VERIFICATION = {
-    "0.166.0": {
-        "evidence": "docs/research/CODEX_LIVE_VERIFICATION.md",
-        "verified": (
-            "initialize userAgent version and selected app-server response shapes",
-            "approval round trip and process-group teardown on the earlier adapter",
-            "pathname connection to the user bus is denied in one sandbox probe",
-        ),
-        "open": (
-            "usage-limit and authentication failure signals",
-            "current scoped and hardened adapter model-turn re-verification",
-            "hardened sandbox exclude flags echoed by a real thread",
-            "approved unsandboxed command and residual user-bus escape risk",
-        ),
-    }
-}
-
 
 class CodexCompositionRefused(ValueError):
-    """The explicit Codex composition inputs are not within the verified table."""
+    """The explicit Codex composition inputs are refused."""
 
 
 def _require_developer_admission(
@@ -104,7 +86,6 @@ class CodexRunnerSettings:
     codex_binary: Path
     profiles_root: Path
     path: str
-    cli_version: str
     scope: ScopeSettings
     client_limits: ClientLimits = ClientLimits()
     developer_control: DeveloperControlSettings | None = None
@@ -112,8 +93,6 @@ class CodexRunnerSettings:
     process_use_journal: ProcessUseJournalStore | None = None
 
     def __post_init__(self) -> None:
-        if self.cli_version not in LIVE_VERIFICATION:
-            raise CodexCompositionRefused("Codex CLI version is not in the live-verification table")
         if not isinstance(self.codex_binary, Path) or not self.codex_binary.is_absolute():
             raise CodexCompositionRefused("codex_binary must be an explicit absolute Path")
         if not isinstance(self.profiles_root, Path) or not self.profiles_root.is_absolute():
@@ -152,9 +131,6 @@ def compose_codex_runner(
     account_hash_lookup: Callable[[str], str | None] | None = None,
 ) -> CodexRunnerComposition:
     """Build the scoped Codex ports without starting a process or observing quota."""
-
-    if settings.cli_version != PROVIDER_VERSION:
-        raise CodexCompositionRefused("Codex CLI version does not match the adapter protocol pin")
 
     def checked_profile(
         profile_id: str, *, expected: AccountProfile | None = None
@@ -234,9 +210,8 @@ def compose_codex_runner(
             )
 
         def record_observation(result: CodexQuotaResult) -> None:
-            # Runs under the held profile lock. Only a version-matched read is trusted and stored.
-            if result.cli_version == settings.cli_version:
-                record_runner_observation(settings.profiles_root / profile_id, result)
+            # Runs under the held profile lock. The observed CLI version is recorded, not gated.
+            record_runner_observation(settings.profiles_root / profile_id, result)
 
         quota_settings = scoped_quota_settings(
             settings.codex_binary,
@@ -260,14 +235,6 @@ def compose_codex_runner(
             )
         else:
             result = await observe_codex_quota_scoped(quota_settings, profile_id)
-        if result.cli_version != settings.cli_version:
-            return QuotaReading(
-                observation=QuotaObservation(
-                    availability="UNKNOWN",
-                    observed_at=result.observed_at,
-                    billing="UNKNOWN",
-                )
-            )
         snapshot = result.snapshot
         if snapshot is None:
             return QuotaReading(observation=result.observation)

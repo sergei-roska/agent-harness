@@ -28,7 +28,7 @@ from agent_harness.core.product_runner_types import QuotaReading
 from agent_harness.core.workspaces import WorkspaceManager, WorkspaceSettings
 from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.codex.client import ClientLimits
-from agent_harness.providers.codex.identity import ADAPTER_ID, PROVIDER_ID, PROVIDER_VERSION
+from agent_harness.providers.codex.identity import ADAPTER_ID, CLI_IDENTITY, PROVIDER_ID
 from agent_harness.providers.codex.launch import ScopeSettings
 from agent_harness.providers.codex.recovery_capsule import (
     ProfilePaths,
@@ -363,7 +363,6 @@ class ProductRuntimeManifestLoader:
 class ProductProviderRuntimeSettings:
     """Validated explicit Codex process settings; this model grants no dispatch authority."""
 
-    cli_version: str
     codex_binary: Path
     profiles_root: Path
     path: str
@@ -388,8 +387,10 @@ class ProductProviderRuntimeObservation:
 
 _PROVIDER_RUNTIME_FORMAT = "agent-harness-product-provider-runtime-v1"
 _PROVIDER_RUNTIME_NAME = "product-provider-runtime.json"
+# Owner files written before the CLI version pin was removed may still carry cli_version; its
+# value is ignored and the file is never rewritten, so the digest and launch bindings stay valid.
+_PROVIDER_RUNTIME_OPTIONAL_KEYS = {"cli_version", "developer_policies"}
 _PROVIDER_RUNTIME_SETTING_KEYS = {
-    "cli_version",
     "codex_binary",
     "profiles_root",
     "path",
@@ -477,16 +478,14 @@ def _configuration_settings(value: object) -> ProductProviderRuntimeSettings:
     if type(settings_value) is not dict:
         raise ProductProviderRuntimeConfigurationError("settings must be an object")
     settings_keys = set(cast(dict[str, object], settings_value))
-    if settings_keys not in (
-        _PROVIDER_RUNTIME_SETTING_KEYS,
-        _PROVIDER_RUNTIME_SETTING_KEYS | {"developer_policies"},
-    ):
+    allowed_keys = _PROVIDER_RUNTIME_SETTING_KEYS | _PROVIDER_RUNTIME_OPTIONAL_KEYS
+    if not _PROVIDER_RUNTIME_SETTING_KEYS <= settings_keys <= allowed_keys:
         raise ProductProviderRuntimeConfigurationError("settings fields are invalid")
     raw = cast(dict[str, object], settings_value)
-    cli_version = _bounded_text(raw["cli_version"], "CLI version")
-    if cli_version != PROVIDER_VERSION:
-        raise ProductProviderRuntimeConfigurationError("Codex CLI version is unsupported")
-    codex_binary = _configuration_path(raw["codex_binary"], "Codex executable")
+    # Resolved once here: launches, capsules and process use record this real path.
+    codex_binary = Path(
+        os.path.realpath(_configuration_path(raw["codex_binary"], "Codex executable"))
+    )
     profiles_root = _configuration_path(raw["profiles_root"], "profiles root")
     app_server_path = _bounded_text(raw["path"], "app-server PATH")
     busctl_binary = _configuration_path(raw["busctl_binary"], "busctl executable")
@@ -561,7 +560,6 @@ def _configuration_settings(value: object) -> ProductProviderRuntimeSettings:
         raise ProductProviderRuntimeConfigurationError("client limits are invalid") from error
     developer_policies = _developer_policies(raw.get("developer_policies", []))
     return ProductProviderRuntimeSettings(
-        cli_version=cli_version,
         codex_binary=codex_binary,
         profiles_root=profiles_root,
         path=app_server_path,
@@ -1266,7 +1264,7 @@ class ProductRuntimeResources:
                 runtime_id=self.manifest_observation.manifest.runtime_id,
                 candidate_generation=generation,
                 adapter_identity=ADAPTER_ID,
-                cli_identity=settings.cli_version,
+                cli_identity=CLI_IDENTITY,
                 codex_executable=settings.codex_binary,
                 busctl_executable=settings.busctl_binary,
                 profiles_root=settings.profiles_root,

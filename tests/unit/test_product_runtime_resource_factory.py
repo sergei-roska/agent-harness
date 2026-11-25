@@ -168,6 +168,7 @@ from agent_harness.runtime.product_resources import (
     ProductResourceStoreError,
     ProductRuntimeResourceFactory,
     ProductRuntimeResources,
+    _configuration_settings,
 )
 from agent_harness.runtime.product_scheduler import ProductSchedulerTurn
 from agent_harness.runtime.product_startup import (
@@ -230,7 +231,6 @@ def _provider_runtime_config() -> dict[str, object]:
         "format": "agent-harness-product-provider-runtime-v1",
         "provider_id": "provider.codex",
         "settings": {
-            "cli_version": "0.166.0",
             "codex_binary": "/usr/bin/codex",
             "profiles_root": "/home/test/profiles",
             "path": "/usr/bin:/bin",
@@ -837,6 +837,12 @@ def test_replaced_submission_store_is_detected_by_open_resource_pins(tmp_path: P
         resources.validate_storage()
 
 
+def test_legacy_cli_version_key_is_accepted_and_ignored() -> None:
+    legacy = _provider_runtime_config()
+    cast(dict[str, object], legacy["settings"])["cli_version"] = "0.0.0-fake"
+    assert _configuration_settings(legacy) == _configuration_settings(_provider_runtime_config())
+
+
 def test_provider_runtime_config_is_pinned_separately_and_stays_fake_only(
     tmp_path: Path,
 ) -> None:
@@ -857,7 +863,6 @@ def test_provider_runtime_config_is_pinned_separately_and_stays_fake_only(
     ).open_existing()
     assert resources.provider_runtime_observation.digest == digest
     assert resources.provider_runtime_observation.settings is not None
-    assert resources.provider_runtime_observation.settings.cli_version == "0.166.0"
     runner = cast(ProductRunner, resources.bindings[0].runner)
     agent = resources.catalog.get_agent("agent.fake")
     profile = resources.catalog.get_profile("profile.fake")
@@ -2962,7 +2967,6 @@ def test_private_test_composition_mismatch_refuses_before_runner_binding(
             ),
             profiles_root=provider.profiles_root,
             path=provider.path,
-            cli_version=provider.cli_version,
             scope=provider.scope,
             client_limits=provider.client_limits,
             process_use_capsule=(

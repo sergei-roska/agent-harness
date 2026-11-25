@@ -191,7 +191,7 @@ def test_runner_observation_is_stored_with_its_origin_and_no_account_identifier(
     account_hash = "9" * 64
     evidence = ProviderObservationEvidence(
         source="READ_ONLY_SNAPSHOT",
-        reference="codex app-server account/rateLimits/read 0.166.0",
+        reference="codex app-server account/rateLimits/read",
         observed_at=observed,
     )
     result = CodexQuotaResult(
@@ -216,7 +216,7 @@ def test_runner_observation_is_stored_with_its_origin_and_no_account_identifier(
             account_id_sha256=account_hash,
         ),
         unknown_reason=None,
-        cli_version="0.166.0",
+        cli_version="0.0.0-fake",
         observed_at=observed,
     )
     assert record_runner_observation(root / "profile.runner", result) is True

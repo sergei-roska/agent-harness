@@ -215,7 +215,6 @@ def build_codex_env(
         codex_binary=binary,
         profiles_root=profiles_root,
         path=PATH,
-        cli_version="0.166.0",
         scope=ScopeSettings(),
         client_limits=ClientLimits(
             default_call_timeout=5,

@@ -36,7 +36,7 @@ HASH_B = "b" * 64
 def codex_evidence(*, observed_at: datetime = NOW) -> ProviderObservationEvidence:
     return ProviderObservationEvidence(
         source="READ_ONLY_SNAPSHOT",
-        reference="codex app-server account/rateLimits/read 0.166.0",
+        reference="codex app-server account/rateLimits/read",
         observed_at=observed_at,
     )
 
@@ -446,7 +446,7 @@ def test_rejects_malformed_or_inconsistent_binding(
         ),
         ProviderObservationEvidence(
             source="READ_ONLY_SNAPSHOT",
-            reference="codex app-server account/rateLimits/read 0.166.0",
+            reference="codex app-server account/rateLimits/read",
             observed_at=NOW,
             test_only=True,
         ),
@@ -475,7 +475,7 @@ def test_rejects_extra_fields_and_non_ascii_evidence_reference() -> None:
         AttemptAccountBinding.model_validate({**data, "unknown": "value"})
 
     evidence = codex_evidence().model_copy(
-        update={"reference": "codex app-server account/rateLimits/read 0.166.0 " + chr(233)}
+        update={"reference": "codex app-server account/rateLimits/read " + chr(233)}
     )
     with pytest.raises(ValidationError, match="allowlisted"):
         make_binding(observation_evidence=evidence)

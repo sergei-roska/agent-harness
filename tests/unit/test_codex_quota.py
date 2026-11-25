@@ -172,7 +172,7 @@ async def test_available_chatgpt_subscription(tmp_path: Path) -> None:
     assert obs.observed_at == NOW
     assert obs.quota_evidence is not None
     assert obs.quota_evidence.source == "READ_ONLY_SNAPSHOT"
-    assert obs.quota_evidence.reference == "codex app-server account/rateLimits/read 9.9.9"
+    assert obs.quota_evidence.reference == "codex app-server account/rateLimits/read"
     assert obs.billing_evidence is not None
     assert result.cli_version == "9.9.9"
     detail = result.snapshot
@@ -1087,7 +1087,7 @@ def _owner_result() -> CodexQuotaResult:
         observation=QuotaObservation(availability="AVAILABLE", observed_at=NOW),
         snapshot=None,
         unknown_reason=None,
-        cli_version="0.166.0",
+        cli_version="0.0.0-fake",
         observed_at=NOW,
     )
 
@@ -1115,7 +1115,7 @@ async def test_owner_quota_uses_exact_observation_and_external_streams(
 
     async def start(client: ExternalAppServerClient) -> Any:
         assert client._streams is streams
-        return {"userAgent": "codex_cli_rs/0.166.0 (fixture)"}
+        return {"userAgent": "codex_cli_rs/0.0.0-fake (fixture)"}
 
     async def call(
         _client: ExternalAppServerClient, method: str, params: Any = None, **_kwargs: Any
@@ -1162,7 +1162,7 @@ async def test_owner_quota_uses_exact_observation_and_external_streams(
         cast(OwnerProcessUsePort, port),
         clock=lambda: NOW,
     )
-    assert result.cli_version == "0.166.0"
+    assert result.cli_version == "0.0.0-fake"
     assert result.observation.availability == "AVAILABLE"
     # The sink saw this observation exactly once, while the profile lock was still held.
     assert [(seen is result, held) for seen, held in sink_calls] == [(True, True)]
@@ -1498,7 +1498,7 @@ async def test_runner_observation_sink_runs_under_the_lock_and_cannot_change_the
         observation=QuotaObservation(availability="UNKNOWN", observed_at=NOW),
         snapshot=None,
         unknown_reason="AUTH_REQUIRED",
-        cli_version="0.166.0",
+        cli_version="0.0.0-fake",
         observed_at=NOW,
     )
     sink_lock_states: list[bool] = []

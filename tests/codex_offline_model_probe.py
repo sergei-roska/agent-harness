@@ -18,9 +18,9 @@ from agent_harness.providers.codex.client import (
     TerminationReport,
 )
 from agent_harness.providers.codex.developer_tools_protocol import developer_tool_definitions
-from agent_harness.providers.codex.identity import PROVIDER_VERSION
 from agent_harness.providers.codex.method_policy import check_outgoing_developer_mediated
 from agent_harness.providers.codex.profile_home import CHILD_ENVIRONMENT_KEYS, prepare_launch
+from agent_harness.providers.codex.quota import observed_cli_version
 
 
 def _response_sse(response: dict[str, Any]) -> bytes:
@@ -265,8 +265,7 @@ async def _run(binary: Path, root: Path, host_netns: str) -> dict[str, Any]:
     )
     try:
         initialize = await client.start()
-        if PROVIDER_VERSION not in str(initialize.get("userAgent", "")):
-            raise AssertionError("app-server version differs from the project protocol pin")
+        app_server_version = observed_cli_version(initialize)
         thread = await client.call(
             "thread/start",
             {
@@ -329,7 +328,7 @@ async def _run(binary: Path, root: Path, host_netns: str) -> dict[str, Any]:
     ]:
         raise AssertionError(f"dynamic tool callback differs: {dynamic_calls!r}")
     return {
-        "app_server_version": PROVIDER_VERSION,
+        "app_server_version": app_server_version,
         "network_namespace": os.readlink("/proc/self/ns/net"),
         "endpoint": f"http://127.0.0.1:{local.port}/v1/responses",
         "profile_config": config_text,

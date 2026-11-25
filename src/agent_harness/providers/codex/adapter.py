@@ -17,7 +17,6 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import stat
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -92,10 +91,7 @@ from agent_harness.providers.codex.developer_tools_protocol import (
     developer_tool_definitions,
     validate_developer_tool_arguments,
 )
-from agent_harness.providers.codex.identity import (
-    IDENTITY,
-    PROVIDER_VERSION,
-)
+from agent_harness.providers.codex.identity import IDENTITY
 from agent_harness.providers.codex.jsonrpc import (
     JsonRpcError,
     JsonRpcNotification,
@@ -124,7 +120,7 @@ from agent_harness.providers.codex.profile_home import (
     validate_config_read_layers,
     verify_auth_file_identity,
 )
-from agent_harness.providers.codex.quota import subscription_guard_safe
+from agent_harness.providers.codex.quota import observed_cli_version, subscription_guard_safe
 from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsuleV2,
     capsule_sha256,
@@ -184,7 +180,6 @@ _MAX_CHANGE_SUMMARY = 20
 # (separate tasks); wait this long for it before reporting the set as not observed.
 _CHANGE_SET_WAIT_SECONDS = 1.0
 # No process was started, so no process remains.
-_VERSION_IN_USER_AGENT = re.compile(r"/(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)(?![0-9A-Za-z.+-])")
 _NOTHING_STARTED = TerminationReport(None, False, False, True)
 
 
@@ -408,6 +403,7 @@ class _Session:
         self.interrupt_sent = False
         self.started_at: datetime | None = None
         self.turn: Mapping[str, Any] | None = None
+        self.cli_version: str | None = None
         self.messages: list[tuple[datetime, str]] = []
         self.dropped_messages = 0
         self.items: dict[str, str] = {}
@@ -1168,7 +1164,8 @@ class CodexAppServerAdapter:
             )
             session.client = client
         initialized = await self._race(session, client.start())
-        self._check_cli_version(initialized)
+        # Observed and recorded for audit only; the CLI version is never a gate.
+        session.cli_version = observed_cli_version(initialized)
         account = await self._check_account(session, client)
         session.account = account
         await self._check_config(session, client, launch, workspace)
@@ -1264,23 +1261,6 @@ class CodexAppServerAdapter:
                 if not pending.done():
                     pending.cancel()
             await asyncio.gather(task, stop, return_exceptions=True)
-
-    @staticmethod
-    def _check_cli_version(initialized: Any) -> None:
-        """Fail closed unless initialize reports exactly the declared CLI version."""
-        agent = initialized.get("userAgent") if isinstance(initialized, Mapping) else None
-        match = _VERSION_IN_USER_AGENT.search(agent) if isinstance(agent, str) else None
-        if match is not None and match.group(1) == PROVIDER_VERSION:
-            return
-        detail = "differs from" if match is not None else "could not be read to match"
-        raise _Refused(
-            _Outcome(
-                "FAILED",
-                "UNSUPPORTED_CAPABILITY",
-                f"the app-server version {detail} the declared {PROVIDER_VERSION}",
-                "codex.cli_version_unsupported",
-            )
-        )
 
     async def _check_account(
         self, session: _Session, client: AppServerClient[TerminationReport]
