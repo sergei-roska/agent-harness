@@ -6513,3 +6513,7 @@ Branch `feat/m2-remove-cli-version-pin` from `develop`: S1 `codex-profile verify
 ## 369. First owner-authorized live verify of a Codex profile (2026-11-25)
 
 With the owner's explicit authorization (observe and verify only, profile `codex-home`, no model turns), `codex-profile observe` moved the profile to PRESENT_UNVERIFIED and `codex-profile verify --codex-binary <owner binary>` returned SUCCESS and ELIGIBLE (reason PROVIDER_REFRESH_OBSERVED: the provider refreshed its own token under the held profile lock). The read-only snapshot reported availability AVAILABLE, subscription-included billing, 0 percent of the 5-hour window and 53 percent of the weekly window used. This was the App Server `initialize`, `config/read`, `account/read` and `account/rateLimits/read` exchange only: no thread, no model turn, no login. The other profile was not touched. Evidence for M2-S2 stays partial: no Task, isolation, cancellation or process-containment claim is made by this check. The next gate is the owner's separate go-ahead for bounded model turns and a prepared Product root.
+
+## 370. Owner-selected supervisor modes (2026-11-25)
+
+The [engineering team design](ENGINEERING_TEAM_AND_SDLC.md) describes Luna, Terra and Sol supervisor modes, mixed GPT and Claude worker assignments, and the evidence for choosing among them. The modes are design guidance pending separate product Role decisions and Runtime work.

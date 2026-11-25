@@ -893,6 +893,7 @@ Humans and development agents should read this README first. Agents must then re
 | --- | --- |
 | [AGENTS.md](AGENTS.md) | Binding contributor instructions, ownership, Git workflow, verification and safety rules |
 | [Product specification](Agent-Harness.md) | Consolidated target architecture, concepts, behavior, open gates and acceptance requirements |
+| [Engineering team and SDLC catalog](docs/ENGINEERING_TEAM_AND_SDLC.md) | Design guidance for choosing a Luna, Terra or Sol supervisor and assigning GPT or Claude workers by task and budget |
 | [Master plan](docs/MASTER_PLAN.md) | Delivery sequence, dependencies, first-release candidate and evidence required per work item |
 | [Remaining M2 delivery plan](docs/M2_DELIVERY_PLAN.md) | Current accepted foundation, remaining work cards, dependencies, ownership boundaries and M2 acceptance coverage |
 | [M3-M7 delivery plan](docs/POST_M2_DELIVERY_PLAN.md) | Planned later slices, entry/exit gates, required failure evidence and conditional storage migration |
