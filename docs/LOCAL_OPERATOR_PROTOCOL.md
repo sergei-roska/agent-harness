@@ -113,6 +113,17 @@ provider. They do not add/activate a Role or Agent or create a snapshot/manifest
 See [the operator implementation guide](LOCAL_OPERATOR.md#staging-an-inactive-profile)
 for the complete request shape.
 
+The implementation also exposes `product-preparation-status` with a required
+Project ID and optional bounded explicit Profile IDs.
+It reports existing Project/repository/catalog facts and safely loaded manifest
+binding state. It omits instructions, Profile paths, credential-reference
+values and account-hash values; it reports only whether the latter two are set.
+It never reads Profile homes or authentication state. The result always reports startup readiness as `NOT_ASSESSED`; this is a
+status report, not a replacement for Product startup validation. A missing or
+invalid manifest, Role/Agent/Profile, repository setting, or requested snapshot
+is reported as incomplete. Provider configuration, credential usability, quota
+and checkout state remain unverified.
+
 ## Output and exit status
 
 Except for successful --help (ordinary ASCII usage text and exit 0), stdout is

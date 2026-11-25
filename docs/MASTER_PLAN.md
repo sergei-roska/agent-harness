@@ -6441,3 +6441,7 @@ Added an optional `developer_tool_policy_sha256` snapshot field, omitted from se
 ## 351. M2 passive Developer policy source configuration (2026-11-25)
 
 Added a strict inverse for canonical `DeveloperToolPolicy.policy_json` and an optional `developer_policies` list to owner-controlled provider settings. The decoder preserves integer versus float timeout representation, rejects duplicate/unknown fields and scalar coercion, caps entries at 32, and rejects repeated Project/snapshot identities. Parsed policies are retained as typed settings only; no DeveloperControlSettings, Role approval, grant or live/provider path is wired. Focused codec/settings tests, Ruff, format, scoped mypy and diff checks passed. No Role activation, Task or provider process was run.
+
+## 352. M2 read-only Product preparation status (2026-11-25)
+
+Added `product-preparation-status` for a selected Project on an existing Product root. It reports Project/repository facts, selected Profile fields without secret references or paths, enabled Role and Agent approval facts, and manifest binding state. Snapshot discovery remains unchecked. It does not inspect Profile homes or auth state; startup readiness always remains `NOT_ASSESSED`. It is a report only and does not replace startup validation or author/activate catalog records. Focused status boundary tests and touched-file Ruff/mypy checks passed; no provider or Task action was run.

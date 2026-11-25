@@ -11,7 +11,9 @@ from pydantic import TypeAdapter, ValidationError
 from agent_harness.contracts.common import OpaqueId
 from agent_harness.runtime.product_resources import (
     _STORE_FORMATS,
+    ProductManifestError,
     ProductResourceError,
+    ProductRuntimeManifestLoader,
     _check_resource_directories,
     _preflight_file,
     _preflight_sqlite,
@@ -20,7 +22,12 @@ from agent_harness.runtime.product_resources import (
     derive_product_runtime_paths,
 )
 from agent_harness.state.interfaces import SaveResult
-from agent_harness.state.product_catalog import CatalogProfile, ProjectRepositoryRecord
+from agent_harness.state.product_catalog import (
+    CatalogProfile,
+    ProjectRepositoryRecord,
+    StoredRole,
+)
+from agent_harness.state.sqlite_configuration import SQLiteConfigurationStore
 from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 from agent_harness.state.sqlite_runtime_control import SQLiteRuntimeControlStore
 
@@ -61,6 +68,7 @@ class ProductRepositoryService:
             ) from error
         self._root = state_root
         self._catalog_path = paths.product_catalog
+        self._configuration_path = paths.configuration
 
     def save_repository(
         self, record: ProjectRepositoryRecord, expected_settings_revision: int | None
@@ -124,6 +132,206 @@ class ProductRepositoryService:
             raise ProductRepositoryServiceInvalidInput("project_id is invalid") from error
         self._validate_existing_root(self._runtime_id)
         return self._catalog().get_repository(valid_id)
+
+    def preparation_status(
+        self,
+        project_id: str,
+        profile_ids: tuple[str, ...] = (),
+    ) -> dict[str, object]:
+        """Report selected Product preparation facts without returning sensitive profile data."""
+        try:
+            valid_project_id = _ID.validate_python(project_id, strict=True)
+            valid_profile_ids = tuple(
+                _ID.validate_python(item, strict=True) for item in profile_ids
+            )
+        except (ValidationError, TypeError) as error:
+            raise ProductRepositoryServiceInvalidInput(
+                "preparation status IDs are invalid"
+            ) from error
+        if len(valid_profile_ids) != len(set(valid_profile_ids)):
+            raise ProductRepositoryServiceInvalidInput("profile_ids must be unique")
+
+        self._validate_existing_root(self._runtime_id)
+        configuration = SQLiteConfigurationStore(self._configuration_path)
+        catalog = self._catalog()
+        project = configuration.get_latest_project(valid_project_id)
+        repository = catalog.get_repository(valid_project_id)
+        all_roles = catalog.list_roles()
+        latest_roles: dict[str, StoredRole] = {}
+        relevant_role_ids = set(() if project is None else project.enabled_role_ids)
+        for stored_role in all_roles:
+            role_definition = stored_role.definition.role
+            if role_definition.role_id not in relevant_role_ids:
+                continue
+            previous = latest_roles.get(role_definition.role_id)
+            if previous is None or role_definition.revision > previous.definition.role.revision:
+                latest_roles[role_definition.role_id] = stored_role
+
+        role_rows: list[dict[str, object]] = []
+        for role_id in sorted(relevant_role_ids):
+            latest_role = latest_roles.get(role_id)
+            role_rows.append(
+                {
+                    "role_id": role_id,
+                    "present": latest_role is not None,
+                    "revision": (
+                        None if latest_role is None else latest_role.definition.role.revision
+                    ),
+                    "status": None if latest_role is None else latest_role.definition.status,
+                    "approved": None if latest_role is None else latest_role.approval is not None,
+                    "approval_event_count": (
+                        None if latest_role is None else latest_role.approval_event_count
+                    ),
+                }
+            )
+
+        agent_rows: list[dict[str, object]] = []
+        requested_profile_ids = set(valid_profile_ids)
+        if project is not None:
+            for agent_id in project.enabled_agent_ids:
+                agent = catalog.get_agent(agent_id)
+                if agent is None:
+                    agent_rows.append({"agent_id": agent_id, "present": False})
+                    continue
+                agent_definition = agent.agent
+                requested_profile_ids.add(agent_definition.profile_id)
+                pinned_role = catalog.get_role(
+                    agent_definition.role_id, agent_definition.role_revision
+                )
+                agent_rows.append(
+                    {
+                        "agent_id": agent_id,
+                        "present": True,
+                        "revision": agent_definition.revision,
+                        "status": agent.status,
+                        "role_id": agent_definition.role_id,
+                        "role_revision": agent_definition.role_revision,
+                        "role_status": (
+                            None if pinned_role is None else pinned_role.definition.status
+                        ),
+                        "role_approved": (
+                            None if pinned_role is None else pinned_role.approval is not None
+                        ),
+                        "profile_id": agent_definition.profile_id,
+                    }
+                )
+
+        profile_rows: list[dict[str, object]] = []
+        for profile_id in sorted(requested_profile_ids):
+            profile = catalog.get_profile(profile_id)
+            profile_rows.append(
+                {
+                    "profile_id": profile_id,
+                    "present": profile is not None,
+                    "settings_revision": None if profile is None else profile.settings_revision,
+                    "enabled": None if profile is None else profile.enabled,
+                    "allow_credit_use": None if profile is None else profile.allow_credit_use,
+                    "credential_reference_present": (
+                        None if profile is None else profile.profile.credential_ref is not None
+                    ),
+                    "account_identity_hash_present": (
+                        None if profile is None else profile.account_id_sha256 is not None
+                    ),
+                }
+            )
+
+        manifest_state = "UNKNOWN"
+        manifest_project_roles: tuple[str, ...] = ()
+        manifest_path = self._root / "product-runtime.json"
+        try:
+            observation = ProductRuntimeManifestLoader(self._root).load(self._runtime_id)
+        except ProductManifestError:
+            try:
+                manifest_path.lstat()
+            except FileNotFoundError:
+                manifest_state = "MISSING"
+            except OSError:
+                manifest_state = "UNKNOWN"
+            else:
+                manifest_state = "INVALID_OR_UNSAFE"
+        else:
+            manifest_state = "VALID"
+            manifest_project_roles = tuple(
+                binding.role_id
+                for binding in observation.manifest.projects
+                if binding.project_id == valid_project_id
+            )
+
+        issues: list[str] = []
+        if project is None:
+            issues.append("project_missing")
+        if repository is None:
+            issues.append("repository_settings_missing")
+        if project is not None and not project.enabled_role_ids:
+            issues.append("project_has_no_enabled_roles")
+        if project is not None and not project.enabled_agent_ids:
+            issues.append("project_has_no_enabled_agents")
+        for role in role_rows:
+            if not role["present"]:
+                issues.append(f"role_missing:{role['role_id']}")
+            elif role["status"] != "PRODUCT":
+                issues.append(f"role_not_product:{role['role_id']}")
+            elif role["approved"] is not True:
+                issues.append(f"role_not_approved:{role['role_id']}")
+        for agent_row in agent_rows:
+            if not agent_row["present"]:
+                issues.append(f"agent_missing:{agent_row['agent_id']}")
+            elif agent_row["status"] != "PRODUCT":
+                issues.append(f"agent_not_product:{agent_row['agent_id']}")
+            elif agent_row["role_status"] != "PRODUCT":
+                issues.append(f"agent_role_not_product:{agent_row['agent_id']}")
+            elif agent_row["role_approved"] is not True:
+                issues.append(f"agent_role_not_approved:{agent_row['agent_id']}")
+            elif project is not None and agent_row["role_id"] not in project.enabled_role_ids:
+                issues.append(f"agent_role_not_enabled:{agent_row['agent_id']}")
+        for profile_row in profile_rows:
+            if not profile_row["present"]:
+                issues.append(f"profile_missing:{profile_row['profile_id']}")
+            elif profile_row["enabled"] is not True:
+                issues.append(f"profile_disabled:{profile_row['profile_id']}")
+            elif profile_row["allow_credit_use"] is True:
+                issues.append(f"profile_credit_use_enabled:{profile_row['profile_id']}")
+            if profile_row["present"] and profile_row["account_identity_hash_present"] is not True:
+                issues.append(f"profile_account_identity_unknown:{profile_row['profile_id']}")
+        if manifest_state != "VALID":
+            issues.append(f"manifest_{manifest_state.lower()}")
+        elif project is not None and not manifest_project_roles:
+            issues.append("manifest_project_binding_missing")
+        elif project is not None and any(
+            role_id not in project.enabled_role_ids for role_id in manifest_project_roles
+        ):
+            issues.append("manifest_role_not_enabled")
+
+        return {
+            "project_id": valid_project_id,
+            "preparation_state": "INCOMPLETE" if issues else "NO_REPORTED_GAPS",
+            "startup_readiness": "NOT_ASSESSED",
+            "project": {
+                "present": project is not None,
+                "revision": None if project is None else project.config_revision,
+                "enabled_role_ids": () if project is None else project.enabled_role_ids,
+                "enabled_agent_ids": () if project is None else project.enabled_agent_ids,
+            },
+            "repository_settings_present": repository is not None,
+            "roles": role_rows,
+            "agents": agent_rows,
+            "profiles": profile_rows,
+            "snapshot_discovery": "NOT_CHECKED",
+            "manifest": {
+                "state": manifest_state,
+                "project_role_ids": manifest_project_roles,
+            },
+            "issues": tuple(issues),
+            "not_checked": (
+                "Product Runtime startup validation",
+                "profile home contents and existence",
+                "authentication state or credential usability",
+                "provider configuration or availability",
+                "quota availability",
+                "repository checkout state",
+                "snapshot discovery",
+            ),
+        }
 
     def _catalog(self) -> SQLiteProductCatalog:
         try:

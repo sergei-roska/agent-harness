@@ -1,10 +1,12 @@
 # Local operator implementation
 
 Status: independently accepted M1-05d2 local command boundary on 2026-10-25, extended with offline
-Product owner START/STOP, stopped-owner Attempt reconciliation, and repository settings commands.
+Product owner START/STOP, stopped-owner Attempt reconciliation, catalog settings,
+and preparation status.
 This module is a synchronous CLI facade over the accepted [local control service](LOCAL_CONTROL_SERVICE.md),
 [operator protocol](LOCAL_OPERATOR_PROTOCOL.md), and existing Product Runtime resources. Product
-repository commands use a separate existing-root facade and do not compose the Runtime. The original
+catalog and preparation status commands use a separate existing-root facade and do not compose the
+Runtime. The original
 `runtime-start` and `runtime-stop` operations still control only the empty owner.
 
 ## Invocation
@@ -35,6 +37,7 @@ uv run --locked python -I -m agent_harness.control_plane.operator --state-root /
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-repository-read --input repository-read.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-stage --input profile.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-read --input profile-read.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-preparation-status --input preparation-status.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-inspect
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-start --input start.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-runtime-stop --input stop.json
@@ -146,14 +149,36 @@ fields. A disabled Profile is refused when building a Task snapshot. These
 commands do not enable the Profile, add a Role or Agent, create a snapshot or
 manifest, or make the Product root start-ready.
 
+### Inspecting Product preparation status
+
+`product-preparation-status` reads one requested Project, its repository settings,
+enabled Role and Agent catalog facts, selected Profile catalog facts, and the
+manifest binding. Its request accepts a required `project_id` and up to 16
+explicit `profile_ids` (use these to include staged Profiles not referenced by
+an Agent). It does not return instructions, Profile root paths, credential
+reference values, account hash values, or provider configuration. For a selected
+Profile it reports only whether those two values are set. Profile home and
+authentication state are not read.
+For example:
+
+```json
+{"project_id":"project.example","profile_ids":["profile.codex.home"]}
+```
+
+The result reports missing and unknown inputs and always sets
+`startup_readiness` to `NOT_ASSESSED`. A valid manifest, approved Role, or
+enabled Profile in this report does not establish that Product START will
+succeed. Provider availability, credential usability, quota, repository
+checkout state, and full Product startup validation remain unchecked.
+
 Product START defaults to `FIXED_FAKE_V1`. The explicit `--live-codex` option
 is available only on `product-runtime-start` and selects the owner-pinned
 `CODEX_PROCESS_BOUND_V1` composition, which accepts only the configured pinned
 Codex 0.166.0 release binary. Replaying a live START requires the same option
 and the exact same immutable request. STOP does not need a provider selector.
 Except for the infrastructure-only absent-root checkpoint and repository
-settings commands above, no command provisions Role, Agent or Profile bindings,
-repairs, or migrates Product resources. START targets
+settings commands above, no command provisions Role or Agent bindings, repairs,
+or migrates Product resources. START targets
 the inspected `last_generation`; STOP targets the current owner generation.
 Inspect is a non-atomic observation. An absent or unresolved command response
 does not prove non-persistence; retry only the same request.

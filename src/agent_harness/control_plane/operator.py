@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn
 
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from agent_harness.contracts import ConfigurationSnapshot, ProjectDefinition
 from agent_harness.contracts.common import ContractModel, OpaqueId
@@ -75,6 +75,7 @@ _OPERATIONS = (
     "product-repository-read",
     "product-profile-stage",
     "product-profile-read",
+    "product-preparation-status",
     "product-attempt-reconcile",
 )
 _ID = TypeAdapter(OpaqueId)
@@ -130,6 +131,17 @@ class _ProductProfileStage(ContractModel):
 
 class _ProductProfileRead(ContractModel):
     profile_id: OpaqueId
+
+
+class _ProductPreparationStatus(ContractModel):
+    project_id: OpaqueId
+    profile_ids: tuple[OpaqueId, ...] = Field(default=(), max_length=16)
+
+    @model_validator(mode="after")
+    def validate_profile_ids(self) -> _ProductPreparationStatus:
+        if len(self.profile_ids) != len(set(self.profile_ids)):
+            raise ValueError("profile_ids must be unique")
+        return self
 
 
 class _ArgumentFailure(Exception):
@@ -263,6 +275,7 @@ def _validated_request(operation: str, raw: dict[str, Any], runtime_id: str) -> 
         "product-repository-read": _ProductRepositoryRead,
         "product-profile-stage": _ProductProfileStage,
         "product-profile-read": _ProductProfileRead,
+        "product-preparation-status": _ProductPreparationStatus,
     }
     model = request_types[operation].model_validate(raw)
     if operation in (
@@ -468,11 +481,13 @@ def _product_catalog_data_for(
     if isinstance(model, _ProductProfileStage):
         result = service.save_staged_profile(model.profile, model.expected_settings_revision)
         return "OK", {"result": result.value}, 0
-    assert isinstance(model, _ProductProfileRead)
-    profile = service.get_staged_profile(model.profile_id)
-    if profile is None:
-        return "NOT_FOUND", None, 3
-    return "OK", _json(profile), 0
+    if isinstance(model, _ProductProfileRead):
+        profile = service.get_staged_profile(model.profile_id)
+        if profile is None:
+            return "NOT_FOUND", None, 3
+        return "OK", _json(profile), 0
+    assert isinstance(model, _ProductPreparationStatus)
+    return "OK", service.preparation_status(model.project_id, model.profile_ids), 0
 
 
 _MESSAGES = {
@@ -637,7 +652,11 @@ def main(argv: list[str] | None = None) -> int:
             assert request is not None
             product_service = ProductRepositoryService(Path(args.state_root), args.runtime_id)
             status, data, exit_code = _product_catalog_data_for(operation, product_service, request)
-        elif operation in ("product-profile-stage", "product-profile-read"):
+        elif operation in (
+            "product-profile-stage",
+            "product-profile-read",
+            "product-preparation-status",
+        ):
             assert request is not None
             product_service = ProductRepositoryService(Path(args.state_root), args.runtime_id)
             status, data, exit_code = _product_catalog_data_for(operation, product_service, request)

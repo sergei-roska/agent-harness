@@ -17,9 +17,11 @@ from test_product_runtime_resource_factory import _valid_root as _valid_product_
 import agent_harness.runtime.product_provisioning as product_provisioning
 from agent_harness.contracts import (
     AccountProfile,
+    AgentDefinition,
     ConfigurationSnapshot,
     GlobalInstructionBundle,
     ProjectDefinition,
+    RoleDefinition,
     SecretReference,
 )
 from agent_harness.contracts.runtime import (
@@ -34,7 +36,12 @@ from agent_harness.runtime.empty_owner import EmptyOwnerCommandResult, EmptyOwne
 from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessInspection
 from agent_harness.runtime.product_resources import ProductRuntimeResourceFactory
-from agent_harness.state.product_catalog import CatalogProfile, ProjectRepositoryRecord
+from agent_harness.state.product_catalog import (
+    CatalogAgent,
+    CatalogProfile,
+    CatalogRole,
+    ProjectRepositoryRecord,
+)
 from agent_harness.state.runtime_control import RuntimeControlHead
 from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 
@@ -646,6 +653,136 @@ def test_product_profile_read_refuses_a_catalog_record_with_credential_reference
     status, response, _, _ = invoke(root, "product-profile-read", {"profile_id": "profile.staged"})
     assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
     assert not profiles_root.exists()
+
+
+def test_product_preparation_status_reports_incomplete_without_secret_or_state_changes(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "product-root"
+    profiles_root = tmp_path / "profile-home-not-created"
+    status, _, _, _ = invoke(root, "product-runtime-provision")
+    assert status == 0
+
+    staged_project = project()
+    status, _, _, _ = invoke(
+        root,
+        "project-save",
+        {"project": encoded(staged_project), "expected_previous_revision": None},
+    )
+    assert status == 0
+    repository = ProjectRepositoryRecord(
+        project_id=staged_project.project_id,
+        settings_revision=1,
+        repository_path=str(tmp_path / "checkout-not-inspected"),
+        base_branch="main",
+    )
+    status, _, _, _ = invoke(
+        root,
+        "product-repository-save",
+        {"repository": encoded(repository), "expected_settings_revision": None},
+    )
+    assert status == 0
+
+    catalog = SQLiteProductCatalog(root / "product-catalog.sqlite", existing_only=True)
+    profile_record = staged_profile(
+        profiles_root,
+        profile=AccountProfile(
+            profile_id="profile.staged",
+            revision=1,
+            name="Staged profile",
+            provider_id="provider.codex",
+            credential_ref=SecretReference(
+                namespace="private-namespace-sentinel", key="private-key-sentinel"
+            ),
+        ),
+        account_id_sha256="b" * 64,
+    )
+    catalog.put_profile(profile_record, None)
+    role = RoleDefinition(role_id="role.status", revision=1, name="Status role")
+    catalog.put_role(CatalogRole(role=role, status="PRODUCT"), None)
+    agent = AgentDefinition(
+        agent_id="agent.status",
+        revision=1,
+        name="Status agent",
+        role_id=role.role_id,
+        role_revision=role.revision,
+        provider_id=profile_record.profile.provider_id,
+        profile_id=profile_record.profile.profile_id,
+    )
+    catalog.put_agent(CatalogAgent(agent=agent, status="PRODUCT"), None)
+    enabled_project = staged_project.model_copy(
+        update={
+            "config_revision": 2,
+            "enabled_role_ids": (role.role_id,),
+            "enabled_agent_ids": (agent.agent_id,),
+        }
+    )
+    status, _, _, _ = invoke(
+        root,
+        "project-save",
+        {"project": encoded(enabled_project), "expected_previous_revision": 1},
+    )
+    assert status == 0
+    database_bytes = {path.name: path.read_bytes() for path in root.glob("*.sqlite")}
+
+    status, response, stdout, _ = invoke(
+        root,
+        "product-preparation-status",
+        {"project_id": staged_project.project_id, "profile_ids": ["profile.staged"]},
+    )
+    assert status == 0
+    data = response["data"]
+    assert data["preparation_state"] == "INCOMPLETE"
+    assert data["startup_readiness"] == "NOT_ASSESSED"
+    assert data["project"]["present"] is True
+    assert data["project"]["revision"] == 2
+    assert data["repository_settings_present"] is True
+    assert data["roles"] == [
+        {
+            "role_id": "role.status",
+            "present": True,
+            "revision": 1,
+            "status": "PRODUCT",
+            "approved": False,
+            "approval_event_count": 0,
+        }
+    ]
+    assert data["agents"] == [
+        {
+            "agent_id": "agent.status",
+            "present": True,
+            "revision": 1,
+            "status": "PRODUCT",
+            "role_id": "role.status",
+            "role_revision": 1,
+            "role_status": "PRODUCT",
+            "role_approved": False,
+            "profile_id": "profile.staged",
+        }
+    ]
+    assert data["profiles"] == [
+        {
+            "profile_id": "profile.staged",
+            "present": True,
+            "settings_revision": 1,
+            "enabled": False,
+            "allow_credit_use": False,
+            "credential_reference_present": True,
+            "account_identity_hash_present": True,
+        }
+    ]
+    assert data["manifest"]["state"] == "MISSING"
+    assert data["snapshot_discovery"] == "NOT_CHECKED"
+    assert "role_not_approved:role.status" in data["issues"]
+    assert "agent_role_not_approved:agent.status" in data["issues"]
+    assert "manifest_missing" in data["issues"]
+    assert b"private-namespace-sentinel" not in stdout
+    assert b"private-key-sentinel" not in stdout
+    assert (b"b" * 64) not in stdout
+    assert str(profiles_root).encode() not in stdout
+    assert b"operator instructions" not in stdout
+    assert not profiles_root.exists()
+    assert {path.name: path.read_bytes() for path in root.glob("*.sqlite")} == database_bytes
 
 
 def test_product_infrastructure_provision_discards_unpublished_partial_root(
