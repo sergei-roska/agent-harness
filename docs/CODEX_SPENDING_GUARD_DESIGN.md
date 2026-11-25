@@ -28,9 +28,12 @@ M2-02b full action mediation, scoped durable approval/revocation and secret isol
 ## Decision-review clarifications
 
 - Sparse rolling notifications that cannot independently establish valid quota/billing metadata
-  stop conservatively. Nullable metadata may legitimately be unavailable; no cached-metadata
-  merge is implemented in this precursor. This can interrupt a healthy turn and is an explicit
-  limitation pending a separately specified merge contract. Never synthesize ordinaryUsageAllowed.
+  stop conservatively. Never synthesize ordinaryUsageAllowed.
+- Merge contract (2026-11-25, after the first live Developer turn was stopped by a healthy
+  notification): when a notification's top-level `planType` is null, the plan from the same
+  session's `account/read` is used for billing classification. A reported plan always wins, and
+  no other field is merged: windows, credits, reached and spend-control signals are still judged
+  only from the notification. With no plan in either place the guard stops as before.
 - Validate raw supplied windows before the quota mapper can drop malformed data: a malformed
   secondary/bucket window alongside a healthy primary is unknown, not healthy. Absent optional
   windows differ from malformed supplied ones; at least one valid window is required.

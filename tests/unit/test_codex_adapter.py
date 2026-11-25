@@ -1473,21 +1473,49 @@ async def test_subscription_guard_allows_sparse_safe_notification_without_ordina
     assert "turn/interrupt" not in rig.methods()
 
 
-async def test_subscription_guard_does_not_fill_notification_plan_from_account(rig: Rig) -> None:
+_SPARSE_NOTIFICATION = {
+    "primary": {"usedPercent": 10},
+    "credits": {"hasCredits": False, "unlimited": False},
+    "rateLimitReachedType": None,
+}
+
+
+async def test_subscription_guard_fills_null_notification_plan_from_session_account(
+    rig: Rig,
+) -> None:
+    # Live Codex sends sparse rolling updates with planType null in a healthy Plus turn.
     rig.scenario(
         turn=[
             {
                 "op": "notify",
                 "method": "account/rateLimits/updated",
-                "params": {
-                    "rateLimits": {
-                        "primary": {"usedPercent": 10},
-                        "credits": {"hasCredits": False, "unlimited": False},
-                        "rateLimitReachedType": None,
-                    }
-                },
-            }
+                "params": {"rateLimits": {**_SPARSE_NOTIFICATION, "planType": None}},
+            },
+            {"op": "complete", "status": "completed"},
         ]
+    )
+    result = result_of(await rig.run())
+    assert result.outcome == "SUCCEEDED"
+    assert "turn/interrupt" not in rig.methods()
+
+
+@pytest.mark.parametrize(
+    ("account_plan", "notification_plan"),
+    [(None, None), ("plus", "self_serve_business_usage_based")],
+    ids=["no-plan-anywhere", "reported-metered-plan-wins"],
+)
+async def test_subscription_guard_stops_sparse_notification_without_a_safe_plan(
+    rig: Rig, account_plan: str | None, notification_plan: str | None
+) -> None:
+    rig.scenario(
+        account={"type": "chatgpt", "email": None, "planType": account_plan},
+        turn=[
+            {
+                "op": "notify",
+                "method": "account/rateLimits/updated",
+                "params": {"rateLimits": {**_SPARSE_NOTIFICATION, "planType": notification_plan}},
+            }
+        ],
     )
     result = result_of(await rig.run())
     assert result.outcome == "FAILED"

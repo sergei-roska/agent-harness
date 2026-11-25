@@ -587,7 +587,14 @@ def subscription_guard_safe(
             return False
     elif (
         _classify_chatgpt_billing(
-            (limits.get("planType"), *(b.get("planType") for b in bucket_maps)),
+            (
+                # Rolling notifications are sparse: a null planType means "not reported", so
+                # this session's account/read plan applies. A reported plan always wins.
+                limits.get("planType")
+                if limits.get("planType") is not None
+                else account.get("planType"),
+                *(b.get("planType") for b in bucket_maps),
+            ),
             (limits, *bucket_maps),
             malformed_buckets,
         )
