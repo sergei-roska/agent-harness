@@ -282,8 +282,23 @@ two failed attempts reassess the cause. If the cause is already clear, act on it
 | Environment, quota or transport | Verify the dependency or wait for authorized capacity. Inspect the outcome of a possible external effect before retrying. |
 | Missing requirement or source | Add the missing fact and return the changed brief to the worker. |
 | Scope or product conflict | Show the conflicting sources and one concrete case. The lead settles technical scope and asks the owner about product intent. Continue independent items. |
-| Empirical uncertainty | Reproduce at the real entry point. Ask Terra or Sonnet for the observation that distinguishes the remaining hypotheses. |
+| Empirical uncertainty | Reproduce at the real entry point. Add cheap instrumentation first; ask Terra or Sonnet when choosing the observation that distinguishes the remaining hypotheses needs judgment. |
+| Check accepted a wrong result | Fix the check and confirm that it rejects the known bad result. Keep the model choice. |
 | Method or reasoning gap | Use a targeted computation or a Sol/Opus consultation if authorized. Return a usable method, its boundaries and an acceptance case to the original writer. |
+| Same manual step needed again | Move it into an existing skill, script or operator command. Check on the next comparable task whether rework dropped. |
+
+**Rework record.** After a rework, add four fields to the existing task record (plan entry, task
+card or outcome note), not to a separate file:
+
+- Expected: what the brief, check or procedure should have produced.
+- Observed: what actually happened, with the evidence that located the cause.
+- One change: the single change made where the cause arose (brief or context, check, contract,
+  procedure or tool), or "proposed" when it is not made yet.
+- Next comparable result: `pending` until a comparable case runs, then `helped`, `did not help`
+  or `not comparable`.
+
+Change one thing per comparable case so the result can be attributed. Change the model only after
+the brief, check and procedure are ruled out.
 
 Stop the affected path if the same failure persists after a changed approach, the required check
 is unavailable or the budget is exhausted. Preserve the revision, failed check, attempted
