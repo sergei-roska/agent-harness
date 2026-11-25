@@ -1,4 +1,4 @@
-"""Owner-selected live composition: real systemd/process-use ports, one pinned Codex binary."""
+"""Owner-selected live composition: real systemd/process-use ports, owner-configured Codex."""
 
 from __future__ import annotations
 
@@ -8,20 +8,27 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from agent_harness.providers.codex.identity import PROVIDER_VERSION
 from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsuleV2,
     verify_capsule_physical_identities,
 )
 
-PINNED_CODEX_BINARY = Path(
-    "/home/sr/.codex/packages/standalone/releases/"
-    f"{PROVIDER_VERSION}-x86_64-unknown-linux-musl/bin/codex"
-)
+
+def resolve_codex_binary(path: Path) -> Path:
+    """Resolve an absolute, owner-configured Codex path to its real file and validate it.
+
+    Symbolic links are followed once here (for example the stable `current` link of the
+    installer); the returned path is what launches, capsules and process use record.
+    """
+    if not isinstance(path, Path) or not path.is_absolute():
+        raise ValueError("configured Codex executable must be an absolute path")
+    resolved = Path(os.path.realpath(path))
+    ProductLiveCodexComposition.validate_binary(resolved)
+    return resolved
 
 
 class ProductLiveCodexComposition:
-    """CODEX_PROCESS_BOUND_V1 with the real ports; accepts only the pinned release binary.
+    """CODEX_PROCESS_BOUND_V1 with the real ports; accepts the owner-configured binary only.
 
     Never the default: it is selected only by the explicit live owner entry point.
     """
@@ -80,11 +87,11 @@ class ProductLiveCodexComposition:
 
     @staticmethod
     def validate_binary(binary: Path) -> None:
-        """Refuse everything except the pinned absolute path of an owned, non-writable file."""
-        if not isinstance(binary, Path) or binary != PINNED_CODEX_BINARY:
-            raise ValueError("configured Codex executable is not the pinned release binary")
+        """Accept only an absolute, already-resolved path to an owned, non-writable executable."""
+        if not isinstance(binary, Path) or not binary.is_absolute():
+            raise ValueError("configured Codex executable must be an absolute path")
         if os.path.realpath(binary) != str(binary):
-            raise ValueError("pinned Codex executable path must not traverse symbolic links")
+            raise ValueError("configured Codex executable path must already be resolved")
         descriptor = os.open(
             binary,
             os.O_RDONLY
@@ -103,11 +110,9 @@ class ProductLiveCodexComposition:
             or mode & (stat.S_IWGRP | stat.S_IWOTH)
             or not mode & stat.S_IXUSR
         ):
-            raise ValueError("pinned Codex executable has unexpected owner, type or mode")
+            raise ValueError("Codex executable has unexpected owner, type or mode")
 
     def _validate_settings(self, settings: Any) -> None:
-        if settings.cli_version != PROVIDER_VERSION:
-            raise ValueError("live Codex version differs from the pin")
         self.validate_binary(settings.codex_binary)
 
     def _check_identity(self) -> None:
@@ -115,4 +120,4 @@ class ProductLiveCodexComposition:
             raise ValueError("live composition identity changed")
 
 
-__all__ = ["PINNED_CODEX_BINARY", "ProductLiveCodexComposition"]
+__all__ = ["ProductLiveCodexComposition", "resolve_codex_binary"]

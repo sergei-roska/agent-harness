@@ -1,14 +1,15 @@
 """Non-turn Codex authentication verifier for `verify_authentication`.
 
-Starts the pinned `codex app-server` in the profile's isolated home, sends only `initialize`
-(the userAgent version must equal the pin), `initialized`, `config/read`, `account/read` and
-`account/rateLimits/read` through the method policy, and maps the answer to one fixed outcome.
+Starts the configured `codex app-server` in the profile's isolated home, sends only `initialize`
+(the userAgent version is observed and recorded, not gated), `initialized`, `config/read`,
+`account/read` and `account/rateLimits/read` through the method policy, and maps the answer to
+one fixed outcome.
 It never starts a thread or a turn, never logs in, and never reads auth.json. The caller holds
 the profile lock. See docs/CODEX_SECRET_PROVISIONING_PROTOCOL.md.
 
 Outcomes: SUCCESS (authenticated ChatGPT subscription account), UNAUTHORIZED (authentication
 required or no account), BILLING_UNKNOWN (metered, unsupported or unresolved billing), FAILED
-(version mismatch, process or protocol failure, changed auth file; the profile stays
+(process or protocol failure, changed auth file; the profile stays
 PRESENT_UNVERIFIED), AMBIGUOUS (containment of the process could not be proven).
 """
 
@@ -18,7 +19,6 @@ import secrets
 from pathlib import Path
 
 from agent_harness.providers.codex.client import AppServerClient, ClientLimits, LaunchSpec
-from agent_harness.providers.codex.identity import PROVIDER_VERSION
 from agent_harness.providers.codex.launch import ProfileLock, ScopeLaunch, ScopeSettings
 from agent_harness.providers.codex.method_policy import check_outgoing
 from agent_harness.providers.codex.profile_home import (
@@ -55,7 +55,6 @@ class CodexAppServerCredentialVerifier:
         path: str = "/usr/bin:/bin",
         scope: ScopeSettings | None = None,
         limits: ClientLimits | None = None,
-        expected_cli_version: str = PROVIDER_VERSION,
     ) -> None:
         self._codex_binary = codex_binary
         self._profiles_root = profiles_root
@@ -63,7 +62,6 @@ class CodexAppServerCredentialVerifier:
         self._path = path
         self._scope = scope
         self._limits = limits if limits is not None else ClientLimits()
-        self._expected_cli_version = expected_cli_version
         # Account hash seen by the last verification (None when none was reported).
         self.observed_account_id_sha256: str | None = None
         # Read-only quota result of the last verification (None when the read did not run).
@@ -95,9 +93,7 @@ class CodexAppServerCredentialVerifier:
         )
         outcome = "FAILED"
         try:
-            result = await observe_started_client(
-                client, launch.layout, expected_cli_version=self._expected_cli_version
-            )
+            result = await observe_started_client(client, launch.layout)
             self.observed_quota = result
             outcome = outcome_for(result)
             snapshot = result.snapshot

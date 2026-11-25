@@ -52,7 +52,7 @@ from agent_harness.contracts.product_task_cancellation import ProductTaskCancell
 from agent_harness.contracts.product_task_resume import ProductTaskResumeRequest
 from agent_harness.control_plane.codex_profile_commands import (
     VerifierFactory,
-    default_verifier_factory,
+    make_verifier_factory,
 )
 from agent_harness.control_plane.codex_profile_operations import (
     CodexLoginPort,
@@ -1498,12 +1498,21 @@ def open_existing_product_task_submission_service(
             snapshot_selector=snapshot_selector,
             runtime_head_reader=commands,
             expected_runtime_id=runtime_id,
-            codex_verifier_factory=default_verifier_factory,
+            codex_verifier_factory=_codex_verifier_factory(resources),
         )
     except Exception as error:
         raise ProductTaskApiCompositionError(
             "existing Product API resources are unavailable or changed"
         ) from error
+
+
+def _codex_verifier_factory(resources: Any) -> VerifierFactory | None:
+    """Compose the login check only when the owner's provider settings name a Codex binary."""
+    settings = getattr(getattr(resources, "provider_runtime_observation", None), "settings", None)
+    codex_binary = getattr(settings, "codex_binary", None)
+    if not isinstance(codex_binary, Path):
+        return None
+    return make_verifier_factory(codex_binary)
 
 
 def _unavailable() -> ProductTaskApiError:

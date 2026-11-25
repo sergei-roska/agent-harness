@@ -31,7 +31,7 @@ FAST = ClientLimits(
     exit_drain=0.1,
 )
 SCENARIO: dict[str, Any] = {
-    "userAgent": "codex_cli_rs/0.166.0 (fake)",
+    "userAgent": "codex_cli_rs/0.0.0-fake (fake)",
     "account": {"type": "chatgpt", "planType": "plus"},
     "rateLimits": {
         "rateLimits": {
@@ -68,9 +68,8 @@ def _factory(tmp_path: Path, scenario: dict[str, Any]) -> Any:
 def _run(
     capsys: pytest.CaptureFixture[str], root: Path, command: str, factory: Any
 ) -> dict[str, Any]:
-    codex_profile_commands.run(
-        [command, "p1", "--profiles-root", str(root)], verifier_factory=factory
-    )
+    argv = [command, "p1", "--profiles-root", str(root), "--codex-binary", "/unused/codex"]
+    codex_profile_commands.run(argv, verifier_factory=factory)
     return json.loads(capsys.readouterr().out)  # type: ignore[no-any-return]
 
 
@@ -90,16 +89,17 @@ def test_observe_then_verify_restores_quarantined_profile_to_eligible(
     require_eligible_credential(root, "p1", operation="TASK")
 
 
-def test_verify_refuses_unpinned_version_and_unauthorized_quarantines(
+def test_verify_accepts_any_cli_version_and_refuses_unauthorized(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = tmp_path / "profiles"
     root.mkdir(mode=0o700)
     seed_eligible(root, "p1")
     break_eligibility(root, "p1", "PRESENT_UNVERIFIED")
-    wrong = _factory(tmp_path, {**SCENARIO, "userAgent": "codex_cli_rs/9.9.9 (fake)"})
-    out = _run(capsys, root, "verify", wrong)
-    assert out["data"]["outcome"] == "FAILED" and out["data"]["state"] == "PRESENT_UNVERIFIED"
+    other = _factory(tmp_path, {**SCENARIO, "userAgent": "codex_cli_rs/1.2.3-other (fake)"})
+    out = _run(capsys, root, "verify", other)
+    assert out["data"]["outcome"] == "SUCCESS" and out["data"]["state"] == "ELIGIBLE"
+    break_eligibility(root, "p1", "PRESENT_UNVERIFIED")
     nobody = _factory(tmp_path, {**SCENARIO, "account": None, "requiresOpenaiAuth": True})
     out = _run(capsys, root, "verify", nobody)
     assert out["data"]["outcome"] == "UNAUTHORIZED" and out["data"]["state"] == "QUARANTINED"

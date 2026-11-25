@@ -991,29 +991,23 @@ async def _observe_locked(
 async def observe_started_client(
     client: AppServerClient[Any],
     layout: CodexProfileLayout,
-    *,
-    expected_cli_version: str,
 ) -> CodexQuotaResult:
     """Run the read-only exchange on a not yet started client without any eligibility gate.
 
-    For the credential verifier only: it checks the pinned userAgent version right after
-    `initialize` and before `account/read`. The caller owns the profile lock and `close()`.
+    For the credential verifier only: the CLI version is observed and recorded in the result,
+    never compared. The caller owns the profile lock and `close()`.
     """
-    return await _observe(client, layout, None, expected_cli_version=expected_cli_version)
+    return await _observe(client, layout, None)
 
 
 async def _observe(
     client: AppServerClient[Any],
     layout: CodexProfileLayout,
     clock: Callable[[], datetime] | None,
-    *,
-    expected_cli_version: str | None = None,
 ) -> CodexQuotaResult:
     try:
         initialize_result = await client.start()
         cli_version = _cli_version(initialize_result)
-        if expected_cli_version is not None and cli_version != expected_cli_version:
-            raise CodexQuotaProtocolError("app-server version differs from the pinned version")
         config = await client.call("config/read", {"includeLayers": True})
         config_map = _mapping(config)
         if config_map is None:

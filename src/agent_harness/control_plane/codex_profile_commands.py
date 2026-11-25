@@ -2,8 +2,8 @@
 
 `observe` reconciles the credential record of one profile with its auth file under the
 profile lock. `verify` runs the non-turn authentication verification under the same lock. Both
-print one JSON line with fixed codes only. `verify` starts the pinned Codex App Server: it is a
-live provider call that only the owner runs.
+print one JSON line with fixed codes only. `verify` starts the owner-configured Codex App Server
+(`--codex-binary`): it is a live provider call that only the owner runs.
 """
 
 from __future__ import annotations
@@ -34,17 +34,19 @@ from agent_harness.providers.codex.launch import (
     acquire_profile_lock_only,
 )
 from agent_harness.providers.codex.profile_home import CodexProfileHomeError, prepare_profile_home
+from agent_harness.runtime.product_live_composition import resolve_codex_binary
 from agent_harness.state.interfaces import StorageError
 
 VerifierFactory = Callable[[Path, str, ProfileLock], CredentialVerifier]
 
 _EPILOG = """\
 Provisioning (the Harness never logs in; run this yourself in a terminal):
-  1. env -i CODEX_HOME=<profiles-root>/<profile>/codex <pinned-codex-binary> login
+  1. env -i CODEX_HOME=<profiles-root>/<profile>/codex <codex-binary> login
      (only CODEX_HOME in the environment; the codex directory is the profile's Harness-owned
-     home; the pinned binary is the 0.166.0 release path)
+     home; <codex-binary> is the owner-configured absolute path, see --codex-binary)
   2. codex-profile observe <profile>   (QUARANTINED/ABSENT -> PRESENT_UNVERIFIED)
-  3. codex-profile verify <profile>    (PRESENT_UNVERIFIED -> ELIGIBLE; live provider call, no turn)
+  3. codex-profile verify <profile> --codex-binary <codex-binary>
+                                       (PRESENT_UNVERIFIED -> ELIGIBLE; live provider call, no turn)
 A token refresh made by the Harness's own use under the profile lock keeps the profile ELIGIBLE
 (reason PROVIDER_REFRESH_OBSERVED); a foreign or unsafe change quarantines it.
 """
@@ -71,20 +73,30 @@ def _parser() -> _Parser:
     parser.add_argument("command", choices=("observe", "verify"))
     parser.add_argument("profile_id")
     parser.add_argument("--profiles-root", required=True)
+    parser.add_argument(
+        "--codex-binary",
+        help="absolute path of the owner-configured Codex binary (required for verify)",
+    )
     return parser
 
 
-def default_verifier_factory(profiles_root: Path, profile_id: str, lock: ProfileLock) -> Any:
-    del profile_id
-    from agent_harness.providers.codex.credential_verifier import CodexAppServerCredentialVerifier
-    from agent_harness.runtime.product_live_composition import PINNED_CODEX_BINARY
+def make_verifier_factory(codex_binary: Path) -> VerifierFactory:
+    """Build the live verifier factory; the binary is resolved and validated when it is used."""
 
-    return CodexAppServerCredentialVerifier(
-        codex_binary=PINNED_CODEX_BINARY,
-        profiles_root=profiles_root,
-        lock=lock,
-        scope=ScopeSettings(),
-    )
+    def factory(profiles_root: Path, profile_id: str, lock: ProfileLock) -> Any:
+        del profile_id
+        from agent_harness.providers.codex.credential_verifier import (
+            CodexAppServerCredentialVerifier,
+        )
+
+        return CodexAppServerCredentialVerifier(
+            codex_binary=resolve_codex_binary(codex_binary),
+            profiles_root=profiles_root,
+            lock=lock,
+            scope=ScopeSettings(),
+        )
+
+    return factory
 
 
 def _emit(command: str, status: str, data: dict[str, Any]) -> None:
@@ -117,6 +129,9 @@ def run(argv: list[str], verifier_factory: VerifierFactory | None = None) -> int
     command: str = args.command
     profiles_root = Path(args.profiles_root)
     profile_id: str = args.profile_id
+    if command == "verify" and args.codex_binary is None:
+        _parser().print_help(sys.stderr)
+        return 2
     try:
         lock = acquire_profile_lock_only(profiles_root, profile_id)
         if isinstance(lock, ProfileBusy):
@@ -128,7 +143,7 @@ def run(argv: list[str], verifier_factory: VerifierFactory | None = None) -> int
                 record = observe_auth_file(profiles_root, profile_id, lock)
                 _emit(command, "OK", _record_data(record))
                 return 0
-            factory = verifier_factory or default_verifier_factory
+            factory = verifier_factory or make_verifier_factory(Path(args.codex_binary))
             verifier = factory(profiles_root, profile_id, lock)
             result = asyncio.run(verify_authentication(profiles_root, profile_id, lock, verifier))
             record_check_observation(profiles_root / profile_id, verifier)
