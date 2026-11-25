@@ -7,6 +7,7 @@ compare-and-set semantics, and the profile home lives in a temporary directory.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -27,9 +28,15 @@ from test_product_task_submission_api import (
     snapshot,
 )
 
+from agent_harness.contracts.providers import ProviderObservationEvidence, QuotaObservation
 from agent_harness.control_plane.codex_profile_operations import CodexLoginInstruction
 from agent_harness.control_plane.product_api import ProductTaskSubmissionService
 from agent_harness.providers.codex.launch import ProfileBusy, acquire_profile_lock_only
+from agent_harness.providers.codex.quota import (
+    CodexQuotaResult,
+    CodexQuotaSnapshot,
+    CodexQuotaWindow,
+)
 from agent_harness.state.interfaces import SaveResult
 from agent_harness.state.product_catalog import CatalogProfile, ProductCatalogConflict
 from agent_harness.state.runtime_control import RuntimeControlHead
@@ -72,6 +79,40 @@ class _Verifier:
         return "SUCCESS"
 
 
+class _ReadingVerifier(_Verifier):
+    """Fake verifier that also reports the read-only rate-limit snapshot it took."""
+
+    def __init__(self, quota: CodexQuotaResult) -> None:
+        self.observed_quota = quota
+
+
+def _quota_result(now: datetime) -> CodexQuotaResult:
+    evidence = ProviderObservationEvidence(
+        source="READ_ONLY_SNAPSHOT", reference="fake rateLimits read", observed_at=now
+    )
+    observation = QuotaObservation(
+        availability="AVAILABLE",
+        observed_at=now,
+        billing="SUBSCRIPTION_INCLUDED",
+        quota_evidence=evidence,
+        billing_evidence=evidence,
+    )
+    snapshot = CodexQuotaSnapshot(
+        account_kind="chatgpt",
+        plan_type=None,
+        limit_id=None,
+        primary=CodexQuotaWindow(used_percent=40, window_duration_mins=300, resets_at=None),
+        secondary=None,
+        rate_limit_reached_type=None,
+        ordinary_usage_allowed=True,
+        has_credits=None,
+        credits_unlimited=None,
+        spend_control_reached=None,
+        account_id_sha256="ab" * 32,
+    )
+    return CodexQuotaResult(observation, snapshot, None, "0.166.0", now)
+
+
 class _LoginPort:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
@@ -87,6 +128,7 @@ def _service(
     *,
     verifier: bool = True,
     login_port: _LoginPort | None = None,
+    verifier_factory: Any = None,
 ) -> tuple[ProductTaskSubmissionService, _Catalog]:
     selected_project = project()
     resources = FakeResources(selected_project, snapshot(selected_project))
@@ -100,7 +142,9 @@ def _service(
         snapshot_selector=FixedSnapshotSelector(),
         runtime_head_reader=_HeadReader(),
         expected_runtime_id=RUNTIME_ID,
-        codex_verifier_factory=(lambda *_args: _Verifier()) if verifier else None,
+        codex_verifier_factory=(
+            verifier_factory or (lambda *_args: _Verifier()) if verifier else None
+        ),
         codex_login_port=login_port,
     )
     return service, catalog
@@ -206,3 +250,74 @@ def test_disable_is_refused_while_a_changed_auth_file_is_unreconciled(tmp_path: 
     assert disabled.json()["error"]["code"] == "credential_changed_unresolved"
     assert catalog.items["profile.changed"].enabled is True
     assert AUTH_MARKER not in json.dumps(disabled.json())
+
+
+def _disabled(root: Path, profile_id: str) -> CatalogProfile:
+    return _profile(root, profile_id).model_copy(update={"enabled": False})
+
+
+def test_check_login_records_its_read_only_snapshot_for_the_status_page(tmp_path: Path) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_present_unverified(root, "profile.quota")
+    quota = _quota_result(datetime.now(UTC))
+    service, _ = _service(
+        root,
+        [_profile(root, "profile.quota")],
+        verifier_factory=lambda *_args: _ReadingVerifier(quota),
+    )
+
+    checked = _post(service, "/api/v1/product/codex/profiles/profile.quota/verify")
+    status = request(make_app(service), "GET", "/api/v1/product/codex/profiles")
+
+    assert checked.json()["outcome"] == "SUCCESS"
+    assert checked.json()["quota_observation_recorded"] is True
+    entry = status.json()["profiles"][0]
+    assert entry["quota"]["status"] == "OBSERVED"
+    assert entry["quota"]["availability"] == "AVAILABLE"
+    assert entry["quota"]["origin"] == "CHECK_LOGIN"
+    assert entry["quota"]["source"] == "READ_ONLY_SNAPSHOT"
+    assert entry["quota"]["freshness"] == "FRESH"
+    assert entry["quota"]["primary"] == {"used_percent": 40, "window_minutes": 300}
+    assert entry["billing_class"] == "SUBSCRIPTION_INCLUDED"
+    assert "ab" * 32 not in json.dumps([checked.json(), status.json()])
+
+
+def test_enable_is_refused_unless_the_credential_is_eligible(tmp_path: Path) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_present_unverified(root, "profile.pending")
+    service, catalog = _service(root, [_disabled(root, "profile.pending")])
+
+    enabled = _post(service, "/api/v1/product/codex/profiles/profile.pending/enable")
+
+    assert enabled.status_code == 409
+    assert enabled.json()["error"]["code"] == "credential_not_eligible"
+    stored = catalog.items["profile.pending"]
+    assert stored.enabled is False and stored.allow_credit_use is False
+    assert stored.settings_revision == 1
+
+
+def test_enable_restores_an_eligible_profile_and_never_touches_credit_use(tmp_path: Path) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_eligible(root, "profile.back")
+    service, catalog = _service(root, [_disabled(root, "profile.back")])
+
+    enabled = _post(service, "/api/v1/product/codex/profiles/profile.back/enable")
+    again = _post(service, "/api/v1/product/codex/profiles/profile.back/enable")
+    status = request(make_app(service), "GET", "/api/v1/product/codex/profiles")
+
+    assert enabled.status_code == 200
+    assert enabled.json() == {
+        "profile_id": "profile.back",
+        "action": "enable",
+        "outcome": "OK",
+        "enabled": True,
+    }
+    assert again.json()["outcome"] == "NO_CHANGE"
+    stored = catalog.items["profile.back"]
+    assert stored.enabled is True and stored.allow_credit_use is False
+    assert stored.settings_revision == 2
+    actions = status.json()["profiles"][0]["actions"]
+    assert actions["enable"]["reason_code"] == "ALREADY_ENABLED"

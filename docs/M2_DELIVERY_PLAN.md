@@ -2112,7 +2112,10 @@ verifier), terminal login command display, disable and credit-use off are Produc
 UI controls; credit use cannot be enabled until the Spending Guard exists. See
 [MASTER_PLAN section 362](MASTER_PLAN.md#362-m2-u2-codex-profile-account-operations-2026-11-25) and the
 earlier read-only slice in [section 330](MASTER_PLAN.md#330-m2-u2-read-only-codex-profile-status-2026-11-24).
-Still open: create-profile, re-enable, remove, quota observation storage and duplicate-account handling.
+Update 2026-11-25 ([section 364](MASTER_PLAN.md#364-m2-u2-quota-observation-re-enable-and-account-bucket-display-2026-11-25)):
+the Check login read-only snapshot is persisted as the profile's latest quota observation with freshness
+at read time, re-enable is offered for ELIGIBLE profiles only, and shared catalog account buckets are shown.
+Still open: create-profile, remove, and a runner-side quota writer (ProductRunner observations are not persisted).
 Depends on: U1, S1 and reviewed account API/secret-lifecycle contract; live account mutations need
 their existing explicit authorization. Boundary: provider-local supported auth operations,
 Control Plane profile service and account UI; no authentication bytes in ordinary config or logs.

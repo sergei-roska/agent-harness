@@ -66,6 +66,8 @@ class CodexAppServerCredentialVerifier:
         self._expected_cli_version = expected_cli_version
         # Account hash seen by the last verification (None when none was reported).
         self.observed_account_id_sha256: str | None = None
+        # Read-only quota result of the last verification (None when the read did not run).
+        self.observed_quota: CodexQuotaResult | None = None
 
     async def verify(
         self, layout: CodexProfileLayout, auth_file_identity: CodexAuthFileIdentity
@@ -96,6 +98,7 @@ class CodexAppServerCredentialVerifier:
             result = await observe_started_client(
                 client, launch.layout, expected_cli_version=self._expected_cli_version
             )
+            self.observed_quota = result
             outcome = outcome_for(result)
             snapshot = result.snapshot
             self.observed_account_id_sha256 = (

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +12,11 @@ from codex_credential_support import AUTH_MARKER, seed_eligible
 from product_catalog_fixtures import profile as catalog_profile
 from test_product_task_submission_api import make_app, make_service, request
 
+from agent_harness.control_plane.codex_quota_observation import (
+    QuotaObservationRecord,
+    freshness,
+    write_quota_observation,
+)
 from agent_harness.providers.codex.credential_store import CodexCredentialStore
 from agent_harness.providers.codex.profile_home import prepare_profile_home
 
@@ -82,3 +88,86 @@ def test_codex_profiles_without_provider_runtime_are_explicitly_unavailable() ->
     body = response.json()
     assert body["state"] == "NOT_CONFIGURED" and body["profiles"] == []
     assert "<profiles-root>" in body["commands"]["observe"]
+
+
+def test_quota_freshness_is_computed_from_observed_at_at_the_window_edges() -> None:
+    now = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+    assert freshness(None, now) == "UNKNOWN"
+    assert freshness(now - timedelta(minutes=15), now) == "FRESH"
+    assert freshness(now - timedelta(minutes=15, seconds=1), now) == "STALE"
+    assert freshness(now + timedelta(seconds=1), now) == "UNKNOWN"
+
+
+def test_stored_observation_is_reported_stale_and_corrupt_records_are_not_inferred(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_eligible(root, "profile.stale")
+    seed_eligible(root, "profile.bad")
+    old = datetime.now(UTC) - timedelta(hours=1)
+    write_quota_observation(
+        root / "profile.stale",
+        QuotaObservationRecord(
+            schema_version=1,
+            observed_at=old,
+            origin="CHECK_LOGIN",
+            source="READ_ONLY_SNAPSHOT",
+            availability="EXHAUSTED",
+            billing="SUBSCRIPTION_INCLUDED",
+            reset_at=None,
+        ),
+    )
+    (root / "profile.bad" / "quota-observation.json").write_text("{not json", encoding="ascii")
+    service, resources, _ = make_service()
+    resources.catalog = _Catalog(  # type: ignore[assignment]
+        [_profile(root, "profile.stale"), _profile(root, "profile.bad")]
+    )
+    resources.provider_runtime_observation = SimpleNamespace(  # type: ignore[attr-defined]
+        settings=SimpleNamespace(profiles_root=root, codex_binary=Path("/pinned/codex"))
+    )
+
+    body = request(make_app(service), "GET", "/api/v1/product/codex/profiles").json()
+
+    by_id = {entry["profile_id"]: entry for entry in body["profiles"]}
+    stale = by_id["profile.stale"]
+    assert stale["quota"]["status"] == "OBSERVED" and stale["quota"]["availability"] == "EXHAUSTED"
+    assert stale["quota"]["freshness"] == "STALE"
+    assert stale["billing_class"] == "SUBSCRIPTION_INCLUDED"
+    bad = by_id["profile.bad"]
+    assert bad["quota"]["status"] == "UNKNOWN" and bad["quota"]["reason_code"] == "RECORD_CORRUPT"
+    assert bad["quota"]["freshness"] == "UNKNOWN" and bad["billing_class"] == "UNKNOWN"
+
+
+def test_profiles_sharing_an_account_bucket_name_each_other_without_the_hash(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    shared_hash = "cd" * 32
+    items = []
+    for profile_id in ("profile.a", "profile.b", "profile.solo"):
+        seed_eligible(root, profile_id)
+        item = _profile(root, profile_id)
+        if profile_id != "profile.solo":
+            item = item.model_copy(update={"account_id_sha256": shared_hash})
+        items.append(item)
+    service, resources, _ = make_service()
+    resources.catalog = _Catalog(items)  # type: ignore[assignment]
+    resources.provider_runtime_observation = SimpleNamespace(  # type: ignore[attr-defined]
+        settings=SimpleNamespace(profiles_root=root, codex_binary=Path("/pinned/codex"))
+    )
+
+    response = request(make_app(service), "GET", "/api/v1/product/codex/profiles")
+
+    assert shared_hash not in json.dumps(response.json())
+    by_id = {entry["profile_id"]: entry for entry in response.json()["profiles"]}
+    assert by_id["profile.a"]["account_bucket"] == {
+        "shared": True,
+        "shared_with_profile_ids": ["profile.b"],
+    }
+    assert by_id["profile.b"]["account_bucket"]["shared_with_profile_ids"] == ["profile.a"]
+    assert by_id["profile.solo"]["account_bucket"] == {
+        "shared": False,
+        "shared_with_profile_ids": [],
+    }

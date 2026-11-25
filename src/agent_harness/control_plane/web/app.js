@@ -877,12 +877,26 @@
     CHECK_NOT_COMPOSED: 'The login check is not composed in this runtime.',
     CODEX_BINARY_NOT_CONFIGURED: 'The pinned Codex binary is not configured.',
     ALREADY_DISABLED: 'The profile is already disabled.',
+    ALREADY_ENABLED: 'The profile is already enabled.',
+    CREDENTIAL_NOT_ELIGIBLE: 'Enabling needs an ELIGIBLE credential. Read the login file and check the login first.',
+  };
+  const profileQuotaReasonText = {
+    NO_STORED_OBSERVATION: 'No stored observation. Run Check login to record one.',
+    RECORD_CORRUPT: 'The stored observation cannot be read. Run Check login again.',
+    PROVIDER_RUNTIME_NOT_CONFIGURED: 'The provider runtime is not configured.',
+    PROFILE_ROOT_MISMATCH: 'The profile is bound to a different profiles root.',
+  };
+  const profileAvailabilityLabels = {
+    AVAILABLE: ['Available', 'connected', 'The last Check login read reported ordinary usage allowed.'],
+    EXHAUSTED: ['Exhausted', 'unavailable', 'The last Check login read reported the limit reached.'],
+    UNKNOWN: ['Unknown', 'unknown', 'The last Check login read could not establish availability.'],
   };
   const profileActionNames = [
     ['observe', 'Read login file'],
     ['verify', 'Check login'],
     ['login', 'Show login command'],
     ['disable', 'Disable profile'],
+    ['enable', 'Enable profile'],
   ];
 
   function profileTimestamp(value) {
@@ -927,15 +941,37 @@
     }
     const quota = item.quota;
     const observed = quota.status === 'OBSERVED' && typeof quota.observed_at === 'string';
+    const availability = profileAvailabilityLabels[quota.availability] || profileAvailabilityLabels.UNKNOWN;
     const freshness = quota.freshness === 'FRESH' || quota.freshness === 'STALE' ? quota.freshness.toLowerCase() : 'unknown';
+    const windows = [['Primary window', quota.primary], ['Secondary window', quota.secondary]]
+      .filter(entry => isPlainProductObject(entry[1]));
+    const quotaNote = observed ?
+      'Check login read-only snapshot at ' + profileTimestamp(quota.observed_at) + ', freshness ' + freshness +
+        (freshness === 'stale' ? ' (older than ' + Math.round(quota.freshness_window_seconds / 60) + ' minutes)' : '') +
+        '. A past observation, never exact remaining quota or a confirmed reset.' :
+      (profileQuotaReasonText[quota.reason_code] || 'No stored observation. Quota is unknown, not zero and not available.');
+    const quotaBody = [el('span', { text: quotaNote })];
+    windows.forEach(([name, window]) => quotaBody.push(el('span', { className: 'help',
+      text: name + ': ' + String(window.used_percent) + '% used' +
+        (typeof window.window_minutes === 'number' ? ' of a ' + String(window.window_minutes) + ' minute window' : '') + '.' })));
+    if (observed && typeof quota.reset_at === 'string') {
+      quotaBody.push(el('span', { className: 'help', text: 'Reset hint: ' + profileTimestamp(quota.reset_at) + '.' }));
+    }
+    if (observed && typeof quota.reason_code === 'string') {
+      quotaBody.push(el('span', { className: 'help', text: 'Not established: ' + quota.reason_code.replaceAll('_', ' ').toLowerCase() + '.' }));
+    }
     fact('Quota', el('span', { className: 'profile-state' }, [
-      profileBadge(observed ? 'Observed' : 'Unknown', 'unknown',
-        'Quota is a past observation, never exact remaining quota or a confirmed reset.'),
-      el('span', { text: observed ? String(quota.source) + ' at ' + profileTimestamp(quota.observed_at) + ', freshness ' + freshness :
-        'No stored observation. Quota is unknown, not zero and not available.' }),
+      profileBadge(observed ? availability[0] : 'Unknown', observed ? availability[1] : 'unknown', observed ? availability[2] : ''),
+      el('span', { className: 'profile-quota' }, quotaBody),
     ]));
-    fact('Billing class', item.billing_class === 'SUBSCRIPTION_INCLUDED' || item.billing_class === 'METERED' ?
-      item.billing_class.replaceAll('_', ' ').toLowerCase() : 'unknown');
+    const billingClass = item.billing_class;
+    fact('Billing class', billingClass === 'SUBSCRIPTION_INCLUDED' || billingClass === 'METERED' ?
+      billingClass.replaceAll('_', ' ').toLowerCase() : 'unknown');
+    const bucketPeers = isPlainProductObject(item.account_bucket) && Array.isArray(item.account_bucket.shared_with_profile_ids) ?
+      item.account_bucket.shared_with_profile_ids.filter(id => typeof id === 'string') : [];
+    fact('Account bucket', bucketPeers.length ?
+      'Shares an account bucket with: ' + bucketPeers.join(', ') + '. Their quota is one shared quota; nothing is merged or added.' :
+      'No other catalog profile shares this account bucket.');
     const credit = item.credit_use;
     const creditOn = credit.allowed === true;
     // Enabling is never offered: the Spending Guard that would enforce it is not built. A flag set
@@ -998,7 +1034,10 @@
     }
     if (action === 'verify') {
       const label = profileCredentialLabels[result.credential.state];
-      if (result.outcome === 'SUCCESS') return { tone: 'success', text: 'Login check passed. The profile is now eligible.' };
+      if (result.outcome === 'SUCCESS') {
+        return { tone: 'success', text: 'Login check passed. The profile is now eligible.' +
+          (result.quota_observation_recorded === true ? ' The rate-limit snapshot was recorded as its quota observation.' : '') };
+      }
       return { tone: 'warning', text: 'Login check ended with ' + String(result.outcome).replaceAll('_', ' ').toLowerCase() + '. State: ' + (label ? label[0] : 'unknown') + '.' };
     }
     if (action === 'login') {
@@ -1006,6 +1045,9 @@
     }
     if (action === 'disable') {
       return { tone: 'success', text: result.outcome === 'OK' ? 'Profile disabled. Tasks will not select it.' : 'Profile was already disabled.' };
+    }
+    if (action === 'enable') {
+      return { tone: 'success', text: result.outcome === 'OK' ? 'Profile enabled. Credit use is unchanged.' : 'Profile was already enabled.' };
     }
     return { tone: 'success', text: result.outcome === 'OK' ? 'Credit use is off.' : 'Credit use was already off.' };
   }

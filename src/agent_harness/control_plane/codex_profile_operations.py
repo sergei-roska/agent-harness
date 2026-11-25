@@ -4,12 +4,15 @@ Each action acts on one catalog Codex profile:
 
 * `observe` reconciles the local credential record with auth.json metadata under the profile lock.
 * `verify` runs the non-turn authentication check through an injected verifier factory. Without a
-  factory the action is refused, so no provider process starts by default.
+  factory the action is refused, so no provider process starts by default. The rate-limit snapshot
+  that check already reads is stored as the profile's latest quota observation.
 * `login` only reports the exact terminal command through an injected login port. It never starts a
   process; the owner runs the command in a terminal.
 * `disable` sets the catalog profile to disabled with compare-and-set. It is refused while the
   profile lock is held (a running Task or check), while the Product Runtime owner is active, or
   while a changed auth file is not yet reconciled.
+* `enable` sets a disabled profile back to enabled with compare-and-set. It is refused unless the
+  credential record is ELIGIBLE, and it never changes credit use.
 * `credit_use` can only turn credit use off. Enabling it is refused because the Spending Guard that
   would enforce it is not implemented (MASTER_PLAN M2-02).
 
@@ -34,6 +37,7 @@ from agent_harness.control_plane.codex_profile_commands import (
     ensure_credential_record,
 )
 from agent_harness.control_plane.codex_profile_status import login_command
+from agent_harness.control_plane.codex_quota_observation import record_check_observation
 from agent_harness.providers.codex.credential_eligibility import (
     CredentialRefusal,
     observe_auth_file,
@@ -58,6 +62,7 @@ from agent_harness.state.product_catalog import CatalogProfile, ProductCatalogCo
 
 _ID = TypeAdapter(OpaqueId)
 _NOT_FOUND: Final = "The Codex profile is not in the catalog."
+_NOT_ELIGIBLE: Final = "The credential is not ELIGIBLE. Run observe, then check the login."
 _ACTIVE_OWNER_STATES: Final[frozenset[str]] = frozenset(
     {"STARTING", "RUNNING", "STOPPING", "RECOVERY_REQUIRED"}
 )
@@ -193,20 +198,23 @@ class CodexProfileOperations:
             if factory is None:
                 _refuse(503, "codex_check_unavailable", "The login check is not composed here.")
             with self._locked(root, profile_id) as lock:
+                verifier = factory(root, profile_id, lock)
                 result = asyncio.run(
                     verify_authentication(
                         root,
                         profile_id,
                         lock,
-                        factory(root, profile_id, lock),
+                        verifier,
                         expected_account_id_sha256=item.account_id_sha256,
                     )
                 )
+                recorded = record_check_observation(root / profile_id, verifier)
             return {
                 "profile_id": profile_id,
                 "action": "verify",
                 "outcome": result.outcome,
                 "credential": _credential(result.state, result.reason_code, result.revision),
+                "quota_observation_recorded": recorded,
             }
         except CodexProfileOperationRefused:
             raise
@@ -256,6 +264,31 @@ class CodexProfileOperations:
                     return _disabled_result(profile_id, "NO_CHANGE")
                 self._update(current, enabled=False)
             return _disabled_result(profile_id, "OK")
+        except CodexProfileOperationRefused:
+            raise
+        except Exception as error:
+            raise _failure(error) from None
+
+    def enable(self, profile_id: str) -> dict[str, Any]:
+        """Re-enable a disabled profile. Only `enabled` changes: credit use is never touched."""
+        try:
+            item, root = self._context(profile_id)
+            if item.enabled:
+                return _enabled_result(profile_id, "NO_CHANGE")
+            self._refuse_active_owner()
+            with self._locked(root, profile_id):
+                if _unresolved_credential_change(root, profile_id):
+                    _refuse(
+                        409,
+                        "credential_changed_unresolved",
+                        "The auth file changed or is unsafe. Fix it, then run observe.",
+                    )
+                _require_eligible(root, profile_id)
+                current = self._profile(profile_id)
+                if current.enabled:
+                    return _enabled_result(profile_id, "NO_CHANGE")
+                self._update(current, enabled=True)
+            return _enabled_result(profile_id, "OK")
         except CodexProfileOperationRefused:
             raise
         except Exception as error:
@@ -347,6 +380,22 @@ class CodexProfileOperations:
 
 def _disabled_result(profile_id: str, outcome: str) -> dict[str, Any]:
     return {"profile_id": profile_id, "action": "disable", "outcome": outcome, "enabled": False}
+
+
+def _enabled_result(profile_id: str, outcome: str) -> dict[str, Any]:
+    return {"profile_id": profile_id, "action": "enable", "outcome": outcome, "enabled": True}
+
+
+def _require_eligible(profiles_root: Path, profile_id: str) -> None:
+    """Refuse re-enabling unless the credential record is ELIGIBLE (called under the lock)."""
+    try:
+        state = (
+            CodexCredentialStore.open_existing(profiles_root / profile_id, profile_id).read().state
+        )
+    except CredentialRecordMissingError:
+        state = None
+    if state != "ELIGIBLE":
+        _refuse(409, "credential_not_eligible", _NOT_ELIGIBLE)
 
 
 __all__ = [

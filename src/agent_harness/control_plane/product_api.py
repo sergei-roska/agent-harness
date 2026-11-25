@@ -489,6 +489,8 @@ class ProductTaskSubmissionService:
                 return operations.login(profile_id)
             if action == "disable":
                 return operations.disable(profile_id)
+            if action == "enable":
+                return operations.enable(profile_id)
             if action == "credit_use" and allowed is not None:
                 return operations.set_credit_use(profile_id, allowed)
             raise ValueError("unsupported Codex profile action")
@@ -1784,6 +1786,19 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
         body = await run_in_threadpool(
             _service(request).codex_profile_action, profile_id, "disable"
         )
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    @router.post(
+        "/codex/profiles/{profile_id}/enable",
+        summary="Enable a disabled Codex profile",
+        description=(
+            "Sets a disabled catalog profile back to enabled. Refused unless its credential record "
+            "is ELIGIBLE, and refused while the profile is in use, while the Product Runtime owner "
+            "is active, or while a changed auth file is unreconciled. Credit use is never changed."
+        ),
+    )
+    async def enable_codex_profile(request: Request, profile_id: str) -> JSONResponse:
+        body = await run_in_threadpool(_service(request).codex_profile_action, profile_id, "enable")
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
     @router.post(

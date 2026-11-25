@@ -58,7 +58,7 @@ identity, and verified closure remains distinct from the Task detail read. See
 The [Runtime status page](docs/MASTER_PLAN.md#290-m2-product-runtime-journal-status-ui-2026-11-11)
 does not check process liveness or readiness. The read-only Codex profiles page
 (`GET /api/v1/product/codex/profiles`, [section 330](docs/MASTER_PLAN.md#330-m2-u2-read-only-codex-profile-status-2026-11-24))
-shows credential state and honest quota unknowns and lists the terminal commands; it changes no account.
+shows credential state, the latest Check login quota snapshot with its freshness (or unknown), shared account buckets and the terminal commands; its explicit actions are observe, check, disable and re-enable (ELIGIBLE only), never credit-use enablement.
 Operating steps and current limits: [Operating the Product runtime](#operating-the-product-runtime).
 
 Update 2026-11-24: R1-lite fixes this gap inside `ProductRunner` without a storage format change

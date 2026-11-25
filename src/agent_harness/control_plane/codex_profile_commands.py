@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
 
+from agent_harness.control_plane.codex_quota_observation import record_check_observation
 from agent_harness.providers.codex.credential_eligibility import (
     CredentialRefusal,
     CredentialVerifier,
@@ -128,11 +129,9 @@ def run(argv: list[str], verifier_factory: VerifierFactory | None = None) -> int
                 _emit(command, "OK", _record_data(record))
                 return 0
             factory = verifier_factory or default_verifier_factory
-            result = asyncio.run(
-                verify_authentication(
-                    profiles_root, profile_id, lock, factory(profiles_root, profile_id, lock)
-                )
-            )
+            verifier = factory(profiles_root, profile_id, lock)
+            result = asyncio.run(verify_authentication(profiles_root, profile_id, lock, verifier))
+            record_check_observation(profiles_root / profile_id, verifier)
             data = {"outcome": result.outcome, "state": result.state, "revision": result.revision}
             data["reason_code"] = result.reason_code
             _emit(command, "OK", data)
