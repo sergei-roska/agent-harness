@@ -759,6 +759,8 @@ input[type="number"] {
 .profile-action-block { display: grid; gap: 8px; min-width: 0; }
 .profile-action-block .actions { margin-top: 0; }
 .profile-notice .result-text { margin: 0; overflow-x: auto; white-space: pre-wrap; }
+.profile-create-form { display: grid; gap: 12px; min-width: 0; }
+.profile-create-form .actions { margin-top: 0; }
 @media(prefers-reduced-motion:reduce) {
   *,
   *:before,

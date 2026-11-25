@@ -59,6 +59,9 @@ class _Catalog:
 
     def put_profile(self, record: CatalogProfile, expected_settings_revision: int | None) -> object:
         stored = self.items.get(record.profile.profile_id)
+        if stored is None and expected_settings_revision is None and record.settings_revision == 1:
+            self.items[record.profile.profile_id] = record
+            return SaveResult.CREATED
         if (
             stored is None
             or expected_settings_revision != stored.settings_revision
@@ -321,3 +324,77 @@ def test_enable_restores_an_eligible_profile_and_never_touches_credit_use(tmp_pa
     assert stored.settings_revision == 2
     actions = status.json()["profiles"][0]["actions"]
     assert actions["enable"]["reason_code"] == "ALREADY_ENABLED"
+
+
+def test_create_refuses_existing_or_invalid_ids_and_client_account_fields(tmp_path: Path) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_eligible(root, "profile.exists")
+    (root / "profile.orphan").mkdir(mode=0o700)
+    service, catalog = _service(root, [_profile(root, "profile.exists")])
+    path = "/api/v1/product/codex/profiles"
+
+    duplicate = _post(service, path, {"profile_id": "profile.exists", "display_name": "Dup"})
+    orphan = _post(service, path, {"profile_id": "profile.orphan", "display_name": "Orphan"})
+    invalid = _post(service, path, {"profile_id": "../escape", "display_name": "Bad"})
+    blank = _post(service, path, {"profile_id": "profile.blank", "display_name": "  "})
+    forged = _post(
+        service,
+        path,
+        {
+            "profile_id": "profile.forged",
+            "display_name": "Forged",
+            "account_id_sha256": "ab" * 32,
+            "enabled": True,
+        },
+    )
+
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "profile_exists"
+    assert orphan.status_code == 409 and orphan.json()["error"]["code"] == "profile_exists"
+    assert invalid.status_code == 400
+    assert invalid.json()["error"]["code"] == "invalid_profile_id"
+    assert blank.status_code == 400
+    assert blank.json()["error"]["code"] == "invalid_display_name"
+    assert forged.status_code == 422
+    assert set(catalog.items) == {"profile.exists"}
+    assert catalog.items["profile.exists"].settings_revision == 1
+    assert not (root / "profile.forged").exists() and not (root / "profile.blank").exists()
+
+
+def test_create_makes_a_disabled_private_profile_and_returns_the_login_command(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    service, catalog = _service(root, [])
+
+    created = _post(
+        service,
+        "/api/v1/product/codex/profiles",
+        {"profile_id": "profile.new", "display_name": "Work account"},
+    )
+    status = request(make_app(service), "GET", "/api/v1/product/codex/profiles")
+
+    assert created.status_code == 201
+    body = created.json()
+    assert body["outcome"] == "CREATED"
+    assert body["enabled"] is False and body["allow_credit_use"] is False
+    assert body["credential"]["state"] == "ABSENT"
+    assert body["process_started"] is False
+    assert body["command"] == f"env -i CODEX_HOME={root}/profile.new/codex /pinned/codex login"
+    stored = catalog.items["profile.new"]
+    assert stored.enabled is False and stored.allow_credit_use is False
+    assert stored.account_id_sha256 is None and stored.profile.credential_ref is None
+    assert stored.settings_revision == 1
+    assert stored.profiles_root_ref == str(root)
+    home_paths = [root / "profile.new", *(root / "profile.new").rglob("*")]
+    assert all(path.stat().st_mode & 0o077 == 0 for path in home_paths)
+    assert (root / "profile.new" / "codex").is_dir()
+    entry = status.json()["profiles"][0]
+    assert entry["profile_id"] == "profile.new" and entry["display_name"] == "Work account"
+    assert entry["enabled"] is False
+    assert entry["credential"]["state"] == "ABSENT"
+    assert entry["actions"]["login"]["available"] is True
+    assert entry["actions"]["enable"]["reason_code"] == "CREDENTIAL_NOT_ELIGIBLE"
+    assert AUTH_MARKER not in json.dumps([created.json(), status.json()])

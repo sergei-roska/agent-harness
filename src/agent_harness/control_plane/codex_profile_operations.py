@@ -8,6 +8,9 @@ Each action acts on one catalog Codex profile:
   that check already reads is stored as the profile's latest quota observation.
 * `login` only reports the exact terminal command through an injected login port. It never starts a
   process; the owner runs the command in a terminal.
+* `create` adds a catalog profile that is disabled, with credit use off and no account hash, plus an
+  empty Harness-owned home and an ABSENT credential record. It starts nothing and returns the login
+  command. The account is learned later by observe and verify, never accepted from the client.
 * `disable` sets the catalog profile to disabled with compare-and-set. It is refused while the
   profile lock is held (a running Task or check), while the Product Runtime owner is active, or
   while a changed auth file is not yet reconciled.
@@ -31,7 +34,8 @@ from typing import Any, Final, NoReturn, Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
-from agent_harness.contracts.common import OpaqueId
+from agent_harness.contracts.common import Name, OpaqueId
+from agent_harness.contracts.configuration import AccountProfile
 from agent_harness.control_plane.codex_profile_commands import (
     VerifierFactory,
     ensure_credential_record,
@@ -61,7 +65,14 @@ from agent_harness.providers.codex.profile_home import (
 from agent_harness.state.product_catalog import CatalogProfile, ProductCatalogConflict
 
 _ID = TypeAdapter(OpaqueId)
+_NAME = TypeAdapter(Name)
 _NOT_FOUND: Final = "The Codex profile is not in the catalog."
+_INVALID_ID: Final = (
+    "The profile ID must be 1 to 64 characters: lowercase letters and digits, "
+    "separated by single '.', '_' or '-'."
+)
+_INVALID_NAME: Final = "The display name must be 1 to 128 characters and not blank."
+_EXISTS: Final = "A profile or its home already exists for this ID. Nothing was changed."
 _NOT_ELIGIBLE: Final = "The credential is not ELIGIBLE. Run observe, then check the login."
 _ACTIVE_OWNER_STATES: Final[frozenset[str]] = frozenset(
     {"STARTING", "RUNNING", "STOPPING", "RECOVERY_REQUIRED"}
@@ -130,6 +141,25 @@ def _failure(error: BaseException) -> CodexProfileOperationRefused:
     return CodexProfileOperationRefused(
         503, "codex_profile_unavailable", "The Codex profile records are unavailable."
     )
+
+
+def _new_profile_id(value: object) -> str:
+    try:
+        return _ID.validate_python(value, strict=True)
+    except (ValidationError, TypeError):
+        _refuse(400, "invalid_profile_id", _INVALID_ID)
+
+
+def _display_name(value: object) -> str:
+    try:
+        return _NAME.validate_python(value, strict=True)
+    except (ValidationError, TypeError):
+        _refuse(400, "invalid_display_name", _INVALID_NAME)
+
+
+def _home_exists(profiles_root: Path, profile_id: str) -> bool:
+    path = profiles_root / profile_id
+    return path.exists() or path.is_symlink()
 
 
 def _credential(state: str, reason_code: str, revision: int) -> dict[str, Any]:
@@ -246,6 +276,58 @@ class CodexProfileOperations:
         except Exception as error:
             raise _failure(error) from None
 
+    def create(self, profile_id: object, display_name: object) -> dict[str, Any]:
+        """Create a disabled Codex profile; nothing is logged in and no process starts.
+
+        The catalog row is written first with compare-and-set, so concurrent creates have one
+        winner and the loser changes nothing. The home and the ABSENT record follow. If that step
+        fails, the disabled row remains and `observe` completes the home, as it does for any profile
+        whose record is missing.
+        """
+        try:
+            valid_id = _new_profile_id(profile_id)
+            name = _display_name(display_name)
+            root, binary = self._creation_settings()
+            instruction = self._login_port.instruction(
+                valid_id, login_command(root, binary, valid_id)
+            )
+            if instruction.process_started:
+                _refuse(503, "codex_login_unavailable", "Login must be run in a terminal.")
+            if self._catalog.get_profile(valid_id) is not None or _home_exists(root, valid_id):
+                _refuse(409, "profile_exists", _EXISTS)
+            record = CatalogProfile(
+                settings_revision=1,
+                profile=AccountProfile(
+                    profile_id=valid_id, revision=1, name=name, provider_id=PROVIDER_ID
+                ),
+                profiles_root_ref=str(root),
+                enabled=False,
+                allow_credit_use=False,
+                account_id_sha256=None,
+            )
+            try:
+                self._catalog.put_profile(record, None)
+            except ProductCatalogConflict:
+                _refuse(409, "profile_exists", _EXISTS)
+            ensure_credential_record(root, valid_id)
+            stored = CodexCredentialStore.open_existing(root / valid_id, valid_id).read()
+            return {
+                "profile_id": valid_id,
+                "display_name": name,
+                "action": "create",
+                "outcome": "CREATED",
+                "enabled": False,
+                "allow_credit_use": False,
+                "credential": _credential(stored.state, stored.reason_code, stored.revision),
+                "mode": "TERMINAL_COMMAND",
+                "command": instruction.command,
+                "process_started": False,
+            }
+        except CodexProfileOperationRefused:
+            raise
+        except Exception as error:
+            raise _failure(error) from None
+
     def disable(self, profile_id: str) -> dict[str, Any]:
         try:
             item, root = self._context(profile_id)
@@ -330,6 +412,19 @@ class CodexProfileOperations:
         if item is None or item.profile.provider_id != PROVIDER_ID:
             _refuse(404, "profile_not_found", _NOT_FOUND)
         return item
+
+    def _creation_settings(self) -> tuple[Path, Path]:
+        root = self._profiles_root
+        binary = self._codex_binary
+        if root is None or binary is None:
+            _refuse(
+                503,
+                "codex_runtime_unavailable",
+                "The provider runtime or the pinned Codex binary is not configured.",
+            )
+        if root.is_symlink() or not root.is_dir():
+            _refuse(503, "codex_runtime_unavailable", "The profiles root is not a directory.")
+        return root, binary
 
     def _context(self, profile_id: str) -> tuple[CatalogProfile, Path]:
         item = self._profile(profile_id)

@@ -95,6 +95,8 @@
     profilesLoading: false,
     profileBusy: null,
     profileNotice: null,
+    profileCreateDraft: { profileId: '', displayName: '' },
+    profileCreateError: null,
     detailRequest: 0,
     taskReadQueued: false,
     taskRowsStale: false,
@@ -505,6 +507,7 @@
       state.profilesError = null;
       state.profilesLoading = false;
       state.profileNotice = null;
+      state.profileCreateError = null;
     }
     const enteredProfilesPage = onProfilesPage && !state.profilesRoute;
     state.profilesRoute = onProfilesPage;
@@ -1070,8 +1073,71 @@
     return card('Terminal commands', 'Display only', body);
   }
 
+  // Adds one disabled profile. The form never sends an account, a credential or an enabled flag.
+  function renderProfileCreateForm() {
+    const draft = state.profileCreateDraft;
+    const busy = profileActionBusy();
+    const available = Boolean(state.profilesData) && state.profilesData.state === 'AVAILABLE';
+    const form = el('form', { className: 'profile-create-form' });
+    const idField = field('Profile ID', 'profileCreateId', draft.profileId, false,
+      'Lowercase letters and digits, with single ".", "_" or "-" between them. Up to 64 characters. It cannot be renamed later.', { maxlength: 64 });
+    const nameField = field('Display name', 'profileCreateName', draft.displayName, false,
+      'Shown on this page. Up to 128 characters.', { maxlength: 128 });
+    keyed(idField.control, 'profile-create-id');
+    keyed(nameField.control, 'profile-create-name');
+    idField.control.addEventListener('input', () => { state.profileCreateDraft.profileId = idField.control.value; });
+    nameField.control.addEventListener('input', () => { state.profileCreateDraft.displayName = nameField.control.value; });
+    const submit = el('button', { type: 'submit', className: 'button primary', disabled: busy || !available,
+      text: busy ? 'Adding profile...' : 'Add profile' });
+    keyed(submit, 'profile-create-submit');
+    const message = el('div', { className: 'form-message' });
+    if (state.profileCreateError) panelMessage(message, state.profileCreateError, 'error');
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      submitProfileCreate();
+    });
+    form.append(idField.wrapper, nameField.wrapper, el('div', { className: 'actions' }, [submit]), message);
+    const body = el('div', { className: 'runtime-summary' });
+    body.append(el('p', { text: 'This adds a disabled profile with credit use off and an empty Harness-owned home. It does not log in and does not start Codex. After it is created, run the login command shown in your terminal, then use Read login file and Check login on the profile.' }));
+    if (!available) body.append(el('p', { className: 'help', text: 'Profiles cannot be added until the provider runtime and profiles root are configured.' }));
+    body.append(form);
+    return card('Add profile', 'Create disabled', body);
+  }
+
+  async function submitProfileCreate() {
+    if (profileActionBusy() || !state.profilesRoute || activeRoute() !== 'profiles') return;
+    const draft = state.profileCreateDraft;
+    const request = state.profilesRequest;
+    state.profileBusy = 'create';
+    state.profileCreateError = null;
+    state.profileNotice = null;
+    renderKeepingFocus(app, renderRoute);
+    let created = null;
+    try {
+      created = await api('/product/codex/profiles', {
+        method: 'POST',
+        body: { profile_id: draft.profileId, display_name: draft.displayName },
+      });
+    } catch (error) {
+      state.profileCreateError = describeError(error);
+    }
+    state.profileBusy = null;
+    if (!profilesContextIsCurrent(request)) return;
+    if (created) {
+      state.profileCreateDraft = { profileId: '', displayName: '' };
+      state.profileNotice = {
+        profileId: String(created.profile_id),
+        tone: 'success',
+        text: 'Profile created as disabled, with an empty home. Run the login command in your terminal. Then use Read login file and Check login on the profile.',
+        command: String(created.command),
+      };
+    }
+    renderKeepingFocus(app, renderRoute);
+    await loadCodexProfiles({ quiet: true });
+  }
+
   function renderProfilesPage() {
-    const refresh = state.mode === 'product' ? keyed(button('Refresh profiles', loadCodexProfiles, '', state.profilesLoading), 'profiles-refresh') : null;
+    const refresh =state.mode === 'product' ? keyed(button('Refresh profiles', loadCodexProfiles, '', state.profilesLoading), 'profiles-refresh') : null;
     app.append(heading('Accounts', 'Codex profiles',
       'Local records and explicit actions. Login runs in your terminal, a check makes no model turn, and credit use cannot be enabled here.', refresh));
     if (state.mode !== 'product') {
@@ -1093,6 +1159,7 @@
       if (data.state === 'NOT_CONFIGURED') {
         region.append(el('p', { className: 'inline-message warning', role: 'status', text: 'The provider runtime and profiles root are not configured, so credential state cannot be read.' }));
       }
+      region.append(renderProfileCreateForm());
       if (!data.profiles.length) {
         region.append(el('article', { className: 'card empty-state' }, [
           el('h2', { text: 'No Codex profile configured' }),

@@ -25,6 +25,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    StrictStr,
     TypeAdapter,
     ValidationError,
     field_validator,
@@ -320,6 +321,15 @@ class ProductCodexCreditUseBody(BaseModel):
     allowed: StrictBool
 
 
+class ProductCodexProfileCreateBody(BaseModel):
+    """Caller-chosen ID and display name for a new disabled Codex profile; no other field."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile_id: StrictStr
+    display_name: StrictStr
+
+
 class ProductTaskResumeBody(BaseModel):
     """Caller identity for one explicit resume request; Task scope comes from the route."""
 
@@ -469,18 +479,25 @@ class ProductTaskSubmissionService:
                 503, "product_profiles_unavailable", "the Codex profile status is unavailable"
             ) from error
 
+    def codex_profile_create(self, profile_id: str, display_name: str) -> dict[str, Any]:
+        """Create one disabled Codex profile; refusals carry fixed codes only."""
+        try:
+            self._resources.validate()
+            return self._codex_operations().create(profile_id, display_name)
+        except CodexProfileOperationRefused as error:
+            raise ProductTaskApiError(error.status, error.code, error.message) from None
+        except Exception as error:
+            raise ProductTaskApiError(
+                503, "codex_profile_unavailable", "the Codex profile operation is unavailable"
+            ) from error
+
     def codex_profile_action(
         self, profile_id: str, action: str, *, allowed: bool | None = None
     ) -> dict[str, Any]:
         """Run one supported Codex account operation; refusals carry fixed codes only."""
         try:
             self._resources.validate()
-            operations = CodexProfileOperations(
-                self._resources,
-                runtime_head_reader=self._runtime_head_reader,
-                verifier_factory=self._codex_verifier_factory,
-                login_port=self._codex_login_port,
-            )
+            operations = self._codex_operations()
             if action == "observe":
                 return operations.observe(profile_id)
             if action == "verify":
@@ -500,6 +517,14 @@ class ProductTaskSubmissionService:
             raise ProductTaskApiError(
                 503, "codex_profile_unavailable", "the Codex profile operation is unavailable"
             ) from error
+
+    def _codex_operations(self) -> CodexProfileOperations:
+        return CodexProfileOperations(
+            self._resources,
+            runtime_head_reader=self._runtime_head_reader,
+            verifier_factory=self._codex_verifier_factory,
+            login_port=self._codex_login_port,
+        )
 
     def runtime_status(self) -> dict[str, Any]:
         """Return validated journal facts without observing or claiming process liveness."""
@@ -1737,6 +1762,25 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
     @router.post(
+        "/codex/profiles",
+        summary="Create a disabled Codex profile",
+        description=(
+            "Creates a disabled catalog profile with credit use off, no account hash, an empty "
+            "Harness-owned home and an ABSENT credential record. The account is never accepted "
+            "from the client. It starts no process and returns the terminal login command the "
+            "owner runs."
+        ),
+        status_code=201,
+    )
+    async def create_codex_profile(
+        request: Request, body: ProductCodexProfileCreateBody
+    ) -> JSONResponse:
+        result = await run_in_threadpool(
+            _service(request).codex_profile_create, body.profile_id, body.display_name
+        )
+        return JSONResponse(result, status_code=201, headers={"Cache-Control": "no-store"})
+
+    @router.post(
         "/codex/profiles/{profile_id}/observe",
         summary="Observe a Codex profile's local login file",
         description=(
@@ -2088,6 +2132,7 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
 __all__ = [
     "PinnedProductTaskSnapshotSelector",
     "ProductCodexCreditUseBody",
+    "ProductCodexProfileCreateBody",
     "ProductTaskApiCompositionError",
     "ProductTaskApiError",
     "ProductTaskCancellationBody",

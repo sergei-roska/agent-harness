@@ -2119,7 +2119,10 @@ Update 2026-11-25 ([section 365](MASTER_PLAN.md#365-m2-u2-runner-quota-observati
 the Codex runner's own read-only quota observation is persisted as the latest observation (origin
 RUNNER_OBSERVATION) each time a Task run's quota observation completes, so the status page can show a
 current reading without a manual Check login.
-Still open: create-profile and remove.
+Update 2026-11-25 ([section 366](MASTER_PLAN.md#366-m2-u2-create-disabled-codex-profile-2026-11-25)):
+create-profile is done: a new profile is created disabled, with an empty Harness-owned home and an
+ABSENT credential record, and the owner logs in with the displayed terminal command. Still open:
+remove, because the catalog has no delete and Agents and snapshots reference profiles.
 Depends on: U1, S1 and reviewed account API/secret-lifecycle contract; live account mutations need
 their existing explicit authorization. Boundary: provider-local supported auth operations,
 Control Plane profile service and account UI; no authentication bytes in ordinary config or logs.
