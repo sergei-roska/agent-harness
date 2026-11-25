@@ -809,6 +809,9 @@ class WorkspaceManager:
                 shell=False,
                 close_fds=True,
                 start_new_session=True,
+                # The checkout must satisfy the workspace file policy (no group/other-writable
+                # directories) whatever umask the operator's shell passed to the owner.
+                umask=0o077,
             )
         except OSError as error:
             raise GitCommandError(f"git could not be started: {error.strerror}") from error

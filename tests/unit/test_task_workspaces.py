@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from agent_harness.core.workspace_files import WorkspaceFilePolicy, WorkspaceFiles
 from agent_harness.core.workspaces import (
     NO_CHANGE,
     GitCommandError,
@@ -159,6 +160,30 @@ def test_create_makes_private_worktree_on_task_branch(
     assert record.git_dir.parent == repository / ".git" / "worktrees"
     assert stat.S_IMODE((state_root / "git-home").stat().st_mode) == 0o700
     assert list((state_root / "git-home").iterdir()) == []
+
+
+def test_create_checks_out_private_tree_under_a_permissive_umask(
+    state_root: Path, repository: Path
+) -> None:
+    # Live run: an owner started from a umask 002 shell got 0775 subdirectories, so the
+    # Developer file policy refused every nested file.
+    (repository / "docs").mkdir()
+    (repository / "docs" / "plan.md").write_text("nested\n")
+    raw_git(repository, "add", "docs/plan.md")
+    raw_git(repository, "commit", "-q", "-m", "nested")
+    previous = os.umask(0o002)
+    try:
+        record = make_manager(state_root, repository).create("task-umask")
+    finally:
+        os.umask(previous)
+    nested = record.workspace_path / "docs"
+    assert stat.S_IMODE(nested.stat().st_mode) & 0o022 == 0
+    assert stat.S_IMODE((nested / "plan.md").stat().st_mode) & 0o022 == 0
+    files = WorkspaceFiles(
+        record.workspace_path,
+        WorkspaceFilePolicy(read_prefixes=("docs",), write_prefixes=("docs",)),
+    )
+    assert files.read_bytes("docs/plan.md") == b"nested\n"
 
 
 def test_product_namespace_isolates_same_task_across_projects_and_branch_refs(
