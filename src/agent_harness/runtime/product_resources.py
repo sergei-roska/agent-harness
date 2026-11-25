@@ -864,7 +864,7 @@ def _developer_tool_bindings_identity(
     if (
         not stat.S_ISDIR(named.st_mode)
         or named.st_uid != os.getuid()
-        or named.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        or stat.S_IMODE(named.st_mode) != 0o700
     ):
         raise ProductResourcePathError("Developer binding directory metadata is unsafe")
     descriptor: int | None = None
@@ -882,7 +882,8 @@ def _developer_tool_bindings_identity(
             != (current.st_dev, current.st_ino, current.st_uid, stat.S_IMODE(current.st_mode))
             or (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino)
             or opened.st_uid != os.getuid()
-            or opened.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            or stat.S_IMODE(opened.st_mode) != 0o700
+            or stat.S_IMODE(current.st_mode) != 0o700
             or _safe_root(path.parent) != root_identity
         ):
             raise ProductResourcePathError("Developer binding directory identity changed")

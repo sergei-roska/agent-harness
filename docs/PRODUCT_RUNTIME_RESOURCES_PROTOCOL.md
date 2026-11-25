@@ -11,8 +11,8 @@ Task-resume store, and cancellation intent store are included in this fixed set 
 existing-only constructors. Runtime open does not initialize or consume these queues. The
 Product fixed-resource digest is v4 and binds all ten stores when the optional Developer ledger
 directory is absent. New infrastructure provisioning creates the private
-`developer-tool-bindings` directory. Existing-root startup never creates it: when present, parent
-and child bind its physical device/inode/owner/mode in a tagged v5 digest, independently of the
+`developer-tool-bindings` directory with exact mode `0700`. Existing-root startup never creates it:
+when present, parent and child bind its physical device/inode/owner/mode in a tagged v5 digest, independently of the
 provider policy list or grants. Legacy v4 bytes remain unchanged when the directory is absent.
 Product Runtime reconstruction requires all fixed directories to exist and never repairs or creates
 them. The control-only command service, child START handshake,
@@ -149,7 +149,7 @@ sorted ASCII JSON payload binds the state-root device/inode; exact manifest devi
 all ten fixed database device/inodes; owner-lock device/inode/owner/mode; all pre-provisioned
 fixed directory device/inode/owner/mode values; Runtime ID; sorted explicit Project IDs;
 `PRODUCT_DISPATCH`; and binding format version 4. Filesystem identity values are bounded unsigned
-64-bit integers. If `developer-tool-bindings` exists, binding format 5 adds its physical
+64-bit integers. If `developer-tool-bindings` exists with exact mode `0700`, binding format 5 adds its physical
 device/inode/owner/mode and uses `agent-harness-product-fixed-resource-v5`; otherwise the exact v4
 payload and `agent-harness-product-fixed-resource-v4` digest are preserved. The ten stores
 are control, configuration, Product catalog, Tasks, execution, provider invocations, artifacts,
@@ -159,9 +159,10 @@ are control, configuration, Product catalog, Tasks, execution, provider invocati
 The optional ledger directory is inspected read-only by existing-root parent and child startup.
 Its presence and physical identity are independent of the provider-settings policy list, so policy
 grant changes cannot silently alter the resource set. A changed presence state, replacement, or
-unsafe metadata refuses. When the resource carries this pin, private offline Developer settings
-must use this fixed path, and the broker rechecks the expected identity at admission/effect and
-post-copy permission boundaries. Explicit fixture settings with no launch pin keep their prior
+unsafe metadata or a mode other than `0700` refuses. When the resource carries this pin, private
+offline Developer settings must use this fixed path, and the broker rechecks the expected identity
+before and after awaited catalog/grant reads at permission boundaries, including after command
+input copying and before cached output. Explicit fixture settings with no launch pin keep their prior
 caller-supplied path behavior. No live Developer wiring is added.
 
 The parent gathers those identities with metadata-only path checks. It does not open configuration,

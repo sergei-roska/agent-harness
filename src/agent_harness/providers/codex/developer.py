@@ -46,7 +46,7 @@ class DeveloperControlSettings:
             or any(
                 type(value) is not int or value < 0 for value in self.expected_binding_root_identity
             )
-            or self.expected_binding_root_identity[3] > 0o7777
+            or self.expected_binding_root_identity[3] != 0o700
         ):
             raise ValueError("expected binding root identity is invalid")
         keys = tuple((policy.project_id, policy.snapshot_id) for policy in self.policies)

@@ -105,6 +105,21 @@ def test_binding_root_checks_launch_pinned_identity(tmp_path: Path) -> None:
         bindings.close()
 
 
+def test_unpinned_fixture_binding_root_keeps_existing_permission_rules(tmp_path: Path) -> None:
+    root = tmp_path / "bindings"
+    root.mkdir(mode=0o750)
+    root.chmod(0o750)
+    with DeveloperToolBindings(root) as bindings:
+        bindings.validate_identity()
+
+    info = root.stat()
+    with pytest.raises(DeveloperToolBindingError, match="identity is invalid"):
+        DeveloperToolBindings(
+            root,
+            expected_identity=(info.st_dev, info.st_ino, info.st_uid, stat.S_IMODE(info.st_mode)),
+        )
+
+
 def test_concurrent_identical_binding_creation_is_idempotent(tmp_path: Path) -> None:
     root = tmp_path / "bindings"
     first = store(root)

@@ -777,6 +777,16 @@ def test_optional_developer_binding_root_is_pinned_by_parent_and_child(tmp_path:
         resources.validate()
 
 
+def test_optional_developer_binding_root_requires_private_mode_0700(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    binding_root = root / "developer-tool-bindings"
+    binding_root.mkdir(mode=0o750)
+    binding_root.chmod(0o750)
+
+    with pytest.raises(ProductResourcePathError, match="metadata is unsafe"):
+        ProductRuntimeResourceFactory(root, RUNTIME).open_existing()
+
+
 def test_missing_submission_store_is_not_created_and_explicit_setup_reopens(
     tmp_path: Path,
 ) -> None:

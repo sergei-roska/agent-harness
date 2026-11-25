@@ -636,6 +636,10 @@ class DeveloperTools:
             asyncio.to_thread(current_policy_granted, self._grant_reader, self._policy)
         )
         cancelled |= was_cancelled
+        try:
+            self._bindings.validate_identity()
+        except Exception:
+            return False, cancelled
         return bool(
             grant_allowed
             and exact_role

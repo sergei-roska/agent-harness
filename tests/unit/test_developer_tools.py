@@ -148,11 +148,15 @@ class FakeCommandRunner:
 class MemoryPolicyGrantReader:
     def __init__(self) -> None:
         self.digests: dict[tuple[str, str], str] = {}
+        self.on_read: Callable[[], None] | None = None
 
     def set_policy(self, policy: DeveloperToolPolicy) -> None:
         self.digests[(policy.project_id, policy.snapshot_id)] = policy.sha256
 
     def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None:
+        if self.on_read is not None:
+            callback, self.on_read = self.on_read, None
+            callback()
         return self.digests.get((project_id, snapshot_id))
 
 
@@ -1025,6 +1029,29 @@ async def test_cached_success_is_not_returned_after_current_policy_changes(
     assert not repeated.success
     assert "print('ok')" not in repeated.text
     assert repeated.action == first.action
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_cached_output_is_withheld_when_binding_root_changes_during_grant_read(
+    tmp_path: Path,
+) -> None:
+    grant_reader = MemoryPolicyGrantReader()
+    broker, _, _, _, _ = fixture(tmp_path, grant_reader=grant_reader, pin_binding_root=True)
+    first = await broker.perform("call.root.cached", "harness_read_file", {"path": "src/main.py"})
+    assert first.success and "print('ok')" in first.text
+    root = broker._bindings.root
+
+    def replace_root_during_grant_read() -> None:
+        root.rename(tmp_path / "bindings.moved")
+        root.mkdir(mode=0o700)
+
+    grant_reader.on_read = replace_root_during_grant_read
+    replay = await broker.perform("call.root.cached", "harness_read_file", {"path": "src/main.py"})
+
+    assert not replay.success
+    assert "print('ok')" not in replay.text
+    assert replay.text == "current authorization no longer permits the cached result"
     await broker.close()
 
 

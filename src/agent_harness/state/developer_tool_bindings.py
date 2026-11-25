@@ -77,7 +77,7 @@ class DeveloperToolBindings:
             not isinstance(expected_identity, tuple)
             or len(expected_identity) != 4
             or any(type(value) is not int or value < 0 for value in expected_identity)
-            or expected_identity[3] > 0o7777
+            or expected_identity[3] != 0o700
         ):
             raise DeveloperToolBindingError("binding root identity is invalid")
         root_text = str(root)
