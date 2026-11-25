@@ -1017,6 +1017,39 @@ def test_provider_policy_reader_revalidates_exact_and_unknown_keys(
     assert observation.settings.developer_policies == (policy,)
 
 
+def test_provider_policy_reader_rejects_incoherent_equal_policy_observation(
+    tmp_path: Path,
+) -> None:
+    policy = DeveloperToolPolicy(
+        project_id="project.alpha",
+        snapshot_id="snapshot.alpha",
+        files=WorkspaceFilePolicy(read_prefixes=("src",)),
+        commands=(
+            CommandSpec(
+                command_id="test.run",
+                executable=Path("/usr/bin/gnutrue"),
+                arguments=(),
+                working_directory=Path("/workspace"),
+                timeout_seconds=5,
+            ),
+        ),
+    )
+    loader, observation, _ = _provider_policy_reader(tmp_path / "settings", policy)
+    float_policy = DeveloperToolPolicy.from_policy_json(
+        policy.policy_json.replace('"timeout_seconds":5,', '"timeout_seconds":5.0,')
+    )
+    assert float_policy == policy
+    assert float_policy.sha256 != policy.sha256
+    assert observation.settings is not None
+    forged_settings = replace(observation.settings, developer_policies=(float_policy,))
+    forged_observation = replace(observation, settings=forged_settings)
+    reader = product_resources.ProductProviderRuntimePolicyGrantReader(loader, forged_observation)
+
+    with pytest.raises(product_resources.ProductProviderRuntimeConfigurationError):
+        reader.current_policy_sha256("project.alpha", "snapshot.alpha")
+    assert not current_policy_granted(reader, policy)
+
+
 @pytest.mark.parametrize("change", ["mutation", "removal", "replacement", "symlink", "invalid"])
 def test_provider_policy_reader_denies_changed_source_without_adoption(
     tmp_path: Path, change: str

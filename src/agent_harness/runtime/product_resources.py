@@ -766,18 +766,36 @@ class ProductProviderRuntimePolicyGrantReader:
 
     def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None:
         self.loader.revalidate(self.observation)
-        settings = self.observation.settings
-        if settings is None:
+        current = self.loader.load()
+        if current.digest != self.observation.digest or current.file_identity != (
+            self.observation.file_identity
+        ):
+            raise ProductProviderRuntimeConfigurationError(
+                "configuration identity or content changed"
+            )
+
+        def policy_digest(settings: ProductProviderRuntimeSettings | None) -> str | None:
+            if settings is None:
+                return None
+            policy = next(
+                (
+                    item
+                    for item in settings.developer_policies
+                    if item.project_id == project_id and item.snapshot_id == snapshot_id
+                ),
+                None,
+            )
+            return None if policy is None else policy.sha256
+
+        pinned_digest = policy_digest(self.observation.settings)
+        current_digest = policy_digest(current.settings)
+        if pinned_digest != current_digest:
+            raise ProductProviderRuntimeConfigurationError(
+                "pinned policy does not match provider settings"
+            )
+        if current.settings is None:
             return None
-        policy = next(
-            (
-                item
-                for item in settings.developer_policies
-                if item.project_id == project_id and item.snapshot_id == snapshot_id
-            ),
-            None,
-        )
-        return None if policy is None else policy.sha256
+        return current_digest
 
 
 @dataclass(frozen=True)

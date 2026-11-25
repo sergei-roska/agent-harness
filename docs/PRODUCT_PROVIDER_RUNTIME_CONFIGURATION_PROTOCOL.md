@@ -87,9 +87,10 @@ this file.
 
 The explicit offline fixture can construct a `ProductProviderRuntimePolicyGrantReader` from one
 loader and its exact immutable observation. Every Project/snapshot lookup revalidates that same
-observation, then reads a digest only from its original settings tuple. Missing keys return no
-digest; file changes, removal, invalid content, symlink replacement, or even byte-identical atomic
-replacement fail closed. The reader never adopts a replacement observation. Only the private
+observation, reloads the pinned source, and requires the parsed exact-key policy digest to match the
+pinned observation before returning it. Missing keys return no digest; file changes, removal,
+invalid content, symlink replacement, atomically replaced files, and incoherent parsed observations
+fail closed. The reader never adopts a replacement observation. Only the private
 `ProductOfflineComposition` test seam accepts this reader; normal and live Product Runtime
 composition and operator paths remain unwired.
 
