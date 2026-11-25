@@ -113,10 +113,20 @@ def _developer_turn() -> dict[str, object]:
     }
 
 
+def _without_tool_item_ids(scenario: dict[str, object]) -> dict[str, object]:
+    """Current CLI shape: item/tool/call carries callId and a null namespace, no itemId."""
+    for step in scenario["turn"]:  # type: ignore[attr-defined]
+        if step.get("method") == "item/tool/call":
+            step["params"].pop("itemId")
+            step["params"]["namespace"] = None
+    return scenario
+
+
 @pytest.mark.asyncio
 @pytest.mark.skipif(not USER_MANAGER_AVAILABLE, reason="no disposable systemd user manager")
+@pytest.mark.parametrize("tool_item_ids", [True, False], ids=["with-item-id", "without-item-id"])
 async def test_product_runner_uses_journaled_file_and_sandbox_command_tools(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_item_ids: bool
 ) -> None:
     python = Path(os.path.realpath("/usr/bin/python3"))
     command = CommandSpec(
@@ -135,7 +145,8 @@ async def test_product_runner_uses_journaled_file_and_sandbox_command_tools(
         ),
         commands=(command,),
     )
-    env.scenario_path.write_text(json.dumps(_developer_turn()), encoding="utf-8")
+    scenario = _developer_turn() if tool_item_ids else _without_tool_item_ids(_developer_turn())
+    env.scenario_path.write_text(json.dumps(scenario), encoding="utf-8")
 
     async def available(profile_id: str) -> QuotaReading:
         assert profile_id == env.profile_id

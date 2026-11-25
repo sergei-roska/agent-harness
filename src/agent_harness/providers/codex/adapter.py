@@ -2063,6 +2063,7 @@ class CodexAppServerAdapter:
             return _tool_call_result(False, "Developer tool call is unavailable")
         thread_id = params.get("threadId")
         turn_id = params.get("turnId")
+        # Current CLIs send no itemId for dynamic tool calls; callId identifies the call.
         item_id = params.get("itemId")
         call_id = params.get("callId")
         tool_name = params.get("tool")
@@ -2071,9 +2072,15 @@ class CodexAppServerAdapter:
             or session.turn_id is None
             or thread_id != session.thread_id
             or turn_id != session.turn_id
-            or not isinstance(item_id, str)
-            or not 1 <= len(item_id) <= 512
-            or not item_id.isprintable()
+            or (
+                item_id is not None
+                and (
+                    not isinstance(item_id, str)
+                    or not 1 <= len(item_id) <= 512
+                    or not item_id.isprintable()
+                )
+            )
+            or params.get("namespace") is not None
             or not isinstance(call_id, str)
             or not 1 <= len(call_id) <= 512
             or not call_id.isprintable()
