@@ -92,7 +92,7 @@ pinned observation before returning it. Missing keys return no digest; file chan
 invalid content, symlink replacement, atomically replaced files, and incoherent parsed observations
 fail closed. The reader never adopts a replacement observation. Only the private
 `ProductOfflineComposition` test seam and the pinned `ProductLiveCodexComposition` accept this
-reader (MASTER_PLAN section 362); normal Product Runtime composition and operator paths remain
+reader (MASTER_PLAN section 363); normal Product Runtime composition and operator paths remain
 unwired.
 
 Each policy entry is an object with the same exact fields as the canonical `policy_json` value. An
