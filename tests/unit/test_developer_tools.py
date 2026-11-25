@@ -103,9 +103,23 @@ class ConcurrentJournal(MemoryJournal):
 
 
 class FakeCommandRunner:
-    def __init__(self, *, mutate_snapshot: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        mutate_snapshot: bool = False,
+        exit_code: int = 0,
+        stdout: bytes = b"ok",
+        stderr: bytes = b"",
+        timed_out: bool = False,
+        contained: bool = True,
+    ) -> None:
         self.roots: list[Path] = []
         self.mutate_snapshot = mutate_snapshot
+        self.exit_code = exit_code
+        self.stdout = stdout
+        self.stderr = stderr
+        self.timed_out = timed_out
+        self.contained = contained
 
     async def run(self, command_id: str, input_directory: Path) -> CommandResult:
         assert command_id == "test.run"
@@ -117,13 +131,13 @@ class FakeCommandRunner:
             (input_directory / "src" / "main.py").write_bytes(b"command mutation")
         return CommandResult(
             command_id=command_id,
-            exit_code=0,
-            stdout=b"ok",
-            stderr=b"",
+            exit_code=self.exit_code,
+            stdout=self.stdout,
+            stderr=self.stderr,
             stdout_truncated=False,
             stderr_truncated=False,
-            timed_out=False,
-            contained=True,
+            timed_out=self.timed_out,
+            contained=self.contained,
         )
 
 
@@ -136,6 +150,20 @@ class MemoryPolicyGrantReader:
 
     def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None:
         return self.digests.get((project_id, snapshot_id))
+
+
+class BlockingMemoryPolicyGrantReader(MemoryPolicyGrantReader):
+    def __init__(self) -> None:
+        super().__init__()
+        self.blocked = False
+        self.read_started = threading.Event()
+        self.release_read = threading.Event()
+
+    def current_policy_sha256(self, project_id: str, snapshot_id: str) -> str | None:
+        if self.blocked:
+            self.read_started.set()
+            self.release_read.wait(timeout=5)
+        return super().current_policy_sha256(project_id, snapshot_id)
 
 
 class RevokingCatalog:
@@ -848,6 +876,68 @@ async def test_cached_success_is_not_returned_after_current_policy_changes(
     assert not repeated.success
     assert "print('ok')" not in repeated.text
     assert repeated.action == first.action
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_cached_failed_command_output_is_not_returned_after_policy_changes(
+    tmp_path: Path,
+) -> None:
+    spec = CommandSpec(
+        command_id="test.run",
+        executable=Path(os.path.realpath("/usr/bin/true")),
+        arguments=(),
+        working_directory=Path("/workspace"),
+    )
+    runner = FakeCommandRunner(
+        exit_code=1,
+        stdout=b"partial stdout",
+        stderr=b"failure details",
+        timed_out=True,
+    )
+    grant_reader = MemoryPolicyGrantReader()
+    broker, _, policy, _, _ = fixture(
+        tmp_path,
+        commands=(spec,),
+        command_runner=runner,
+        grant_reader=grant_reader,
+    )
+    args = {"command_id": "test.run"}
+    first = await broker.perform("call.command.failed", "harness_run_command", args)
+    assert not first.success and not first.ambiguous
+    assert "partial stdout" in first.text and "failure details" in first.text
+    assert first.action is not None and first.action.outcome == "FAILED"
+
+    grant_reader.digests[(policy.project_id, policy.snapshot_id)] = "0" * 64
+    repeated = await broker.perform("call.command.failed", "harness_run_command", args)
+
+    assert not repeated.success and not repeated.ambiguous
+    assert "partial stdout" not in repeated.text and "failure details" not in repeated.text
+    assert repeated.action == first.action
+    assert len(runner.roots) == 1
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_cached_grant_recheck_is_propagated(
+    tmp_path: Path,
+) -> None:
+    grant_reader = BlockingMemoryPolicyGrantReader()
+    broker, _, _, _, _ = fixture(tmp_path, grant_reader=grant_reader)
+    first = await broker.perform("call.read.cancel", "harness_read_file", {"path": "src/main.py"})
+    assert first.success
+
+    grant_reader.blocked = True
+    retry = asyncio.create_task(
+        broker.perform("call.read.cancel", "harness_read_file", {"path": "src/main.py"})
+    )
+    assert await asyncio.to_thread(grant_reader.read_started.wait, 2)
+    retry.cancel()
+    await asyncio.sleep(0)
+    assert not retry.done()
+    grant_reader.release_read.set()
+    with pytest.raises(asyncio.CancelledError):
+        await retry
     await broker.close()
 
 

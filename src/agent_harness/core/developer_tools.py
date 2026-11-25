@@ -357,16 +357,18 @@ class DeveloperTools:
             cached = self._cache.get(call_id)
             if cached is not None:
                 if cached[0] == signature:
-                    if cached[1].success:
-                        live_allowed, was_cancelled = await self._live_permits()
-                        if not live_allowed or was_cancelled or self._stop_event.is_set():
-                            result = DeveloperToolResult(
-                                False,
-                                "current authorization no longer permits the cached result",
-                                cached[1].action,
-                            )
-                            self._cache[call_id] = (signature, result)
-                            return result
+                    live_allowed, was_cancelled = await self._live_permits()
+                    if was_cancelled:
+                        raise asyncio.CancelledError
+                    if not live_allowed or self._stop_event.is_set():
+                        result = DeveloperToolResult(
+                            False,
+                            "current authorization no longer permits the cached result",
+                            cached[1].action,
+                            cached[1].ambiguous,
+                        )
+                        self._cache[call_id] = (signature, result)
+                        return result
                     return cached[1]
                 return DeveloperToolResult(False, "call ID was reused with different arguments")
             if self._closed:
