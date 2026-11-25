@@ -15,6 +15,7 @@ from agent_harness.providers.codex.client import (
     LaunchSpec,
     external_session_join_receipt_matches,
 )
+from agent_harness.providers.codex.jsonrpc import DEFAULT_MAX_LINE_BYTES
 from agent_harness.providers.codex.launch import (
     LaunchBoundaryUnavailableError,
     ProfileLockDuplicate,
@@ -115,8 +116,18 @@ def _issue_scope_proof_release_ticket(
 class ProcessScopeSupervisor:
     """Retain process and lock; lend wrapped stdio and fail closed without cleanup authority."""
 
-    def __init__(self, launch_spec: LaunchSpec, *, request_id: str, result_id: str) -> None:
+    def __init__(
+        self,
+        launch_spec: LaunchSpec,
+        *,
+        request_id: str,
+        result_id: str,
+        max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
+    ) -> None:
+        if type(max_line_bytes) is not int or max_line_bytes < 1:
+            raise ValueError("max_line_bytes must be a positive integer")
         self._launch_spec = launch_spec
+        self._max_line_bytes = max_line_bytes
         self._request_id = _require_identity(request_id)
         self._result_id = _require_identity(result_id)
         self._scope: ScopeLaunch | None = None
@@ -181,6 +192,9 @@ class ProcessScopeSupervisor:
             self._launch_spec.argv,
             self._launch_spec.env,
             self._launch_spec.cwd,
+            # The client reads these streams directly; without the configured limit asyncio
+            # caps a line at 64 KiB and a large tool-result notification fails the session.
+            limit=self._max_line_bytes,
             _on_spawn=self._retain_process,
         )
         if self._process is None:

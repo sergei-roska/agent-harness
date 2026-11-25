@@ -846,7 +846,10 @@ class ProductRuntimeGeneration:
             )
             result_id = f"owner.result.{secrets.token_hex(16)}"
             supervisor = ProcessScopeSupervisor(
-                launch_spec, request_id=request.request_id, result_id=result_id
+                launch_spec,
+                request_id=request.request_id,
+                result_id=result_id,
+                max_line_bytes=provider.client_limits.max_line_bytes,
             )
             supervisors[(request.request_id, result_id)] = supervisor
             try:

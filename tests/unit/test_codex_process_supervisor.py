@@ -299,6 +299,33 @@ async def test_child_receives_only_exact_restricted_stream_wrappers(
     duplicate.release()
 
 
+async def test_launch_reads_app_server_lines_up_to_the_configured_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Live run: a 66 KB item/completed line failed the session at the asyncio 64 KiB default.
+    default, source, duplicate, _scope = _build(tmp_path)
+    supervisor = ProcessScopeSupervisor(
+        default._launch_spec,
+        request_id="request.one",
+        result_id="result.one",
+        max_line_bytes=4 * 1024 * 1024,
+    )
+    process = _Process()
+    limits: list[object] = []
+
+    async def spawn(*_args: Any, **kwargs: Any) -> _Process:
+        limits.append(kwargs.get("limit"))
+        return process
+
+    monkeypatch.setattr(supervisor_module, "spawn_scoped", spawn)
+    await supervisor.start()
+    assert limits == [4 * 1024 * 1024]
+    process.exit()
+    await _finish(supervisor, _request("FINISH"))
+    source.release()
+    duplicate.release()
+
+
 async def test_launch_refuses_missing_scope_before_spawn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
