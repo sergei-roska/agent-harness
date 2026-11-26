@@ -62,6 +62,15 @@ the existing cancellation, resume and review controls. The first slice uses
 these operations with no mutable Backlog, arbitrary drops, or fabricated Role
 and model values.
 
+## Implemented Task detail
+
+Task details retain their existing URL. The header reports the Task state,
+Project, and Task reference. Section controls lead to the overview, results
+and review, and Task requests. An approval-waiting Task gives the results and
+review control prominence. The page uses the existing goal, criteria, Run,
+verified downloads, review report and decision, cancellation, and resume
+flows. Task actions remain explicitly scoped to the selected Task.
+
 ## Remaining decisions
 
 Each reference is an ID in the linked screen pass. These questions apply when

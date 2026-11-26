@@ -1940,7 +1940,7 @@
   function renderProductTaskDetail() {
     const project = selectedProductProject();
     const taskId = state.selectedSubmission;
-    app.append(heading('Tasks / Details', 'Task details', project && taskId ? 'Review the selected Task. Cancellation and resume requests record intent only.' : 'Choose a Task from the current Project page.', keyed(button('Back to Tasks', () => navigate('tasks'), '', !project), 'product-back-tasks')));
+    app.append(heading('Board / Details', 'Task details', project && taskId ? 'Inspect the Task, its Run, and published results.' : 'Choose a Task from the current Project page.', keyed(button('Back to Board', () => navigate('tasks'), '', !project), 'product-back-tasks')));
     if (!project || !taskId) {
       const cancellationPanel = renderProductCancellationPanel(null);
       if (cancellationPanel) app.append(cancellationPanel);
@@ -1950,8 +1950,8 @@
       if (reviewDecisionPanel) app.append(reviewDecisionPanel);
       app.append(el('article', { className: 'card empty-state' }, [
         el('h2', { text: 'No Task selected' }),
-        el('p', { text: 'Open details from a Task row in the selected Project.' }),
-        button('Back to Tasks', () => navigate('tasks'), '', !project),
+        el('p', { text: 'Open a card from the selected Project Board.' }),
+        button('Back to Board', () => navigate('tasks'), '', !project),
       ]));
       return;
     }
@@ -1984,6 +1984,25 @@
       return;
     }
     const task = detail.task;
+    const overviewHeading = el('h2', { id: 'product-detail-overview', tabindex: '-1', text: 'Overview' });
+    const resultsHeading = el('h2', { id: 'product-detail-results', tabindex: '-1', text: 'Results and review' });
+    const requestsHeading = el('h2', { id: 'product-detail-requests', tabindex: '-1', text: 'Task requests' });
+    const jumpTo = heading => {
+      heading.scrollIntoView({ block: 'start' });
+      heading.focus({ preventScroll: true });
+    };
+    const navigation = el('nav', { className: 'product-detail-navigation', 'aria-label': 'Task detail sections' }, [
+      keyed(button('Overview', () => jumpTo(overviewHeading)), 'product-detail-jump-overview'),
+      keyed(button('Results and review', () => jumpTo(resultsHeading), task.state === 'WAITING_FOR_APPROVAL' ? 'primary' : ''), 'product-detail-jump-results'),
+      keyed(button('Task requests', () => jumpTo(requestsHeading)), 'product-detail-jump-requests'),
+    ]);
+    const identity = el('div', { className: 'product-detail-identity' }, [
+      el('div', { className: 'detail-status' }, [el('strong', { text: 'Task state' }), productStatusBadge(task.state)]),
+      el('p', {}, [el('strong', { text: 'Project: ' }), selectedProductProject().name]),
+      el('p', {}, [el('strong', { text: 'Task reference: ' }), el('code', { text: task.task_id })]),
+    ]);
+    target.append(el('div', { className: 'card product-detail-header' }, [identity, navigation]));
+
     const goal = el('div', { className: 'product-detail-copy' }, [el('p', { className: 'product-goal', text: task.goal })]);
     if (task.constraints.length) {
       goal.append(el('h3', { text: 'Constraints' }));
@@ -1991,17 +2010,10 @@
     }
     const criteria = el('div', { className: 'criteria-list' });
     task.acceptance_criteria.forEach((criterion, index) => criteria.append(el('div', { className: 'criterion' }, [el('strong', { text: 'Criterion ' + (index + 1) }), el('span', { text: criterion })])));
-    target.append(el('div', { className: 'grid detail-grid product-detail-primary' }, [
-      card('Goal', 'Task request', goal),
-      card('Acceptance criteria', task.acceptance_criteria.length + ' criteria', criteria),
-    ]));
+    if (!task.acceptance_criteria.length) criteria.append(el('p', { className: 'help', text: 'No acceptance criteria specified.' }));
 
     const taskFacts = el('div', { className: 'fact-list' });
-    taskFacts.append(el('div', { className: 'detail-status' }, [el('strong', { text: 'State' }), productStatusBadge(task.state)]));
     [['Created', task.created_at], ['Updated', task.updated_at], ['Finished', task.finished_at || 'Not finished']].forEach(([label, value]) => taskFacts.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
-    const taskIdentity = el('div', { className: 'fact-list' });
-    [['Task reference', task.task_id], ['Project', selectedProductProject().name]].forEach(([label, value]) => taskIdentity.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
-
     const run = detail.current_run;
     const runBody = el('div', { className: 'fact-list' });
     if (run) {
@@ -2013,12 +2025,15 @@
     } else {
       runBody.append(el('p', { className: 'help', text: 'No current Run is retained for this Task.' }));
     }
-    const overview = el('div', { className: 'grid detail-grid' }, [
-      card('Task status', 'Current state', taskFacts),
-      card('Task reference', 'Project identity', taskIdentity),
-      card('Current Run', 'Run summary', runBody),
-    ]);
-    target.append(overview);
+    target.append(el('section', { className: 'product-detail-section', 'aria-labelledby': 'product-detail-overview' }, [
+      overviewHeading,
+      el('div', { className: 'product-detail-overview' }, [
+        card('Goal', 'Task request', goal),
+        card('Acceptance criteria', task.acceptance_criteria.length + ' criteria', criteria),
+        card('Current Run', 'Run summary', runBody),
+        card('Task dates', 'Recorded timestamps', taskFacts),
+      ]),
+    ]));
 
     const artifacts = el('div', { className: 'fact-list' });
     artifacts.append(el('p', { className: 'inline-message warning', role: 'note', text: 'Metadata alone does not verify artifact bytes. The server checks recorded size and SHA-256 before sending a download.' }));
@@ -2058,14 +2073,20 @@
     } else {
       artifacts.append(el('p', { className: 'help', text: 'No Task-declared artifact metadata is available.' }));
     }
-    target.append(card('Declared artifact metadata', 'Byte check on download', artifacts));
+    const results = el('section', { className: 'product-detail-section', 'aria-labelledby': 'product-detail-results' }, [resultsHeading]);
+    if (reportPanel) results.append(reportPanel);
+    if (reviewDecisionPanel) results.append(reviewDecisionPanel);
     const verdicts = renderProductReviewerVerdicts(task, detail.artifacts);
-    if (verdicts) target.append(verdicts);
-    if (reportPanel) target.append(reportPanel);
-    if (reviewDecisionPanel) target.append(reviewDecisionPanel);
-    if (cancellationPanel) target.append(cancellationPanel);
-    if (resumePanel) target.append(resumePanel);
-    target.append(el('p', { className: 'inline-message subtle', role: 'note', text: 'Task state is read-only. Cancellation and resume receipts report request handling only, not Task outcomes. Runtime and provider actions are unavailable. Review decisions require opening the current report; rejection closes the Task as failed.' }));
+    if (verdicts) results.append(verdicts);
+    results.append(card('Declared artifact metadata', 'Byte check on download', artifacts));
+    target.append(results);
+    const requests = el('section', { className: 'product-detail-section product-detail-requests', 'aria-labelledby': 'product-detail-requests' }, [
+      requestsHeading,
+      el('p', { className: 'help', text: 'Cancellation and resume receipts describe requests, not Task state.' }),
+    ]);
+    if (cancellationPanel) requests.append(cancellationPanel);
+    if (resumePanel) requests.append(resumePanel);
+    target.append(requests);
   }
 
   function productArtifactDownloadUrl(task, artifact) {
@@ -2725,7 +2746,7 @@
       body.append(el('div', { className: 'detail-status' }, [
         el('strong', { text: 'Verified closure receipt' }), productStatusBadge(record.receipt.task_state),
       ]));
-      body.append(el('p', { text: 'The server verified this review decision and closed the Task. This receipt does not refresh the Task detail shown below.' }));
+      body.append(el('p', { text: 'The server verified this review decision and closed the Task. Refresh Task details to read the current state.' }));
       body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Decision' }), el('span', { text: record.receipt.decision })]));
       body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Published result commit' }), el('code', { text: record.receipt.head_commit_id })]));
       body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Receipt recorded' }), el('span', { text: record.receipt.decided_at })]));
@@ -2942,7 +2963,7 @@
       const body = el('div', { className: 'runtime-summary' });
       body.append(el('div', { className: 'detail-status' }, [statusBadge(record.receipt.request_status)]));
       body.append(el('p', { text: 'The cancellation request was recorded. This does not confirm that the Task was canceled or that a provider stopped.' }));
-      body.append(el('p', { className: 'help', text: 'If Runtime is stopped or stopping, the request remains queued until a later START. Task state below comes from the current detail read.' }));
+      body.append(el('p', { className: 'help', text: 'If Runtime is stopped or stopping, the request remains queued until a later START. Task state comes from the current detail read.' }));
       body.append(el('div', { className: 'fact-row' }, [el('strong', { text: 'Request recorded' }), el('span', { text: record.receipt.recorded_at })]));
       if (state.productCancellationStorageError) body.append(el('p', { className: 'inline-message error', role: 'alert', text: state.productCancellationStorageError }));
       const controls = el('div', { className: 'actions' });
@@ -3022,7 +3043,7 @@
       const body = el('div', { className: 'runtime-summary' }, [
         el('div', { className: 'detail-status' }, [statusBadge('UNRESOLVED')]),
         el('p', { className: 'inline-message warning', role: 'status', text: 'The owner could not safely determine whether this resume request was delivered. Do not retry it or create another resume request until the Task has been reconciled.' }),
-        el('p', { className: 'help', text: 'This receipt is not Task state. The state below comes only from the current Task detail read.' }),
+        el('p', { className: 'help', text: 'This receipt is not Task state. Task state comes only from the current Task detail read.' }),
         el('div', { className: 'fact-row' }, [el('strong', { text: 'Request recorded' }), el('span', { text: record.receipt.recorded_at })]),
         keyed(button('Refresh Task details', loadProductTaskDetail, '', state.productDetailInFlight), 'product-resume-refresh'),
       ]);
@@ -3048,7 +3069,7 @@
       const body = el('div', { className: 'runtime-summary' }, [
         el('div', { className: 'detail-status' }, [statusBadge('DELIVERED')]),
         el('p', { text: 'The owner delivered this resume request. This receipt does not report whether the Task is running or finished.' }),
-        el('p', { className: 'help', text: 'Task state below comes only from the current detail read.' }),
+        el('p', { className: 'help', text: 'Task state comes only from the current detail read.' }),
         el('div', { className: 'fact-row' }, [el('strong', { text: 'Request recorded' }), el('span', { text: record.receipt.recorded_at })]),
         keyed(button('Refresh Task details', loadProductTaskDetail, '', state.productDetailInFlight), 'product-resume-refresh'),
         keyed(button('Close receipt and continue', closeProductResumeReceipt), 'product-resume-close'),

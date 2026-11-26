@@ -6601,3 +6601,12 @@ existing bounded Task page, with honest state groups, search, paging, and the
 original Task detail and queue actions. Frontend-only; the list still omits
 Task goals. Checked both themes, narrow keyboard navigation, page states,
 actual reads and exact queue retry through headless Chrome.
+
+
+## 380. Product Task detail layout (2026-11-26)
+
+Product Task details now surface current state and identity with keyboard
+navigation to Overview, Results and review, and Task requests. The existing
+API and exact request and retry semantics remain in place. Browser checks at
+320px in both themes covered report selection, stale or late report refusal,
+explicit decisions, queue receipts, and returning to the Board.

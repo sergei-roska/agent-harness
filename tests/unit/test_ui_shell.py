@@ -308,10 +308,7 @@ def test_product_detail_renders_task_and_run_facts_without_claiming_artifact_ver
     assert "detail.artifacts" in detail
     assert "Metadata alone does not verify artifact bytes." in detail
     assert "The server checks recorded size and SHA-256 before sending a download." in detail
-    assert (
-        "Task state is read-only. Cancellation and resume receipts report request handling only"
-        in detail
-    )
+    assert "Cancellation and resume receipts describe requests, not Task state." in detail
     assert "innerHTML" not in detail
     assert (
         "decodeURIComponent" in script
@@ -528,7 +525,7 @@ def test_product_review_decision_requires_the_opened_report_and_exact_fresh_cont
     assert "detail.task.revision" in ready
     assert "targetState.target.run_id" in ready
     assert "result.report.head_commit_id" in ready
-    assert "Review decisions require opening the current report" in script
+    assert "This records a decision for the published report you opened." in panel
     assert "Rejection closes the Task as FAILED; it does not request rework." in panel
     assert "Approve published change" in panel
     assert "Reject and close Task as failed" in panel
@@ -662,7 +659,7 @@ def test_product_review_decision_receipt_is_exact_and_saved_even_after_navigatio
     assert "Its details are hidden because the current view changed." in send
     assert "loadProductTaskDetail" not in send
     assert "verified this review decision and closed the Task" in decision_panel
-    assert "does not refresh the Task detail" in decision_panel
+    assert "Refresh Task details to read the current state." in decision_panel
     assert "Retry receipt storage check" in decision_panel
     assert "Close verified receipt" in decision_panel
 
@@ -781,7 +778,7 @@ def test_product_artifact_metadata_fails_closed_for_invalid_ambiguous_and_oversi
     assert "artifactSummaries.error" in loader
 
 
-def test_product_detail_leads_with_goal_and_criteria_before_secondary_ids() -> None:
+def test_product_detail_leads_with_state_and_groups_goal_criteria_and_run_facts() -> None:
     with TestClient(app) as client:
         script = client.get("/ui/app.js").text
 
@@ -791,8 +788,8 @@ def test_product_detail_leads_with_goal_and_criteria_before_secondary_ids() -> N
         )
     ]
     assert detail.index("card('Goal'") < detail.index("card('Acceptance criteria'")
-    assert detail.index("card('Acceptance criteria'") < detail.index("taskFacts")
-    assert "productStatusBadge(task.state)" in detail
+    assert detail.index("card('Acceptance criteria'") < detail.index("card('Current Run'")
+    assert detail.index("productStatusBadge(task.state)") < detail.index("card('Goal'")
     assert "productStatusBadge(run.state)" in detail
     for implementation_label in (
         "Journal revision",
@@ -1759,7 +1756,7 @@ def test_product_cancellation_receipt_is_scoped_request_intent_not_task_outcome(
     assert "receipt.request_status !== 'REQUESTED'" in validator
     assert "does not confirm that the Task was canceled" in panel
     assert "request remains queued until a later START" in panel
-    assert "Task state below comes from the current detail read." in panel
+    assert "Task state comes from the current detail read." in panel
     assert "Refresh Task details" in panel
     assert "A cancellation receipt arrived, but tab storage could not confirm it." in send
     assert "The exact request and ID remain available here" in send

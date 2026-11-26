@@ -17,6 +17,8 @@ The Product [dashboard](docs/ui-spec/IMPLEMENTATION.md) includes a paged
 Status Board at `/ui/?mode=product#tasks`. Select a Project to see its Tasks
 grouped by recorded state. Search and counts apply to the current page.
 Open a card for exact details or use New Ticket to queue a Task request.
+Task detail shows the current state and gives direct access to the overview,
+results and review, and Task requests.
 The Runtime and Connections tabs lead to the existing status and profiles
 pages.
 
