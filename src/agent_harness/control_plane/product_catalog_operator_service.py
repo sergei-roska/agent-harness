@@ -258,6 +258,21 @@ class ProductRepositoryService:
             raise ProductRepositoryServicePathError("published provider settings did not verify")
         return _provider_result("created", digest, parsed)
 
+    def read_provider_settings(self) -> dict[str, Any] | None:
+        """Report digests for the existing provider settings and Developer policies."""
+        self._validate_existing_root(self._runtime_id)
+        current = self._read_provider_file()
+        if current is None:
+            return None
+        payload, _ = current
+        try:
+            settings = parse_provider_runtime_payload(payload)
+        except ProductProviderRuntimeConfigurationError as error:
+            raise ProductRepositoryServicePathError(
+                "existing provider settings are invalid or unsafe"
+            ) from error
+        return _provider_result("read", hashlib.sha256(payload).hexdigest(), settings)
+
     def add_developer_policy(
         self, policy: dict[str, Any], expected_settings_sha256: str
     ) -> dict[str, Any]:

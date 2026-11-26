@@ -138,6 +138,39 @@ def test_policy_add_appends_once_and_refuses_duplicates_and_stale_digests(
     assert not list(root.glob(".product-provider-*.tmp"))
 
 
+def test_provider_settings_read_reports_current_digests(tmp_path: Path) -> None:
+    base = tmp_path.resolve()
+    root = _provision(base)
+    path = root / "product-provider-runtime.json"
+    status, missing, _, _ = invoke(root, "product-provider-settings-read")
+    assert status == 3 and missing["status"] == "NOT_FOUND"
+    assert not path.exists()
+
+    status, saved, _, _ = invoke(
+        root, "product-provider-settings-save", {"settings": _settings(base, base / "profiles")}
+    )
+    assert status == 0
+    status, added, _, _ = invoke(
+        root,
+        "product-provider-policy-add",
+        {
+            "policy": json.loads(_developer_policy("snapshot.one").policy_json),
+            "expected_settings_sha256": saved["data"]["settings_sha256"],
+        },
+    )
+    assert status == 0
+
+    payload = path.read_bytes()
+    status, observed, _, _ = invoke(root, "product-provider-settings-read")
+    assert status == 0 and observed["status"] == "OK"
+    assert observed["data"] == {
+        "result": "read",
+        "settings_sha256": added["data"]["settings_sha256"],
+        "developer_policies": added["data"]["developer_policies"],
+    }
+    assert path.read_bytes() == payload
+
+
 def test_policy_add_refuses_unsafe_executable_in_existing_settings(tmp_path: Path) -> None:
     base = tmp_path.resolve()
     root = _provision(base)
