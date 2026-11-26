@@ -559,6 +559,13 @@ def _configuration_settings(value: object) -> ProductProviderRuntimeSettings:
     except (TypeError, ValueError) as error:
         raise ProductProviderRuntimeConfigurationError("client limits are invalid") from error
     developer_policies = _developer_policies(raw.get("developer_policies", []))
+    for policy in developer_policies:
+        for command in policy.commands:
+            if command.timeout_seconds >= client_limits.server_request_timeout:
+                raise ProductProviderRuntimeConfigurationError(
+                    f"Developer policy command {command.command_id} timeout_seconds "
+                    "must be less than server_request_timeout"
+                )
     return ProductProviderRuntimeSettings(
         codex_binary=codex_binary,
         profiles_root=profiles_root,
