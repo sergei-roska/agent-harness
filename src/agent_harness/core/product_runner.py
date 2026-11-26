@@ -190,6 +190,8 @@ from agent_harness.state.invocations import (
 )
 from agent_harness.state.product_catalog import ProductCatalog
 from agent_harness.state.tasks import (
+    TaskHeadPage,
+    TaskHeadSummary,
     TaskWriteReceipt,
     immutable_task_inputs,
     receipt_is_settled,
@@ -2151,22 +2153,29 @@ class ProductRunner(ReviewerWorkflowMixin):
             if after.project_id != self._project_id:
                 raise RunnerRefused("Task page cursor belongs to another Project")
 
-        page = await self._call(
-            self._tasks.list_project_tasks,
+        list_page = getattr(self._tasks, "list_project_task_heads", None)
+        page_type: type[TaskHeadPage] | type[TaskPage]
+        if callable(list_page):
+            page_type = TaskHeadPage
+        else:
+            list_page = self._tasks.list_project_tasks
+            page_type = TaskPage
+        page: TaskHeadPage | TaskPage = await self._call(
+            list_page,
             self._project_id,
             after=after,
             page_size=page_size,
         )
-        if not isinstance(page, TaskPage):
+        if not isinstance(page, page_type):
             raise RunnerBlocked("TaskStore returned an invalid Task page")
         due: list[TaskKey] = []
-        for stored in page.items:
-            task = stored.task
-            if task.project_id != self._project_id:
+        for item in page.items:
+            key = item.key
+            if key.project_id != self._project_id:
                 raise RunnerBlocked("TaskStore returned a Task from another Project")
+            task = item if isinstance(item, TaskHeadSummary) else item.task
             if task.runner_kind != "PRODUCT" or task.state != "WAITING_FOR_QUOTA":
                 continue
-            key = TaskKey(project_id=task.project_id, task_id=task.task_id)
             wait = await self._call(self._waits.get, key.project_id, key.task_id)
             retry = await self._observation_retry(key)
             if retry is not None:

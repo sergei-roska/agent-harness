@@ -51,6 +51,8 @@ from agent_harness.state.tasks import (
     TaskClosureEvaluation,
     TaskClosureEvidence,
     TaskClosurePortsMissing,
+    TaskHeadPage,
+    TaskHeadSummary,
     TaskKey,
     TaskPage,
     TaskPageCursor,
@@ -252,6 +254,97 @@ class SQLiteTaskStore(TaskStore):
                     task_id=last_task_id,
                 )
             page = TaskPage(items=tuple(items), next_cursor=next_cursor)
+            connection.commit()
+        return page
+
+    def list_project_task_heads(
+        self,
+        project_id: str,
+        *,
+        after: TaskPageCursor | None,
+        page_size: int,
+    ) -> TaskHeadPage:
+        """Read current Task head receipts for discovery only.
+
+        This skips history replay and configuration, execution, and artifact validation.
+        Callers must load each Task with get_task before acting on it.
+        """
+        valid_project_id = _validate_project_id(project_id)
+        if type(page_size) is not int or not 1 <= page_size <= _MAX_TASK_PAGE_SIZE:
+            raise ValueError("page_size must be an integer from 1 through 128")
+        valid_after: TaskPageCursor | None = None
+        if after is not None:
+            if not isinstance(after, TaskPageCursor):
+                raise TypeError("after must be a TaskPageCursor or None")
+            try:
+                valid_after = TaskPageCursor.model_validate_json(after.model_dump_json())
+            except (ValidationError, ValueError, TypeError) as error:
+                raise ValueError("Task page cursor is invalid") from error
+            if valid_after.project_id != valid_project_id:
+                raise ValueError("Task page cursor belongs to another Project")
+
+        query = (
+            "SELECT task_id, created_at_us, storage_revision, write_id "
+            "FROM task_heads WHERE project_id=? "
+        )
+        params: tuple[str | int, ...] = (valid_project_id,)
+        if valid_after is not None:
+            query += "AND (created_at_us, task_id) > (?, ?) "
+            params += (valid_after.created_at_us, valid_after.task_id)
+
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            rows = connection.execute(
+                query + "ORDER BY created_at_us, task_id LIMIT ?", (*params, page_size + 1)
+            ).fetchall()
+            keys: list[TaskKey] = []
+            for task_id, created_at_us, _, _ in rows:
+                if (
+                    type(task_id) is not str
+                    or type(created_at_us) is not int
+                    or not _MIN_SIGNED_64 <= created_at_us <= _MAX_SIGNED_64
+                ):
+                    raise StorageCorruptionError("Task page index key is malformed")
+                try:
+                    keys.append(TaskKey(project_id=valid_project_id, task_id=task_id))
+                except (ValidationError, ValueError, TypeError) as error:
+                    raise StorageCorruptionError("Task page index key is malformed") from error
+
+            items: list[TaskHeadSummary] = []
+            for key, (_, created_at_us, storage_revision, write_id) in zip(
+                keys[:page_size], rows[:page_size], strict=True
+            ):
+                if type(storage_revision) is not int or type(write_id) is not str:
+                    raise StorageCorruptionError("stored Task head is malformed")
+                payload = connection.execute(
+                    "SELECT request_json, receipt_json FROM write_receipts "
+                    "WHERE project_id=? AND task_id=? AND storage_revision=? AND write_id=?",
+                    (*_key_tuple(key), storage_revision, write_id),
+                ).fetchone()
+                if payload is None:
+                    raise StorageCorruptionError("Task page index references missing receipts")
+                _, receipt = _decode_row(payload, key)
+                if (
+                    receipt.write_id != write_id
+                    or receipt.stored.storage_revision != storage_revision
+                ):
+                    raise StorageCorruptionError("stored Task head does not match its receipt")
+                task = receipt.stored.task
+                if created_at_us != _task_created_at_us(task.created_at):
+                    raise StorageCorruptionError("Task page index key does not match its Task")
+                items.append(
+                    TaskHeadSummary(key=key, runner_kind=task.runner_kind, state=task.state)
+                )
+
+            next_cursor: TaskPageCursor | None = None
+            if len(rows) > page_size:
+                last_task_id, last_created_at_us, _, _ = rows[page_size - 1]
+                next_cursor = TaskPageCursor(
+                    project_id=valid_project_id,
+                    created_at_us=last_created_at_us,
+                    task_id=last_task_id,
+                )
+            page = TaskHeadPage(items=tuple(items), next_cursor=next_cursor)
             connection.commit()
         return page
 
