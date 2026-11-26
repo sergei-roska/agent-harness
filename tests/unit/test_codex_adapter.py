@@ -1841,7 +1841,7 @@ def test_final_message_survives_progress_overflow(tmp_path: Path) -> None:
 
     for text in ("first", "second", "third"):
         adapter._add_message(session, text)
-    assert messages_of(adapter._finish(session, draft, None)) == ["first", "second", marker]
+    assert messages_of(adapter._finish(session, draft, None)) == ["first", marker, "third"]
 
     for text in ("fourth", "final answer", "   "):
         adapter._add_message(session, text)

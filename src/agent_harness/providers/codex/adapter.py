@@ -1797,6 +1797,7 @@ class CodexAppServerAdapter:
             session.latest_dropped_message = (occurred_at, bounded)
         elif len(session.messages) == settings.max_progress_events - 1:
             session.messages.append((occurred_at, "further progress events omitted"))
+            session.latest_dropped_message = (occurred_at, bounded)
         else:
             session.messages.append((occurred_at, bounded))
 
