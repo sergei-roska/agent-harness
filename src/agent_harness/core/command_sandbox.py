@@ -38,6 +38,10 @@ _RESERVED_MOUNTS: Final = ("/workspace", "/tools", "/tmp", "/proc", "/dev", "/bi
 # Names refused anywhere in an owner-named runtime root: credential stores must never be mounted.
 _RUNTIME_ROOT_DENIED_NAMES: Final = _SECRET_NAMES | {".codex", ".claude", ".git", ".netrc"}
 _MAX_RUNTIME_ROOT_ENTRIES: Final = 200000
+# Owner-named roots must sit strictly under one of these parents (the home-relative one is the
+# default Product data directory). A name denylist cannot cover every credential store, so other
+# locations under the home, /run or elsewhere are refused.
+_OWNER_ROOT_PARENTS: Final = (".local/share/agent-harness/runtimes", "/opt")
 
 
 class CommandSandboxError(Exception):
@@ -123,12 +127,14 @@ def _validate_runtime_roots(roots: object) -> tuple[Path, ...]:
 
 
 def _check_owner_runtime_root(root: Path) -> None:
-    """Refuse an owner-named root that others can replace, that holds the home, or holds secrets.
+    """Refuse an owner-named root outside the allowed parents, replaceable by others, or unsafe.
 
-    The root and every ancestor must be a directory owned by root or this user and not group or
-    other writable. Entries inside are not permission-checked (single local owner); the tree is
-    scanned for credential store names and mount escapes, without following symlinks. Public CA
-    bundles (*.pem) are normal in toolchains, so key-file extensions are not refused here.
+    The root must sit strictly under `<home>/.local/share/agent-harness/runtimes` or `/opt`. It and
+    every ancestor must be a directory owned by root or this user and not group or other writable.
+    Sockets, FIFOs and device nodes anywhere inside are refused. Entries inside are not
+    permission-checked (single local owner); the tree is also scanned for credential store names
+    and mount escapes, without following symlinks. Public CA bundles (*.pem) are normal in
+    toolchains, so key-file extensions are not refused here.
     """
     refused = "runtime roots are outside the supported mount policy"
     euid = os.geteuid()
@@ -148,7 +154,8 @@ def _check_owner_runtime_root(root: Path) -> None:
     except (OSError, KeyError):
         raise CommandSandboxError(refused) from None
     text = str(root)
-    if text == "/" or home == text or home.startswith(text + "/"):
+    parents = tuple(os.path.join(home, parent) for parent in _OWNER_ROOT_PARENTS)
+    if not any(text.startswith(parent + "/") for parent in parents):
         raise CommandSandboxError(refused)
     _scan_runtime_root(root, info.st_dev)
 
@@ -167,10 +174,14 @@ def _scan_runtime_root(root: Path, root_dev: int) -> None:
                     name = child.name.lower()
                     if name in _RUNTIME_ROOT_DENIED_NAMES or name.startswith(".env"):
                         raise CommandSandboxError(refused)
-                    if child.is_dir(follow_symlinks=False):
-                        if child.stat(follow_symlinks=False).st_dev != root_dev:
+                    info = child.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        if info.st_dev != root_dev:
                             raise CommandSandboxError(refused)
                         pending.append(child.path)
+                    elif not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                        # A read-only bind does not stop connect() on a socket (agent escape).
+                        raise CommandSandboxError(refused)
     except OSError:
         raise CommandSandboxError(refused) from None
 

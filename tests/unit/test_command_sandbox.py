@@ -339,14 +339,23 @@ def test_owner_runtime_roots_never_mount_credentials_or_the_home(tmp_path: Path)
     for bad in ("/", "/tmp/tools", "/workspace", "/opt/x/.codex/bin", "/srv/.ssh"):
         with pytest.raises(CommandSandboxError, match="mount policy"):
             command_sandbox._validate_runtime_roots((Path(bad),))
-    home_parent = Path(os.path.realpath(os.path.expanduser("~"))).parent
-    if home_parent != Path("/"):
-        with pytest.raises(CommandSandboxError, match="mount policy"):
-            command_sandbox._check_owner_runtime_root(home_parent)
+    home = Path(os.path.realpath(os.path.expanduser("~")))
+    for outside in (home.parent, home / ".pki", home / ".local/share/keyrings"):
+        if outside != Path("/"):
+            with pytest.raises(CommandSandboxError, match="mount policy"):
+                command_sandbox._check_owner_runtime_root(outside)
     tool = tmp_path / "toolchain" / "lib"
     tool.mkdir(parents=True)
     device = os.lstat(tmp_path / "toolchain").st_dev
     command_sandbox._scan_runtime_root(tmp_path / "toolchain", device)
+    agent = socket.socket(socket.AF_UNIX)
+    agent.bind(str(tool / "S.agent"))
+    try:
+        with pytest.raises(CommandSandboxError, match="mount policy"):
+            command_sandbox._scan_runtime_root(tmp_path / "toolchain", device)
+    finally:
+        agent.close()
+        (tool / "S.agent").unlink()
     (tool / "profile").mkdir()
     (tool / "profile" / "auth.json").write_text("{}", encoding="utf-8")
     with pytest.raises(CommandSandboxError, match="mount policy"):

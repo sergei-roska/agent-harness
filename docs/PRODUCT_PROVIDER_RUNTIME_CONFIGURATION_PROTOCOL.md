@@ -129,6 +129,14 @@ absolute and canonical; runtime roots are restricted by `CommandSpec`; and comma
 be empty or Unicode but cannot contain NUL. The complete provider settings file remains bounded to
 65536 bytes.
 
+Runtime roots are mounted read-only into the command sandbox. Besides `/usr`, `/lib` and `/lib64`,
+an owner policy may name a toolchain directory strictly under
+`<home>/.local/share/agent-harness/runtimes/` or `/opt/` (for example a Python copy with a venv
+holding ruff and mypy). Before every run the sandbox refuses such a root unless it and each
+ancestor is a directory owned by root or the owner and not group or other writable, and its tree
+holds no credential store names (`auth.json`, `.ssh`, `.codex` and the like), no sockets, FIFOs or
+device nodes, and no other mounted file system. A refusal fails that command only.
+
 Profile IDs and Project/profile membership do not come from this file. A later Codex composition
 must derive them from validated Product catalog/configuration records and require each selected
 profile's provider ID and `profiles_root_ref` to match these settings. The accepted generation
