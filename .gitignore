@@ -33,3 +33,6 @@ auth.json
 .idea/
 .vscode/
 .DS_Store
+
+# Developer/Reviewer pytest target list (read by the pytest-targets check, never committed)
+tests/.pytest-targets
