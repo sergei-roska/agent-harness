@@ -1320,7 +1320,7 @@ def test_process_bound_coordinator_failure_blocks_project_scan_and_completion(
     assert control.head.owner.state == "RECOVERY_REQUIRED"
 
 
-def test_process_bound_empty_capsule_profile_history_fails_before_coordinator_or_scan(
+def test_process_bound_empty_capsule_profile_history_is_recovered_as_empty_and_scan_proceeds(
     tmp_path: Any, monkeypatch: Any
 ) -> None:
     resources, control, capsule, digest = _process_bound_resources(tmp_path)
@@ -1341,13 +1341,16 @@ def test_process_bound_empty_capsule_profile_history_fails_before_coordinator_or
     )
 
     async def fail_coordinator(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("empty profile history must fail before coordinator invocation")
+        raise AssertionError("a profile without records has nothing for the coordinator")
 
-    async def fail_scan(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("empty profile history must block Project scan")
+    scans: list[object] = []
+
+    async def scan(*_args: Any, **_kwargs: Any) -> Any:
+        scans.append(object())
+        return product_recovery.ProductRecoveryAssessment("READY")
 
     monkeypatch.setattr(product_recovery, "recover_profile_process_uses", fail_coordinator)
-    monkeypatch.setattr(product_recovery, "_scan_projects", fail_scan)
+    monkeypatch.setattr(product_recovery, "_scan_projects", scan)
     owner_lock = type("HeldOwnerLock", (), {"validate_for_root": lambda *_args: None})()
 
     result = recover_abandoned_product_generation(
@@ -1357,11 +1360,9 @@ def test_process_bound_empty_capsule_profile_history_fails_before_coordinator_or
         offline_composition=ProductOfflineComposition(),
     )
 
-    assert result.status == "GLOBAL_UNSAFE"
-    assert "journal" in result.detail
-    assert journal.calls == [(capsule.runtime_id, 1, 64, None)]
-    assert len(control.writes) == 1
-    assert control.head.recovery_only
+    assert result.status == "READY"
+    assert len(scans) == 1
+    assert journal.calls[0] == (capsule.runtime_id, 1, 64, None)
 
 
 def test_process_bound_journal_profile_outside_capsule_fails_closed(

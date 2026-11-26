@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from agent_harness.contracts.execution import RunScope
+from agent_harness.core.product_runner_types import ProcessBoundaryContext, ProcessBoundaryRequest
+from agent_harness.runtime import product_process_use_generations as generations
+from agent_harness.runtime import product_recovery as recovery
+from agent_harness.state.invocations import ProviderInvocationKey, ProviderProcessUsePage
+
+OLD_BOOT = "e" * 8 + "-0000-4000-8000-" + "0" * 12
+NEW_BOOT = "f" * 8 + "-0000-4000-8000-" + "0" * 12
+
+
+def test_profile_without_process_uses_is_valid_journal_scope() -> None:
+    """A generation that never launched a provider process has nothing to recover."""
+    journal = SimpleNamespace(
+        list_process_uses=lambda *_args, **_kwargs: ProviderProcessUsePage(records=())
+    )
+
+    scope = recovery._validate_process_bound_journal_scope(
+        journal, "runtime.one", 11, "a" * 64, frozenset({"profile.one"})
+    )
+
+    assert scope == {}
+
+
+@pytest.mark.parametrize(("current", "proven"), [(NEW_BOOT, True), (OLD_BOOT, False)])
+def test_abandoned_recovery_proves_older_generation_attempt_only_after_a_boot_change(
+    monkeypatch: pytest.MonkeyPatch, current: str, proven: bool
+) -> None:
+    key = ProviderInvocationKey(
+        scope=RunScope(project_id="project.one", task_id="task.one", run_id="run.one"),
+        attempt_id="attempt.one",
+        request_id="request.one",
+    )
+
+    class FakeCapsule:
+        profiles = (SimpleNamespace(profile_id="profile.one"),)
+
+    class FakeIntent:
+        invocation_key = key
+        process_use_id = "codex.process-use." + "d" * 32
+        unit_name = "harness-profile-one.scope"
+        profile_id = "profile.one"
+
+    record = SimpleNamespace(
+        intent=SimpleNamespace(
+            runtime_id="runtime.one",
+            owner_generation=3,
+            capsule_digest="a" * 64,
+            intent_payload=b"fixture",
+        )
+    )
+    resources: Any = SimpleNamespace(
+        invocations=SimpleNamespace(
+            list_process_uses=lambda _rt, generation, **_kw: SimpleNamespace(
+                records=(record,) if generation == 3 else (), next_cursor=None
+            )
+        ),
+        control=SimpleNamespace(
+            get_owner_revision=lambda generation, _revision: SimpleNamespace(
+                identity=SimpleNamespace(runtime_id="runtime.one", generation=generation),
+                process=SimpleNamespace(boot_id=OLD_BOOT),
+            )
+        ),
+    )
+    monkeypatch.setattr(recovery, "RecoveryCapsuleV2", FakeCapsule)
+    monkeypatch.setattr(recovery, "load_recovery_capsule", lambda *_a, **_k: FakeCapsule())
+    monkeypatch.setattr(recovery, "read_current_boot_id", lambda: current)
+    monkeypatch.setattr(recovery, "validate_process_use_record", lambda *_args: None)
+    monkeypatch.setattr(generations, "capsule_sha256", lambda _capsule: "a" * 64)
+    monkeypatch.setattr(generations, "TaskAttemptProcessUseIntentV2", FakeIntent)
+    monkeypatch.setattr(generations, "decode_process_use_intent_v2", lambda *_a: FakeIntent())
+    context = ProcessBoundaryContext("runtime.one", 11, "a" * 64)
+    request = ProcessBoundaryRequest(
+        context=context, provider_id="provider.codex", profile_id="profile.one", invocation_key=key
+    )
+
+    if proven:
+        proof = recovery._older_generation_boundary_proof(resources, context, request)
+        assert proof.empty is True
+        assert proof.detail == f"BOOT_CHANGED:{OLD_BOOT}:{NEW_BOOT}"
+    else:
+        with pytest.raises(ValueError, match="same host boot"):
+            recovery._older_generation_boundary_proof(resources, context, request)

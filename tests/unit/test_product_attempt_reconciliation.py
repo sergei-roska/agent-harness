@@ -14,6 +14,7 @@ from agent_harness.control_plane import operator
 from agent_harness.core.product_projection import ProductProjection
 from agent_harness.core.product_runner import ProductRunner
 from agent_harness.runtime import product_attempt_reconciliation as reconciliation
+from agent_harness.runtime import product_process_use_generations as generations
 from agent_harness.state.tasks import TaskKey
 
 
@@ -165,8 +166,11 @@ def test_process_bound_unknown_attempt_reconciles_through_fake_systemd_and_real_
         lambda *_args, **_kwargs: FakeCapsule(),
     )
     monkeypatch.setattr(reconciliation, "capsule_sha256", lambda _capsule: "a" * 64)
+    monkeypatch.setattr(generations, "capsule_sha256", lambda _capsule: "a" * 64)
     monkeypatch.setattr(reconciliation, "decode_process_use_intent_v2", lambda *_args: intent)
+    monkeypatch.setattr(generations, "decode_process_use_intent_v2", lambda *_args: intent)
     monkeypatch.setattr(reconciliation, "TaskAttemptProcessUseIntentV2", FakeIntent)
+    monkeypatch.setattr(generations, "TaskAttemptProcessUseIntentV2", FakeIntent)
     monkeypatch.setattr(
         reconciliation, "recover_profile_process_use_session", fake_systemd_recovery
     )
@@ -473,6 +477,7 @@ def test_process_bound_reconciliation_constructs_runner_with_generation_lease(
     monkeypatch.setattr(reconciliation, "RecoveryCapsuleV2", FakeCapsule)
     monkeypatch.setattr(reconciliation, "load_recovery_capsule", lambda *_args, **_kwargs: capsule)
     monkeypatch.setattr(reconciliation, "capsule_sha256", lambda _capsule: "a" * 64)
+    monkeypatch.setattr(generations, "capsule_sha256", lambda _capsule: "a" * 64)
     monkeypatch.setattr(
         reconciliation, "observe_process", lambda _process: SimpleNamespace(status="ABSENT")
     )
@@ -567,8 +572,11 @@ def _older_generation_proof(
     )
     monkeypatch.setattr(reconciliation, "RecoveryCapsuleV2", FakeCapsule)
     monkeypatch.setattr(reconciliation, "capsule_sha256", lambda _capsule: "a" * 64)
+    monkeypatch.setattr(generations, "capsule_sha256", lambda _capsule: "a" * 64)
     monkeypatch.setattr(reconciliation, "TaskAttemptProcessUseIntentV2", FakeIntent)
+    monkeypatch.setattr(generations, "TaskAttemptProcessUseIntentV2", FakeIntent)
     monkeypatch.setattr(reconciliation, "decode_process_use_intent_v2", lambda *_args: FakeIntent())
+    monkeypatch.setattr(generations, "decode_process_use_intent_v2", lambda *_args: FakeIntent())
     monkeypatch.setattr(
         reconciliation, "load_recovery_capsule", lambda *_args, **_kwargs: FakeCapsule()
     )
@@ -577,9 +585,8 @@ def _older_generation_proof(
     monkeypatch.setattr(
         reconciliation, "validate_process_use_record", lambda *_args: None, raising=False
     )
-    boundary = reconciliation._ProcessBoundProof(
-        resources, object(), owner, FakeCapsule(), "project.one"
-    )
+    boundary_class: Any = reconciliation._ProcessBoundProof
+    boundary = boundary_class(resources, object(), owner, FakeCapsule(), "project.one")
     monkeypatch.setattr(boundary, "_validate_authority", lambda: None)
     request = ProcessBoundaryRequest(
         context=ProcessBoundaryContext("runtime.one", 7, "a" * 64),

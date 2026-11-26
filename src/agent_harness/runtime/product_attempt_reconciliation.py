@@ -40,6 +40,12 @@ from agent_harness.runtime.local import (
     read_current_boot_id,
 )
 from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+from agent_harness.runtime.product_process_use_generations import (
+    LocatedProcessUse,
+    ProcessUseLookupError,
+    boot_change_since,
+    locate_task_process_use,
+)
 from agent_harness.runtime.product_resources import (
     ProductProviderRuntimeConfigurationLoader,
     ProductRuntimeResourceFactory,
@@ -61,14 +67,6 @@ class _BoundaryCandidate:
     context: Any
     session: ProcessUseRecoverySession | None
     record: Any
-
-
-@dataclass(frozen=True)
-class _LocatedProcessUse:
-    generation: int
-    capsule: RecoveryCapsuleV2
-    record: Any
-    intent: TaskAttemptProcessUseIntentV2
 
 
 class _NoStopGuard:
@@ -142,51 +140,18 @@ class _ProcessBoundProof:
         )
         return capsule if type(capsule) is RecoveryCapsuleV2 else None
 
-    def _locate_process_use(self, request: ProcessBoundaryRequest) -> _LocatedProcessUse:
+    def _locate_process_use(self, request: ProcessBoundaryRequest) -> LocatedProcessUse:
         """Find the one generation whose journal holds this Attempt's process use."""
-        journal = self._resources.invocations
-        runtime_id = self._context.runtime_id
-        found: list[_LocatedProcessUse] = []
-        for generation in range(self._context.owner_generation, 0, -1):
-            capsule = self._generation_capsule(generation)
-            if capsule is None:
-                continue
-            capsule_digest = capsule_sha256(capsule)
-            cursor = None
-            while True:
-                page = journal.list_process_uses(runtime_id, generation, limit=64, cursor=cursor)
-                for record in page.records:
-                    parent = record.intent
-                    if (
-                        parent.runtime_id != runtime_id
-                        or parent.owner_generation != generation
-                        or parent.capsule_digest != capsule_digest
-                    ):
-                        raise ProductAttemptReconciliationError(
-                            "a retained process-use record is inconsistent with its generation"
-                        )
-                    intent = decode_process_use_intent_v2(parent.intent_payload, parent, capsule)
-                    if (
-                        type(intent) is TaskAttemptProcessUseIntentV2
-                        and intent.invocation_key == request.invocation_key
-                    ):
-                        found.append(_LocatedProcessUse(generation, capsule, record, intent))
-                next_cursor = page.next_cursor
-                if next_cursor is None:
-                    break
-                if (
-                    cursor is not None
-                    and next_cursor.after_process_use_id <= cursor.after_process_use_id
-                ):
-                    raise ProductAttemptReconciliationError(
-                        "the process-use pagination cursor is inconsistent"
-                    )
-                cursor = next_cursor
-        if len(found) != 1:
-            raise ProductAttemptReconciliationError(
-                "the Attempt does not select one exact process-use record"
+        try:
+            located = locate_task_process_use(
+                self._resources.invocations,
+                self._context.runtime_id,
+                self._context.owner_generation,
+                request.invocation_key,
+                self._generation_capsule,
             )
-        located = found[0]
+        except ProcessUseLookupError as error:
+            raise ProductAttemptReconciliationError(str(error)) from error
         if located.intent.profile_id != request.profile_id or request.profile_id not in {
             item.profile_id for item in located.capsule.profiles
         }:
@@ -201,16 +166,10 @@ class _ProcessBoundProof:
             return None
         if generation == self._context.owner_generation:
             recorded = self._owner.process.boot_id
-        else:
-            owner = self._resources.control.get_owner_revision(generation, 1)
-            if (
-                owner is None
-                or owner.identity.runtime_id != self._context.runtime_id
-                or owner.identity.generation != generation
-            ):
-                return None
-            recorded = owner.process.boot_id
-        return (recorded, current) if recorded != current else None
+            return (recorded, current) if recorded != current else None
+        return boot_change_since(
+            self._resources.control, self._context.runtime_id, generation, current
+        )
 
     async def resolve(self, request: ProcessBoundaryRequest) -> ProcessBoundaryProofV2:
         if (
@@ -231,7 +190,7 @@ class _ProcessBoundProof:
     def _resolve_boot_changed(
         self,
         request: ProcessBoundaryRequest,
-        located: _LocatedProcessUse,
+        located: LocatedProcessUse,
         boot: tuple[str, str],
     ) -> ProcessBoundaryProofV2:
         """A generation from an earlier host boot cannot have a live process scope."""
@@ -253,7 +212,7 @@ class _ProcessBoundProof:
         return proof
 
     async def _resolve_observed(
-        self, request: ProcessBoundaryRequest, located: _LocatedProcessUse
+        self, request: ProcessBoundaryRequest, located: LocatedProcessUse
     ) -> ProcessBoundaryProofV2:
         capsule = located.capsule
         retained: list[bool] = []

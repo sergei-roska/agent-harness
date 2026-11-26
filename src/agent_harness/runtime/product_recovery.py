@@ -40,8 +40,15 @@ from agent_harness.providers.codex.recovery_capsule import (
 from agent_harness.providers.codex.unit_stopper import RecoveryStopGuard
 from agent_harness.runtime.local import (
     LocalOwnerLock,
+    LocalProcessObservationError,
     observe_process,
+    read_current_boot_id,
     read_current_process_identity,
+)
+from agent_harness.runtime.product_process_use_generations import (
+    ProcessUseLookupError,
+    boot_change_since,
+    locate_task_process_use,
 )
 from agent_harness.runtime.product_resources import ProductRuntimeResources, _fake_quota_observer
 from agent_harness.runtime.product_scheduler import ProductProjectBinding
@@ -178,7 +185,6 @@ def _validate_process_bound_journal_scope(
     cursor: ProviderProcessUseCursor | None = None
     watermark: int | None = None
     seen_ids: set[str] = set()
-    seen_profiles: set[str] = set()
     process_use_profiles: dict[str, str] = {}
     while True:
         page = journal.list_process_uses(runtime_id, generation, limit=64, cursor=cursor)
@@ -198,7 +204,6 @@ def _validate_process_bound_journal_scope(
             ):
                 raise ValueError("process-use journal identity is outside the retained capsule")
             seen_ids.add(parent.process_use_id)
-            seen_profiles.add(parent.profile_id)
             process_use_profiles[parent.process_use_id] = parent.profile_id
         next_cursor = page.next_cursor
         if next_cursor is None:
@@ -215,8 +220,8 @@ def _validate_process_bound_journal_scope(
             raise ValueError("process-use journal cursor is inconsistent")
         watermark = next_cursor.snapshot_rowid
         cursor = next_cursor
-    if seen_profiles != profile_ids:
-        raise ValueError("a retained capsule profile has no process-use history")
+    # A profile without records never launched a provider process: the intent record is written
+    # before any launch, so there is nothing to recover for it.
     return process_use_profiles
 
 
@@ -338,6 +343,9 @@ def recover_abandoned_product_generation(
         async def recover_process_profiles() -> dict[str, frozenset[str]]:
             recovered_ids: dict[str, frozenset[str]] = {}
             for profile in process_bound_capsule.profiles:
+                if profile.profile_id not in process_use_profiles.values():
+                    recovered_ids[profile.profile_id] = frozenset()
+                    continue
                 result = await recover_profile_process_uses(
                     head.runtime_id,
                     owner.identity.generation,
@@ -448,6 +456,9 @@ def recover_abandoned_product_generation(
                                 "matching historical process use was not recovered in this pass"
                             )
                         matches.append((profile_id, process_use_id, parent.unit_name))
+                if not matches:
+                    authority._validate()
+                    return _older_generation_boundary_proof(resources, context, request)
                 if len(matches) != 1:
                     raise ValueError("exactly one current-pass Task process-use record is required")
                 matched_profile_id, matched_process_use_id, matched_unit_name = matches[0]
@@ -530,6 +541,60 @@ def recover_abandoned_product_generation(
                 "GLOBAL_UNSAFE", detail="recovery completion write failed"
             )
     return assessment
+
+
+def _older_generation_boundary_proof(
+    resources: ProductRuntimeResources,
+    context: ProcessBoundaryContext,
+    request: ProcessBoundaryRequest,
+) -> ProcessBoundaryProofV2:
+    """Prove an Attempt from an earlier owner generation empty by a host boot change.
+
+    Without a boot change nothing here observes that generation's process scope, so it stays
+    unproven.
+    """
+
+    def capsule_for(generation: int) -> RecoveryCapsuleV2 | None:
+        capsule = load_recovery_capsule(resources.invocations, context.runtime_id, generation)
+        return capsule if type(capsule) is RecoveryCapsuleV2 else None
+
+    try:
+        located = locate_task_process_use(
+            resources.invocations,
+            context.runtime_id,
+            context.owner_generation - 1,
+            request.invocation_key,
+            capsule_for,
+        )
+        try:
+            current_boot: str | None = read_current_boot_id()
+        except LocalProcessObservationError:
+            current_boot = None
+        boot = boot_change_since(
+            resources.control, context.runtime_id, located.generation, current_boot
+        )
+    except ProcessUseLookupError as error:
+        raise ValueError(str(error)) from error
+    if boot is None:
+        raise ValueError("the Attempt belongs to an earlier generation of the same host boot")
+    if located.intent.profile_id != request.profile_id or request.profile_id not in {
+        item.profile_id for item in located.capsule.profiles
+    }:
+        raise ValueError("the older-generation process use belongs to a different profile")
+    validate_process_use_record(
+        located.record,
+        located.capsule,
+        context.runtime_id,
+        located.generation,
+        request.profile_id,
+    )
+    return ProcessBoundaryProofV2(
+        request=request,
+        process_use_id=located.intent.process_use_id,
+        unit_name=located.intent.unit_name,
+        empty=True,
+        detail=f"BOOT_CHANGED:{boot[0]}:{boot[1]}",
+    )
 
 
 async def _scan_projects(
