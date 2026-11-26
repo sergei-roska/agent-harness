@@ -2,7 +2,7 @@
 
 > One screen per pass. Do not start a second screen until this one's gate is green.
 > Every cell in "Mockup behaviour" carries `file:line`. A claim without a citation
-> is not a finding, it is a guess — delete it.
+> is not a finding, it is a guess - delete it.
 
 ## Inventory
 
@@ -14,11 +14,11 @@ number the gate will check against.
 | 1 | | | |
 
 Controls in this screen: **N**
-Of those, never touched by a script: **M** — each needs a verdict below.
+Of those, never touched by a script: **M** - each needs a verdict below.
 
 ## Extraction
 
-One row per control. Columns 1–4 are derived from the source and are yours to
+One row per control. Columns 1-4 are derived from the source and are yours to
 verify, not to invent. Column 5 is the only one the user fills.
 
 | Control | Trigger | Mockup behaviour (`file:line`) | Required real behaviour | Undecided |
@@ -28,7 +28,7 @@ verify, not to invent. Column 5 is the only one the user fills.
 Rules for "Mockup behaviour":
 - Quote what the handler actually does, including the parts that are fake:
   a `setTimeout`, a canned string, an in-memory array push, an `alert`.
-- If nothing happens, write `no handler` — that is a finding, not a blank.
+- If nothing happens, write `no handler` - that is a finding, not a blank.
 - Never write what you assume the control is for. Write what the code does.
 
 Rules for "Required real behaviour":
@@ -51,7 +51,7 @@ List every behaviour on this screen that is fake in the mockup. Each one becomes
 a new requirement with no precedent to trace to, so each one needs a source
 before it can be called a contract.
 
-- [ ] …
+- [ ] ...
 
 ## Undecided
 
@@ -60,7 +60,7 @@ before it can be called a contract.
 | | | |
 
 Only genuine forks belong here: two readings that lead to materially different
-work. A question with an obvious default is not undecided — pick the default,
+work. A question with an obvious default is not undecided - pick the default,
 state it, move on.
 
 ## Gate
