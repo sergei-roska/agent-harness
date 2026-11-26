@@ -1940,6 +1940,9 @@
     const runBody = el('div', { className: 'fact-list' });
     if (run) {
       runBody.append(el('div', { className: 'detail-status' }, [el('strong', { text: 'State' }), productStatusBadge(run.state)]));
+      if (task.state === 'WAITING_FOR_APPROVAL' && run.state === 'RUNNING') {
+        runBody.append(el('p', { className: 'help', text: 'The Run stays open until you approve or reject the result below.' }));
+      }
       [['Run reference', run.run_id], ['Created', run.created_at], ['Updated', run.updated_at], ['Finished', run.finished_at || 'Not finished']].forEach(([label, value]) => runBody.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
     } else {
       runBody.append(el('p', { className: 'help', text: 'No current Run is retained for this Task.' }));

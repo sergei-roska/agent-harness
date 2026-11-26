@@ -309,6 +309,7 @@ def test_product_detail_renders_task_and_run_facts_without_claiming_artifact_ver
     ]
     assert "acceptance_criteria" in detail
     assert "detail.current_run" in detail
+    assert "The Run stays open until you approve or reject the result below." in detail
     assert "detail.artifacts" in detail
     assert "Metadata alone does not verify artifact bytes." in detail
     assert "The server checks recorded size and SHA-256 before sending a download." in detail
