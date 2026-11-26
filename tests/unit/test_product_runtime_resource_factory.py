@@ -1020,6 +1020,36 @@ def test_provider_runtime_settings_retain_bounded_developer_policy_records(
         product_resources.ProductProviderRuntimeConfigurationLoader(root).load()
 
 
+@pytest.mark.parametrize("timeout_seconds", [60, 900])
+def test_provider_runtime_rejects_command_timeout_at_or_above_client_limit(
+    timeout_seconds: int,
+) -> None:
+    policy = DeveloperToolPolicy(
+        project_id="project.alpha",
+        snapshot_id="snapshot.alpha",
+        files=WorkspaceFilePolicy(read_prefixes=("src",)),
+        commands=(
+            CommandSpec(
+                command_id="pytest-targets",
+                executable=Path("/usr/bin/gnutrue"),
+                arguments=(),
+                working_directory=Path("/workspace"),
+                timeout_seconds=timeout_seconds,
+            ),
+        ),
+    )
+    value = _provider_runtime_config()
+    settings = cast(dict[str, object], value["settings"])
+    settings["developer_policies"] = [json.loads(policy.policy_json)]
+
+    with pytest.raises(
+        product_resources.ProductProviderRuntimeConfigurationError,
+        match=r"^Developer policy command pytest-targets timeout_seconds "
+        r"must be less than server_request_timeout$",
+    ):
+        product_resources.parse_provider_runtime_payload(json.dumps(value).encode("ascii"))
+
+
 def _provider_policy_reader(
     root: Path, policy: DeveloperToolPolicy
 ) -> tuple[
