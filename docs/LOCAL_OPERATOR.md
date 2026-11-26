@@ -37,6 +37,10 @@ uv run --locked python -I -m agent_harness.control_plane.operator --state-root /
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-repository-read --input repository-read.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-stage --input profile.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-read --input profile-read.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-provider-settings-save --input provider-settings.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-provider-policy-add --input policy-add.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-profile-enable --input profile-enable.json
+uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-agent-save --input agent.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-preparation-status --input preparation-status.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-manifest-save --input manifest.json
 uv run --locked python -I -m agent_harness.control_plane.operator --state-root /absolute/product/root --runtime-id runtime.main product-manifest-read
@@ -164,6 +168,52 @@ fields. A disabled Profile is refused when building a Task snapshot. These
 commands do not enable the Profile, add a Role or Agent, create a snapshot or
 manifest, or make the Product root start-ready.
 
+### Provider settings, Developer policies, Agents and Profile enable
+
+These commands replace the one-off helpers a first live setup needed. Each takes one
+request file and prints one JSON envelope; they never call a provider.
+
+`product-provider-settings-save` creates `product-provider-runtime.json` (mode 0600,
+atomic no-replace). The request is `{"settings": {...}}` with the same settings object
+the file format holds (`codex_binary`, `profiles_root`, `path`, `busctl_binary`,
+`scope`, `client_limits`, optional `developer_policies`); the command adds the format
+and provider identity. An exact retry returns `unchanged`; different existing settings
+are refused (exit 4) and never replaced.
+
+`product-provider-policy-add` appends one Developer policy. The request is
+`{"policy": {...}, "expected_settings_sha256": "<digest>"}` where the digest is the
+current `settings_sha256` from the previous settings response. It is refused (exit 4)
+when the digest is stale, the file changed during the update, or a policy for the same
+`(project_id, snapshot_id)` pair already exists. Both commands run the existing
+provider-settings loader on the result before publishing and report `settings_sha256`
+and each policy `sha256` (use that value as `expected_developer_tool_policy_sha256` in
+`product-snapshot-build`).
+
+Both commands also refuse any executable that Codex recovery capsule capture would
+refuse: `codex_binary` (resolved), `busctl_binary`, `scope.systemd_run`,
+`scope.systemctl` and `scope.env_binary` must be canonical paths without symlinks,
+regular files with link count 1, safe execute permissions, owned by root or the
+current user. A refusal exits 2 with `data: {"field": "scope.env_binary"}` naming the
+setting. The rule is `capture_executable_identity` in
+`providers/codex/recovery_capsule.py`, shared with capsule capture.
+
+`product-agent-save` takes `{"agent": <CatalogAgent>, "expected_previous_revision":
+null | n}` and stores the Agent with the catalog's revision CAS (a new Agent is
+revision 1 with null; an update is revision n+1 with expected n). The response carries
+`result` (`created`, `updated` or `unchanged`) and the stored `agent` read back. The
+Role revision and Profile must already exist.
+
+`product-profile-enable` takes `{"profile_id": "..."}` and runs the same code as the
+Product API enable action. It is refused (exit 4, `PRODUCT_PROFILE_REFUSED`, with
+`data: {"refusal": "<code>"}`) unless the credential is ELIGIBLE, and while the profile
+is in use or the Product Runtime owner is active. It never changes credit use.
+
+`product-repository-save` also creates or verifies the Project's directories
+(`projects/<sha256(project_id)>/{workspaces,workspace-records,git-home}` and
+`runner-locks/<project_id>`, mode 0700, no replacement) after the catalog write and
+reports `project_directories` as `created` or `verified`. A retry of an unchanged save
+repeats the check, so an interrupted setup is completed by running the step again.
+
 ### Inspecting Product preparation status
 
 `product-preparation-status` reads one requested Project, its repository settings,
@@ -288,8 +338,8 @@ is available only on `product-runtime-start` and selects the owner-pinned
 Codex binary from the provider settings (resolved once to its real path). Replaying a live START requires the same option
 and the exact same immutable request. STOP does not need a provider selector.
 `product-snapshot-build` can project explicitly selected existing Agents and
-their already-approved Roles into the Project's enabled set. No command
-creates Role or Agent catalog definitions, approves a Role, repairs, or
+their already-approved Roles into the Project's enabled set. `product-agent-save`
+creates Agent definitions; no command approves a Role, repairs, or
 migrates Product resources. START targets
 the inspected `last_generation`; STOP targets the current owner generation.
 Inspect is a non-atomic observation. An absent or unresolved command response

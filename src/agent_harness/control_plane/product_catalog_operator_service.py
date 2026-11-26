@@ -11,36 +11,48 @@ import secrets
 import stat
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
 from agent_harness.contracts import ConfigurationSnapshot, GlobalInstructionBundle
 from agent_harness.contracts.common import OpaqueId
-from agent_harness.core.developer_tools import DeveloperToolPolicy
+from agent_harness.core.developer_tools import DeveloperToolError, DeveloperToolPolicy
 from agent_harness.core.product_snapshot import (
     ProductSnapshotBuild,
     build_product_snapshot,
     check_snapshot_provenance,
 )
+from agent_harness.providers.codex.identity import PROVIDER_ID
+from agent_harness.providers.codex.recovery_capsule import capture_executable_identity
 from agent_harness.runtime.product_resources import (
+    _PROVIDER_RUNTIME_FORMAT,
     _STORE_FORMATS,
     MAX_MANIFEST_BYTES,
+    MAX_PROVIDER_RUNTIME_BYTES,
     ProductManifestError,
     ProductProviderRuntimeConfigurationError,
     ProductProviderRuntimeConfigurationLoader,
+    ProductProviderRuntimeSettings,
     ProductResourceError,
     ProductRuntimeManifest,
     ProductRuntimeManifestLoader,
     _check_resource_directories,
+    _pairs_without_duplicates,
     _preflight_file,
     _preflight_sqlite,
     _read_manifest,
+    _read_provider_runtime_file,
+    _resource_directory_paths,
     _safe_root,
     _validate_companions,
     derive_product_runtime_paths,
+    parse_provider_runtime_payload,
 )
 from agent_harness.state.interfaces import SaveResult
 from agent_harness.state.product_catalog import (
+    CatalogAgent,
     CatalogProfile,
     ProductCatalogConflict,
     ProjectRepositoryRecord,
@@ -68,6 +80,18 @@ class ProductRepositoryServiceInvalidInput(ProductRepositoryServiceError):
 
 class ProductSnapshotMissingProject(ProductRepositoryServiceError):
     """The requested Project does not exist in the existing Product root."""
+
+
+class ProductProviderSettingsMissing(ProductRepositoryServiceError):
+    """The Product root has no provider settings file yet."""
+
+
+class ProductProviderSettingsRefused(ProductRepositoryServiceInvalidInput):
+    """Provider settings were refused; `field` names the offending setting, never its value."""
+
+    def __init__(self, message: str, field: str) -> None:
+        super().__init__(message)
+        self.field = field
 
 
 class ProductRepositoryService:
@@ -98,7 +122,8 @@ class ProductRepositoryService:
 
     def save_repository(
         self, record: ProjectRepositoryRecord, expected_settings_revision: int | None
-    ) -> SaveResult:
+    ) -> tuple[SaveResult, str]:
+        """Save the repository settings, then ensure the Project directories (idempotent)."""
         if not isinstance(record, ProjectRepositoryRecord):
             raise ProductRepositoryServiceInvalidInput("repository record is invalid")
         try:
@@ -109,7 +134,194 @@ class ProductRepositoryService:
             raise ProductRepositoryServiceInvalidInput("repository record is invalid") from error
         self._validate_existing_root(self._runtime_id)
         catalog = self._catalog()
-        return catalog.put_repository(valid_record, expected_settings_revision)
+        result = catalog.put_repository(valid_record, expected_settings_revision)
+        # Idempotent, so an UNCHANGED retry also repairs or verifies the Project directories.
+        return result, self.ensure_project_directories(valid_record.project_id)
+
+    def ensure_project_directories(self, project_id: str) -> str:
+        """Create or verify one Project's 0700 workspace and runner-lock directories.
+
+        Returns "created" when anything was created and "verified" otherwise. An existing path
+        that is not an owned 0700 directory is refused, never repaired.
+        """
+        try:
+            valid_id = _ID.validate_python(project_id, strict=True)
+        except (ValidationError, TypeError) as error:
+            raise ProductRepositoryServiceInvalidInput("project_id is invalid") from error
+        paths = derive_product_runtime_paths(self._root)
+        fixed = _resource_directory_paths(paths, ())
+        created = False
+        try:
+            # Insertion order puts each parent before its children.
+            for name, path in _resource_directory_paths(paths, (valid_id,)).items():
+                if name in fixed:
+                    continue
+                try:
+                    os.mkdir(path, 0o700)
+                except FileExistsError:
+                    continue
+                os.chmod(path, 0o700)
+                created = True
+            _check_resource_directories(paths, (valid_id,), allow_missing=False)
+        except (ProductResourceError, OSError) as error:
+            raise ProductRepositoryServicePathError(
+                "Project directories could not be created or verified"
+            ) from error
+        return "created" if created else "verified"
+
+    def save_agent(
+        self, record: CatalogAgent, expected_previous_revision: int | None
+    ) -> tuple[SaveResult, CatalogAgent]:
+        """Put one catalog Agent with the catalog's revision CAS and read it back."""
+        if not isinstance(record, CatalogAgent):
+            raise ProductRepositoryServiceInvalidInput("agent record is invalid")
+        try:
+            valid_record = CatalogAgent.model_validate(
+                record.model_dump(mode="python", warnings=False)
+            )
+        except (ValidationError, ValueError, TypeError) as error:
+            raise ProductRepositoryServiceInvalidInput("agent record is invalid") from error
+        self._validate_existing_root(self._runtime_id)
+        catalog = self._catalog()
+        result = catalog.put_agent(valid_record, expected_previous_revision)
+        stored = catalog.get_agent(valid_record.agent.agent_id)
+        if stored is None:
+            raise ProductRepositoryServicePathError("saved Agent did not read back")
+        return result, stored
+
+    def enable_profile(self, profile_id: str) -> dict[str, Any]:
+        """Enable a disabled Codex profile through the Product API's enable code path.
+
+        Refused unless the credential is ELIGIBLE, while the profile is in use, and while the
+        Product Runtime owner is active. Raises CodexProfileOperationRefused with a fixed code.
+        """
+        from agent_harness.control_plane.codex_profile_operations import (
+            CodexProfileOperations,
+            TerminalCommandLoginPort,
+        )
+
+        try:
+            valid_id = _ID.validate_python(profile_id, strict=True)
+        except (ValidationError, TypeError) as error:
+            raise ProductRepositoryServiceInvalidInput("profile_id is invalid") from error
+        self._validate_existing_root(self._runtime_id)
+        paths = derive_product_runtime_paths(self._root)
+        try:
+            observation = ProductProviderRuntimeConfigurationLoader(self._root).load()
+        except ProductProviderRuntimeConfigurationError as error:
+            raise ProductRepositoryServicePathError(
+                "Product provider settings are unavailable"
+            ) from error
+        resources = SimpleNamespace(
+            catalog=self._catalog(), provider_runtime_observation=observation
+        )
+        operations = CodexProfileOperations(
+            resources,
+            runtime_head_reader=SQLiteRuntimeControlStore(
+                paths.runtime_control,
+                self._runtime_id,
+                mode="PRODUCT_DISPATCH",
+                existing_only=True,
+            ),
+            verifier_factory=None,
+            login_port=TerminalCommandLoginPort(),
+        )
+        return operations.enable(valid_id)
+
+    def save_provider_settings(self, settings: dict[str, Any]) -> dict[str, Any]:
+        """Create product-provider-runtime.json from a settings object; never replaces it."""
+        document: dict[str, Any] = {
+            "format": _PROVIDER_RUNTIME_FORMAT,
+            "provider_id": PROVIDER_ID,
+            "settings": settings,
+        }
+        payload = _provider_payload(document)
+        parsed = _checked_provider_settings(document, payload)
+        self._validate_existing_root(self._runtime_id)
+        digest = hashlib.sha256(payload).hexdigest()
+        existing = self._provider_observation()
+        if existing is not None:
+            if existing.digest == digest:
+                return _provider_result("unchanged", existing.digest, parsed)
+            raise ProductCatalogConflict("different Product provider settings already exist")
+        try:
+            self._publish_file("product-provider-runtime.json", ".product-provider-", payload)
+        except FileExistsError:
+            raced = self._provider_observation()
+            if raced is not None and raced.digest == digest:
+                return _provider_result("unchanged", digest, parsed)
+            raise ProductCatalogConflict(
+                "different Product provider settings already exist"
+            ) from None
+        stored = self._provider_observation()
+        if stored is None or stored.digest != digest:
+            raise ProductRepositoryServicePathError("published provider settings did not verify")
+        return _provider_result("created", digest, parsed)
+
+    def add_developer_policy(
+        self, policy: dict[str, Any], expected_settings_sha256: str
+    ) -> dict[str, Any]:
+        """Append one Developer policy for a new Project/snapshot pair, with digest CAS."""
+        self._validate_existing_root(self._runtime_id)
+        current = self._read_provider_file()
+        if current is None:
+            raise ProductProviderSettingsMissing("provider settings do not exist")
+        payload, identity = current
+        previous_digest = hashlib.sha256(payload).hexdigest()
+        if previous_digest != expected_settings_sha256:
+            raise ProductCatalogConflict("provider settings changed since the expected digest")
+        try:
+            existing_settings = parse_provider_runtime_payload(payload)
+            document = json.loads(payload, object_pairs_hook=_pairs_without_duplicates)
+            new_policy = DeveloperToolPolicy.from_policy_json(_canonical_json(policy))
+        except (ProductProviderRuntimeConfigurationError, DeveloperToolError, ValueError) as error:
+            raise ProductProviderSettingsRefused(
+                "Developer policy or existing settings are invalid", "developer_policy"
+            ) from error
+        if any(
+            item.project_id == new_policy.project_id and item.snapshot_id == new_policy.snapshot_id
+            for item in existing_settings.developer_policies
+        ):
+            raise ProductCatalogConflict("a policy for this Project and snapshot already exists")
+        settings = document["settings"]
+        settings["developer_policies"] = [*settings.get("developer_policies", []), policy]
+        new_payload = _provider_payload(document)
+        parsed = _checked_provider_settings(document, new_payload)
+
+        def unchanged_since_read() -> None:
+            latest = self._read_provider_file()
+            if latest is None or latest[1] != identity or latest[0] != payload:
+                raise ProductCatalogConflict("provider settings changed during the update")
+
+        self._publish_file(
+            "product-provider-runtime.json",
+            ".product-provider-",
+            new_payload,
+            replace_if=unchanged_since_read,
+        )
+        stored = self._provider_observation()
+        new_digest = hashlib.sha256(new_payload).hexdigest()
+        if stored is None or stored.digest != new_digest:
+            raise ProductRepositoryServicePathError("updated provider settings did not verify")
+        return {
+            **_provider_result("added", new_digest, parsed),
+            "previous_settings_sha256": previous_digest,
+        }
+
+    def _read_provider_file(self) -> tuple[bytes, tuple[int, ...]] | None:
+        try:
+            return _read_provider_runtime_file(self._root, self._root_identity)
+        except ProductResourceError as error:
+            raise ProductRepositoryServicePathError("provider settings are unsafe") from error
+
+    def _provider_observation(self) -> Any:
+        try:
+            observation = ProductProviderRuntimeConfigurationLoader(self._root).load()
+        except ProductProviderRuntimeConfigurationError as error:
+            raise ProductRepositoryServicePathError(
+                "existing provider settings are invalid or unsafe"
+            ) from error
+        return None if observation.settings is None else observation
 
     def save_staged_profile(
         self, record: CatalogProfile, expected_settings_revision: int | None
@@ -363,13 +575,22 @@ class ProductRepositoryService:
         return payload, observation.manifest
 
     def _publish_manifest(self, payload: bytes) -> None:
+        self._publish_file("product-runtime.json", ".product-runtime-", payload)
+
+    def _publish_file(
+        self, name: str, temp_prefix: str, payload: bytes, *, replace_if: Any = None
+    ) -> None:
+        """Publish one 0600 root file atomically; `replace_if` replaces instead of no-replace.
+
+        When given, `replace_if` is called right before the rename and must raise to abort.
+        """
         if os.name != "posix" or not hasattr(os, "O_NOFOLLOW"):
             raise ProductRepositoryServicePathError(
-                "atomic Product manifest publication is unavailable"
+                "atomic Product file publication is unavailable"
             )
         root_fd = -1
         temp_fd = -1
-        temp_name = f".product-runtime-{secrets.token_hex(16)}.tmp"
+        temp_name = f"{temp_prefix}{secrets.token_hex(16)}.tmp"
         published = False
         try:
             root_fd = os.open(
@@ -393,19 +614,23 @@ class ProductRepositoryService:
                 or stat.S_IMODE(temp_info.st_mode) != 0o600
                 or temp_info.st_nlink != 1
             ):
-                raise ProductRepositoryServicePathError("temporary manifest is unsafe")
+                raise ProductRepositoryServicePathError("temporary file is unsafe")
             view = memoryview(payload)
             while view:
                 written = os.write(temp_fd, view)
                 if written <= 0:
-                    raise OSError("manifest write made no progress")
+                    raise OSError("file write made no progress")
                 view = view[written:]
             os.fsync(temp_fd)
             os.close(temp_fd)
             temp_fd = -1
             if _safe_root(self._root) != self._root_identity:
                 raise ProductRepositoryServicePathError("Product Runtime root identity changed")
-            _rename_file_noreplace(root_fd, temp_name, "product-runtime.json")
+            if replace_if is None:
+                _rename_file_noreplace(root_fd, temp_name, name)
+            else:
+                replace_if()
+                os.rename(temp_name, name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
             published = True
             os.fsync(root_fd)
         except FileExistsError:
@@ -414,7 +639,7 @@ class ProductRepositoryService:
             raise
         except OSError as error:
             raise ProductRepositoryServicePathError(
-                "Product manifest could not be published safely"
+                "Product file could not be published safely"
             ) from error
         finally:
             if temp_fd >= 0:
@@ -690,6 +915,84 @@ def _validate_existing_root(
         raise ProductRepositoryServicePathError("Product Runtime root is unavailable") from error
 
 
+def _canonical_json(value: object) -> str:
+    try:
+        return json.dumps(
+            value, ensure_ascii=True, allow_nan=False, separators=(",", ":"), sort_keys=True
+        )
+    except (TypeError, ValueError) as error:
+        raise ProductRepositoryServiceInvalidInput("request is not canonical JSON") from error
+
+
+def _provider_payload(document: dict[str, Any]) -> bytes:
+    try:
+        payload = json.dumps(
+            document, ensure_ascii=True, allow_nan=False, separators=(",", ":")
+        ).encode("ascii")
+    except (TypeError, ValueError) as error:
+        raise ProductRepositoryServiceInvalidInput(
+            "provider settings are not valid JSON"
+        ) from error
+    if len(payload) > MAX_PROVIDER_RUNTIME_BYTES:
+        raise ProductRepositoryServiceInvalidInput("provider settings exceed the size limit")
+    return payload
+
+
+def _checked_provider_settings(
+    document: dict[str, Any], payload: bytes
+) -> ProductProviderRuntimeSettings:
+    """Validate through the loader's parser, then apply the recovery-capsule executable rule."""
+    try:
+        settings = parse_provider_runtime_payload(payload)
+    except ProductProviderRuntimeConfigurationError as error:
+        raise ProductProviderSettingsRefused(
+            "provider settings failed validation", "settings"
+        ) from error
+    raw = document["settings"]
+    scope = settings.scope
+    runtime_uid = os.getuid()
+    # The loader resolves codex_binary and normalizes the other paths; require the written text
+    # of the rest to be canonical already, as the capsule does.
+    raw_scope = raw["scope"]
+    for field, raw_value in (
+        ("busctl_binary", raw["busctl_binary"]),
+        *((f"scope.{key}", raw_scope[key]) for key in ("systemd_run", "systemctl", "env_binary")),
+    ):
+        if str(Path(raw_value)) != raw_value:
+            raise ProductProviderSettingsRefused("executable path is not canonical", field)
+    for field, path in (
+        ("codex_binary", settings.codex_binary),
+        ("busctl_binary", settings.busctl_binary),
+        ("scope.systemd_run", scope.systemd_run),
+        ("scope.systemctl", scope.systemctl),
+        ("scope.env_binary", scope.env_binary),
+    ):
+        try:
+            capture_executable_identity(path, runtime_uid)
+        except (ValueError, OSError) as error:
+            raise ProductProviderSettingsRefused(
+                "executable would be refused by recovery capsule capture", field
+            ) from error
+    return settings
+
+
+def _provider_result(
+    result: str, digest: str, settings: ProductProviderRuntimeSettings
+) -> dict[str, Any]:
+    return {
+        "result": result,
+        "settings_sha256": digest,
+        "developer_policies": [
+            {
+                "project_id": policy.project_id,
+                "snapshot_id": policy.snapshot_id,
+                "sha256": policy.sha256,
+            }
+            for policy in settings.developer_policies
+        ],
+    }
+
+
 def _rename_file_noreplace(directory_fd: int, source: str, target: str) -> None:
     try:
         renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
@@ -725,4 +1028,6 @@ __all__ = [
     "ProductRepositoryServiceError",
     "ProductRepositoryServiceInvalidInput",
     "ProductRepositoryServicePathError",
+    "ProductProviderSettingsMissing",
+    "ProductProviderSettingsRefused",
 ]

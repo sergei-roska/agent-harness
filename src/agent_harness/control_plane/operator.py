@@ -22,12 +22,15 @@ from agent_harness.contracts.common import ContractModel, OpaqueId
 from agent_harness.contracts.configuration import ContentHash
 from agent_harness.contracts.execution import ReconciliationReason
 from agent_harness.contracts.runtime import RuntimeCommand
+from agent_harness.control_plane.codex_profile_operations import CodexProfileOperationRefused
 from agent_harness.control_plane.local_service import (
     LocalControlService,
     LocalControlServiceInvalidInput,
     LocalControlServicePathError,
 )
 from agent_harness.control_plane.product_catalog_operator_service import (
+    ProductProviderSettingsMissing,
+    ProductProviderSettingsRefused,
     ProductRepositoryService,
     ProductRepositoryServiceError,
     ProductRepositoryServiceInvalidInput,
@@ -60,6 +63,7 @@ from agent_harness.state.interfaces import (
     UnsupportedStorageFormat,
 )
 from agent_harness.state.product_catalog import (
+    CatalogAgent,
     CatalogEnablementRefused,
     CatalogProfile,
     CatalogReferenceError,
@@ -86,6 +90,10 @@ _OPERATIONS = (
     "product-repository-read",
     "product-profile-stage",
     "product-profile-read",
+    "product-profile-enable",
+    "product-provider-settings-save",
+    "product-provider-policy-add",
+    "product-agent-save",
     "product-preparation-status",
     "product-manifest-save",
     "product-manifest-read",
@@ -146,6 +154,24 @@ class _ProductProfileStage(ContractModel):
 
 class _ProductProfileRead(ContractModel):
     profile_id: OpaqueId
+
+
+class _ProductProfileEnable(ContractModel):
+    profile_id: OpaqueId
+
+
+class _ProductProviderSettingsSave(ContractModel):
+    settings: dict[str, Any]
+
+
+class _ProductProviderPolicyAdd(ContractModel):
+    policy: dict[str, Any]
+    expected_settings_sha256: ContentHash
+
+
+class _ProductAgentSave(ContractModel):
+    agent: CatalogAgent
+    expected_previous_revision: int | None = Field(strict=True, ge=1)
 
 
 class _ProductPreparationStatus(ContractModel):
@@ -314,6 +340,10 @@ def _validated_request(operation: str, raw: dict[str, Any], runtime_id: str) -> 
         "product-repository-read": _ProductRepositoryRead,
         "product-profile-stage": _ProductProfileStage,
         "product-profile-read": _ProductProfileRead,
+        "product-profile-enable": _ProductProfileEnable,
+        "product-provider-settings-save": _ProductProviderSettingsSave,
+        "product-provider-policy-add": _ProductProviderPolicyAdd,
+        "product-agent-save": _ProductAgentSave,
         "product-preparation-status": _ProductPreparationStatus,
         "product-manifest-save": _ProductManifestSave,
         "product-snapshot-build": _ProductSnapshotBuild,
@@ -521,8 +551,10 @@ def _product_catalog_data_for(
     operation: str, service: ProductRepositoryService, model: ContractModel
 ) -> tuple[str, Any, int]:
     if isinstance(model, _ProductRepositorySave):
-        result = service.save_repository(model.repository, model.expected_settings_revision)
-        return "OK", {"result": result.value}, 0
+        result, directories = service.save_repository(
+            model.repository, model.expected_settings_revision
+        )
+        return "OK", {"result": result.value, "project_directories": directories}, 0
     if isinstance(model, _ProductRepositoryRead):
         repository = service.get_repository(model.project_id)
         if repository is None:
@@ -531,6 +563,27 @@ def _product_catalog_data_for(
     if isinstance(model, _ProductProfileStage):
         result = service.save_staged_profile(model.profile, model.expected_settings_revision)
         return "OK", {"result": result.value}, 0
+    if isinstance(model, _ProductProfileEnable):
+        return "OK", service.enable_profile(model.profile_id), 0
+    if isinstance(model, _ProductProviderSettingsSave):
+        try:
+            return "OK", service.save_provider_settings(model.settings), 0
+        except ProductProviderSettingsMissing:
+            return "NOT_FOUND", None, 3
+    if isinstance(model, _ProductProviderPolicyAdd):
+        try:
+            return (
+                "OK",
+                service.add_developer_policy(model.policy, model.expected_settings_sha256),
+                0,
+            )
+        except ProductProviderSettingsMissing:
+            return "NOT_FOUND", None, 3
+    if isinstance(model, _ProductAgentSave):
+        agent_result, stored_agent = service.save_agent(
+            model.agent, model.expected_previous_revision
+        )
+        return "OK", {"result": agent_result.value, "agent": _json(stored_agent)}, 0
     if isinstance(model, _ProductProfileRead):
         profile = service.get_staged_profile(model.profile_id)
         if profile is None:
@@ -588,6 +641,7 @@ _MESSAGES = {
     "PRODUCT_PROVISION_REFUSED": "Product infrastructure provisioning was refused or failed.",
     "PRODUCT_REPOSITORY_REFUSED": "Product repository settings were refused.",
     "PRODUCT_ATTEMPT_REFUSED": "The Product Attempt reconciliation was refused.",
+    "PRODUCT_PROFILE_REFUSED": "The Product profile action was refused.",
     "OUTPUT_LIMIT": "The response exceeds the output limit.",
     "INTERNAL_ERROR": "The operation failed unexpectedly.",
 }
@@ -606,6 +660,8 @@ def _error_code(error: Exception) -> str:
         return "PRODUCT_PROVISION_REFUSED"
     if isinstance(error, ProductAttemptReconciliationError):
         return "PRODUCT_ATTEMPT_REFUSED"
+    if isinstance(error, CodexProfileOperationRefused):
+        return "PRODUCT_PROFILE_REFUSED"
     if isinstance(error, ProductRepositoryServicePathError):
         return "UNSAFE_STATE"
     if isinstance(error, ProductRepositoryServiceInvalidInput):
@@ -648,6 +704,15 @@ def _error_code(error: Exception) -> str:
     if isinstance(error, EmptyOwnerSpawnError):
         return "SPAWN_FAILED"
     return "INTERNAL_ERROR"
+
+
+def _refusal_detail(error: Exception) -> dict[str, str] | None:
+    """Fixed refusal identifiers only: a profile refusal code or the offending setting name."""
+    if isinstance(error, CodexProfileOperationRefused):
+        return {"refusal": error.code}
+    if isinstance(error, ProductProviderSettingsRefused):
+        return {"field": error.field}
+    return None
 
 
 def _envelope(operation: str | None, status: str, data: Any, error: str | None) -> dict[str, Any]:
@@ -751,6 +816,10 @@ def main(argv: list[str] | None = None) -> int:
         elif operation in (
             "product-profile-stage",
             "product-profile-read",
+            "product-profile-enable",
+            "product-provider-settings-save",
+            "product-provider-policy-add",
+            "product-agent-save",
             "product-preparation-status",
             "product-manifest-save",
             "product-snapshot-build",
@@ -807,9 +876,11 @@ def main(argv: list[str] | None = None) -> int:
             exit_code = 4
         elif code == "PRODUCT_ATTEMPT_REFUSED":
             exit_code = 7
+        elif code == "PRODUCT_PROFILE_REFUSED":
+            exit_code = 4
         else:
             exit_code = 5
-        return _write(_envelope(operation, "ERROR", None, code)) or exit_code
+        return _write(_envelope(operation, "ERROR", _refusal_detail(error), code)) or exit_code
 
 
 if __name__ == "__main__":

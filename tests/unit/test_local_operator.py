@@ -656,14 +656,20 @@ def test_product_repository_operator_authors_roleless_project_configuration(
         "expected_settings_revision": None,
     }
     status, response, _, _ = invoke(root, "product-repository-save", save_request)
-    assert status == 0 and response["data"] == {"result": "created"}
+    assert status == 0 and response["data"] == {
+        "result": "created",
+        "project_directories": "created",
+    }
     status, response, _, _ = invoke(
         root, "product-repository-read", {"project_id": "project.operator"}
     )
     assert status == 0 and response["data"] == encoded(repository)
 
     status, response, _, _ = invoke(root, "product-repository-save", save_request)
-    assert status == 0 and response["data"] == {"result": "unchanged"}
+    assert status == 0 and response["data"] == {
+        "result": "unchanged",
+        "project_directories": "verified",
+    }
     stale = repository.model_copy(update={"settings_revision": 2, "base_branch": "next"})
     status, response, _, _ = invoke(
         root,
