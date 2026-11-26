@@ -774,12 +774,16 @@ verified active exact units through a caller-supplied guard, observes the empty 
 then holds the exact profile lock through final per-record observations, full profile inventory,
 and `PROVEN_EMPTY` appends. The caller must hold the Runtime recovery fence; this code grants no
 Runtime authority. Recovery-only Product wiring now runs this coordinator for an existing
-`CODEX_PROCESS_BOUND_V1` owner before Project scans, validates every generation journal page against
-the retained capsule's profile set, and fails closed if any capsule profile has no record. New
+`CODEX_PROCESS_BOUND_V1` owner before Project scans and validates every generation journal page against
+the retained capsule's profile set. A capsule profile with no record is recovered as empty, because
+every launch journals its intent first; a stray unit in such a profile still blocks the next launch. New
 ordinary startup claims still select only `FIXED_FAKE_V1`; provider dispatch, live recovery and M2
 exit remain open. Product passes the exact typed resolver to Task reconciliation after every
 profile coordinator succeeds; the resolver revalidates the owner fence, complete generation journal and full invocation
-key, and only proves a unique terminal Task intent returned by the current recovery pass. A Product
+key, and proves a unique terminal Task intent returned by the current recovery pass, or, for an
+Attempt from an earlier owner generation, its unique intent in that generation when the host has
+rebooted since that generation's owner started (no process survives a reboot). An earlier
+generation in the same boot still fences recovery. A Product
 resolver test invokes that port with a mocked scan, while a separate test checks `_scan_projects`
 routes the port into ProductRunner. Ordinary process-bound startup selection and end-to-end Codex
 Task restart remain open. The process-bound private child candidate dispatched one fixed fake Task to
