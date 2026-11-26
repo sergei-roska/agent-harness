@@ -1,0 +1,734 @@
+{
+  "root": "/home/sr/Projects/Workspace/agent-harness/artifacts/dashboard",
+  "screens": [
+    {
+      "screen": "board.html",
+      "kind": "tabs",
+      "path": "tabs/board.html",
+      "ids": [
+        "board-role-filter",
+        "board-search",
+        "btn-view-role",
+        "btn-view-status",
+        "cards-backlog",
+        "cards-closed",
+        "cards-in_progress",
+        "cards-needs_attention",
+        "cards-pending",
+        "count-backlog",
+        "count-closed",
+        "count-in_progress",
+        "count-needs_attention",
+        "count-pending",
+        "role-view-container",
+        "status-view-container",
+        "tab-board"
+      ],
+      "data_attrs": [
+        "data-col=backlog",
+        "data-col=closed",
+        "data-col=in_progress",
+        "data-col=needs_attention",
+        "data-col=pending"
+      ]
+    },
+    {
+      "screen": "connections.html",
+      "kind": "tabs",
+      "path": "tabs/connections.html",
+      "ids": [
+        "btn-add-provider",
+        "providers-grid",
+        "role-defaults-body",
+        "tab-connections"
+      ],
+      "data_attrs": []
+    },
+    {
+      "screen": "decisions.html",
+      "kind": "tabs",
+      "path": "tabs/decisions.html",
+      "ids": [
+        "adr-count",
+        "adr-list",
+        "escalation-count",
+        "escalation-list",
+        "tab-decisions"
+      ],
+      "data_attrs": []
+    },
+    {
+      "screen": "docs.html",
+      "kind": "tabs",
+      "path": "tabs/docs.html",
+      "ids": [
+        "active-doc-title",
+        "btn-copy-doc",
+        "btn-toggle-raw",
+        "doc-viewer-content",
+        "docs-list",
+        "tab-docs"
+      ],
+      "data_attrs": []
+    },
+    {
+      "screen": "monitor.html",
+      "kind": "tabs",
+      "path": "tabs/monitor.html",
+      "ids": [
+        "btn-clear-logs",
+        "monitor-level-filter",
+        "monitor-logs",
+        "monitor-role-filter",
+        "monitor-type-filter",
+        "tab-monitor"
+      ],
+      "data_attrs": []
+    },
+    {
+      "screen": "pipelines.html",
+      "kind": "tabs",
+      "path": "tabs/pipelines.html",
+      "ids": [
+        "pipelines-container",
+        "tab-pipelines"
+      ],
+      "data_attrs": []
+    },
+    {
+      "screen": "approval.html",
+      "kind": "modals",
+      "path": "modals/approval.html",
+      "ids": [
+        "m3-category-badge",
+        "m3-dynamic-body",
+        "m3-dynamic-footer",
+        "m3-modal-title",
+        "modal-approval"
+      ],
+      "data_attrs": [
+        "data-close=modal-approval"
+      ]
+    },
+    {
+      "screen": "battlepass.html",
+      "kind": "modals",
+      "path": "modals/battlepass.html",
+      "ids": [
+        "btn-buy-battlepass",
+        "btn-claim-daily-xp",
+        "modal-battlepass"
+      ],
+      "data_attrs": [
+        "data-close=modal-battlepass"
+      ]
+    },
+    {
+      "screen": "provider-create.html",
+      "kind": "modals",
+      "path": "modals/provider-create.html",
+      "ids": [
+        "advanced-chevron",
+        "btn-oauth-authorize",
+        "btn-submit-add-provider",
+        "btn-test-provider-connection",
+        "btn-toggle-key-visibility",
+        "btn-toggle-provider-advanced",
+        "form-add-provider",
+        "method-option-api",
+        "method-option-oauth",
+        "method-segmented-group",
+        "modal-add-provider",
+        "oauth-status-text",
+        "provider-api-key",
+        "provider-custom-headers",
+        "provider-custom-model",
+        "provider-edit-id",
+        "provider-endpoint-input",
+        "provider-modal-title",
+        "provider-model-select",
+        "provider-name-error",
+        "provider-name-input",
+        "provider-oauth-profile",
+        "provider-preset-grid",
+        "provider-tag-input",
+        "provider-test-result",
+        "provider-timeout-input",
+        "section-api-fields",
+        "section-oauth-fields",
+        "section-provider-advanced"
+      ],
+      "data_attrs": [
+        "data-close=modal-add-provider",
+        "data-preset=claude",
+        "data-preset=codex",
+        "data-preset=custom",
+        "data-preset=deepseek",
+        "data-preset=gemini",
+        "data-preset=groq",
+        "data-preset=lmstudio",
+        "data-preset=mistral",
+        "data-preset=ollama",
+        "data-preset=openrouter",
+        "data-preset=qwen",
+        "data-preset=together",
+        "data-preset=xai"
+      ]
+    },
+    {
+      "screen": "ticket-create.html",
+      "kind": "modals",
+      "path": "modals/ticket-create.html",
+      "ids": [
+        "btn-browse-attachments",
+        "btn-submit-ticket",
+        "btn-ticket-form-view-details",
+        "form-add-ticket",
+        "modal-add-ticket",
+        "modal-ticket-form-title",
+        "ticket-ac-input",
+        "ticket-attachments-input",
+        "ticket-attachments-preview",
+        "ticket-confluence",
+        "ticket-desc-input",
+        "ticket-edit-id",
+        "ticket-figma",
+        "ticket-jira-issue",
+        "ticket-jira-parents",
+        "ticket-priority",
+        "ticket-role",
+        "ticket-status-input",
+        "ticket-title-input"
+      ],
+      "data_attrs": [
+        "data-close=modal-add-ticket"
+      ]
+    },
+    {
+      "screen": "ticket-detail.html",
+      "kind": "modals",
+      "path": "modals/ticket-detail.html",
+      "ids": [
+        "m1-ac-wrapper",
+        "m1-attempts",
+        "m1-attempts-body",
+        "m1-btn-cancel",
+        "m1-btn-edit-ticket",
+        "m1-btn-pause",
+        "m1-btn-pause-icon",
+        "m1-btn-pause-text",
+        "m1-btn-return-backlog",
+        "m1-btn-stop",
+        "m1-created-text",
+        "m1-files-wrapper",
+        "m1-links-wrapper",
+        "m1-metric-cache",
+        "m1-metric-cache-sub",
+        "m1-metric-cost",
+        "m1-metric-cost-sub",
+        "m1-metric-runs",
+        "m1-metric-runs-sub",
+        "m1-metric-tokens",
+        "m1-metric-tokens-sub",
+        "m1-metrics",
+        "m1-metrics-role-body",
+        "m1-overview",
+        "m1-priority-text",
+        "m1-role-breakdown-count",
+        "m1-role-progress-bar",
+        "m1-role-text",
+        "m1-runlog",
+        "m1-runlog-list",
+        "m1-status-badge",
+        "m1-ticket-ac",
+        "m1-ticket-desc",
+        "m1-ticket-title",
+        "m1-title",
+        "m1-turns",
+        "m1-turns-list",
+        "modal-ticket-detail"
+      ],
+      "data_attrs": [
+        "data-close=modal-ticket-detail",
+        "data-subtab=m1-attempts",
+        "data-subtab=m1-metrics",
+        "data-subtab=m1-overview",
+        "data-subtab=m1-runlog",
+        "data-subtab=m1-turns"
+      ]
+    }
+  ],
+  "scripts": [
+    {
+      "script": "js/app.js",
+      "functions": [
+        "initApp"
+      ],
+      "listeners": 2,
+      "event_types": [
+        "DOMContentLoaded",
+        "click"
+      ],
+      "touches_ids": [
+        "board-role-filter",
+        "monitor-role-filter",
+        "ticket-role"
+      ],
+      "selectors": [
+        "[data-close]"
+      ]
+    },
+    {
+      "script": "js/state.js",
+      "functions": [
+        "escapeHtml",
+        "formatInlineMd",
+        "formatModelChip",
+        "formatModelName",
+        "getLastModelAttempt",
+        "getRoleTicketCounts",
+        "getStatusGroup",
+        "renderMarkdown"
+      ],
+      "listeners": 0,
+      "event_types": [],
+      "touches_ids": [],
+      "selectors": []
+    },
+    {
+      "script": "js/theme.js",
+      "functions": [
+        "applyTheme",
+        "initTheme"
+      ],
+      "listeners": 1,
+      "event_types": [
+        "click"
+      ],
+      "touches_ids": [
+        "btn-theme-toggle",
+        "theme-icon"
+      ],
+      "selectors": []
+    },
+    {
+      "script": "js/tabs/board.js",
+      "functions": [
+        "createTicketCardHTML",
+        "initBoardEvents",
+        "renderBoard",
+        "setupDragAndDrop"
+      ],
+      "listeners": 10,
+      "event_types": [
+        "change",
+        "click",
+        "dragend",
+        "dragleave",
+        "dragover",
+        "dragstart",
+        "drop",
+        "input"
+      ],
+      "touches_ids": [
+        "board-role-filter",
+        "board-search",
+        "btn-view-role",
+        "btn-view-status",
+        "role-view-container",
+        "status-view-container"
+      ],
+      "selectors": [
+        "#status-view-container .board-column",
+        ".ticket-card"
+      ]
+    },
+    {
+      "script": "js/tabs/connections.js",
+      "functions": [
+        "getProviderIcon",
+        "renderConnections"
+      ],
+      "listeners": 7,
+      "event_types": [
+        "change",
+        "click"
+      ],
+      "touches_ids": [
+        "providers-grid",
+        "role-defaults-body"
+      ],
+      "selectors": [
+        ".btn-connect",
+        ".btn-disconnect",
+        ".btn-reauth",
+        ".btn-remove-provider",
+        ".role-model-select",
+        ".role-provider-select",
+        ".role-tier-select"
+      ]
+    },
+    {
+      "script": "js/tabs/decisions.js",
+      "functions": [
+        "renderDecisionsAndEscalations"
+      ],
+      "listeners": 1,
+      "event_types": [
+        "click"
+      ],
+      "touches_ids": [
+        "adr-count",
+        "adr-list",
+        "escalation-count",
+        "escalation-list"
+      ],
+      "selectors": [
+        ".escalation-card"
+      ]
+    },
+    {
+      "script": "js/tabs/docs.js",
+      "functions": [
+        "initDocsEvents",
+        "renderDocs"
+      ],
+      "listeners": 3,
+      "event_types": [
+        "click"
+      ],
+      "touches_ids": [
+        "active-doc-title",
+        "btn-copy-doc",
+        "btn-toggle-raw",
+        "doc-viewer-content",
+        "docs-list"
+      ],
+      "selectors": [
+        ".doc-item"
+      ]
+    },
+    {
+      "script": "js/tabs/monitor.js",
+      "functions": [
+        "initMonitorEvents",
+        "renderLogs"
+      ],
+      "listeners": 4,
+      "event_types": [
+        "change",
+        "click"
+      ],
+      "touches_ids": [
+        "btn-clear-logs",
+        "monitor-level-filter",
+        "monitor-logs",
+        "monitor-role-filter",
+        "monitor-type-filter"
+      ],
+      "selectors": []
+    },
+    {
+      "script": "js/tabs/pipelines.js",
+      "functions": [
+        "renderPipelines"
+      ],
+      "listeners": 0,
+      "event_types": [],
+      "touches_ids": [
+        "pipelines-container"
+      ],
+      "selectors": []
+    },
+    {
+      "script": "js/modals/approval.js",
+      "functions": [
+        "attachEscalationModalEvents",
+        "getModalTitleForType",
+        "handleEscalationResolution",
+        "initApprovalEvents",
+        "openApprovalModal",
+        "renderEscalationModalBody",
+        "renderEscalationModalFooter"
+      ],
+      "listeners": 6,
+      "event_types": [
+        "click"
+      ],
+      "touches_ids": [
+        "btn-copy-command",
+        "btn-escalation-confirm",
+        "btn-escalation-deny",
+        "btn-toggle-secret-visibility",
+        "m3-category-badge",
+        "m3-cb-prompt",
+        "m3-cmd-env",
+        "m3-command-payload",
+        "m3-decision-notes",
+        "m3-dynamic-body",
+        "m3-dynamic-footer",
+        "m3-modal-title",
+        "m3-pm-clarifications",
+        "m3-record-adr",
+        "m3-scope-notes",
+        "m3-sec-duration",
+        "m3-sec-justification",
+        "m3-secret-value",
+        "modal-approval"
+      ],
+      "selectors": [
+        "#m3-cb-strategies .esc-option-card.selected",
+        "#m3-fork-options .esc-option-card.selected",
+        "#m3-scope-options .esc-option-card.selected",
+        ".esc-option-card"
+      ]
+    },
+    {
+      "script": "js/modals/battlepass.js",
+      "functions": [
+        "initBattlepassEvents"
+      ],
+      "listeners": 3,
+      "event_types": [
+        "click"
+      ],
+      "touches_ids": [
+        "btn-buy-battlepass",
+        "btn-claim-daily-xp",
+        "btn-open-battlepass",
+        "modal-battlepass"
+      ],
+      "selectors": []
+    },
+    {
+      "script": "js/modals/provider-modal.js",
+      "functions": [
+        "initProviderModalEvents",
+        "openProviderModalForEdit",
+        "populatePresetData",
+        "setConnectionMethod",
+        "validateProviderName"
+      ],
+      "listeners": 11,
+      "event_types": [
+        "blur",
+        "click",
+        "input",
+        "submit"
+      ],
+      "touches_ids": [
+        "advanced-chevron",
+        "btn-add-provider",
+        "btn-oauth-authorize",
+        "btn-submit-add-provider",
+        "btn-test-provider-connection",
+        "btn-toggle-key-visibility",
+        "btn-toggle-provider-advanced",
+        "form-add-provider",
+        "method-option-api",
+        "method-option-oauth",
+        "modal-add-provider",
+        "oauth-status-text",
+        "provider-api-key",
+        "provider-custom-model",
+        "provider-edit-id",
+        "provider-endpoint-input",
+        "provider-modal-title",
+        "provider-model-select",
+        "provider-name-error",
+        "provider-name-input",
+        "provider-oauth-profile",
+        "provider-preset-grid",
+        "provider-tag-input",
+        "provider-test-result",
+        "section-api-fields",
+        "section-oauth-fields",
+        "section-provider-advanced"
+      ],
+      "selectors": [
+        ".preset-card"
+      ]
+    },
+    {
+      "script": "js/modals/ticket-modal.js",
+      "functions": [
+        "calculateFallbackMetrics",
+        "initTicketCreateEvents",
+        "initTicketDetailEvents",
+        "openTicketCreateModal",
+        "openTicketDetailModal",
+        "openTicketEditModal",
+        "renderAttachmentChips",
+        "renderTicketMetrics"
+      ],
+      "listeners": 13,
+      "event_types": [
+        "change",
+        "click",
+        "input",
+        "submit"
+      ],
+      "touches_ids": [
+        "btn-browse-attachments",
+        "btn-open-new-ticket",
+        "btn-submit-ticket",
+        "btn-ticket-form-view-details",
+        "form-add-ticket",
+        "m1-ac-wrapper",
+        "m1-attempts-body",
+        "m1-btn-cancel",
+        "m1-btn-edit-ticket",
+        "m1-btn-pause",
+        "m1-btn-pause-icon",
+        "m1-btn-pause-text",
+        "m1-btn-return-backlog",
+        "m1-btn-stop",
+        "m1-created-text",
+        "m1-files-wrapper",
+        "m1-links-wrapper",
+        "m1-metric-cache",
+        "m1-metric-cache-sub",
+        "m1-metric-cost",
+        "m1-metric-cost-sub",
+        "m1-metric-runs",
+        "m1-metric-runs-sub",
+        "m1-metric-tokens",
+        "m1-metric-tokens-sub",
+        "m1-metrics-role-body",
+        "m1-overview",
+        "m1-priority-text",
+        "m1-role-breakdown-count",
+        "m1-role-progress-bar",
+        "m1-role-text",
+        "m1-runlog-list",
+        "m1-status-badge",
+        "m1-ticket-ac",
+        "m1-ticket-desc",
+        "m1-ticket-title",
+        "m1-title",
+        "m1-turns-list",
+        "modal-add-ticket",
+        "modal-ticket-detail",
+        "modal-ticket-form-title",
+        "ticket-ac-input",
+        "ticket-attachments-input",
+        "ticket-attachments-preview",
+        "ticket-confluence",
+        "ticket-desc-input",
+        "ticket-edit-id",
+        "ticket-figma",
+        "ticket-jira-issue",
+        "ticket-jira-parents",
+        "ticket-priority",
+        "ticket-role",
+        "ticket-status-input",
+        "ticket-title-input"
+      ],
+      "selectors": [
+        "#modal-ticket-detail .sub-tab-btn",
+        "#modal-ticket-detail .sub-tab-pane",
+        ".btn-remove-attachment",
+        ".sub-tab-btn",
+        ".sub-tab-pane"
+      ]
+    },
+    {
+      "script": "js/layout/header.js",
+      "functions": [
+        "initTabRouting"
+      ],
+      "listeners": 1,
+      "event_types": [
+        "click"
+      ],
+      "touches_ids": [],
+      "selectors": [
+        ".tab-btn",
+        ".tab-pane"
+      ]
+    },
+    {
+      "script": "js/layout/sidebar.js",
+      "functions": [
+        "initSidebarEvents",
+        "renderSidebarRoles"
+      ],
+      "listeners": 6,
+      "event_types": [
+        "change",
+        "click"
+      ],
+      "touches_ids": [
+        "board-role-filter",
+        "btn-close-sidebar",
+        "btn-menu-toggle",
+        "btn-toggle-sidebar-collapse",
+        "main-sidebar",
+        "roles-list-container",
+        "sidebar-overlay"
+      ],
+      "selectors": [
+        ".role-card",
+        ".role-toggle"
+      ]
+    }
+  ],
+  "totals": {
+    "screens": 11,
+    "ids": 134,
+    "scripts": 15,
+    "functions": 47,
+    "listeners": 68
+  },
+  "ids_never_referenced_in_js": [
+    "cards-backlog",
+    "cards-closed",
+    "cards-in_progress",
+    "cards-needs_attention",
+    "cards-pending",
+    "count-backlog",
+    "count-closed",
+    "count-in_progress",
+    "count-needs_attention",
+    "count-pending",
+    "m1-attempts",
+    "m1-metrics",
+    "m1-runlog",
+    "m1-turns",
+    "method-segmented-group",
+    "provider-custom-headers",
+    "provider-timeout-input",
+    "tab-board",
+    "tab-connections",
+    "tab-decisions",
+    "tab-docs",
+    "tab-monitor",
+    "tab-pipelines"
+  ],
+  "ids_referenced_but_undeclared": [
+    "btn-close-sidebar",
+    "btn-copy-command",
+    "btn-escalation-confirm",
+    "btn-escalation-deny",
+    "btn-menu-toggle",
+    "btn-open-battlepass",
+    "btn-open-new-ticket",
+    "btn-theme-toggle",
+    "btn-toggle-secret-visibility",
+    "btn-toggle-sidebar-collapse",
+    "m3-cb-prompt",
+    "m3-cmd-env",
+    "m3-command-payload",
+    "m3-decision-notes",
+    "m3-pm-clarifications",
+    "m3-record-adr",
+    "m3-scope-notes",
+    "m3-sec-duration",
+    "m3-sec-justification",
+    "m3-secret-value",
+    "main-sidebar",
+    "roles-list-container",
+    "sidebar-overlay",
+    "theme-icon"
+  ]
+}
