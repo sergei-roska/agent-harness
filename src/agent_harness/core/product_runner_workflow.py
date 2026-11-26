@@ -490,7 +490,6 @@ class ReviewerWorkflowMixin:
                 prior = (
                     "\n".join(text for n in range(1, number) if (text := findings_of(n))) or "none"
                 )
-                request_sha = records[request_artifact_id(number)].content_sha256
                 return (
                     f"Review request (canonical JSON):\n{request_bytes.decode('ascii')}\n\n"
                     f"Developer change report under review:\nBranch: {change.branch_name}\n"
@@ -498,14 +497,15 @@ class ReviewerWorkflowMixin:
                     f"Final message:\n{change.final_message}\n\n"
                     f"Earlier Reviewer/Tester findings:\n{prior}\n\n"
                     "Return exactly one JSON object as your final message and nothing else, "
-                    "with the keys verdict (APPROVE or REJECT), round_number, request_sha256, "
-                    "result_sha256, head_commit, findings (list of objects with severity, "
-                    "criterion, evidence, reason), checks_reviewed (list of text), "
-                    "criterion_evidence (list of objects with criterion, evidence) and limits "
-                    "(list of text). Echo exactly: "
-                    f"round_number={number}, request_sha256={request_sha}, "
-                    f"result_sha256={request.result.sha256}, "
-                    f"head_commit={request.result.head_commit}."
+                    "with the keys verdict (APPROVE or REJECT), round_number, findings "
+                    "(list of objects with severity, criterion, evidence, reason), "
+                    "checks_reviewed (list of text), criterion_evidence (list of objects with "
+                    "criterion, evidence) and limits (list of text). "
+                    f"Echo round_number={number}.\n"
+                    "Run the Project's configured checks named in the Project instructions "
+                    "yourself with harness_run_command, report their actual outcomes in "
+                    "checks_reviewed, and use your command results as evidence. Do not reject "
+                    "solely because the Developer's command logs are not attached."
                 )
             handoffs = [n for n in (2, 1) if handoff_artifact_id("TO_DEVELOPER", n) in records]
             if not handoffs:

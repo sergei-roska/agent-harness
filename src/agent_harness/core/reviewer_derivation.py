@@ -222,13 +222,8 @@ def evaluate_reviewer_output(
         output = parse_reviewer_output(message)
     except (ValueError, TypeError):
         return diagnostic("MALFORMED", "the final message is not a valid report object")
-    if (
-        output.round_number != request.round_number
-        or output.request_sha256 != request_sha256
-        or output.result_sha256 != request.result.sha256
-        or output.head_commit != request.result.head_commit
-    ):
-        return diagnostic("MISMATCH", "the report does not bind the stored request and result")
+    if output.round_number != request.round_number:
+        return diagnostic("MISMATCH", "the report round does not match the stored request")
     return ReviewerReportDocument(
         project_id=request.project_id,
         task_id=request.task_id,

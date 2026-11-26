@@ -112,8 +112,9 @@ history:
 5. Create the Reviewer/Tester Attempt from the Task's pinned snapshot. The request artifact and exact
    read-only result snapshot are the inputs. Dispatch remains behind the existing owner, Task lock,
    process-use, authorization and invocation-journal gates.
-6. After a settled successful Reviewer Attempt, validate that its canonical report binds the same
-   Task, Run, round, Role revision, request artifact, result reference, result digest and head commit.
+6. After a settled successful Reviewer Attempt, validate the round in the response and use the
+   runner's stored Task, Run, Role revision, request artifact, result reference, result digest
+   and head commit to bind the canonical report, ignoring any echoed request or result identities.
    The report carries exactly one APPROVE or REJECT verdict, criterion-linked findings, reviewed
    checks, criterion-to-evidence mapping, and limits. Persist its bytes and metadata, declare it in
    the Task validation references and Run history, and only then advance the graph checkpoint. A
