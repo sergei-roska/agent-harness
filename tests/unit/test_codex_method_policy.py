@@ -499,6 +499,15 @@ def test_mediated_policy_allows_only_fixed_read_only_thread_registration() -> No
         assert not mp.check_outgoing_developer_mediated("thread/start", changed).allowed
 
 
+def test_mediated_policy_requires_the_session_tool_set() -> None:
+    for read_only in (False, True):
+        params = _mediated_thread_start()
+        params["dynamicTools"] = developer_tool_definitions(read_only=not read_only)
+        decision = mp.check_outgoing_developer_mediated("thread/start", params, read_only=read_only)
+        assert not decision.allowed
+        assert decision.reason == "dynamicTools differ from the fixed Developer protocol"
+
+
 def test_mediated_policy_keeps_resume_and_existing_denials_closed() -> None:
     assert not mp.check_outgoing_developer_mediated("thread/resume", {"threadId": "t"}).allowed
     assert not mp.check_outgoing_developer_mediated(

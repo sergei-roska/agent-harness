@@ -164,7 +164,7 @@ async def test_reviewer_starts_with_read_only_tools_and_refuses_write(
             "harness_read_file",
             "harness_run_command",
         ]
-        assert check_outgoing_developer_mediated(method, params).allowed
+        assert check_outgoing_developer_mediated(method, params, read_only=True).allowed
         return {
             "thread": {"id": "thread-review"},
             "cwd": str(workspace),

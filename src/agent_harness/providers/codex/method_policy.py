@@ -294,9 +294,9 @@ def check_outgoing(method: object, params: Mapping[str, object] | None = None) -
 
 
 def check_outgoing_developer_mediated(
-    method: object, params: Mapping[str, object] | None = None
+    method: object, params: Mapping[str, object] | None = None, *, read_only: bool = False
 ) -> MethodDecision:
-    """Allow only the fixed experimental initialization and tool registration for Developer.
+    """Allow fixed experimental initialization and tool registration for mediated sessions.
 
     All remaining parameters flow through the stable policy after the one reviewed field is
     removed or replaced. Native-only methods, including thread/resume, stay unavailable.
@@ -319,7 +319,9 @@ def check_outgoing_developer_mediated(
     if method == "thread/start":
         if not isinstance(params, Mapping):
             return _deny("mediated thread/start requires an object")
-        if not is_canonical_developer_tool_definitions(params.get("dynamicTools")):
+        if not is_canonical_developer_tool_definitions(
+            params.get("dynamicTools"), read_only=read_only
+        ):
             return _deny("dynamicTools differ from the fixed Developer protocol")
         if (
             params.get("sandbox") != "read-only"
