@@ -74,7 +74,7 @@ from agent_harness.core.product_snapshot import (
 from agent_harness.core.task_closure import TaskClosureConflict, TaskClosureIneligible
 from agent_harness.state.artifacts import ArtifactContentStore, read_verified_artifact
 from agent_harness.state.execution import StoredExecutionBundle
-from agent_harness.state.interfaces import StorageError
+from agent_harness.state.interfaces import StorageError, StorageUnavailable
 from agent_harness.state.product_catalog import ProductCatalog, SnapshotProvenance
 from agent_harness.state.product_submissions import (
     ProductSubmissionConflict,
@@ -1126,6 +1126,8 @@ class ProductTaskSubmissionService:
                 (item for item in self._resources.bindings if item.project_id == valid_project_id),
                 None,
             )
+        except StorageUnavailable as error:
+            raise _review_busy() from error
         except Exception as error:
             raise _review_unavailable() from error
         if (
@@ -1153,6 +1155,8 @@ class ProductTaskSubmissionService:
                 raise ValueError("Product binding has no review runner")
         except ProductTaskApiError:
             raise
+        except StorageUnavailable as error:
+            raise _review_busy() from error
         except Exception as error:
             raise _review_unavailable() from error
 
@@ -1164,10 +1168,8 @@ class ProductTaskSubmissionService:
                 expected_result_artifact_id=body.result_artifact_id,
                 expected_result_artifact_sha256=body.result_artifact_sha256,
             )
-        except RunnerBusy as error:
-            raise ProductTaskApiError(
-                409, "review_busy", "the Product Task is busy; retry the review request"
-            ) from error
+        except (RunnerBusy, StorageUnavailable) as error:
+            raise _review_busy() from error
         except (RunnerBlocked, RunnerConflict, RunnerRefused, TaskClosureConflict) as error:
             raise ProductTaskApiError(
                 409,
@@ -1184,7 +1186,10 @@ class ProductTaskSubmissionService:
             raise _review_unavailable() from error
 
         try:
-            closed = await run_in_threadpool(self._resources.tasks.get_task, key)
+            try:
+                closed = await run_in_threadpool(self._resources.tasks.get_task, key)
+            except StorageUnavailable as error:
+                raise _review_busy() from error
             if (
                 not isinstance(closed, StoredTaskRecord)
                 or closed.task.project_id != valid_project_id
@@ -1560,6 +1565,12 @@ def _cancellation_unavailable() -> ProductTaskApiError:
         503,
         "product_cancellation_unavailable",
         "the Product Task cancellation request could not be recorded",
+    )
+
+
+def _review_busy() -> ProductTaskApiError:
+    return ProductTaskApiError(
+        409, "review_busy", "the Product Task is busy; retry the review request"
     )
 
 
