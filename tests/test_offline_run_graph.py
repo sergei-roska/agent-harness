@@ -638,25 +638,33 @@ def test_multi_attempt_and_terminal_fixtures_are_rejected_before_dispatch(tmp_pa
             created_at=NOW,
             updated_at=NOW,
         )
-        second_attempt = bundle.attempts[0].model_copy(
-            update={
+        data = bundle.model_dump(mode="python")
+        first_attempt = data["attempts"][0]
+        data["steps"] = (
+            data["steps"][0] | {"state": "CANCELLED", "finished_at": NOW},
+            second_step,
+        )
+        data["attempts"] = (first_attempt | {"outcome": "CANCELLED", "finished_at": NOW},)
+        driver.execution_store.write_run_bundle(
+            ExecutionWriteRequest(
+                write_id="write.second-step",
+                bundle=ExecutionBundle.model_validate(data),
+                expected_revision=1,
+            )
+        )
+        data["attempts"] = (
+            *data["attempts"],
+            first_attempt
+            | {
                 "attempt_id": "attempt.offline.second",
                 "step_id": second_step.step_id,
-                "attempt_number": 2,
-            }
-        )
-        multi = ExecutionBundle.model_validate(
-            bundle.model_dump(mode="python")
-            | {
-                "steps": (*bundle.steps, second_step),
-                "attempts": (*bundle.attempts, second_attempt),
-            }
+            },
         )
         driver.execution_store.write_run_bundle(
             ExecutionWriteRequest(
                 write_id="write.multi-attempt",
-                bundle=multi,
-                expected_revision=1,
+                bundle=ExecutionBundle.model_validate(data),
+                expected_revision=2,
             )
         )
         adapter = FakeProviderAdapter(fixture_test_only=True)
