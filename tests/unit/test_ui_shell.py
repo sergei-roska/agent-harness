@@ -727,6 +727,7 @@ def test_product_artifact_metadata_shows_identity_and_links_to_verified_attachme
     assert "Recorded SHA-256" in detail
     assert "Run reference" in detail
     assert "text: 'Download verified bytes'" in detail
+    assert "link.setAttribute('aria-label', 'Download verified bytes for '" in detail
     assert "target: '_blank'" in detail
     assert "rel: 'noopener noreferrer'" in detail
     assert "encodeURIComponent(task.project_id)" in detail

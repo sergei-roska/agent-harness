@@ -425,7 +425,7 @@
   function closeMenu(returnFocus) {
     sidebar.classList.remove('open');
     menuButton.setAttribute('aria-expanded', 'false');
-    menuButton.setAttribute('aria-label', 'Open navigation');
+    menuButton.setAttribute('aria-label', 'Menu (open navigation)');
     if (returnFocus) menuButton.focus();
   }
 
@@ -1978,7 +1978,7 @@
             rel: 'noopener noreferrer',
             text: 'Download verified bytes',
           });
-          link.setAttribute('aria-label', 'Download ' + label.toLowerCase() + ' ' + artifact.artifact_id);
+          link.setAttribute('aria-label', 'Download verified bytes for ' + label.toLowerCase() + ' ' + artifact.artifact_id);
           item.append(keyed(link, 'product-artifact-download:' + artifact.artifact_id + ':' + artifact.run_id));
         } else {
           const reason = artifact.download_error || artifact.metadata_error || 'Artifact metadata is invalid; download is unavailable.';
@@ -4238,7 +4238,7 @@
   menuButton.addEventListener('click', () => {
     const open = sidebar.classList.toggle('open');
     menuButton.setAttribute('aria-expanded', String(open));
-    menuButton.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
+    menuButton.setAttribute('aria-label', open ? 'Menu (close navigation)' : 'Menu (open navigation)');
     if (open) sidebarCloseButton.focus();
   });
   sidebarCloseButton.addEventListener('click', () => closeMenu(true));
