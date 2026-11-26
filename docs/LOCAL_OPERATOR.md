@@ -361,6 +361,12 @@ does not grant separate live-use or spending authorization and does not close
 the outstanding live-admission, process-containment, or recovery gates. The
 offline CLI checks below do not invoke a provider or dispatch a Product Task.
 
+While the live owner is finishing a Run or writing the Task store,
+`POST .../tasks/<task_id>/review` can return `409` `review_busy`. Retry the
+request unchanged after a short wait. This is safe because an exact repeated
+decision is replayed. `scripts/live/api.py` retries a review automatically
+(6 tries, 20 seconds apart).
+
 ## Product Attempt reconciliation
 
 Reconcile one UNKNOWN Attempt only after inspecting that the Product owner is
