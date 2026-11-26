@@ -6610,3 +6610,12 @@ navigation to Overview, Results and review, and Task requests. The existing
 API and exact request and retry semantics remain in place. Browser checks at
 320px in both themes covered report selection, stale or late report refusal,
 explicit decisions, queue receipts, and returning to the Board.
+
+
+## 381. Product Connections layout (2026-11-26)
+
+The Connections tab presents the existing Codex profile operations in a
+responsive grid. It distinguishes stale and unknown quota evidence and places
+disabled profile creation behind an accessible disclosure. Browser checks
+used read-only Product profile data and intercepted writes for creation and
+credit disable. Request and authorization rules remain unchanged.

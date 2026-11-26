@@ -19,8 +19,8 @@ grouped by recorded state. Search and counts apply to the current page.
 Open a card for exact details or use New Ticket to queue a Task request.
 Task detail shows the current state and gives direct access to the overview,
 results and review, and Task requests.
-The Runtime and Connections tabs lead to the existing status and profiles
-pages.
+Runtime shows the recorded owner status. Connections shows Codex profiles,
+including catalog state and the freshness of stored quota observations.
 
 An offline process-bound reconciliation regression exercises the stopped-owner command through
 ProductRunner using disposable state and a fake systemd/process-use boundary. It confirms the Task

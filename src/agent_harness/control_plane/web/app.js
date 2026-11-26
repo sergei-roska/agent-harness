@@ -98,6 +98,7 @@
     profilesLoading: false,
     profileBusy: null,
     profileNotice: null,
+    profileCreateOpen: false,
     profileCreateDraft: { profileId: '', displayName: '' },
     profileCreateError: null,
     detailRequest: 0,
@@ -957,6 +958,7 @@
     const known = credential.available === true && profileCredentialLabels[credential.state];
     const label = known ? profileCredentialLabels[credential.state] : ['Not readable', 'unknown', ''];
     const note = known ? label[2] : (profileReasonText[credential.reason_code] || 'The credential state could not be read.');
+    fact('Catalog', item.enabled === true ? 'Enabled' : item.enabled === false ? 'Disabled' : 'Unknown');
     fact('Credential state', el('span', { className: 'profile-state' }, [profileBadge(label[0], label[1], label[2]), el('span', { text: note })]));
     if (known) {
       fact('Record', 'Reason ' + String(credential.reason_code) + ', revision ' + String(credential.revision) +
@@ -966,8 +968,9 @@
     const observed = quota.status === 'OBSERVED' && typeof quota.observed_at === 'string';
     const availability = profileAvailabilityLabels[quota.availability] || profileAvailabilityLabels.UNKNOWN;
     const freshness = quota.freshness === 'FRESH' || quota.freshness === 'STALE' ? quota.freshness.toLowerCase() : 'unknown';
-    const windows = [['Primary window', quota.primary], ['Secondary window', quota.secondary]]
-      .filter(entry => isPlainProductObject(entry[1]));
+    const windows = observed ? [['Primary window', quota.primary], ['Secondary window', quota.secondary]]
+      .filter(([, window]) => isPlainProductObject(window) && Number.isFinite(window.used_percent) &&
+        window.used_percent >= 0 && window.used_percent <= 100) : [];
     const originLabel = profileQuotaOriginLabels[quota.origin] || 'Stored observation';
     const quotaNote = observed ?
       originLabel + ' at ' + profileTimestamp(quota.observed_at) + ', freshness ' + freshness +
@@ -984,8 +987,14 @@
     if (observed && typeof quota.reason_code === 'string') {
       quotaBody.push(el('span', { className: 'help', text: 'Not established: ' + quota.reason_code.replaceAll('_', ' ').toLowerCase() + '.' }));
     }
+    let quotaLabel = 'Unknown';
+    if (observed) {
+      const freshnessLabel = freshness === 'stale' ? 'Stale' : 'Freshness unknown';
+      quotaLabel = freshness === 'fresh' ? availability[0] : freshnessLabel + ' - last reported ' + availability[0].toLowerCase();
+    }
     fact('Quota', el('span', { className: 'profile-state' }, [
-      profileBadge(observed ? availability[0] : 'Unknown', observed ? availability[1] : 'unknown', observed ? availability[2] : ''),
+      profileBadge(quotaLabel, observed && freshness === 'fresh' ? availability[1] : 'unknown',
+        observed ? availability[2] : ''),
       el('span', { className: 'profile-quota' }, quotaBody),
     ]));
     const billingClass = item.billing_class;
@@ -995,7 +1004,7 @@
       item.account_bucket.shared_with_profile_ids.filter(id => typeof id === 'string') : [];
     fact('Account bucket', bucketPeers.length ?
       'Shares an account bucket with: ' + bucketPeers.join(', ') + '. Their quota is one shared quota; nothing is merged or added.' :
-      'No other catalog profile shares this account bucket.');
+      'No shared account bucket is recorded for this profile.');
     const credit = item.credit_use;
     const creditOn = credit.allowed === true;
     // Enabling is never offered: the Spending Guard that would enforce it is not built. A flag set
@@ -1012,7 +1021,7 @@
     const notice = renderProfileNotice(item);
     if (notice) body.append(notice);
     const title = (typeof item.display_name === 'string' && item.display_name ? item.display_name : item.profile_id);
-    return card(title, 'Codex profile ' + item.profile_id + (item.enabled === false ? ' (disabled in catalog)' : ''), body);
+    return card(title, 'Codex profile ' + item.profile_id, body, 'profile-card');
   }
 
   function profileActionBusy() {
@@ -1112,12 +1121,16 @@
       event.preventDefault();
       submitProfileCreate();
     });
-    form.append(idField.wrapper, nameField.wrapper, el('div', { className: 'actions' }, [submit]), message);
+    form.append(idField.wrapper, nameField.wrapper, el('div', { className: 'actions' }, [submit]));
     const body = el('div', { className: 'runtime-summary' });
     body.append(el('p', { text: 'This adds a disabled profile with credit use off and an empty Harness-owned home. It does not log in and does not start Codex. After it is created, run the login command shown in your terminal, then use Read login file and Check login on the profile.' }));
     if (!available) body.append(el('p', { className: 'help', text: 'Profiles cannot be added until the provider runtime and profiles root are configured.' }));
     body.append(form);
-    return card('Add profile', 'Create disabled', body);
+    const disclosure = el('details', { className: 'card profile-create' });
+    disclosure.open = state.profileCreateOpen || Boolean(state.profileCreateError);
+    disclosure.addEventListener('toggle', () => { state.profileCreateOpen = disclosure.open; });
+    disclosure.append(keyed(el('summary', { text: 'Add profile' }), 'profile-create-disclosure'), body);
+    return el('div', { className: 'profile-create-section' }, [disclosure, message]);
   }
 
   async function submitProfileCreate() {
@@ -1153,9 +1166,9 @@
   }
 
   function renderProfilesPage() {
-    const refresh =state.mode === 'product' ? keyed(button('Refresh profiles', loadCodexProfiles, '', state.profilesLoading), 'profiles-refresh') : null;
-    app.append(heading('Accounts', 'Codex profiles',
-      'Local records and explicit actions. Login runs in your terminal, a check makes no model turn, and credit use cannot be enabled here.', refresh));
+    const refresh = state.mode === 'product' ? keyed(button('Refresh profiles', loadCodexProfiles, '', state.profilesLoading), 'profiles-refresh') : null;
+    app.append(heading('Accounts', 'Connections',
+      'Codex profiles are the only supported connections. Login runs in your terminal, a check makes no model turn, and credit use cannot be enabled here.', refresh));
     if (state.mode !== 'product') {
       app.append(el('article', { className: 'card empty-state' }, [
         el('h2', { text: 'Profiles unavailable' }),

@@ -71,6 +71,15 @@ review control prominence. The page uses the existing goal, criteria, Run,
 verified downloads, review report and decision, cancellation, and resume
 flows. Task actions remain explicitly scoped to the selected Task.
 
+## Implemented Connections
+
+The Connections tab uses the existing Codex profile routes. Its cards show
+recorded credential and catalog state, shared account-bucket facts, and quota
+source and freshness. A stale observation is marked as historical. Add profile
+creates a disabled profile and leaves login to the terminal. Refresh only reads
+local records. Check login remains an explicit non-turn action, and credit use
+can only be turned off.
+
 ## Remaining decisions
 
 Each reference is an ID in the linked screen pass. These questions apply when
