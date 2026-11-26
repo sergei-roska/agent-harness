@@ -23,6 +23,7 @@ from agent_harness.contracts.execution import (
     AttemptReconciliation,
     AttemptRecord,
     GitCommitId,
+    RunnerKind,
     TaskState,
 )
 from agent_harness.state.interfaces import StorageError
@@ -236,6 +237,21 @@ class TaskPage(ContractModel):
             ):
                 raise ValueError("Task page cursor must match its last item")
         return self
+
+
+class TaskHeadSummary(ContractModel):
+    """Current Task identity and lifecycle fields for discovery."""
+
+    key: TaskKey
+    runner_kind: RunnerKind
+    state: TaskState
+
+
+class TaskHeadPage(ContractModel):
+    """One bounded page of Task summaries for discovery."""
+
+    items: tuple[TaskHeadSummary, ...] = Field(max_length=_MAX_TASK_PAGE_SIZE)
+    next_cursor: TaskPageCursor | None = None
 
 
 class TaskStoreMigrationReceipt(ContractModel):
@@ -757,6 +773,8 @@ __all__ = [
     "TaskClosureEvaluation",
     "TaskClosureEvidence",
     "TaskClosurePortsMissing",
+    "TaskHeadPage",
+    "TaskHeadSummary",
     "TaskKey",
     "TaskPage",
     "TaskPageCursor",

@@ -16,6 +16,7 @@ from agent_harness.contracts.common import OpaqueId
 from agent_harness.core.product_runner_types import RecoveryOutcome, RunnerOutcome
 from agent_harness.core.product_runner_waits import QuotaWaitPage
 from agent_harness.state import TaskKey, TaskPage, TaskPageCursor, TaskStore
+from agent_harness.state.tasks import TaskHeadPage, TaskHeadSummary
 
 _PROJECT_ID = TypeAdapter(OpaqueId)
 _MAX_PROJECTS = 16
@@ -335,42 +336,51 @@ class ProductRuntimeScheduler:
                     raise ProductSchedulerError("runner returned a Task from another Project")
             return due_page.task_keys, due_page.next_cursor
 
+        task_store = binding.task_store
+        list_page = getattr(task_store, "list_project_task_heads", None)
+        page_type: type[TaskHeadPage] | type[TaskPage]
+        if callable(list_page):
+            page_type = TaskHeadPage
+        else:
+            list_page = task_store.list_project_tasks
+            page_type = TaskPage
         task_page = await _call_task_store_page(
-            binding.task_store,
+            list_page,
             binding.project_id,
             after=cursor,
             page_size=self._page_size,
         )
-        if not isinstance(task_page, TaskPage):
+        if not isinstance(task_page, page_type):
             raise ProductSchedulerError("TaskStore returned an invalid page")
         if len(task_page.items) > self._page_size:
             raise ProductSchedulerError("TaskStore returned an oversized page")
-        if any(item.task.project_id != binding.project_id for item in task_page.items):
-            raise ProductSchedulerError("TaskStore returned a Task from another Project")
-        keys = tuple(
-            TaskKey(project_id=item.task.project_id, task_id=item.task.task_id)
-            for item in task_page.items
-            if item.task.runner_kind == "PRODUCT" and item.task.state in ("RUNNING", "RECOVERING")
-        )
+        keys: list[TaskKey] = []
+        for item in task_page.items:
+            key = item.key
+            if key.project_id != binding.project_id:
+                raise ProductSchedulerError("TaskStore returned a Task from another Project")
+            task = item if isinstance(item, TaskHeadSummary) else item.task
+            if task.runner_kind == "PRODUCT" and task.state in ("RUNNING", "RECOVERING"):
+                keys.append(key)
         if (
             task_page.next_cursor is not None
             and task_page.next_cursor.project_id != binding.project_id
         ):
             raise ProductSchedulerError("TaskStore returned a cursor for another Project")
-        return keys, task_page.next_cursor
+        return tuple(keys), task_page.next_cursor
 
 
 async def _call_task_store_page(
-    task_store: TaskStore,
+    list_page: Callable[..., TaskHeadPage | TaskPage],
     project_id: str,
     *,
     after: TaskPageCursor | None,
     page_size: int,
-) -> TaskPage:
+) -> TaskHeadPage | TaskPage:
     """Run a synchronous store page read without abandoning its thread on cancellation."""
     pending = asyncio.create_task(
         asyncio.to_thread(
-            task_store.list_project_tasks,
+            list_page,
             project_id,
             after=after,
             page_size=page_size,

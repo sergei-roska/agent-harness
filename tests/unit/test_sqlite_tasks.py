@@ -1034,6 +1034,32 @@ def test_task_pagination_validates_bounds_scope_and_index_keys(tmp_path: Path) -
         store.list_project_tasks(config.project.project_id, after=None, page_size=1)
 
 
+def test_task_head_pages_match_full_pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _, _, store = setup_stores(tmp_path)
+    for task_id in ("task.gamma", "task.alpha", "task.beta"):
+        task = make_task(config, task_id=task_id)
+        store.write_task(request(task, f"write.{task_id}", None))
+    failed_at = NOW + timedelta(seconds=1)
+    failed = make_task(
+        config, task_id="task.alpha", state="FAILED", updated_at=failed_at, finished_at=failed_at
+    )
+    store.write_task(request(failed, "write.alpha.failed", 1))
+
+    project_id = config.project.project_id
+    first = store.list_project_tasks(project_id, after=None, page_size=2)
+    assert first.next_cursor is not None
+    second = store.list_project_tasks(project_id, after=first.next_cursor, page_size=2)
+    assert second.next_cursor is None
+
+    monkeypatch.setattr(store, "_load_scope", None)
+    for after, expected in ((None, first), (first.next_cursor, second)):
+        actual = store.list_project_task_heads(project_id, after=after, page_size=2)
+        assert actual.next_cursor == expected.next_cursor
+        assert [(item.key, item.runner_kind, item.state) for item in actual.items] == [
+            (item.key, item.task.runner_kind, item.task.state) for item in expected.items
+        ]
+
+
 def test_task_page_restart_finds_insertion_behind_cursor(tmp_path: Path) -> None:
     config, _, _, store = setup_stores(tmp_path)
     for task_id in ("task.alpha", "task.beta", "task.gamma"):

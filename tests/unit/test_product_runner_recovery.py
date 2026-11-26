@@ -2100,7 +2100,7 @@ async def test_task_store_page_failure_returns_no_reconciliation_result(
     def failed(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("TaskStore unavailable")
 
-    monkeypatch.setattr(env.task_store, "list_project_tasks", failed)
+    monkeypatch.setattr(env.task_store, "list_project_task_heads", failed)
     with pytest.raises(RuntimeError, match="TaskStore unavailable"):
         await env.runner.due_quota_waits(later(0))
     assert env.observer.calls == []
