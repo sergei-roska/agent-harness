@@ -216,8 +216,8 @@ def developer_tool_definitions(*, read_only: bool = False) -> list[dict[str, obj
     return copy.deepcopy(list(definitions))
 
 
-def is_canonical_developer_tool_definitions(value: object) -> bool:
-    """Whether the value matches one of the two fixed ordered tool sets."""
+def is_canonical_developer_tool_definitions(value: object, *, read_only: bool) -> bool:
+    """Whether the value matches the session's fixed ordered tool set."""
     if not isinstance(value, list):
         return False
     try:
@@ -226,7 +226,7 @@ def is_canonical_developer_tool_definitions(value: object) -> bool:
         )
     except (TypeError, ValueError):
         return False
-    return encoded in _CANONICAL_TOOLS_JSON
+    return encoded == _CANONICAL_TOOLS_JSON[1 if read_only else 0]
 
 
 def validate_developer_tool_arguments(

@@ -22,6 +22,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
@@ -996,6 +997,11 @@ class CodexAppServerAdapter:
     ) -> _Outcome:
         request = session.request
         settings = self._settings
+        check_outgoing = (
+            partial(method_policy.check_outgoing_developer_mediated, read_only=session.read_only)
+            if session.developer_policy is not None
+            else method_policy.check_outgoing
+        )
         # The profile lock comes first; config regeneration and every launch run under it.
         lock = await self._acquire_profile(session)
         # Credential eligibility gate: ELIGIBLE with an unchanged auth file, before any launch
@@ -1120,11 +1126,7 @@ class CodexAppServerAdapter:
                 ) from None
             client: AppServerClient[Any] = AppServerClient.from_streams(
                 placement.streams,
-                check_outgoing=(
-                    method_policy.check_outgoing_developer_mediated
-                    if session.developer_policy is not None
-                    else method_policy.check_outgoing
-                ),
+                check_outgoing=check_outgoing,
                 server_request_handler=self._make_handler(session, authorizer),
                 limits=settings.client_limits,
                 experimental_api=session.developer_policy is not None,
@@ -1172,11 +1174,7 @@ class CodexAppServerAdapter:
                 raise self._profile_refusal(error) from None
             client = AppServerClient(
                 self._launch_spec(launch, scope),
-                check_outgoing=(
-                    method_policy.check_outgoing_developer_mediated
-                    if session.developer_policy is not None
-                    else method_policy.check_outgoing
-                ),
+                check_outgoing=check_outgoing,
                 server_request_handler=self._make_handler(session, authorizer),
                 limits=settings.client_limits,
                 experimental_api=session.developer_policy is not None,

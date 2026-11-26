@@ -28,29 +28,31 @@ def test_definitions_are_fixed_and_detached() -> None:
     assert tuple(item["name"] for item in definitions) == developer_tool_names()
     assert all(item["type"] == "function" for item in definitions)
     assert all(item["inputSchema"]["additionalProperties"] is False for item in definitions)  # type: ignore[index]
-    assert is_canonical_developer_tool_definitions(definitions)
+    assert is_canonical_developer_tool_definitions(definitions, read_only=False)
 
     definitions[0]["name"] = "changed"
     definitions[0]["inputSchema"]["properties"]["path"]["default"] = ".."  # type: ignore[index]
     fresh = developer_tool_definitions()
     assert fresh[0]["name"] == "harness_list_files"
     assert fresh[0]["inputSchema"]["properties"]["path"]["default"] == "."  # type: ignore[index]
-    assert not is_canonical_developer_tool_definitions(definitions)
+    assert not is_canonical_developer_tool_definitions(definitions, read_only=False)
 
 
 def test_definitions_compare_canonically_but_reject_changes() -> None:
     definitions = developer_tool_definitions()
     reversed_first = dict(reversed(tuple(definitions[0].items())))
     definitions[0] = reversed_first
-    assert is_canonical_developer_tool_definitions(definitions)
+    assert is_canonical_developer_tool_definitions(definitions, read_only=False)
 
     changed = developer_tool_definitions()
     changed[0]["name"] = "harness_exec"
-    assert not is_canonical_developer_tool_definitions(changed)
+    assert not is_canonical_developer_tool_definitions(changed, read_only=False)
     changed = developer_tool_definitions()
     changed[0]["inputSchema"]["additionalProperties"] = True  # type: ignore[index]
-    assert not is_canonical_developer_tool_definitions(changed)
-    assert not is_canonical_developer_tool_definitions(tuple(developer_tool_definitions()))
+    assert not is_canonical_developer_tool_definitions(changed, read_only=False)
+    assert not is_canonical_developer_tool_definitions(
+        tuple(developer_tool_definitions()), read_only=False
+    )
 
 
 def test_argument_validation_is_strict_and_defaults_only_list_path() -> None:
@@ -126,5 +128,5 @@ def test_argument_validation_bounds_paths_content_and_command_ids() -> None:
 def test_definitions_are_not_mutated_by_comparison() -> None:
     definitions = developer_tool_definitions()
     original = copy.deepcopy(definitions)
-    assert is_canonical_developer_tool_definitions(definitions)
+    assert is_canonical_developer_tool_definitions(definitions, read_only=False)
     assert definitions == original
