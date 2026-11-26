@@ -907,7 +907,7 @@ def test_policy_json_inverse_preserves_number_types_and_rejects_coercions() -> N
         },
         {
             **base_data,
-            "commands": [{**command_data[0], "runtime_roots": ["/etc"]}],
+            "commands": [{**command_data[0], "runtime_roots": ["/tmp"]}],
         },
         {**base_data, "unknown": 0},
     ]

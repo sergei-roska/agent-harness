@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import pwd
 import signal
 import stat
 from dataclasses import dataclass
@@ -31,6 +32,12 @@ _SECRET_NAMES: Final = frozenset(
         "id_ed25519",
     }
 )
+_SYSTEM_ROOTS: Final = frozenset({"/usr", "/lib", "/lib64"})
+# Sandbox mount points an owner-named runtime root may neither replace nor contain.
+_RESERVED_MOUNTS: Final = ("/workspace", "/tools", "/tmp", "/proc", "/dev", "/bin")
+# Names refused anywhere in an owner-named runtime root: credential stores must never be mounted.
+_RUNTIME_ROOT_DENIED_NAMES: Final = _SECRET_NAMES | {".codex", ".claude", ".git", ".netrc"}
+_MAX_RUNTIME_ROOT_ENTRIES: Final = 200000
 
 
 class CommandSandboxError(Exception):
@@ -90,16 +97,82 @@ class CommandSpec:
 
 
 def _validate_runtime_roots(roots: object) -> tuple[Path, ...]:
+    """Static check: system roots, or owner-named absolute canonical roots off reserved mounts.
+
+    Owner-named roots come only from the digest-pinned Developer policy the owner adds; their
+    filesystem state is checked again before every run by `_check_owner_runtime_root`.
+    """
     if not isinstance(roots, tuple) or any(not isinstance(root, Path) for root in roots):
         raise CommandSandboxError("runtime roots must be an immutable tuple of Path values")
     for root in roots:
+        text = str(root)
+        if not root.is_absolute() or os.path.realpath(root) != text:
+            raise CommandSandboxError("runtime roots are outside the supported mount policy")
+        if text in _SYSTEM_ROOTS:
+            continue
         if (
-            not root.is_absolute()
-            or str(root) not in ("/usr", "/lib", "/lib64")
-            or os.path.realpath(root) != str(root)
+            text == "/"
+            or any(
+                text == mount or text.startswith(mount + "/") or mount.startswith(text + "/")
+                for mount in _RESERVED_MOUNTS
+            )
+            or any(part.lower() in _RUNTIME_ROOT_DENIED_NAMES for part in root.parts)
         ):
             raise CommandSandboxError("runtime roots are outside the supported mount policy")
     return roots
+
+
+def _check_owner_runtime_root(root: Path) -> None:
+    """Refuse an owner-named root that others can replace, that holds the home, or holds secrets.
+
+    The root and every ancestor must be a directory owned by root or this user and not group or
+    other writable. Entries inside are not permission-checked (single local owner); the tree is
+    scanned for credential store names and mount escapes, without following symlinks. Public CA
+    bundles (*.pem) are normal in toolchains, so key-file extensions are not refused here.
+    """
+    refused = "runtime roots are outside the supported mount policy"
+    euid = os.geteuid()
+    current = Path("/")
+    try:
+        info = os.lstat(current)
+        for part in root.parts[1:]:
+            current = current / part
+            info = os.lstat(current)
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid not in (0, euid)
+                or info.st_mode & 0o022
+            ):
+                raise CommandSandboxError(refused)
+        home = os.path.realpath(pwd.getpwuid(euid).pw_dir)
+    except (OSError, KeyError):
+        raise CommandSandboxError(refused) from None
+    text = str(root)
+    if text == "/" or home == text or home.startswith(text + "/"):
+        raise CommandSandboxError(refused)
+    _scan_runtime_root(root, info.st_dev)
+
+
+def _scan_runtime_root(root: Path, root_dev: int) -> None:
+    refused = "runtime roots are outside the supported mount policy"
+    entries = 0
+    pending = [str(root)]
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as children:
+                for child in children:
+                    entries += 1
+                    if entries > _MAX_RUNTIME_ROOT_ENTRIES:
+                        raise CommandSandboxError(refused)
+                    name = child.name.lower()
+                    if name in _RUNTIME_ROOT_DENIED_NAMES or name.startswith(".env"):
+                        raise CommandSandboxError(refused)
+                    if child.is_dir(follow_symlinks=False):
+                        if child.stat(follow_symlinks=False).st_dev != root_dev:
+                            raise CommandSandboxError(refused)
+                        pending.append(child.path)
+    except OSError:
+        raise CommandSandboxError(refused) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +239,9 @@ class CommandSandbox:
         ):
             raise CommandSandboxError("configured working directory must be inside the input mount")
         configured_roots = _validate_runtime_roots(spec.runtime_roots)
+        for root in configured_roots:
+            if str(root) not in _SYSTEM_ROOTS:
+                _check_owner_runtime_root(root)
         roots = tuple(root for root in configured_roots if root.exists())
         if not roots or Path("/usr") not in roots:
             raise CommandSandboxError("required runtime roots are unavailable")
