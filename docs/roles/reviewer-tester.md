@@ -79,7 +79,7 @@ must include actionable findings; style preferences without a requirement basis 
 
 ## Accepted workspace and check boundary
 
-Review an immutable read-only snapshot pinned to the Developer result commit. If an approved check
+Review the Developer result read-only: file reads go to the Task workspace at the result commit through the read-only tools, and nothing in the session can write to it. If an approved check
 needs writable temporary state, it uses the CommandSandbox's isolated temporary storage with no
 network or provider access. The check must be configured in the pinned policy.
 
