@@ -50,6 +50,7 @@ from agent_harness.contracts.providers import (
     ProviderProgressPayload,
     ProviderTerminalPayload,
 )
+from agent_harness.core.product_runner_rules import final_message
 from agent_harness.providers import ActionPolicyDecision, ProviderAdapterResult
 from agent_harness.providers.base import (
     DispatchAmbiguous,
@@ -1821,13 +1822,33 @@ async def test_progress_is_bounded_in_count_and_size(rig: Rig) -> None:
     outcome = await rig.run(adapter=rig.adapter(max_progress_events=6, max_progress_text_bytes=64))
     messages = messages_of(outcome)
     assert len(messages) == 6
-    assert messages[-1] == "further progress events omitted"
+    assert messages[-2:] == ["further progress events omitted", "y" * 64]
     assert all(len(text.encode()) <= 64 for text in messages)
     assert result_of(outcome).outcome == "SUCCEEDED"
 
     rig.scenario(turn=[*agent_message("y" * 5000), {"op": "complete", "status": "completed"}])
     outcome = await rig.run(adapter=rig.adapter(max_progress_text_bytes=100))
     assert messages_of(outcome)[1] == "y" * 100
+
+
+def test_final_message_survives_progress_overflow(tmp_path: Path) -> None:
+    adapter = Rig(tmp_path).adapter(max_progress_events=3)
+    plan, store = live_invocation_store(tmp_path)
+    session = _Session(plan.request)
+    session.started_at = session.now()
+    draft = _Outcome("SUCCEEDED")
+    marker = "further progress events omitted"
+
+    for text in ("first", "second", "third"):
+        adapter._add_message(session, text)
+    assert messages_of(adapter._finish(session, draft, None)) == ["first", "second", marker]
+
+    for text in ("fourth", "final answer", "   "):
+        adapter._add_message(session, text)
+    outcome = adapter._finish(session, draft, None)
+    assert messages_of(outcome) == ["first", marker, "final answer"]
+    store.record_response(plan.key, outcome)
+    assert final_message(store.get_invocation(plan.key)) == "final answer"
 
 
 async def test_notifications_of_other_threads_and_turns_are_ignored(rig: Rig) -> None:

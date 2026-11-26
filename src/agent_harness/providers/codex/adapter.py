@@ -405,7 +405,7 @@ class _Session:
         self.turn: Mapping[str, Any] | None = None
         self.cli_version: str | None = None
         self.messages: list[tuple[datetime, str]] = []
-        self.dropped_messages = 0
+        self.latest_dropped_message: tuple[datetime, str] | None = None
         self.items: dict[str, str] = {}
         self.file_changes: dict[str, tuple[int, list[dict[str, str]]]] = {}
         self.changes_seen = asyncio.Event()
@@ -1789,16 +1789,16 @@ class CodexAppServerAdapter:
 
     def _add_message(self, session: _Session, text: str) -> None:
         settings = self._settings
-        if len(session.messages) >= settings.max_progress_events:
-            session.dropped_messages += 1
-            return
-        if len(session.messages) == settings.max_progress_events - 1:
-            session.dropped_messages += 1
-            session.messages.append((session.now(), "further progress events omitted"))
-            return
         bounded = _truncate(text, settings.max_progress_text_bytes)
-        if bounded.strip():
-            session.messages.append((session.now(), bounded))
+        if not bounded.strip():
+            return
+        occurred_at = session.now()
+        if len(session.messages) == settings.max_progress_events:
+            session.latest_dropped_message = (occurred_at, bounded)
+        elif len(session.messages) == settings.max_progress_events - 1:
+            session.messages.append((occurred_at, "further progress events omitted"))
+        else:
+            session.messages.append((occurred_at, bounded))
 
     # ---- turn outcome -------------------------------------------------------------------
 
@@ -2372,8 +2372,12 @@ class CodexAppServerAdapter:
             quota=quota,
             provider_session_ref=session.thread_id,
         )
+        messages = session.messages
+        if session.latest_dropped_message is not None:
+            # Move the omission marker one slot earlier to make room for the latest message.
+            messages = [*messages[:-2], messages[-1], session.latest_dropped_message]
         events: list[ProviderEvent] = []
-        for occurred_at, message in session.messages:
+        for occurred_at, message in messages:
             events.append(
                 ProviderEvent(
                     request_id=request.request_id,
