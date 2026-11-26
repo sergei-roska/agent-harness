@@ -4,8 +4,9 @@ Usage: start_diag.py LOG OPERATOR_ARGS...
 The live child normally has stderr discarded. This wrapper re-launches it with the same argv
 through a small bootstrap that appends content-free diagnostics to LOG: guard verdicts with the
 rate-limit shape, turn interrupts, command-input snapshot failures, owner-loop turns and
-uncertainty, protocol violations and the head of an oversize app-server line. It never logs
-account data, environment or credentials. Diagnostic use only; it changes no product state.
+uncertainty, protocol violations and the head of an oversize app-server line, plus every thread's
+Python stack on `kill -USR1 <owner pid>`. It never logs account data, environment or credentials.
+Diagnostic use only; it changes no product state.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ import sys
 from typing import Any
 
 WRAP = r"""
-import asyncio, json, sys, traceback
+import asyncio, faulthandler, json, signal, sys, traceback
+# `kill -USR1 <owner pid>` appends every thread's Python stack to the log (no ptrace needed).
+faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
 from agent_harness.runtime import product_owner_process as p
 from agent_harness.runtime import product_owner as PO
 from agent_harness.providers.codex import adapter as A
