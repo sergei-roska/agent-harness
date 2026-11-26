@@ -46,7 +46,6 @@ from agent_harness.runtime.local import LocalOwnerLock, ProcessObservation
 from agent_harness.runtime.product_control import ProductRuntimeCommandService
 from agent_harness.runtime.product_process_controller import ProductRuntimeProcessInspection
 from agent_harness.runtime.product_resources import (
-    ProductManifestProject,
     ProductRuntimeManifest,
     ProductRuntimeResourceFactory,
 )
@@ -193,12 +192,12 @@ def seed_synthetic_approved_manifest_binding(root: Path) -> ProductRuntimeManife
             "VALUES (?, ?, ?, ?)",
             (role.role_id, role.revision, event.sequence, event.model_dump_json()),
         )
-    return ProductRuntimeManifest(
-        format="agent-harness-product-runtime-v1",
-        runtime_id="runtime.operator",
-        projects=(
-            ProductManifestProject(project_id=project_definition.project_id, role_id=role.role_id),
-        ),
+    return ProductRuntimeManifest.model_validate(
+        {
+            "format": "agent-harness-product-runtime-v1",
+            "runtime_id": "runtime.operator",
+            "projects": [{"project_id": project_definition.project_id, "role_id": role.role_id}],
+        }
     )
 
 
@@ -998,10 +997,12 @@ def test_product_manifest_operator_creates_once_reads_and_refuses_overwrite(
         allow_nan=False,
     ).encode("ascii")
 
-    invalid = ProductRuntimeManifest(
-        format="agent-harness-product-runtime-v1",
-        runtime_id="runtime.operator",
-        projects=(ProductManifestProject(project_id="project.manifest", role_id="role.other"),),
+    invalid = ProductRuntimeManifest.model_validate(
+        {
+            "format": "agent-harness-product-runtime-v1",
+            "runtime_id": "runtime.operator",
+            "projects": [{"project_id": "project.manifest", "role_id": "role.other"}],
+        }
     )
     status, response, _, _ = invoke(root, "product-manifest-save", {"manifest": encoded(invalid)})
     assert status == 2 and response["error"]["code"] == "INVALID_REQUEST"
@@ -1018,10 +1019,12 @@ def test_product_manifest_operator_creates_once_reads_and_refuses_overwrite(
     status, response, _, _ = invoke(root, "product-manifest-save", {"manifest": encoded(manifest)})
     assert status == 0 and response["data"] == {"result": "unchanged"}
 
-    different = ProductRuntimeManifest(
-        format="agent-harness-product-runtime-v1",
-        runtime_id="runtime.operator",
-        projects=(ProductManifestProject(project_id="project.manifest", role_id="role.other"),),
+    different = ProductRuntimeManifest.model_validate(
+        {
+            "format": "agent-harness-product-runtime-v1",
+            "runtime_id": "runtime.operator",
+            "projects": [{"project_id": "project.manifest", "role_id": "role.other"}],
+        }
     )
     status, response, _, _ = invoke(root, "product-manifest-save", {"manifest": encoded(different)})
     assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
