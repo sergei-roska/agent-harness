@@ -480,7 +480,8 @@ async def test_file_tools_are_journaled_before_effect_and_cache_exact_duplicates
     listed = await broker.perform("call.list", "harness_list_files", {})
     assert listed.success and '"src"' in listed.text and ".env" not in listed.text
     read = await broker.perform("call.read", "harness_read_file", {"path": "src/main.py"})
-    assert read.success and read.text == "print('ok')"
+    assert read.success and read.text.endswith("\nprint('ok')")
+    assert read.text.splitlines()[0].startswith("src/main.py: lines 1-1 of 1 total")
     original_authorize = broker._bindings.authorize
     original_write = broker._files.write_bytes
     claimed_action: list[str] = []
@@ -547,6 +548,96 @@ async def test_file_tools_are_journaled_before_effect_and_cache_exact_duplicates
     assert not changed.success and (workspace / "src" / "result.txt").read_text() == "approved"
     mkdir = await broker.perform("call.mkdir", "harness_mkdir", {"path": "src/new-dir"})
     assert mkdir.success and (workspace / "src" / "new-dir").is_dir()
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_range_read_reaches_past_the_tool_result_cap(tmp_path: Path) -> None:
+    broker, workspace, _, _, _ = fixture(tmp_path)
+    lines = [f"line {number:05d} " + "x" * 40 for number in range(1, 5001)]
+    (workspace / "src" / "big.txt").write_text("\n".join(lines) + "\n")
+    first = await broker.perform("call.big.1", "harness_read_file", {"path": "src/big.txt"})
+    assert first.success and len(first.text.encode()) < 65536
+    assert first.text.splitlines()[0].startswith("src/big.txt: lines 1-")
+    assert "of 5000 total (more lines follow" in first.text.splitlines()[0]
+    tail = await broker.perform(
+        "call.big.2",
+        "harness_read_file",
+        {"path": "src/big.txt", "start_line": 4990, "max_lines": 20},
+    )
+    assert tail.success
+    assert tail.text.splitlines()[0] == "src/big.txt: lines 4990-5000 of 5000 total (end of file)"
+    assert tail.text.splitlines()[-1] == lines[-1]
+    bad = await broker.perform(
+        "call.big.3", "harness_read_file", {"path": "src/big.txt", "max_lines": 1001}
+    )
+    assert not bad.success
+    await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_replace_in_file_applies_only_to_one_exact_occurrence(tmp_path: Path) -> None:
+    broker, workspace, _, _, _ = fixture(tmp_path)
+    target = workspace / "src" / "doc.txt"
+    target.write_text("alpha\nbeta\nalpha again\n")
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    ambiguous = await broker.perform(
+        "call.rep.2",
+        "harness_replace_in_file",
+        {"path": "src/doc.txt", "old_text": "alpha", "new_text": "x"},
+    )
+    assert not ambiguous.success and "occurs 2 times" in ambiguous.text
+    missing = await broker.perform(
+        "call.rep.0",
+        "harness_replace_in_file",
+        {"path": "src/doc.txt", "old_text": "gamma", "new_text": "x"},
+    )
+    assert not missing.success and "not found" in missing.text
+    stale = await broker.perform(
+        "call.rep.stale",
+        "harness_replace_in_file",
+        {
+            "path": "src/doc.txt",
+            "old_text": "beta",
+            "new_text": "x",
+            "expected_sha256": "0" * 64,
+        },
+    )
+    assert not stale.success and "expected_sha256" in stale.text
+    assert target.read_text() == "alpha\nbeta\nalpha again\n"
+    done = await broker.perform(
+        "call.rep.1",
+        "harness_replace_in_file",
+        {
+            "path": "src/doc.txt",
+            "old_text": "beta",
+            "new_text": "SECRET-NEW",
+            "expected_sha256": digest,
+        },
+    )
+    assert done.success and done.action is not None
+    assert target.read_text() == "alpha\nSECRET-NEW\nalpha again\n"
+    intent = done.action.intent
+    assert intent.operation == "harness.tool.v1.harness_replace_in_file"
+    assert "SECRET-NEW" not in intent.arguments_json and "beta" not in intent.arguments_json
+    assert hashlib.sha256(b"SECRET-NEW").hexdigest() in intent.arguments_json
+    assert '"old_text_bytes":4' in intent.arguments_json
+    receipt = broker._bindings.get_authorization(broker._request.scope, intent.action_id)
+    assert receipt is not None and receipt.allowed
+    protected = workspace / "package.json"
+    protected.write_text("{}")
+    refused = await broker.perform(
+        "call.rep.protected",
+        "harness_replace_in_file",
+        {"path": "package.json", "old_text": "{}", "new_text": "[]"},
+    )
+    assert not refused.success and protected.read_text() == "{}"
+    denied = await broker.perform(
+        "call.rep.env",
+        "harness_replace_in_file",
+        {"path": ".env", "old_text": "never", "new_text": "x"},
+    )
+    assert not denied.success and (workspace / ".env").read_text() == "never exposed"
     await broker.close()
 
 
