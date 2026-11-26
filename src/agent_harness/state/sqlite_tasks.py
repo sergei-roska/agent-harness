@@ -503,6 +503,8 @@ class SQLiteTaskStore(TaskStore):
         )
         previous: TaskWriteReceipt | None = None
         selected: TaskWriteReceipt | None = None
+        review_introduced = False
+        selected_review_introduced = False
         count = 0
         for summary in summaries:
             count += 1
@@ -550,29 +552,6 @@ class SQLiteTaskStore(TaskStore):
                     review=receipt.stored.review,
                 )
                 validate_reference_categories(receipt.stored.task)
-                self._validate_configuration(receipt.stored.task, stored=True)
-                self._validate_run_binding(
-                    receipt.stored.task,
-                    receipt.stored.current_run,
-                    stored=True,
-                )
-                self._validate_references(receipt.stored.task, stored=True)
-                self._validate_review(
-                    receipt.stored.task,
-                    receipt.stored.current_run,
-                    receipt.stored.review,
-                    introduced=receipt.stored.review is not None
-                    and (previous is None or previous.stored.review is None),
-                    stored=True,
-                )
-                if receipt.stored.closure is not None:
-                    self._validate_closure(
-                        receipt.stored.task,
-                        receipt.stored.current_run,
-                        receipt.stored.closure,
-                        receipt.stored.review,
-                        stored=True,
-                    )
                 if previous is not None:
                     validate_task_transition(previous.stored, request)
                     validate_reference_append(previous.stored.task, receipt.stored.task)
@@ -587,11 +566,15 @@ class SQLiteTaskStore(TaskStore):
             except ValueError as error:
                 raise StorageCorruptionError("stored Task receipt is inconsistent") from error
 
+            review_introduced = receipt.stored.review is not None and (
+                previous is None or previous.stored.review is None
+            )
             previous = receipt
             if (write_id is not None and row_write_id == write_id) or (
                 revision is not None and row_revision == revision
             ):
                 selected = receipt
+                selected_review_introduced = review_introduced
 
         head_row = connection.execute(
             "SELECT storage_revision, write_id FROM task_heads WHERE project_id=? AND task_id=?",
@@ -609,6 +592,45 @@ class SQLiteTaskStore(TaskStore):
             or head_row[1] != previous.write_id
         ):
             raise StorageCorruptionError("Task head does not reference the latest receipt")
+
+        receipts_to_validate = []
+        if selected is not None and selected is not previous:
+            receipts_to_validate.append((selected, selected_review_introduced))
+        receipts_to_validate.append((previous, review_introduced))
+        for receipt, introduced in receipts_to_validate:
+            stored = receipt.stored
+            try:
+                self._validate_configuration(stored.task, stored=True)
+                self._validate_run_binding(
+                    stored.task,
+                    stored.current_run,
+                    stored=True,
+                )
+                self._validate_references(stored.task, stored=True)
+                self._validate_review(
+                    stored.task,
+                    stored.current_run,
+                    stored.review,
+                    introduced=introduced,
+                    stored=True,
+                )
+                if stored.closure is not None:
+                    self._validate_closure(
+                        stored.task,
+                        stored.current_run,
+                        stored.closure,
+                        stored.review,
+                        stored=True,
+                    )
+            except TaskReferenceError as error:
+                raise StorageCorruptionError("stored Task references do not resolve") from error
+            except TaskStoreConflict as error:
+                raise StorageCorruptionError(
+                    "stored Task history contains an unsupported transition"
+                ) from error
+            except ValueError as error:
+                raise StorageCorruptionError("stored Task receipt is inconsistent") from error
+
         return previous, selected
 
     def _request_for_receipt(

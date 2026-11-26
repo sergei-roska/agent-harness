@@ -638,6 +638,32 @@ def test_invalid_and_missing_artifact_references_do_not_mutate_task(tmp_path: Pa
     assert running_receipt is not None and running_receipt.stored.task == running
 
 
+def test_get_task_validates_cross_store_references_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, _, execution, store = setup_stores(tmp_path)
+    task = make_task(config)
+    scope = RunScope(project_id=task.project_id, task_id=task.task_id, run_id="run.main")
+    prepare_run(execution, config, scope)
+    store.write_task(request(task, "write.pending", None))
+    running = task_update(task, state="RUNNING", updated_at=NOW + timedelta(seconds=1))
+    store.write_task(request(running, "write.running", 1, current_run=scope))
+    waiting = task_update(running, state="WAITING_FOR_QUOTA", updated_at=NOW + timedelta(seconds=2))
+    head = store.write_task(request(waiting, "write.waiting", 2, current_run=scope))
+
+    calls = 0
+    validate_references = store._validate_references
+
+    def count_references(task: TaskRecord, *, stored: bool) -> None:
+        nonlocal calls
+        calls += 1
+        validate_references(task, stored=stored)
+
+    monkeypatch.setattr(store, "_validate_references", count_references)
+    assert store.get_task(head.stored.key) == head.stored
+    assert calls == 1
+
+
 def test_full_scope_chain_and_head_corruption_fail_closed(tmp_path: Path) -> None:
     config, _, execution, store = setup_stores(tmp_path)
     task = make_task(config)
