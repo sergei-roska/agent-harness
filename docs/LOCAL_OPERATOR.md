@@ -26,6 +26,12 @@ Product catalog settings commands require an already provisioned Product root an
 validate its current fixed-store formats and Runtime identity before opening the
 catalog existing-only. Import and `--help` are inert.
 
+To register and approve the source-defined Reviewer/Tester v1, run
+`python -I -m agent_harness.roles.developer_activation --catalog /absolute/private/catalog.sqlite --actor operator --role reviewer-tester`.
+Use the canonical catalog path in an owned directory with mode `0700`. Repeating the command
+returns the current approval. After revocation, pass `--expected-events N` with the observed
+approval event count. Omitting `--role` selects Developer.
+
 ## Product Runtime owner
 
 The Product-specific operations use the existing Product Runtime resources in

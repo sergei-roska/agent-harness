@@ -18,6 +18,12 @@ from agent_harness.roles.developer_activation import (
     DeveloperActivationError,
     activate_developer,
 )
+from agent_harness.roles.reviewer_tester import (
+    REVIEWER_TESTER_APPROVED_SOURCE,
+    REVIEWER_TESTER_REVISION,
+    REVIEWER_TESTER_ROLE_ID,
+    reviewer_tester_role,
+)
 from agent_harness.state.product_catalog import CatalogRole
 from agent_harness.state.sqlite_product_catalog import SQLiteProductCatalog
 
@@ -136,6 +142,26 @@ def test_cli_activates_only_explicit_private_catalog(tmp_path: Path) -> None:
     catalog = SQLiteProductCatalog(path)
     assert catalog.list_profiles() == ()
     assert len(catalog.list_roles()) == 1
+
+
+def test_cli_activates_reviewer_tester(tmp_path: Path) -> None:
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    private.chmod(0o700)
+    path = private / "catalog.sqlite"
+
+    result = _cli("--catalog", str(path), "--actor", "operator", "--role", "reviewer-tester")
+
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads(result.stdout)
+    assert receipt["approved_source"] == REVIEWER_TESTER_APPROVED_SOURCE
+    assert receipt["created"] is True
+    catalog = SQLiteProductCatalog(path)
+    stored = catalog.get_role(REVIEWER_TESTER_ROLE_ID, REVIEWER_TESTER_REVISION)
+    assert stored is not None
+    assert stored.definition == CatalogRole(role=reviewer_tester_role(), status="PRODUCT")
+    assert stored.approval is not None
+    assert stored.approval.actor == "operator"
 
 
 def test_cli_refuses_unsafe_path_and_sanitizes_argument_errors(tmp_path: Path) -> None:
