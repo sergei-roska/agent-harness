@@ -26,14 +26,26 @@ from agent_harness.providers.codex.process_use import (
 from agent_harness.providers.codex.process_use_recovery import (
     ProcessUseRecoverySession,
     recover_profile_process_use_session,
+    validate_process_use_record,
 )
 from agent_harness.providers.codex.recovery_capsule import (
     RecoveryCapsuleV2,
     capsule_sha256,
     load_recovery_capsule,
 )
-from agent_harness.runtime.local import LocalOwnerLock, observe_process
+from agent_harness.runtime.local import (
+    LocalOwnerLock,
+    LocalProcessObservationError,
+    observe_process,
+    read_current_boot_id,
+)
 from agent_harness.runtime.product_process_use_gate import ProductProcessUseGate
+from agent_harness.runtime.product_process_use_generations import (
+    LocatedProcessUse,
+    ProcessUseLookupError,
+    boot_change_since,
+    locate_task_process_use,
+)
 from agent_harness.runtime.product_resources import (
     ProductProviderRuntimeConfigurationLoader,
     ProductRuntimeResourceFactory,
@@ -51,8 +63,9 @@ class ProductAttemptReconciliationError(Exception):
 class _BoundaryCandidate:
     request: ProcessBoundaryRequest
     proof: ProcessBoundaryProofV2
+    # None for a proof that rests on a host boot change: no process scope was re-observed.
     context: Any
-    session: ProcessUseRecoverySession
+    session: ProcessUseRecoverySession | None
     record: Any
 
 
@@ -119,16 +132,89 @@ class _ProcessBoundProof:
         yield None
         self._validate_authority()
 
+    def _generation_capsule(self, generation: int) -> RecoveryCapsuleV2 | None:
+        if generation == self._context.owner_generation:
+            return self._capsule
+        capsule = load_recovery_capsule(
+            self._resources.invocations, self._context.runtime_id, generation
+        )
+        return capsule if type(capsule) is RecoveryCapsuleV2 else None
+
+    def _locate_process_use(self, request: ProcessBoundaryRequest) -> LocatedProcessUse:
+        """Find the one generation whose journal holds this Attempt's process use."""
+        try:
+            located = locate_task_process_use(
+                self._resources.invocations,
+                self._context.runtime_id,
+                self._context.owner_generation,
+                request.invocation_key,
+                self._generation_capsule,
+            )
+        except ProcessUseLookupError as error:
+            raise ProductAttemptReconciliationError(str(error)) from error
+        if located.intent.profile_id != request.profile_id or request.profile_id not in {
+            item.profile_id for item in located.capsule.profiles
+        }:
+            raise ProductAttemptReconciliationError("the Attempt boundary request is mismatched")
+        return located
+
+    def _boot_changed_since(self, generation: int) -> tuple[str, str] | None:
+        """Return (recorded, current) boot IDs when the generation ran in an earlier boot."""
+        try:
+            current = read_current_boot_id()
+        except LocalProcessObservationError:
+            return None
+        if generation == self._context.owner_generation:
+            recorded = self._owner.process.boot_id
+            return (recorded, current) if recorded != current else None
+        return boot_change_since(
+            self._resources.control, self._context.runtime_id, generation, current
+        )
+
     async def resolve(self, request: ProcessBoundaryRequest) -> ProcessBoundaryProofV2:
         if (
             type(request) is not ProcessBoundaryRequest
             or request.context != self._context
             or request.provider_id != "provider.codex"
             or request.invocation_key.scope.project_id != self._project_id
-            or request.profile_id not in {item.profile_id for item in self._capsule.profiles}
         ):
             raise ProductAttemptReconciliationError("the Attempt boundary request is mismatched")
         self._validate_authority()
+        located = self._locate_process_use(request)
+        self._validate_authority()
+        boot = self._boot_changed_since(located.generation)
+        if boot is not None:
+            return self._resolve_boot_changed(request, located, boot)
+        return await self._resolve_observed(request, located)
+
+    def _resolve_boot_changed(
+        self,
+        request: ProcessBoundaryRequest,
+        located: LocatedProcessUse,
+        boot: tuple[str, str],
+    ) -> ProcessBoundaryProofV2:
+        """A generation from an earlier host boot cannot have a live process scope."""
+        validate_process_use_record(
+            located.record,
+            located.capsule,
+            self._context.runtime_id,
+            located.generation,
+            request.profile_id,
+        )
+        proof = ProcessBoundaryProofV2(
+            request=request,
+            process_use_id=located.intent.process_use_id,
+            unit_name=located.intent.unit_name,
+            empty=True,
+            detail=f"BOOT_CHANGED:{boot[0]}:{boot[1]}",
+        )
+        self._candidates[id(proof)] = _BoundaryCandidate(request, proof, None, None, located.record)
+        return proof
+
+    async def _resolve_observed(
+        self, request: ProcessBoundaryRequest, located: LocatedProcessUse
+    ) -> ProcessBoundaryProofV2:
+        capsule = located.capsule
         retained: list[bool] = []
 
         async def retain_proof(result: Any, profile_lock: Any) -> bool:
@@ -143,9 +229,9 @@ class _ProcessBoundProof:
 
         context = recover_profile_process_use_session(
             self._context.runtime_id,
-            self._context.owner_generation,
+            located.generation,
             request.profile_id,
-            self._capsule,
+            capsule,
             self._resources.invocations,
             recovery_fence=self._recovery_fence(),
             stop_guard=_NoStopGuard(),
@@ -161,7 +247,7 @@ class _ProcessBoundProof:
             matches = []
             for record in session.journal_records:
                 intent = decode_process_use_intent_v2(
-                    record.intent.intent_payload, record.intent, self._capsule
+                    record.intent.intent_payload, record.intent, capsule
                 )
                 if (
                     type(intent) is TaskAttemptProcessUseIntentV2
@@ -207,13 +293,13 @@ class _ProcessBoundProof:
             return False
         try:
             self._validate_authority()
-            candidate.session.profile_lock.revalidate()
+            if candidate.session is not None:
+                candidate.session.profile_lock.revalidate()
             current = self._resources.invocations.get_process_use(proof.process_use_id)
-            if (
-                current is None
-                or current != candidate.record
-                or not current.events
-                or current.events[-1].event_kind != "PROVEN_EMPTY"
+            if current is None or current != candidate.record:
+                return False
+            if candidate.session is not None and (
+                not current.events or current.events[-1].event_kind != "PROVEN_EMPTY"
             ):
                 return False
             self._validate_authority()
@@ -221,13 +307,15 @@ class _ProcessBoundProof:
         except Exception:
             return False
         finally:
-            await candidate.context.__aexit__(None, None, None)
+            if candidate.context is not None:
+                await candidate.context.__aexit__(None, None, None)
 
     async def close_candidates(self) -> None:
         candidates = tuple(self._candidates.values())
         self._candidates.clear()
         for candidate in candidates:
-            await candidate.context.__aexit__(None, None, None)
+            if candidate.context is not None:
+                await candidate.context.__aexit__(None, None, None)
 
 
 async def _fixed_fake_boundary(_profile_id: str) -> BoundaryProof:

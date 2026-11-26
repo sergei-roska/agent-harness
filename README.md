@@ -774,12 +774,16 @@ verified active exact units through a caller-supplied guard, observes the empty 
 then holds the exact profile lock through final per-record observations, full profile inventory,
 and `PROVEN_EMPTY` appends. The caller must hold the Runtime recovery fence; this code grants no
 Runtime authority. Recovery-only Product wiring now runs this coordinator for an existing
-`CODEX_PROCESS_BOUND_V1` owner before Project scans, validates every generation journal page against
-the retained capsule's profile set, and fails closed if any capsule profile has no record. New
+`CODEX_PROCESS_BOUND_V1` owner before Project scans and validates every generation journal page against
+the retained capsule's profile set. A capsule profile with no record is recovered as empty, because
+every launch journals its intent first; a stray unit in such a profile still blocks the next launch. New
 ordinary startup claims still select only `FIXED_FAKE_V1`; provider dispatch, live recovery and M2
 exit remain open. Product passes the exact typed resolver to Task reconciliation after every
 profile coordinator succeeds; the resolver revalidates the owner fence, complete generation journal and full invocation
-key, and only proves a unique terminal Task intent returned by the current recovery pass. A Product
+key, and proves a unique terminal Task intent returned by the current recovery pass, or, for an
+Attempt from an earlier owner generation, its unique intent in that generation when the host has
+rebooted since that generation's owner started (no process survives a reboot). An earlier
+generation in the same boot still fences recovery. A Product
 resolver test invokes that port with a mocked scan, while a separate test checks `_scan_projects`
 routes the port into ProductRunner. Ordinary process-bound startup selection and end-to-end Codex
 Task restart remain open. The process-bound private child candidate dispatched one fixed fake Task to
@@ -1196,7 +1200,7 @@ States: ABSENT (no auth file), PRESENT_UNVERIFIED (file observed, not verified),
 - Fixture owner: with `--fixture-root`, `POST /api/v1/runtime/start` and `/stop` launch the test-only fixture owner with the fake provider. Scenarios are SUCCESS, HOLD, UNSAFE_ACTION and PROVIDER_AUTH_ERROR. Output is fixture data, not product evidence.
 - Pinned live composition: `product-runtime-start --live-codex` is an explicit operator selection of `ProductLiveCodexComposition` (`src/agent_harness/runtime/product_live_composition.py`). It accepts only the owner-configured Codex binary from the retained provider settings, resolved once to its real path. Live START remains separately gated by live-admission and authorization requirements.
 - Product START and STOP in the UI or API: not available yet. The Product Runtime page and `GET /api/v1/product/runtime/status` are read-only.
-- `product-attempt-reconcile` takes `{"project_id":"...","task_id":"...","attempt_id":"...","reason":"..."}`. It is an explicit user decision for one UNKNOWN Attempt. It requires a cleanly STOPPED Product owner and an absent or different-identity owner process. FIXED_FAKE_V1 uses its no-provider-process boundary; CODEX_PROCESS_BOUND_V1 requires fresh exact process-use evidence that the selected invocation scope is PROVEN_EMPTY. An active or unknown process scope is refused without stopping it. The command never calls `run()` or starts/resumes a Task; the Task remains RECOVERING until a separate supported Product owner START.
+- `product-attempt-reconcile` takes `{"project_id":"...","task_id":"...","attempt_id":"...","reason":"..."}`. It is an explicit user decision for one UNKNOWN Attempt. It requires a cleanly STOPPED Product owner and an absent or different-identity owner process. FIXED_FAKE_V1 uses its no-provider-process boundary; CODEX_PROCESS_BOUND_V1 requires fresh exact process-use evidence that the selected invocation scope is PROVEN_EMPTY. An active or unknown process scope is refused without stopping it. The Attempt's process use may belong to any earlier owner generation; the command finds it by invocation key. When that generation ran in an earlier host boot (its owner record has a different boot ID than the current one), no process scope can exist and the Attempt is accepted without re-observing the manager cgroup; an unknown boot ID keeps the fresh-observation requirement. The command never calls `run()` or starts/resumes a Task; the Task remains RECOVERING until a separate supported Product owner START.
 - Recovery: no operator or API command clears `recovery_only` or reconciles an earlier Runtime generation. If `recovery_only` is `true`, do not treat the Runtime as clean.
 
 ### Tasks through the UI and API (Product)

@@ -337,6 +337,14 @@ def read_current_process_identity() -> LocalProcessIdentity:
         raise LocalProcessObservationError("current process identity is unavailable") from error
 
 
+def read_current_boot_id() -> str:
+    """Read the canonical host boot ID."""
+    try:
+        return _parse_boot_id(_read_bounded_file(_BOOT_ID_PATH, _MAX_BOOT_ID_BYTES))
+    except (OSError, ValueError, TypeError) as error:
+        raise LocalProcessObservationError("host boot identity is unavailable") from error
+
+
 def observe_process(identity: LocalProcessIdentity) -> ProcessObservation:
     """Take one bounded observation of the exact requested Linux process identity."""
     valid = LocalProcessIdentity.model_validate(
@@ -502,5 +510,6 @@ __all__ = [
     "LocalProcessObservationError",
     "ProcessObservation",
     "observe_process",
+    "read_current_boot_id",
     "read_current_process_identity",
 ]
