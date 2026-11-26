@@ -33,6 +33,7 @@ from agent_harness.providers.codex.client import ClientLimits
 from agent_harness.providers.codex.developer import (
     DeveloperControlSettings,
     selected_developer_policy,
+    selected_reviewer_policy,
 )
 from agent_harness.providers.codex.identity import PROVIDER_ID
 from agent_harness.providers.codex.launch import (
@@ -51,6 +52,7 @@ from agent_harness.providers.codex.quota import (
 )
 from agent_harness.providers.codex.recovery_capsule import RecoveryCapsuleV2
 from agent_harness.roles.developer import DEVELOPER_ROLE_ID
+from agent_harness.roles.reviewer_tester import REVIEWER_TESTER_ROLE_ID
 from agent_harness.runtime.product_process_use_requests import OwnerProcessUsePort
 from agent_harness.state.invocations import ProcessUseJournalStore
 
@@ -65,18 +67,32 @@ def _require_developer_admission(
     agent: AgentDefinition,
     profile: AccountProfile,
 ) -> None:
-    """Refuse a Developer Agent without its exact current pinned policy. Reads no quota."""
-    if agent.role_id != DEVELOPER_ROLE_ID:
+    """Require an enforceable Role and its exact current pinned policy. Reads no quota.
+
+    With Developer control configured (the live Product composition) only the Developer and the
+    read-only Reviewer/Tester are admitted, each with its pinned policy. Compositions without that
+    control (offline fixtures) keep the generic path for other Roles; the Developer and the
+    Reviewer/Tester are refused there because they cannot be mediated.
+    """
+    if agent.role_id == DEVELOPER_ROLE_ID:
+        if (
+            control is not None
+            and snapshot is not None
+            and selected_developer_policy(control, snapshot, agent, profile) is not None
+        ):
+            return
+    elif agent.role_id == REVIEWER_TESTER_ROLE_ID:
+        if (
+            control is not None
+            and snapshot is not None
+            and selected_reviewer_policy(control, snapshot, agent, profile) is not None
+        ):
+            return
+    elif control is None:
         return
-    policy = (
-        selected_developer_policy(control, snapshot, agent, profile)
-        if control is not None and snapshot is not None
-        else None
+    raise CodexRoleEnforcementUnavailableError(
+        agent.role_id, agent.role_revision, profile.profile_id
     )
-    if policy is None:
-        raise CodexRoleEnforcementUnavailableError(
-            agent.role_id, agent.role_revision, profile.profile_id
-        )
 
 
 @dataclass(frozen=True)

@@ -183,6 +183,11 @@ _TOOL_DEFINITIONS: tuple[dict[str, object], ...] = (
         },
     },
 )
+_READ_ONLY_TOOL_DEFINITIONS = tuple(
+    item
+    for item in _TOOL_DEFINITIONS
+    if item["name"] in ("harness_list_files", "harness_read_file", "harness_run_command")
+)
 _TOOL_NAMES = tuple(str(item["name"]) for item in _TOOL_DEFINITIONS)
 _ARGUMENT_MODELS: Mapping[str, type[_StrictArguments]] = {
     "harness_list_files": HarnessListFilesArguments,
@@ -192,8 +197,11 @@ _ARGUMENT_MODELS: Mapping[str, type[_StrictArguments]] = {
     "harness_mkdir": HarnessMkdirArguments,
     "harness_run_command": HarnessRunCommandArguments,
 }
-_CANONICAL_TOOLS_JSON = json.dumps(
-    _TOOL_DEFINITIONS, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":")
+_CANONICAL_TOOLS_JSON = tuple(
+    json.dumps(
+        definitions, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":")
+    )
+    for definitions in (_TOOL_DEFINITIONS, _READ_ONLY_TOOL_DEFINITIONS)
 )
 
 
@@ -202,13 +210,14 @@ def developer_tool_names() -> tuple[str, ...]:
     return _TOOL_NAMES
 
 
-def developer_tool_definitions() -> list[dict[str, object]]:
-    """Return detached copies of the fixed tool definitions."""
-    return copy.deepcopy(list(_TOOL_DEFINITIONS))
+def developer_tool_definitions(*, read_only: bool = False) -> list[dict[str, object]]:
+    """Return detached copies of the fixed tool definitions for the session."""
+    definitions = _READ_ONLY_TOOL_DEFINITIONS if read_only else _TOOL_DEFINITIONS
+    return copy.deepcopy(list(definitions))
 
 
 def is_canonical_developer_tool_definitions(value: object) -> bool:
-    """Whether a JSON-compatible value exactly matches the fixed ordered definitions."""
+    """Whether the value matches one of the two fixed ordered tool sets."""
     if not isinstance(value, list):
         return False
     try:
@@ -217,7 +226,7 @@ def is_canonical_developer_tool_definitions(value: object) -> bool:
         )
     except (TypeError, ValueError):
         return False
-    return encoded == _CANONICAL_TOOLS_JSON
+    return encoded in _CANONICAL_TOOLS_JSON
 
 
 def validate_developer_tool_arguments(

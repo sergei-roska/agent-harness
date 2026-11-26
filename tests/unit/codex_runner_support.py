@@ -33,6 +33,7 @@ from agent_harness.providers.codex.identity import PROVIDER_ID
 from agent_harness.providers.codex.launch import ScopeSettings
 from agent_harness.providers.codex.runner import CodexRunnerSettings, compose_codex_runner
 from agent_harness.roles.developer import DEVELOPER_ROLE_ID, developer_role
+from agent_harness.roles.reviewer_tester import reviewer_tester_role
 from agent_harness.state import (
     SQLiteArtifactContentStore,
     SQLiteConfigurationStore,
@@ -158,11 +159,28 @@ def build_codex_env(
     snapshot_policy = (
         developer_policy if role_id == DEVELOPER_ROLE_ID and role == developer_role() else None
     )
+    agent_ids = (AGENT,)
+    if developer_policy is not None and role == reviewer_tester_role():
+        developer = developer_role()
+        developer_agent = agent.model_copy(
+            update={
+                "agent_id": "agent.developer",
+                "role_id": developer.role_id,
+                "role_revision": developer.revision,
+            }
+        )
+        catalog.put_role(CatalogRole(role=developer, status="PRODUCT"), None)
+        catalog.approve_role(
+            developer.role_id, developer.revision, actor="user.owner", at=NOW, expected_events=0
+        )
+        catalog.put_agent(CatalogAgent(agent=developer_agent, status="PRODUCT"), None)
+        agent_ids = (AGENT, developer_agent.agent_id)
+        snapshot_policy = developer_policy
     snapshot_build = build_product_snapshot(
         catalog,
         configuration_store,
         project_id=PROJECT,
-        agent_ids=(AGENT,),
+        agent_ids=agent_ids,
         global_instructions=GlobalInstructionBundle(
             bundle_id="global.codex-runner", revision=1, text="Keep changes focused."
         ),

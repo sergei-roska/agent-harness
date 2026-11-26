@@ -308,6 +308,7 @@ def fixture(
     grant_reader: MemoryPolicyGrantReader | None = None,
     expected_binding_root_identity: tuple[int, int, int, int] | None = None,
     pin_binding_root: bool = False,
+    read_only: bool = False,
 ) -> tuple[DeveloperTools, Path, DeveloperToolPolicy, MemoryJournal, ProductCatalog]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     workspace = tmp_path / "workspace"
@@ -407,6 +408,7 @@ def fixture(
         clock=lambda: NOW,
         stop_event=asyncio.Event(),
         command_runner=command_runner,
+        read_only=read_only,
     )
     return broker, workspace, policy, action_journal, cast(ProductCatalog, catalog)
 
@@ -549,6 +551,30 @@ async def test_file_tools_are_journaled_before_effect_and_cache_exact_duplicates
     mkdir = await broker.perform("call.mkdir", "harness_mkdir", {"path": "src/new-dir"})
     assert mkdir.success and (workspace / "src" / "new-dir").is_dir()
     await broker.close()
+
+
+@pytest.mark.asyncio
+async def test_read_only_broker_refuses_workspace_mutations_before_intent(tmp_path: Path) -> None:
+    broker, workspace, _, journal, _ = fixture(tmp_path, read_only=True)
+    calls = (
+        ("harness_write_file", {"path": "src/new.py", "content": "new"}),
+        (
+            "harness_replace_in_file",
+            {"path": "src/main.py", "old_text": "ok", "new_text": "changed"},
+        ),
+        ("harness_mkdir", {"path": "src/new-dir"}),
+    )
+    try:
+        for tool_name, arguments in calls:
+            result = await broker.perform(tool_name, tool_name, arguments)
+            assert not result.success and result.action is None
+            assert result.text == "workspace mutations are disabled in read-only sessions"
+        assert journal.entries == []
+        assert not (workspace / "src" / "new.py").exists()
+        assert not (workspace / "src" / "new-dir").exists()
+        assert (workspace / "src" / "main.py").read_text() == "print('ok')"
+    finally:
+        await broker.close()
 
 
 @pytest.mark.asyncio
@@ -1208,7 +1234,7 @@ async def test_broker_admission_refuses_later_approval_for_old_snapshot(
     )
 
     catalog_facts.current_restriction_approval = later_approval
-    with pytest.raises(DeveloperToolError, match="current Developer approval differs"):
+    with pytest.raises(DeveloperToolError, match="current Role approval differs"):
         DeveloperTools(
             request=broker._request,
             snapshot=broker._snapshot,
@@ -1223,7 +1249,7 @@ async def test_broker_admission_refuses_later_approval_for_old_snapshot(
         )
     catalog_facts.current_restriction_approval = catalog_facts.snapshot_approval
     catalog_facts.current_approval = later_approval
-    with pytest.raises(DeveloperToolError, match="current Developer approval differs"):
+    with pytest.raises(DeveloperToolError, match="current Role approval differs"):
         DeveloperTools(
             request=broker._request,
             snapshot=broker._snapshot,
