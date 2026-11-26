@@ -214,6 +214,7 @@ async def test_product_runner_uses_journaled_file_and_sandbox_command_tools(
             "harness_list_files",
             "harness_read_file",
             "harness_write_file",
+            "harness_replace_in_file",
             "harness_mkdir",
             "harness_run_command",
         ]

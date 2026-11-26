@@ -45,6 +45,8 @@ _MAX_COPY_ENTRIES: Final = 10_000
 _MAX_COPY_BYTES: Final = 64 * 1024 * 1024
 _MAX_COPY_DEPTH: Final = 32
 _MAX_CALL_ID_BYTES: Final = 256
+_READ_MAX_LINES: Final = 1000
+_READ_MAX_BYTES: Final = 49_152
 
 
 class DeveloperToolError(Exception):
@@ -487,6 +489,14 @@ class DeveloperTools:
             content_bytes = content.encode("utf-8")
             safe_arguments["content_bytes"] = len(content_bytes)
             safe_arguments["content_sha256"] = hashlib.sha256(content_bytes).hexdigest()
+        elif tool_name == "harness_replace_in_file":
+            for key in ("old_text", "new_text"):
+                text_value = safe_arguments.pop(key)
+                if not isinstance(text_value, str):
+                    raise DeveloperToolError("replace text must be UTF-8 text")
+                text_bytes = text_value.encode("utf-8")
+                safe_arguments[f"{key}_bytes"] = len(text_bytes)
+                safe_arguments[f"{key}_sha256"] = hashlib.sha256(text_bytes).hexdigest()
         safe_arguments["policy_sha256"] = self._policy.sha256
         target = str(safe_arguments.get("path", safe_arguments.get("command_id", "unsupported")))
         action_key = _canonical_json(
@@ -589,6 +599,12 @@ class DeveloperTools:
                 self._files.check_write_path(path)
                 if _developer_protected_write(path):
                     return False, "Developer write policy protects this configuration path"
+            elif tool_name == "harness_replace_in_file":
+                path = str(arguments["path"])
+                self._files.check_read_path(path)
+                self._files.check_write_path(path)
+                if _developer_protected_write(path):
+                    return False, "Developer write policy protects this configuration path"
             elif tool_name == "harness_mkdir":
                 path = str(arguments["path"])
                 self._files.check_mkdir_path(path)
@@ -669,7 +685,12 @@ class DeveloperTools:
                     asyncio.to_thread(self._files.read_bytes, str(arguments["path"]))
                 )
                 cancelled |= was_cancelled
-                text = data.decode("utf-8", errors="strict")
+                text = _render_read_window(
+                    str(arguments["path"]),
+                    data.decode("utf-8", errors="strict"),
+                    cast(int, arguments.get("start_line", 1)),
+                    cast(int, arguments.get("max_lines", _READ_MAX_LINES)),
+                )
             elif tool_name == "harness_list_files":
                 dispatched_at = self._clock()
                 entries, was_cancelled = await _drain(
@@ -693,6 +714,38 @@ class DeveloperTools:
                 )
                 cancelled |= was_cancelled
                 text = f"sha256:{digest}"
+            elif tool_name == "harness_replace_in_file":
+                dispatched_at = self._clock()
+                path = str(arguments["path"])
+                expected_sha256 = arguments.get("expected_sha256")
+                old_data, was_cancelled = await _drain(
+                    asyncio.to_thread(self._files.read_bytes, path)
+                )
+                cancelled |= was_cancelled
+                current_sha256 = hashlib.sha256(old_data).hexdigest()
+                if expected_sha256 is not None and expected_sha256 != current_sha256:
+                    raise _ReplaceRefused("file does not match expected_sha256; nothing changed")
+                old_text = str(arguments["old_text"])
+                current_text = old_data.decode("utf-8", errors="strict")
+                occurrences = _count_occurrences(current_text, old_text)
+                if occurrences != 1:
+                    raise _ReplaceRefused(
+                        "old_text was not found; nothing changed"
+                        if occurrences == 0
+                        else f"old_text occurs {occurrences} times; it must occur exactly once;"
+                        " nothing changed"
+                    )
+                updated = current_text.replace(old_text, str(arguments["new_text"]), 1)
+                digest, was_cancelled = await _drain(
+                    asyncio.to_thread(
+                        self._files.write_bytes,
+                        path,
+                        updated.encode("utf-8"),
+                        expected_sha256=current_sha256,
+                    )
+                )
+                cancelled |= was_cancelled
+                text = f"replaced 1 occurrence in {path}; sha256:{digest}"
             elif tool_name == "harness_mkdir":
                 dispatched_at = self._clock()
                 _, was_cancelled = await _drain(
@@ -712,9 +765,14 @@ class DeveloperTools:
                 )
             else:
                 raise DeveloperToolError("unsupported Developer tool")
+        except _ReplaceRefused as refusal:
+            action = self._record(intent, "FAILED", created_at, dispatched_at)
+            return DeveloperToolResult(False, str(refusal), action), cancelled
         except WorkspaceFileIOError:
             outcome = (
-                "UNKNOWN" if tool_name in {"harness_write_file", "harness_mkdir"} else "FAILED"
+                "UNKNOWN"
+                if tool_name in {"harness_write_file", "harness_replace_in_file", "harness_mkdir"}
+                else "FAILED"
             )
             action = self._record(intent, outcome, created_at, dispatched_at)
             return (
@@ -870,8 +928,12 @@ def _normalize_arguments(tool_name: str, arguments: object) -> dict[str, object]
         raise DeveloperToolError("invalid Developer tool arguments")
     fields: dict[str, tuple[set[str], set[str]]] = {
         "harness_list_files": ({"path"}, set()),
-        "harness_read_file": (set(), {"path"}),
+        "harness_read_file": ({"start_line", "max_lines"}, {"path"}),
         "harness_write_file": ({"expected_sha256"}, {"path", "content"}),
+        "harness_replace_in_file": (
+            {"expected_sha256"},
+            {"path", "old_text", "new_text"},
+        ),
         "harness_mkdir": (set(), {"path"}),
         "harness_run_command": (set(), {"command_id"}),
     }
@@ -885,8 +947,15 @@ def _normalize_arguments(tool_name: str, arguments: object) -> dict[str, object]
     result = dict(arguments)
     if tool_name == "harness_list_files" and "path" not in result:
         result["path"] = "."
+    for key in ("start_line", "max_lines"):
+        if key in result and result[key] is None:
+            del result[key]
     for key, value in result.items():
-        if key == "expected_sha256":
+        if key in {"start_line", "max_lines"}:
+            limit = _READ_MAX_LINES if key == "max_lines" else 1_000_000_000
+            if type(value) is not int or not 1 <= value <= limit:
+                raise DeveloperToolError("invalid Developer tool arguments")
+        elif key == "expected_sha256":
             if value is not None and (
                 not isinstance(value, str)
                 or len(value) != 64
@@ -900,9 +969,61 @@ def _normalize_arguments(tool_name: str, arguments: object) -> dict[str, object]
                 encoded = value.encode("utf-8")
             except UnicodeEncodeError:
                 raise DeveloperToolError("invalid Developer tool arguments") from None
-            if len(encoded) > _MAX_TOOL_CONTENT_BYTES if key == "content" else len(encoded) > 4096:
+            if key == "old_text" and not encoded:
+                raise DeveloperToolError("invalid Developer tool arguments")
+            large = key in {"content", "old_text", "new_text"}
+            if len(encoded) > (_MAX_TOOL_CONTENT_BYTES if large else 4096):
                 raise DeveloperToolError("Developer tool argument exceeds its size limit")
     return result
+
+
+class _ReplaceRefused(Exception):
+    """An exact replacement did not apply; the message is safe to show to the model."""
+
+
+def _count_occurrences(text: str, needle: str) -> int:
+    """Count occurrences including overlapping ones, so an ambiguous match is never missed."""
+    count = 0
+    index = text.find(needle)
+    while index != -1:
+        count += 1
+        index = text.find(needle, index + 1)
+    return count
+
+
+def _render_read_window(path: str, text: str, start_line: int, max_lines: int) -> str:
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    total = len(lines)
+    selected: list[str] = []
+    used = 0
+    truncated_line = False
+    for line in lines[start_line - 1 : start_line - 1 + max_lines]:
+        size = len(line.encode("utf-8")) + 1
+        if used + size > _READ_MAX_BYTES:
+            if not selected:
+                line = line.encode("utf-8")[:_READ_MAX_BYTES].decode("utf-8", errors="ignore")
+                selected.append(line)
+                truncated_line = True
+            break
+        selected.append(line)
+        used += size
+    if not selected:
+        if total == 0:
+            status = "empty file"
+        else:
+            status = f"no lines at start_line {start_line}; file has {total} lines"
+        return f"{path}: {status}"
+    last = start_line + len(selected) - 1
+    if truncated_line:
+        status = f"line {start_line} is longer than the window and was cut"
+    elif last < total:
+        status = f"more lines follow; next start_line is {last + 1}"
+    else:
+        status = "end of file"
+    header = f"{path}: lines {start_line}-{last} of {total} total ({status})"
+    return header + "\n" + "\n".join(selected)
 
 
 def _validate_call_id(call_id: str) -> None:

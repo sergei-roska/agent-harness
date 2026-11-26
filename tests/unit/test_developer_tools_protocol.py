@@ -21,6 +21,7 @@ def test_definitions_are_fixed_and_detached() -> None:
         "harness_list_files",
         "harness_read_file",
         "harness_write_file",
+        "harness_replace_in_file",
         "harness_mkdir",
         "harness_run_command",
     )
@@ -64,6 +65,25 @@ def test_argument_validation_is_strict_and_defaults_only_list_path() -> None:
     assert write == HarnessWriteFileArguments(
         path="note.txt", content="hello", expected_sha256=None
     )
+
+
+def test_range_read_and_replace_arguments_are_bounded() -> None:
+    read = validate_developer_tool_arguments(
+        "harness_read_file", {"path": "x", "start_line": 5, "max_lines": 1000}
+    )
+    assert read.model_dump()["start_line"] == 5
+    replace = validate_developer_tool_arguments(
+        "harness_replace_in_file", {"path": "x", "old_text": "a", "new_text": ""}
+    )
+    assert replace.model_dump()["expected_sha256"] is None
+    for name, arguments in (
+        ("harness_read_file", {"path": "x", "start_line": 0}),
+        ("harness_read_file", {"path": "x", "max_lines": 1001}),
+        ("harness_replace_in_file", {"path": "x", "old_text": "", "new_text": "b"}),
+        ("harness_replace_in_file", {"path": "x", "old_text": "a"}),
+    ):
+        with pytest.raises(DeveloperToolProtocolError):
+            validate_developer_tool_arguments(name, arguments)
 
 
 @pytest.mark.parametrize(

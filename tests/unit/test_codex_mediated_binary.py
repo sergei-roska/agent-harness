@@ -92,6 +92,7 @@ def test_real_codex_binary_refuses_native_tools_and_dispatches_fixed_tool(
         "harness_list_files",
         "harness_read_file",
         "harness_write_file",
+        "harness_replace_in_file",
         "harness_mkdir",
         "harness_run_command",
         "request_user_input",
