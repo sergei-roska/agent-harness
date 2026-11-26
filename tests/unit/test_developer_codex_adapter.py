@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from codex_runner_support import AGENT, PROJECT, CodexRunnerEnv, build_codex_env
@@ -13,6 +15,7 @@ from product_runner_support import NOW
 from test_developer_tools import MemoryJournal
 
 from agent_harness.contracts import AttemptRecord, ProviderExecutionRequest, RunScope
+from agent_harness.core.developer_tools import DeveloperToolResult
 from agent_harness.core.product_runner_types import AdapterContext
 from agent_harness.core.workspace_files import WorkspaceFilePolicy
 from agent_harness.providers.base import ActionAuthorizer, ActionPolicyDecision
@@ -139,7 +142,46 @@ def test_runner_factory_refuses_unenforceable_roles(tmp_path: Path, role: str) -
 
 
 @pytest.mark.asyncio
-async def test_reviewer_starts_with_read_only_tools_and_refuses_write(
+@pytest.mark.parametrize("read_only", [False, True], ids=["developer", "reviewer"])
+async def test_mediated_tool_cancellation_marks_only_active_developer_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only: bool
+) -> None:
+    env = build_developer_codex_env(tmp_path)
+    adapter = cast(CodexAppServerAdapter, env.runner._adapter_factory(_context(env)))
+    control = adapter._settings.developer_control
+    assert control is not None
+    request, _ = _request_attempt(env)
+    session = _Session(request, developer_policy=control.policies[0], read_only=read_only)
+    entered = asyncio.Event()
+
+    async def handle(*_: object) -> None:
+        entered.set()
+        await asyncio.Future[None]()
+
+    monkeypatch.setattr(adapter, "_handle_server_request", handle)
+    handler = adapter._make_handler(session, None)
+    call = JsonRpcRequest(id="tool", method="item/tool/call", params={})
+
+    async with session.mediated_request_lock:
+        queued = asyncio.create_task(handler(call))
+        await asyncio.sleep(0)
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await queued
+    assert not entered.is_set()
+    assert not session.developer_ambiguous
+
+    active = asyncio.create_task(handler(call))
+    await asyncio.sleep(0)
+    active.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await active
+    assert entered.is_set()
+    assert session.developer_ambiguous is (not read_only)
+
+
+@pytest.mark.asyncio
+async def test_reviewer_mediates_tools_without_marking_ambiguous_effects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env = build_codex_env(
@@ -177,7 +219,8 @@ async def test_reviewer_starts_with_read_only_tools_and_refuses_write(
         await adapter._start_thread(session, cast(Any, SimpleNamespace(call=call)), path)
         session.turn_id = "turn-review"
         session.started_at = session.now()
-        reply = await adapter._make_handler(session, authorizer)(
+        handler = adapter._make_handler(session, authorizer)
+        reply = await handler(
             JsonRpcRequest(
                 id="write",
                 method="item/tool/call",
@@ -194,6 +237,26 @@ async def test_reviewer_starts_with_read_only_tools_and_refuses_write(
         assert reply["contentItems"][0]["text"] == (
             "workspace mutations are disabled in read-only sessions"
         )
+
+        assert session.developer_tools is not None
+        result = DeveloperToolResult(False, "command interrupted", ambiguous=True)
+        monkeypatch.setattr(session.developer_tools, "perform", AsyncMock(return_value=result))
+        reply = await handler(
+            JsonRpcRequest(
+                id="command",
+                method="item/tool/call",
+                params={
+                    "threadId": session.thread_id,
+                    "turnId": session.turn_id,
+                    "callId": "command",
+                    "tool": "harness_run_command",
+                    "arguments": {"command_id": "test.run"},
+                },
+            )
+        )
+        assert not reply["success"]
+        assert reply["contentItems"][0]["text"] == "command interrupted"
+        assert not session.developer_ambiguous
         return _Outcome("SUCCEEDED")
 
     monkeypatch.setattr(adapter, "_drive_inner", drive)
