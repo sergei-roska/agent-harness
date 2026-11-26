@@ -127,7 +127,10 @@ def test_runner_factory_refuses_missing_or_mismatched_developer_policy_pin_befor
 @pytest.mark.parametrize("role", ["unknown", "reviewer"])
 def test_runner_factory_refuses_unenforceable_roles(tmp_path: Path, role: str) -> None:
     role_definition = reviewer_tester_role() if role == "reviewer" else None
-    env = build_codex_env(tmp_path, role_definition=role_definition)
+    # An unknown Role is refused where Developer control is configured (the live composition).
+    env = build_codex_env(
+        tmp_path, role_definition=role_definition, developer_control_enabled=role == "unknown"
+    )
     context = _context(env)
     with pytest.raises(CodexRoleEnforcementUnavailableError) as refused:
         env.runner._adapter_factory(context)
@@ -146,7 +149,8 @@ async def test_reviewer_starts_with_read_only_tools_and_refuses_write(
         developer_file_policy=WorkspaceFilePolicy(read_prefixes=("src",), write_prefixes=("src",)),
     )
     workspace = env.base / "workspace"
-    (workspace / "src").mkdir(parents=True)
+    workspace.mkdir(mode=0o700)
+    (workspace / "src").mkdir(mode=0o700)
     context = _context(env)
     adapter = cast(CodexAppServerAdapter, env.runner._adapter_factory(context))
     request, attempt = _request_attempt(env)

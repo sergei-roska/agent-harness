@@ -1234,7 +1234,7 @@ async def test_broker_admission_refuses_later_approval_for_old_snapshot(
     )
 
     catalog_facts.current_restriction_approval = later_approval
-    with pytest.raises(DeveloperToolError, match="current Developer approval differs"):
+    with pytest.raises(DeveloperToolError, match="current Role approval differs"):
         DeveloperTools(
             request=broker._request,
             snapshot=broker._snapshot,
@@ -1249,7 +1249,7 @@ async def test_broker_admission_refuses_later_approval_for_old_snapshot(
         )
     catalog_facts.current_restriction_approval = catalog_facts.snapshot_approval
     catalog_facts.current_approval = later_approval
-    with pytest.raises(DeveloperToolError, match="current Developer approval differs"):
+    with pytest.raises(DeveloperToolError, match="current Role approval differs"):
         DeveloperTools(
             request=broker._request,
             snapshot=broker._snapshot,

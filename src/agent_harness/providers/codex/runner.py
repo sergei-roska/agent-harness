@@ -67,14 +67,29 @@ def _require_developer_admission(
     agent: AgentDefinition,
     profile: AccountProfile,
 ) -> None:
-    """Require an enforceable Role and its exact current pinned policy. Reads no quota."""
-    if control is not None and snapshot is not None:
-        if agent.role_id == DEVELOPER_ROLE_ID:
-            if selected_developer_policy(control, snapshot, agent, profile) is not None:
-                return
-        elif agent.role_id == REVIEWER_TESTER_ROLE_ID:
-            if selected_reviewer_policy(control, snapshot, agent, profile) is not None:
-                return
+    """Require an enforceable Role and its exact current pinned policy. Reads no quota.
+
+    With Developer control configured (the live Product composition) only the Developer and the
+    read-only Reviewer/Tester are admitted, each with its pinned policy. Compositions without that
+    control (offline fixtures) keep the generic path for other Roles; the Developer and the
+    Reviewer/Tester are refused there because they cannot be mediated.
+    """
+    if agent.role_id == DEVELOPER_ROLE_ID:
+        if (
+            control is not None
+            and snapshot is not None
+            and selected_developer_policy(control, snapshot, agent, profile) is not None
+        ):
+            return
+    elif agent.role_id == REVIEWER_TESTER_ROLE_ID:
+        if (
+            control is not None
+            and snapshot is not None
+            and selected_reviewer_policy(control, snapshot, agent, profile) is not None
+        ):
+            return
+    elif control is None:
+        return
     raise CodexRoleEnforcementUnavailableError(
         agent.role_id, agent.role_revision, profile.profile_id
     )

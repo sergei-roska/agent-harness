@@ -574,6 +574,13 @@ class CodexAppServerAdapter:
                     selected_agent.role_revision,
                     request.profile_id,
                 )
+        elif self._settings.developer_control is not None:
+            # A mediated (live) composition runs no Role on the generic workspace-write path.
+            raise CodexRoleEnforcementUnavailableError(
+                selected_agent.role_id,
+                selected_agent.role_revision,
+                request.profile_id,
+            )
         if request.provider != IDENTITY:
             return self._refusal(
                 request,
