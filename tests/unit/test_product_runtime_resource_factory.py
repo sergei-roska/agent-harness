@@ -6467,7 +6467,11 @@ def test_product_runtime_child_startup_refusal_is_sanitized_and_read_only(
     after = control.get_head()
     assert result.returncode == 2
     assert result.stdout == ""
-    assert result.stderr == ("Product Runtime child did not reach a verified STOPPED state\n")
+    # The child adds a bounded "Type: message" chain before its fixed line, never a traceback.
+    lines = result.stderr.splitlines()
+    assert lines[-1] == "Product Runtime child did not reach a verified STOPPED state"
+    assert "Traceback" not in result.stderr
+    assert lines[:-1] and all(": " in line and len(line) <= 300 for line in lines[:-1])
     assert after == before
     released = LocalOwnerLock(root, existing_only=True).acquire()
     released.close()
