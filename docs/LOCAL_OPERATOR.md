@@ -58,6 +58,16 @@ profile, credential, Task, or provider configuration. Its response reports
 manifest setup before Product START. Existing roots, including partial roots,
 must be handled explicitly; this command never repairs or migrates them.
 
+Each `product-runtime-start` appends the owner child's stderr to
+`<state root>/child-logs/<command_id>.log`. The log file (mode `0600`) and its
+parent directory (mode `0700`) are created on demand. Existing roots need no
+change. On failure, the child writes a bounded exception chain (`Type: message`
+lines) or the final owner status before its fixed failure line. The START
+response includes `child_log_path` and, if the child exited non-zero, also
+`child_start_exit_code` and `child_diagnostic_tail` (the last diagnostic lines).
+`product-runtime-inspect` reports `child_log_path` when the START command is
+recorded in the Runtime control head.
+
 ### Staging a Project and repository
 
 After infrastructure provisioning, the owner can save a roleless Project through
