@@ -186,12 +186,14 @@ are refused (exit 4) and never replaced.
 
 `product-provider-policy-add` appends one Developer policy. The request is
 `{"policy": {...}, "expected_settings_sha256": "<digest>"}` where the digest is the
-current `settings_sha256` from the previous settings response. It is refused (exit 4)
+current `settings_sha256` from `product-provider-settings-read` or the previous save
+or add response. It is refused (exit 4)
 when the digest is stale, the file changed during the update, or a policy for the same
 `(project_id, snapshot_id)` pair already exists. Both commands run the existing
 provider-settings loader on the result before publishing and report `settings_sha256`
-and each policy `sha256` (use that value as `expected_developer_tool_policy_sha256` in
-`product-snapshot-build`).
+and each policy `sha256`. Use the policy `sha256` from `product-provider-settings-read`
+or the previous save or add response as `expected_developer_tool_policy_sha256` in
+`product-snapshot-build`.
 
 Both commands also refuse any executable that Codex recovery capsule capture would
 refuse: `codex_binary` (resolved), `busctl_binary`, `scope.systemd_run`,
@@ -294,6 +296,8 @@ ID and timestamp, and embeds the selected global instruction bundle:
 }
 ```
 
+Every Agent named in `agent_ids` must use an enabled Profile or the build is
+refused with `data.refusal` set to `PROFILE_NOT_ENABLED`.
 Every selected Agent, its PRODUCT Role revision, and its already-enabled
 Profile must exist and satisfy the catalog's current rules. The operation
 approves no Role, enables no Profile, adds no Agent, and reads no Profile home,
