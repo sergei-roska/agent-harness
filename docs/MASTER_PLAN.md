@@ -6626,3 +6626,12 @@ credit disable. Request and authorization rules remain unchanged.
 The Board opens after Product discovery when the URL has no explicit page.
 Existing bookmarks and browser history still select their requested page.
 The fixture uses its existing Overview landing.
+
+
+## 383. Recorded Product execution in Task details (2026-11-26)
+
+Task detail now projects a bounded view of the already validated current Run
+bundle and renders its recorded Steps and Attempts. Task lists, saved state,
+and exact review reads are unchanged. Browser checks covered actual GETs,
+quota/rework and UNKNOWN observations, isolated invalid progress, truncation,
+late Project responses, keyboard navigation, and both themes.

@@ -99,7 +99,15 @@ the result is not an atomic cross-Project snapshot. It does not create resources
 or dispatch authority. The Product UI now uses this route with Task list, detail and queue-only
 submission, cancellation and resume requests. Cancellation and resume receipts report request
 handling, not Task outcome. The UI links eligible artifact metadata to the server-verified download;
-metadata alone does not verify bytes. Task detail exposes `review_target` for the unambiguous last
+metadata alone does not verify bytes. Task detail also exposes optional
+`current_run_progress` when a current Run is retained. It identifies the same
+Run and storage revision as `current_run` and projects the last 32 recorded
+Steps and last 8 numbered Attempts per Step, with total counts. Role and Agent
+names come from the pinned snapshot. Attempt provider and Profile IDs denote
+assignment. This projection adds no store lookup and does not return
+instructions, action arguments, raw output, or credentials.
+
+Task detail exposes `review_target` for the unambiguous last
 result of the exact current Run while an unreviewed Task waits for approval; otherwise it is null.
 The field contains Run ID, artifact ID, digest, size and media type from declared metadata. It is
 not proof of content, current workspace HEAD, continued eligibility or review authorization. The

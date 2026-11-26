@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import heapq
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -43,6 +44,7 @@ from agent_harness.contracts.evaluation import ProductChangeReport, decode_chang
 from agent_harness.contracts.execution import (
     ArtifactRecord,
     ArtifactReference,
+    AttemptRecord,
     GitCommitId,
     RunScope,
     Sha256Digest,
@@ -785,8 +787,10 @@ class ProductTaskSubmissionService:
         except Exception as error:
             raise _unavailable() from error
 
-    def get_task(self, project_id: str, task_id: str) -> dict[str, Any]:
-        """Return one exact Product Task journal head and only its declared history metadata."""
+    def get_task(
+        self, project_id: str, task_id: str, *, include_run_progress: bool = True
+    ) -> dict[str, Any]:
+        """Return one exact Product Task journal head and scoped history metadata."""
         try:
             valid_project_id = _ID.validate_python(project_id, strict=True)
             valid_task_id = _ID.validate_python(task_id, strict=True)
@@ -827,6 +831,7 @@ class ProductTaskSubmissionService:
                 raise ValueError("TaskStore returned an invalid journal revision")
 
             current_run: dict[str, Any] | None = None
+            current_run_progress: dict[str, Any] | None = None
             run_storage_revision: int | None = None
             if stored.current_run is not None:
                 scope = stored.current_run
@@ -856,6 +861,8 @@ class ProductTaskSubmissionService:
                     "updated_at": _timestamp(run.updated_at),
                     "finished_at": None if run.finished_at is None else _timestamp(run.finished_at),
                 }
+                if include_run_progress:
+                    current_run_progress = _run_progress(bundle)
 
             if (
                 len(stored.task.result_artifact_refs) + len(stored.task.validation_artifact_refs)
@@ -922,7 +929,7 @@ class ProductTaskSubmissionService:
                     }
 
             task = stored.task
-            return {
+            detail = {
                 "task": {
                     "project_id": task.project_id,
                     "task_id": task.task_id,
@@ -946,6 +953,9 @@ class ProductTaskSubmissionService:
                     "current_run_storage_revision": run_storage_revision,
                 },
             }
+            if current_run_progress is not None:
+                detail["current_run_progress"] = current_run_progress
+            return detail
         except ProductTaskApiError:
             raise
         except Exception as error:
@@ -1374,7 +1384,7 @@ class ProductTaskSubmissionService:
             ) from error
 
         try:
-            captured = self.get_task(valid_project_id, valid_task_id)
+            captured = self.get_task(valid_project_id, valid_task_id, include_run_progress=False)
             target = captured["review_target"]
             if not isinstance(target, dict) or (
                 target.get("run_id") != valid_run_id
@@ -1418,7 +1428,7 @@ class ProductTaskSubmissionService:
             if self._resources.execution.get_artifact(reference) != record:
                 raise _review_report_unavailable()
 
-            current = self.get_task(valid_project_id, valid_task_id)
+            current = self.get_task(valid_project_id, valid_task_id, include_run_progress=False)
             if (
                 current["task"]["revision"] != captured_revision
                 or current["review_target"] != target
@@ -1622,6 +1632,61 @@ def _safe_media_type(value: str | None) -> str:
 
 def _timestamp(value: datetime) -> str:
     return value.isoformat().replace("+00:00", "Z")
+
+
+def _run_progress(stored: StoredExecutionBundle) -> dict[str, Any]:
+    bundle = stored.bundle
+    steps = bundle.steps[-32:]
+    attempts: dict[str, list[tuple[int, AttemptRecord]]] = {step.step_id: [] for step in steps}
+    counts = dict.fromkeys(attempts, 0)
+    for attempt in bundle.attempts:
+        selected = attempts.get(attempt.step_id)
+        if selected is None:
+            continue
+        counts[attempt.step_id] += 1
+        entry = (attempt.attempt_number, attempt)
+        if len(selected) < 8:
+            heapq.heappush(selected, entry)
+        elif attempt.attempt_number > selected[0][0]:
+            heapq.heapreplace(selected, entry)
+
+    agents = {agent.agent_id: agent for agent in bundle.snapshot.agents}
+    roles = {role.role_id: role.name for role in bundle.snapshot.roles}
+    projected_steps = []
+    for step in steps:
+        agent = agents.get(step.agent_id) if step.agent_id is not None else None
+        projected_steps.append(
+            {
+                "step_id": step.step_id,
+                "state": step.state,
+                "end_reason": step.end_reason,
+                "role": roles[agent.role_id] if agent is not None else None,
+                "agent": agent.name if agent is not None else None,
+                "updated_at": _timestamp(step.updated_at),
+                "attempt_count": counts[step.step_id],
+                "attempts": [
+                    {
+                        "attempt_number": attempt.attempt_number,
+                        "outcome": attempt.outcome,
+                        "provider_id": attempt.provider_id,
+                        "profile_id": attempt.profile_id,
+                        "started_at": (
+                            None if attempt.started_at is None else _timestamp(attempt.started_at)
+                        ),
+                        "finished_at": (
+                            None if attempt.finished_at is None else _timestamp(attempt.finished_at)
+                        ),
+                    }
+                    for _, attempt in sorted(attempts[step.step_id])
+                ],
+            }
+        )
+    return {
+        "run_id": bundle.run.scope.run_id,
+        "storage_revision": stored.storage_revision,
+        "step_count": len(bundle.steps),
+        "steps": projected_steps,
+    }
 
 
 def _artifact_summary(artifact: ArtifactRecord, category: str) -> dict[str, Any]:
@@ -1979,8 +2044,9 @@ def install_product_api(app: FastAPI, service: ProductTaskSubmissionService | No
         summary="Read one Product Task",
         description=(
             "Returns the exact current Product Task journal record, its exact current Run summary "
-            "when retained history resolves, and bounded metadata for Task-declared artifacts. "
-            "Artifact bytes and storage paths are never returned."
+            "when retained history resolves, bounded recorded Step and Attempt metadata, and "
+            "metadata for Task-declared artifacts. Artifact bytes and storage paths are never "
+            "returned."
         ),
     )
     async def get_product_task(request: Request, project_id: str, task_id: str) -> JSONResponse:

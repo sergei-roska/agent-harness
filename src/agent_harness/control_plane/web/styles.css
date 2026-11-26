@@ -626,6 +626,11 @@ button:disabled {
 .product-detail-overview { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; gap: 18px; }
 .product-detail-overview > :first-child { grid-column: 1 / -1; }
 .product-detail-requests > .help { margin: 0; }
+.product-execution-list, .product-execution-steps, .product-execution-attempts { display: grid; gap: 12px; min-width: 0; }
+.product-execution-steps, .product-execution-attempts { margin: 0; padding: 0; list-style: none; }
+.product-execution-step, .product-execution-attempt { display: grid; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-strong); overflow-wrap: anywhere; }
+.product-execution-attempt { background: var(--inset); }
+.product-execution-step .help { margin: 0; }
 @media(max-width:700px) {
   .product-detail-overview { grid-template-columns: minmax(0,1fr); }
   .product-detail-overview > :first-child { grid-column: auto; }

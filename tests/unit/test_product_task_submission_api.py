@@ -18,6 +18,7 @@ from agent_harness.contracts import (
     AgentDefinition,
     ArtifactRecord,
     ArtifactReference,
+    AttemptRecord,
     ConfigurationSnapshot,
     ExecutionBundle,
     GlobalInstructionBundle,
@@ -25,6 +26,7 @@ from agent_harness.contracts import (
     RoleDefinition,
     RunRecord,
     RunScope,
+    StepRecord,
     TaskRecord,
     TaskState,
 )
@@ -1890,7 +1892,48 @@ def test_product_task_detail_returns_exact_task_run_and_declared_artifact_metada
     )
     stored = stored.model_copy(update={"task": task})
     resources.tasks.records[(PROJECT_ID, stored.task.task_id)] = stored
-    resources.execution.runs[run_scope] = _detail_run(stored)
+    original_bundle = _detail_run(stored)
+    steps = tuple(
+        StepRecord(
+            step_id=f"step.{number}",
+            scope=run_scope,
+            description="Private step description",
+            agent_id=AGENT_ID if number == 32 else None,
+            state="FAILED" if number == 32 else "PENDING",
+            end_reason="QUOTA" if number == 32 else None,
+            created_at=NOW,
+            updated_at=NOW,
+            finished_at=NOW if number == 32 else None,
+        )
+        for number in range(33)
+    )
+    attempts = tuple(
+        AttemptRecord(
+            attempt_id=f"attempt.{number}",
+            scope=run_scope,
+            step_id="step.32",
+            agent_id=AGENT_ID,
+            provider_id="provider.fake",
+            profile_id="profile.fake",
+            attempt_number=number,
+            outcome="UNKNOWN" if number == 10 else "SUCCEEDED",
+            created_at=NOW,
+            updated_at=NOW,
+            started_at=NOW,
+            finished_at=None if number == 10 else NOW,
+        )
+        for number in range(10, 0, -1)
+    )
+    resources.execution.runs[run_scope] = StoredExecutionBundle(
+        storage_revision=original_bundle.storage_revision,
+        bundle=ExecutionBundle(
+            snapshot=original_bundle.bundle.snapshot,
+            task=original_bundle.bundle.task,
+            run=original_bundle.bundle.run,
+            steps=steps,
+            attempts=attempts,
+        ),
+    )
     resources.execution.artifacts[
         (PROJECT_ID, stored.task.task_id, artifact.scope.run_id, artifact.artifact_id)
     ] = artifact
@@ -1925,6 +1968,43 @@ def test_product_task_detail_returns_exact_task_run_and_declared_artifact_metada
         "updated_at": NOW.isoformat().replace("+00:00", "Z"),
         "finished_at": None,
     }
+    progress = body["current_run_progress"]
+    assert progress["run_id"] == run_scope.run_id
+    assert progress["storage_revision"] == 7
+    assert progress["step_count"] == 33
+    assert [step["step_id"] for step in progress["steps"]] == [
+        f"step.{number}" for number in range(1, 33)
+    ]
+    assert progress["steps"][0] == {
+        "step_id": "step.1",
+        "state": "PENDING",
+        "end_reason": None,
+        "role": None,
+        "agent": None,
+        "updated_at": NOW.isoformat().replace("+00:00", "Z"),
+        "attempt_count": 0,
+        "attempts": [],
+    }
+    assert progress["steps"][-1] == {
+        "step_id": "step.32",
+        "state": "FAILED",
+        "end_reason": "QUOTA",
+        "role": "Developer",
+        "agent": "Developer agent",
+        "updated_at": NOW.isoformat().replace("+00:00", "Z"),
+        "attempt_count": 10,
+        "attempts": [
+            {
+                "attempt_number": number,
+                "outcome": "UNKNOWN" if number == 10 else "SUCCEEDED",
+                "provider_id": "provider.fake",
+                "profile_id": "profile.fake",
+                "started_at": NOW.isoformat().replace("+00:00", "Z"),
+                "finished_at": None if number == 10 else NOW.isoformat().replace("+00:00", "Z"),
+            }
+            for number in range(3, 11)
+        ],
+    }
     assert body["artifacts"] == [
         {
             "artifact_id": artifact.artifact_id,
@@ -1943,6 +2023,8 @@ def test_product_task_detail_returns_exact_task_run_and_declared_artifact_metada
     assert body["review_target"] is None
     assert "locator" not in response.content.decode()
     assert "private/path" not in response.content.decode()
+    assert "Private step description" not in response.content.decode()
+    assert "Product API fixture instructions" not in response.content.decode()
     assert resources.validate_calls == 1
     assert resources.tasks.get_calls == [(PROJECT_ID, stored.task.task_id)]
     assert resources.execution.run_calls == [stored.current_run]
@@ -2117,6 +2199,9 @@ def test_product_task_detail_hides_review_target_without_exact_eligibility(case:
 
     assert response.status_code == 200
     assert response.json()["review_target"] is None
+    if case == "no_current_run":
+        assert "current_run_progress" not in response.json()
+        assert resources.execution.run_calls == []
     if case == "retained_review":
         assert stored.review is not None
         assert stored.closure is None

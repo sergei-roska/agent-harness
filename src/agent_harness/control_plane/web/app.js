@@ -1998,6 +1998,7 @@
     }
     const task = detail.task;
     const overviewHeading = el('h2', { id: 'product-detail-overview', tabindex: '-1', text: 'Overview' });
+    const executionHeading = el('h2', { id: 'product-detail-execution', tabindex: '-1', text: 'Recorded execution' });
     const resultsHeading = el('h2', { id: 'product-detail-results', tabindex: '-1', text: 'Results and review' });
     const requestsHeading = el('h2', { id: 'product-detail-requests', tabindex: '-1', text: 'Task requests' });
     const jumpTo = heading => {
@@ -2006,6 +2007,7 @@
     };
     const navigation = el('nav', { className: 'product-detail-navigation', 'aria-label': 'Task detail sections' }, [
       keyed(button('Overview', () => jumpTo(overviewHeading)), 'product-detail-jump-overview'),
+      keyed(button('Recorded execution', () => jumpTo(executionHeading)), 'product-detail-jump-execution'),
       keyed(button('Results and review', () => jumpTo(resultsHeading), task.state === 'WAITING_FOR_APPROVAL' ? 'primary' : ''), 'product-detail-jump-results'),
       keyed(button('Task requests', () => jumpTo(requestsHeading)), 'product-detail-jump-requests'),
     ]);
@@ -2047,6 +2049,8 @@
         card('Task dates', 'Recorded timestamps', taskFacts),
       ]),
     ]));
+
+    target.append(renderProductRecordedExecution(detail, executionHeading));
 
     const artifacts = el('div', { className: 'fact-list' });
     artifacts.append(el('p', { className: 'inline-message warning', role: 'note', text: 'Metadata alone does not verify artifact bytes. The server checks recorded size and SHA-256 before sending a download.' }));
@@ -2100,6 +2104,82 @@
     if (cancellationPanel) requests.append(cancellationPanel);
     if (resumePanel) requests.append(resumePanel);
     target.append(requests);
+  }
+
+  function validProductRunProgress(progress, run) {
+    const optionalName = value => value === null ||
+      (typeof value === 'string' && value.length <= 128 && value.trim().length > 0);
+    const count = value => Number.isSafeInteger(value) && value >= 0;
+    const optionalTimestamp = value => value === null || productRuntimeTimestamp(value) !== null;
+    const states = ['PENDING', 'RUNNING', 'WAITING_FOR_QUOTA', 'WAITING_FOR_APPROVAL', 'RECOVERING', 'COMPLETED', 'FAILED', 'CANCELLED'];
+    const outcomes = ['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'UNKNOWN'];
+    if (!isPlainProductObject(progress) || !isPlainProductObject(run) || !validOpaqueProductId(run.run_id) || progress.run_id !== run.run_id ||
+        !Number.isSafeInteger(run.storage_revision) || run.storage_revision <= 0 ||
+        progress.storage_revision !== run.storage_revision || !count(progress.step_count) ||
+        !Array.isArray(progress.steps) || progress.steps.length !== Math.min(progress.step_count, 32)) return false;
+    const stepIds = new Set();
+    return progress.steps.every(step => {
+      if (!isPlainProductObject(step) || !validOpaqueProductId(step.step_id) || stepIds.has(step.step_id) || !states.includes(step.state) ||
+          ![null, 'QUOTA', 'LIMIT_REACHED'].includes(step.end_reason) || !optionalName(step.role) ||
+          !optionalName(step.agent) || productRuntimeTimestamp(step.updated_at) === null || !count(step.attempt_count) ||
+          !Array.isArray(step.attempts) || step.attempts.length !== Math.min(step.attempt_count, 8)) return false;
+      stepIds.add(step.step_id);
+      let previous = 0;
+      return step.attempts.every(attempt => {
+        if (!isPlainProductObject(attempt) || !Number.isSafeInteger(attempt.attempt_number) || attempt.attempt_number <= previous ||
+            !outcomes.includes(attempt.outcome) || !validOpaqueProductId(attempt.provider_id) ||
+            !validOpaqueProductId(attempt.profile_id) ||
+            !optionalTimestamp(attempt.started_at) || !optionalTimestamp(attempt.finished_at)) return false;
+        previous = attempt.attempt_number;
+        return true;
+      });
+    });
+  }
+
+  function renderProductRecordedExecution(detail, heading) {
+    const section = el('section', { className: 'product-detail-section', 'aria-labelledby': 'product-detail-execution' }, [heading]);
+    const body = el('div', { className: 'product-execution-list' });
+    const progress = detail.current_run_progress;
+    if (!detail.current_run) {
+      body.append(el('p', { className: 'help', text: 'No current Run is retained for this Task.' }));
+    } else if (!validProductRunProgress(progress, detail.current_run)) {
+      body.append(el('p', { className: 'help', text: 'Recorded execution for the current Run is unavailable.' }));
+    } else if (!progress.steps.length) {
+      body.append(el('p', { className: 'help', text: 'No Steps are recorded for the current Run.' }));
+    } else {
+      if (progress.step_count > progress.steps.length) body.append(el('p', { className: 'help', text: 'Showing the most recent ' + progress.steps.length + ' of ' + progress.step_count + ' Steps.' }));
+      const steps = el('ol', { className: 'product-execution-steps' });
+      progress.steps.forEach(step => {
+        const item = el('li', { className: 'product-execution-step' });
+        item.append(el('div', { className: 'task-row-summary' }, [el('strong', { text: 'Step ' + step.step_id }), productStatusBadge(step.state)]));
+        const facts = el('div', { className: 'fact-list' });
+        const rows = [['Role', step.role || 'Not recorded'], ['Agent', step.agent || 'Not recorded'], ['Updated', step.updated_at]];
+        if (step.end_reason) rows.push(['End reason', step.end_reason.replaceAll('_', ' ')]);
+        rows.forEach(([label, value]) => facts.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
+        item.append(facts);
+        if (!step.attempts.length) item.append(el('p', { className: 'help', text: 'No Attempts recorded for this Step.' }));
+        else {
+          if (step.attempt_count > step.attempts.length) item.append(el('p', { className: 'help', text: 'Showing the most recent ' + step.attempts.length + ' of ' + step.attempt_count + ' Attempts.' }));
+          const attempts = el('ol', { className: 'product-execution-attempts' });
+          step.attempts.forEach(attempt => {
+            const attemptItem = el('li', { className: 'product-execution-attempt' });
+            attemptItem.append(el('div', { className: 'task-row-summary' }, [el('strong', { text: 'Attempt ' + attempt.attempt_number }), statusBadge(attempt.outcome)]));
+            const attemptFacts = el('div', { className: 'fact-list' });
+            const fields = [['Assigned provider', attempt.provider_id], ['Assigned profile', attempt.profile_id]];
+            if (attempt.started_at) fields.push(['Started', attempt.started_at]);
+            if (attempt.finished_at) fields.push(['Finished', attempt.finished_at]);
+            fields.forEach(([label, value]) => attemptFacts.append(el('div', { className: 'fact-row' }, [el('strong', { text: label }), el('span', { text: value })])));
+            attemptItem.append(attemptFacts);
+            attempts.append(attemptItem);
+          });
+          item.append(attempts);
+        }
+        steps.append(item);
+      });
+      body.append(steps);
+    }
+    section.append(card('Steps and Attempts', 'Current Run', body));
+    return section;
   }
 
   function productArtifactDownloadUrl(task, artifact) {

@@ -65,11 +65,17 @@ and model values.
 ## Implemented Task detail
 
 Task details retain their existing URL. The header reports the Task state,
-Project, and Task reference. Section controls lead to the overview, results
-and review, and Task requests. An approval-waiting Task gives the results and
+Project, and Task reference. Section controls lead to the overview, recorded
+execution, results and review, and Task requests. An approval-waiting Task gives the results and
 review control prominence. The page uses the existing goal, criteria, Run,
 verified downloads, review report and decision, cancellation, and resume
 flows. Task actions remain explicitly scoped to the selected Task.
+
+Recorded execution uses the current Run bundle already read for Task detail.
+It shows up to 32 Steps in recorded order and up to 8 Attempts per Step.
+It identifies assigned profiles and providers, exact outcomes and observed
+timestamps. Task state stays independent, including while completed work
+awaits review. The Board does not fetch Run details for its cards.
 
 ## Implemented Connections
 
