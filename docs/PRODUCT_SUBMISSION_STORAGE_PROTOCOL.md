@@ -161,7 +161,10 @@ It reconciles at most one queued record. The reconciler holds the generation lif
 admission section from queue read through Task/Run verification and the durable marker. After
 writing the marker, it returns without visiting the Task; a later tracked turn may let the scheduler
 discover it. A deferred admission or reconciliation failure fails the owner closed for that turn
-and does not run the scheduler. No detached queue worker is created.
+and does not run the scheduler, except that a failure whose explicit cause chain ends in
+`StorageUnavailable` (a busy store) leaves the request queued and is retried on a later visit with a
+bounded backoff; five consecutive busy failures fail the owner closed. Resume and cancellation
+delivery stay fail-closed. No detached queue worker is created.
 
 Abandoned-generation recovery queries the Product queue for every current Task before normal Task
 recovery. A QUEUED row is excluded from recovery only when it exactly matches a pristine

@@ -6051,6 +6051,91 @@ async def test_owner_stop_confirms_after_completed_resume_delivery(
     assert result.status == "STOPPED"
 
 
+class _BusySubmissionQueue:
+    """Raise the real wrapper chain for a busy Task store, then reconcile, then idle."""
+
+    def __init__(self, busy_failures: int | None, on_reconciled: Callable[[], None]) -> None:
+        self.busy_failures = busy_failures
+        self.on_reconciled = on_reconciled
+        self.calls = 0
+        self.reconciled = 0
+
+    async def reconcile_one(self) -> object:
+        from agent_harness.runtime.product_submission_reconciliation import (
+            ProductSubmissionReconciliationError,
+        )
+        from agent_harness.state.interfaces import StorageUnavailable
+
+        self.calls += 1
+        if self.busy_failures is None or self.calls <= self.busy_failures:
+            raise ProductSubmissionReconciliationError(
+                "runner_submit", "StorageUnavailable"
+            ) from StorageUnavailable("Task database is busy or unavailable")
+        if self.reconciled == 0:
+            self.reconciled = 1
+            self.on_reconciled()
+            return type("Outcome", (), {"status": "RECONCILED"})()
+        return type("Outcome", (), {"status": "IDLE"})()
+
+
+@pytest.mark.asyncio
+async def test_owner_retries_busy_submission_reconciliation_on_a_later_visit(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, resources, _, _, generation = running_generation
+
+    class IdleScheduler:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def run_one(self, *_args: object, **_kwargs: object) -> object:
+            return type("Turn", (), {"status": "IDLE"})()
+
+    monkeypatch.setattr(product_owner, "ProductRuntimeScheduler", IdleScheduler)
+    owner = product_owner.ProductRuntimeOwnerLoop(generation, poll_interval_seconds=0.01)
+    queue = _BusySubmissionQueue(1, lambda: _register_stop(resources.control))
+    owner._submission_reconcilers = (queue,)  # type: ignore[assignment]
+
+    result = await asyncio.wait_for(owner.run_until_stopped(), timeout=5)
+
+    assert result.status == "STOPPED"
+    assert queue.calls >= 2 and queue.reconciled == 1
+    head = resources.control.get_head()
+    assert head.owner is not None and head.owner.state == "STOPPED"
+
+
+@pytest.mark.asyncio
+async def test_owner_fails_closed_after_repeated_busy_submission_reconciliation(
+    running_generation: tuple[
+        Path,
+        ProductRuntimeResources,
+        LocalOwnerLock,
+        RuntimeOwnerIdentity,
+        ProductRuntimeGeneration,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, resources, _, _, generation = running_generation
+    monkeypatch.setattr(product_owner, "_MAX_BUSY_BACKOFF", 0.02)
+    owner = product_owner.ProductRuntimeOwnerLoop(generation, poll_interval_seconds=0.01)
+    queue = _BusySubmissionQueue(None, lambda: None)
+    owner._submission_reconcilers = (queue,)  # type: ignore[assignment]
+
+    result = await asyncio.wait_for(owner.run_until_stopped(), timeout=5)
+
+    assert result.status == "UNKNOWN"
+    assert queue.calls == product_owner._MAX_BUSY_RETRIES
+    head = resources.control.get_head()
+    assert head.owner is not None and head.owner.state == "RECOVERY_REQUIRED"
+
+
 @pytest.mark.asyncio
 async def test_owner_loop_cancellation_waits_for_active_visit_to_drain(
     running_generation: tuple[

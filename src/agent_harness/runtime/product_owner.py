@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import time
 import uuid
@@ -20,6 +21,7 @@ from agent_harness.runtime.product_scheduler import (
 )
 from agent_harness.runtime.product_submission_reconciliation import (
     ProductSubmissionReconciler,
+    ProductSubmissionReconciliationError,
     ProductSubmissionReconciliationOutcome,
     ProductSubmissionRunnerPort,
 )
@@ -33,6 +35,7 @@ from agent_harness.runtime.product_task_resume_reconciliation import (
     ProductTaskResumeReconciler,
     ProductTaskResumeRunnerPort,
 )
+from agent_harness.state.interfaces import StorageUnavailable
 from agent_harness.state.product_task_cancellations import (
     ProductTaskCancellationPage,
     StoredProductTaskCancellation,
@@ -50,6 +53,10 @@ _MAX_PAGES_PER_POLL = 4
 _MAX_CAS_ATTEMPTS = 3
 _MAX_POLL_INTERVAL = 30.0
 _MAX_DRAIN_TIMEOUT = 300.0
+_MAX_BUSY_RETRIES = 5
+_MAX_BUSY_BACKOFF = 8.0
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -63,6 +70,22 @@ class ProductRuntimeOwnerResult:
 
 class ProductRuntimeOwnerLoopError(Exception):
     """The Product Runtime owner loop cannot continue safely."""
+
+
+class _SubmissionStoreBusy(Exception):
+    """A submission reconciliation turn was aborted only because a store was busy."""
+
+
+def _has_storage_unavailable_cause(error: BaseException) -> bool:
+    """Follow explicit `raise ... from` links only; implicit context never qualifies."""
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, StorageUnavailable):
+            return True
+        seen.add(id(current))
+        current = current.__cause__
+    return False
 
 
 class ProductRuntimeOwnerLoop:
@@ -374,7 +397,17 @@ class ProductRuntimeOwnerLoop:
         start = self._next_submission_project
         self._next_submission_project = (start + 1) % count
         for offset in range(count):
-            outcome = await self._submission_reconcilers[(start + offset) % count].reconcile_one()
+            try:
+                outcome = await self._submission_reconcilers[
+                    (start + offset) % count
+                ].reconcile_one()
+            except ProductSubmissionReconciliationError as error:
+                # Every phase is idempotent against the stores and the request stays QUEUED
+                # (crash-restart equivalence, see PRODUCT_SUBMISSION_STORAGE_PROTOCOL.md), so a
+                # busy or unavailable store is retried on a later visit instead of failing closed.
+                if _has_storage_unavailable_cause(error):
+                    raise _SubmissionStoreBusy(error.phase) from error
+                raise
             if outcome.status == "RECONCILED":
                 return outcome
             if outcome.status == "DEFERRED":
@@ -406,6 +439,7 @@ class ProductRuntimeOwnerLoop:
             raise ProductRuntimeOwnerLoopError("generation already has an owner loop")
         active: asyncio.Task[object] | None = None
         next_visit_at = 0.0
+        busy_failures = 0
         try:
             while True:
                 stop_id, caught_up = self._scan_commands()
@@ -415,11 +449,30 @@ class ProductRuntimeOwnerLoop:
                 if active is not None and active.done():
                     try:
                         turn = active.result()
+                    except _SubmissionStoreBusy as busy:
+                        busy_failures += 1
+                        _LOG.warning(
+                            "Product owner submission reconciliation hit a busy store "
+                            "(phase %s, consecutive failure %d of %d)",
+                            busy.args[0],
+                            busy_failures,
+                            _MAX_BUSY_RETRIES,
+                        )
+                        if busy_failures >= _MAX_BUSY_RETRIES:
+                            return await self._uncertain(
+                                "owner loop control or scheduler state is uncertain"
+                            )
+                        active = None
+                        next_visit_at = time.monotonic() + min(
+                            _MAX_BUSY_BACKOFF, self._poll_interval * 2**busy_failures
+                        )
+                        continue
                     except Exception:
                         return await self._uncertain(
                             "owner loop control or scheduler state is uncertain"
                         )
                     active = None
+                    busy_failures = 0
                     if getattr(turn, "status", None) in ("FENCED", "STOPPED"):
                         return await self._uncertain(
                             "owner loop control or scheduler state is uncertain"
@@ -509,6 +562,9 @@ class ProductRuntimeOwnerLoop:
                 return await self._uncertain("owner loop control or scheduler state is uncertain")
             try:
                 turn = active.result()
+            except _SubmissionStoreBusy:
+                # The request stays QUEUED for the next START, like any submission left queued.
+                turn = ProductSchedulerTurn(status="IDLE")
             except Exception:
                 return await self._uncertain("owner loop control or scheduler state is uncertain")
             status = getattr(turn, "status", None)
