@@ -889,6 +889,11 @@ Scoped provider feasibility (M0-04) remains open. The M0-07 visual direction and
 
 The user accepted the [interactive UI prototype](docs/ui-review/README.md) as the M1 visual and navigation basis on 2026-10-29. It includes both themes and fixture states. The independently accepted [local UI shell](docs/UI_SHELL.md) implements that direction with real health status and honest unavailable states; Project, Task and Runtime data are not yet connected, and full M1-06 acceptance remains open.
 
+The [Product UI screen passes](docs/ui-spec/README.md) capture the owner-authored
+[dashboard prototype](artifacts/dashboard) as the requirement for the Product UI
+rebuild. They trace observed behavior and current API support. The application
+at `/ui/` still serves the existing shell.
+
 ## Start here
 
 Humans and development agents should read this README first. Agents must then read [AGENTS.md](AGENTS.md) before making changes.

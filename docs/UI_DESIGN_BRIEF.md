@@ -2,6 +2,11 @@
 
 Status: the user accepted the [review prototype](ui-review/README.md) as the visual and navigation basis for M1 on 2026-10-29. This approves its soft raised/inset surfaces, light/dark token direction and project-scoped sidebar navigation. Product frontend behavior remains unimplemented and needs separate verification; the prototype is fixture data.
 
+The owner-authored [dashboard](../artifacts/dashboard) is the source for the
+Product rebuild. See the [Product UI screen passes](ui-spec/README.md) for
+its layout and behavior. The M1 fixture acceptance recorded above still
+describes the existing shell.
+
 ## 1. Required direction
 
 The user explicitly requires a beautiful interface, convenient movement between pages, light and dark themes, and neumorphic design (also described as neomorphism). These are requirements for the basic first release. A small initial feature set must still have a coherent visual design.

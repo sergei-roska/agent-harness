@@ -94,8 +94,8 @@ Backend paths below are relative to `/api/v1/product`. The five column names are
 
 ## Gate
 
-```
-python3 scripts/coverage.py artifacts/dashboard docs/ui-spec --screen tab-board.md --list
+```sh
+python3 "$MOCKUP_TO_SPEC_DIR/scripts/coverage.py" artifacts/dashboard docs/ui-spec --screen "board.html" --list
 ```
 
 - [ ] Gate green for this screen

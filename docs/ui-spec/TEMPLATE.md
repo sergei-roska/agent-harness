@@ -66,7 +66,7 @@ state it, move on.
 ## Gate
 
 ```
-python3 scripts/coverage.py <mockup-dir> <spec-dir> --screen <screen-file> --list
+python3 "$MOCKUP_TO_SPEC_DIR/scripts/coverage.py" artifacts/dashboard docs/ui-spec --screen "<prototype fragment basename>" --list
 ```
 
 - [ ] Gate green for this screen

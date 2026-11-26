@@ -6583,3 +6583,12 @@ Rework records (format: [team design section 7](ENGINEERING_TEAM_AND_SDLC.md#7-f
 Rework records (format: [team design section 7](ENGINEERING_TEAM_AND_SDLC.md#7-failures-decisions-and-resumption)):
 
 - Mediated tool call ambiguity. Expected: an Attempt is UNKNOWN only when an effect may have happened. Observed: a read-only Reviewer Attempt became UNKNOWN because queued, never-started tool calls were cancelled at session close. One change: Task 39 limits ambiguity to calls that entered the handler in writable sessions. Next comparable result: pending.
+
+
+## 378. Product dashboard screen specifications (2026-11-26)
+
+The [Product UI screen passes](ui-spec/README.md) now cover all twelve screens
+of the owner-authored dashboard. The [implementation handoff](ui-spec/IMPLEMENTATION.md)
+records the delivery order and open owner decisions. Coverage checks found all
+158 scanned IDs in their extraction tables, including the approval IDs grouped
+under the shell by the scanner. This checkpoint changes documentation only.

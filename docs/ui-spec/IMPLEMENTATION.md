@@ -1,0 +1,64 @@
+# Product UI implementation handoff
+
+The [owner's dashboard](../../artifacts/dashboard) is the source for the
+Product rebuild. Read the [screen passes](README.md) before replacing a view.
+The first release supports Codex and the approved Developer and Reviewer/Tester
+Roles. The fixture mode remains available for offline checks.
+
+## Delivery order
+
+1. **Application shell and Status Board.** Reuse the package-owned entry point
+   in `src/agent_harness/control_plane/web`, the existing Project selection
+   and navigation, and the dark/light theme preference. Adapt the prototype's
+   layout and verify keyboard navigation and focus, responsive sidebar, history,
+   and both themes. Render one bounded page from the existing Task list with
+   explicit loading, error, empty and page states. Route cards to the existing
+   exact Task detail and retain the read-only Runtime status. Apply the agreed
+   status groups. Do not create interactive drops that imply a Task can be moved
+   to an arbitrary Runtime state.
+2. **Board data and Task workflow.** Decide card title, Role attribution and
+   model evidence before extending the list summary. Keep the response bounded
+   and preserve project-scoped cursor behavior. Use the summary for cards,
+   search and visible counts. Do not issue an exact-detail request per card.
+   Use the agreed Ticket form and detail layout over the existing submit,
+   cancel, resume, verified artifact, review-report and review endpoints.
+   Preserve exact-request retries, the scope of the selected Project, and the
+   distinction between queued requests and verified outcomes. Treat Backlog
+   drafts and Task edit, priority, incoming attachments, and external links as
+   separate gaps if retained.
+3. **Connections and remaining screens.** Reuse the existing Codex profile
+   operations, including disabled creation, terminal login guidance, explicit
+   verification and observed quota. Implement Pipelines, Monitor, Decisions,
+   Docs and Battle Pass only after their agreed data sources and release scope
+   are clear. Keep shipped controls truthful while the corresponding backend
+   is unavailable.
+
+Check each integrated slice at `http://127.0.0.1:8000/ui/` through
+`./launcher.sh`, or use a separate port while the existing launcher is in use.
+For real Product reads use the documented
+[existing-root launcher arguments](../../README.md#setup-running-and-verification).
+Use a disposable offline Product root for state-changing browser checks.
+Record desktop and narrow layouts in both themes, keyboard focus and dialog
+dismissal, Project and Task navigation, and loading, empty, error and wait
+states. Use the existing Product API tests for any changed contract.
+
+## Owner decisions
+
+Each reference is an ID in the linked screen pass. The first four rows affect
+the initial Board and Ticket workflow. The remaining rows apply when the
+corresponding features enter scope.
+
+| Area | Decision | Screen questions |
+| --- | --- | --- |
+| Board and Task state | Which Product states map to each column, and which operator transitions should be available? What should the initial/edit status controls do? | [Shell](app-shell.md) S3, [Board](tab-board.md) B1, [Ticket create](modal-ticket-create.md) U2 |
+| Ticket identity and Backlog | Does New Ticket create a separately editable Backlog draft or submit a Task to the queue? Does the card and detail use the existing goal or separate title and description? | [Shell](app-shell.md) S5, [Board](tab-board.md) B2 and B5, [Ticket create](modal-ticket-create.md) U1, [Ticket detail](modal-ticket-detail.md) U5 |
+| Roles and model badges | Which Roles appear, and does a ticket group by assigned Role or current executing Role? What does toggling a Role change? What should the model badge show before an actual invocation? | [Shell](app-shell.md) S1, S3 and S4, [Board](tab-board.md) B3 and B4 |
+| Shell status | What does the green dot beside the operator name represent? | [Shell](app-shell.md) S2 |
+| Pause and stop | What Task state should Pause or Stop leave, and what execution does Resume continue? | [Ticket detail](modal-ticket-detail.md) U1 and U2 |
+| Task references and history | Do bare Jira keys become links? Do Role Runs count distinct Roles or invocations? Do Turns show recorded actions and observations alone or include displayable provider summaries? | [Ticket detail](modal-ticket-detail.md) U3, U4 and U6 |
+| Connections | Which non-Codex provider templates and per-Role routing controls belong in future Product scope? | [Connections](tab-connections.md) P1, [Provider modal](modal-provider-create.md) P1 |
+| Pipelines | Does a pipeline card represent a configured workflow, a Run, or another product entity? | [Pipelines](tab-pipelines.md) P1 |
+| Monitor | Does Clear reset the visible log view or remove retained history? | [Monitor](tab-monitor.md) M1 |
+| Decisions and escalation | Which records qualify as ADRs, and which escalation types should have real approvals? | [Decisions](tab-decisions.md) D1 and D2, [Approval](modal-approval.md) U1 |
+| Docs | Which documents and sources should the viewer expose? | [Docs](tab-docs.md) DOC1 |
+| Battle Pass | Is it a static Easter egg or real progression with rewards and purchases? | [Shell](app-shell.md) S6, [Battle Pass](modal-battlepass.md) B1 |
