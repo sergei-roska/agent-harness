@@ -95,6 +95,26 @@ async def readuntil(self, separator=b"\n"):
         raise
 asyncio.StreamReader.readuntil = readuntil
 
+import time as _time
+_make_handler = A.CodexAppServerAdapter._make_handler
+def make_handler(self, session, authorizer):
+    inner = _make_handler(self, session, authorizer)
+    async def handler(request):
+        params = request.params if isinstance(request.params, dict) else {}
+        tool = params.get("tool") if request.method == "item/tool/call" else None
+        started = _time.monotonic()
+        try:
+            result = await inner(request)
+        except asyncio.CancelledError:
+            elapsed = round(_time.monotonic() - started, 1)
+            log("TOOL_CALL_CANCELLED", request.method, tool, "after", elapsed)
+            raise
+        if tool is not None:
+            log("TOOL_CALL_DONE", tool, "in", round(_time.monotonic() - started, 1))
+        return result
+    return handler
+A.CodexAppServerAdapter._make_handler = make_handler
+
 def emit():
     traceback.print_exc()
     print("child failure", file=sys.stderr, flush=True)

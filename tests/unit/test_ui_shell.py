@@ -1051,7 +1051,7 @@ def test_open_mobile_sidebar_has_a_visible_close_control_and_returns_focus() -> 
 
     sidebar = html[html.index('<aside class="sidebar"') : html.index("</aside>")]
     assert 'id="sidebarCloseButton"' in sidebar
-    assert 'aria-label="Close navigation"' in sidebar
+    assert 'aria-label="Close menu (navigation)"' in sidebar
     assert sidebar.index('id="sidebarCloseButton"') < sidebar.index('<nav class="nav"')
     assert "sidebarCloseButton.addEventListener('click', () => closeMenu(true));" in script
     assert "if (open) sidebarCloseButton.focus();" in script
