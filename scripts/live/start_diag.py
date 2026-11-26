@@ -116,7 +116,7 @@ def main() -> int:
                 kwargs["stderr"] = open(log_path, "ab")  # noqa: SIM115
             super().__init__(argv, *args, **kwargs)
 
-    subprocess.Popen = TracedPopen  # type: ignore[misc]
+    subprocess.Popen = TracedPopen  # type: ignore[misc,assignment]
     from agent_harness.control_plane.operator import main as operator_main
 
     return operator_main(operator_argv)
