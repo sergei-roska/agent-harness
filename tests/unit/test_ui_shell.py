@@ -214,7 +214,7 @@ def test_product_runtime_reads_are_explicit_only_and_race_guarded() -> None:
     ]
     anchor_navigation = script[
         script.index("document.querySelectorAll('a[href^=\"#\"]')") : script.index(
-            "if (!location.hash) history.replaceState"
+            "window.addEventListener('hashchange'"
         )
     ]
     assert (

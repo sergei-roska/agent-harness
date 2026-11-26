@@ -6619,3 +6619,10 @@ responsive grid. It distinguishes stale and unknown quota evidence and places
 disabled profile creation behind an accessible disclosure. Browser checks
 used read-only Product profile data and intercepted writes for creation and
 credit disable. Request and authorization rules remain unchanged.
+
+
+## 382. Product Board landing page (2026-11-26)
+
+The Board opens after Product discovery when the URL has no explicit page.
+Existing bookmarks and browser history still select their requested page.
+The fixture uses its existing Overview landing.

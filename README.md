@@ -14,7 +14,8 @@ server-verified download; metadata alone does not verify bytes. The Product Runt
 recorded journal facts only; its Start and Stop controls remain unavailable. See [MASTER_PLAN section 284](docs/MASTER_PLAN.md#284-m2-product-artifact-download-ui-2026-11-11).
 
 The Product [dashboard](docs/ui-spec/IMPLEMENTATION.md) includes a paged
-Status Board at `/ui/?mode=product#tasks`. Select a Project to see its Tasks
+Status Board. It opens by default in Product mode and is directly available
+at `/ui/?mode=product#tasks`. Select a Project to see its Tasks
 grouped by recorded state. Search and counts apply to the current page.
 Open a card for exact details or use New Ticket to queue a Task request.
 Task detail shows the current state and gives direct access to the overview,

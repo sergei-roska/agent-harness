@@ -4310,6 +4310,10 @@
       setNotice(describeError(error), 'error');
     } finally {
       state.busy = false;
+      if (!location.hash) {
+        if (state.mode === 'product') history.replaceState(null, '', '#tasks');
+        else if (state.mode === 'fixture') history.replaceState(null, '', '#overview');
+      }
       renderRoute();
       schedulePoll();
     }
@@ -4395,7 +4399,6 @@
       invalidateProductRuntimePageRequest();
     }
   }));
-  if (!location.hash) history.replaceState(null, '', '#overview');
   window.addEventListener('hashchange', event => {
     const shouldFocusPageHeading = focusPageHeadingAfterRouteChange ||
       app.contains(document.activeElement) || sidebar.contains(document.activeElement) ||

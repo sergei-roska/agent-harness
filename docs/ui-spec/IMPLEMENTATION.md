@@ -44,8 +44,8 @@ states. Use the existing Product API tests for any changed contract.
 
 ## Implemented Status Board
 
-The Product shell has Board, Runtime and Connections tabs. Board keeps the
-`#tasks` route and groups the current page of up to 32 Task records:
+The Product shell has Board, Runtime and Connections tabs. Board is the
+default Product page. It keeps the `#tasks` route and groups the current page of up to 32 Task records:
 
 | Column | Recorded Task states |
 | --- | --- |
