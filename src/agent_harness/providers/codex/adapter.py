@@ -298,6 +298,7 @@ class CodexAdapterSettings:
     owner_process_use_port: OwnerProcessUsePort | None = None
     # Catalog account hash of the profile; None means no hash is recorded (no check).
     expected_account_id_sha256: str | None = None
+    max_final_message_bytes: int = 65536
 
     def __post_init__(self) -> None:
         if not isinstance(self.codex_binary, Path) or not isinstance(self.profiles_root, Path):
@@ -327,6 +328,11 @@ class CodexAdapterSettings:
             raise ValueError("grace and approval timeouts must be positive")
         if self.max_progress_events < 2 or self.max_progress_text_bytes < 16:
             raise ValueError("progress bounds are too small")
+        if (
+            type(self.max_final_message_bytes) is not int
+            or not self.max_progress_text_bytes <= self.max_final_message_bytes <= 1048576
+        ):
+            raise ValueError("max_final_message_bytes is outside the allowed bounds")
         if self.max_action_argument_bytes < 256:
             raise ValueError("max_action_argument_bytes is too small")
 
@@ -412,6 +418,8 @@ class _Session:
         self.cli_version: str | None = None
         self.messages: list[tuple[datetime, str]] = []
         self.latest_dropped_message: tuple[datetime, str] | None = None
+        # Keep the latest agent message pending until another progress message arrives.
+        self.final_agent_message: tuple[datetime, str] | None = None
         self.items: dict[str, str] = {}
         self.file_changes: dict[str, tuple[int, list[dict[str, str]]]] = {}
         self.changes_seen = asyncio.Event()
@@ -1745,7 +1753,7 @@ class CodexAppServerAdapter:
         if item_type == "agentMessage":
             text = item.get("text")
             if isinstance(text, str) and text.strip():
-                self._add_message(session, text)
+                self._add_message(session, text, agent_message=True)
         elif item_type == "commandExecution":
             exit_code = item.get("exitCode")
             suffix = f" (exit {exit_code})" if isinstance(exit_code, int) else ""
@@ -1804,19 +1812,37 @@ class CodexAppServerAdapter:
                 if session.items[item_id] in _TERMINAL_ITEM_STATUSES:
                     session.item_times.setdefault(item_id, session.now())
 
-    def _add_message(self, session: _Session, text: str) -> None:
+    def _add_message(self, session: _Session, text: str, *, agent_message: bool = False) -> None:
         settings = self._settings
-        bounded = _truncate(text, settings.max_progress_text_bytes)
+        limit = (
+            settings.max_final_message_bytes if agent_message else settings.max_progress_text_bytes
+        )
+        bounded = _truncate(text, limit)
         if not bounded.strip():
             return
-        occurred_at = session.now()
-        if len(session.messages) == settings.max_progress_events:
-            session.latest_dropped_message = (occurred_at, bounded)
-        elif len(session.messages) == settings.max_progress_events - 1:
-            session.messages.append((occurred_at, "further progress events omitted"))
-            session.latest_dropped_message = (occurred_at, bounded)
-        else:
-            session.messages.append((occurred_at, bounded))
+        if session.final_agent_message is not None:
+            occurred_at, previous = session.final_agent_message
+            previous = _truncate(previous, settings.max_progress_text_bytes)
+            if previous.strip():
+                session.latest_dropped_message = self._retain_message(
+                    session.messages, (occurred_at, previous)
+                )
+        message = (session.now(), bounded)
+        session.final_agent_message = message if agent_message else None
+        if not agent_message:
+            session.latest_dropped_message = self._retain_message(session.messages, message)
+
+    def _retain_message(
+        self, messages: list[tuple[datetime, str]], message: tuple[datetime, str]
+    ) -> tuple[datetime, str] | None:
+        cap = self._settings.max_progress_events
+        if len(messages) == cap:
+            return message
+        if len(messages) == cap - 1:
+            messages.append((message[0], "further progress events omitted"))
+            return message
+        messages.append(message)
+        return None
 
     # ---- turn outcome -------------------------------------------------------------------
 
@@ -2391,9 +2417,13 @@ class CodexAppServerAdapter:
             provider_session_ref=session.thread_id,
         )
         messages = session.messages
-        if session.latest_dropped_message is not None:
+        latest_dropped = session.latest_dropped_message
+        if session.final_agent_message is not None:
+            messages = messages.copy()
+            latest_dropped = self._retain_message(messages, session.final_agent_message)
+        if latest_dropped is not None:
             # Move the omission marker one slot earlier to make room for the latest message.
-            messages = [*messages[:-2], messages[-1], session.latest_dropped_message]
+            messages = [*messages[:-2], messages[-1], latest_dropped]
         events: list[ProviderEvent] = []
         for occurred_at, message in messages:
             events.append(

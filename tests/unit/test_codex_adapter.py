@@ -970,6 +970,8 @@ def test_settings_validation(tmp_path: Path) -> None:
         {"approval_timeout_seconds": -1},
         {"max_progress_events": 1},
         {"max_progress_text_bytes": 4},
+        {"max_final_message_bytes": 4095},
+        {"max_final_message_bytes": 1048577},
         {"max_action_argument_bytes": 8},
     ):
         with pytest.raises(ValueError):
@@ -1819,16 +1821,20 @@ async def test_progress_is_bounded_in_count_and_size(rig: Rig) -> None:
     steps += agent_message("y" * 5000, item_id="long")
     steps.append({"op": "complete", "status": "completed"})
     rig.scenario(turn=steps)
-    outcome = await rig.run(adapter=rig.adapter(max_progress_events=6, max_progress_text_bytes=64))
+    outcome = await rig.run(
+        adapter=rig.adapter(
+            max_progress_events=6, max_progress_text_bytes=64, max_final_message_bytes=100
+        )
+    )
     messages = messages_of(outcome)
     assert len(messages) == 6
-    assert messages[-2:] == ["further progress events omitted", "y" * 64]
-    assert all(len(text.encode()) <= 64 for text in messages)
+    assert messages[-2:] == ["further progress events omitted", "y" * 100]
+    assert all(len(text.encode()) <= 64 for text in messages[:-1])
     assert result_of(outcome).outcome == "SUCCEEDED"
 
     rig.scenario(turn=[*agent_message("y" * 5000), {"op": "complete", "status": "completed"}])
     outcome = await rig.run(adapter=rig.adapter(max_progress_text_bytes=100))
-    assert messages_of(outcome)[1] == "y" * 100
+    assert messages_of(outcome)[1] == "y" * 5000
 
 
 def test_final_message_survives_progress_overflow(tmp_path: Path) -> None:
@@ -1849,6 +1855,35 @@ def test_final_message_survives_progress_overflow(tmp_path: Path) -> None:
     assert messages_of(outcome) == ["first", marker, "final answer"]
     store.record_response(plan.key, outcome)
     assert final_message(store.get_invocation(plan.key)) == "final answer"
+
+
+def test_final_agent_message_uses_larger_utf8_budget(tmp_path: Path) -> None:
+    adapter = Rig(tmp_path).adapter(max_progress_events=4, max_progress_text_bytes=17)
+    session = _Session(make_request())
+    session.started_at = session.now()
+    draft = _Outcome("SUCCEEDED")
+    text = "\u044f" * 20
+    leading_spaces = " " * 17 + text
+    adapter._on_item(session, agent_message(leading_spaces)[0]["item"], completed=True)
+    assert messages_of(adapter._finish(session, draft, None)) == [leading_spaces]
+
+    for index in range(5):
+        item = agent_message(text, item_id=f"m{index}")[0]["item"]
+        adapter._on_item(session, item, completed=True)
+    assert messages_of(adapter._finish(session, draft, None)) == [
+        text[:8],
+        text[:8],
+        "further progress events omitted",
+        text,
+    ]
+
+    adapter._on_item(session, command_item("completed"), completed=True)
+    assert messages_of(adapter._finish(session, draft, None)) == [
+        text[:8],
+        text[:8],
+        "further progress events omitted",
+        "command completed",
+    ]
 
 
 async def test_notifications_of_other_threads_and_turns_are_ignored(rig: Rig) -> None:
