@@ -5,11 +5,13 @@
 #   - HEARTBEAT seconds elapsed (default 600), even when nothing changed
 # Usage: watch.sh TASK_ID [OWNER_PID] [HEARTBEAT_SECONDS]
 # Environment: ROOT, RUNTIME_ID, BINDING (as for api.py), PROJECT_ID (default project from BINDING),
+#              WATCH_INTERVAL seconds between reads (default 60; reads contend with the owner),
 #              WATCH_LOG (default $ROOT/../watch.log)
 set -u
 TASK_ID=$1
 OWNER_PID=${2:-}
 HEARTBEAT=${3:-600}
+INTERVAL=${WATCH_INTERVAL:-60}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 : "${ROOT:?}" "${RUNTIME_ID:?}" "${BINDING:?}"
@@ -35,7 +37,7 @@ start=$(date +%s)
 t0=$(task_state); o0=$(owner_state)
 echo "$(date -u +%T) start task=$t0 owner=$o0" >> "$LOG"
 while :; do
-  timeout 15 tail -f /dev/null
+  timeout "$INTERVAL" tail -f /dev/null
   t=$(task_state); o=$(owner_state); now=$(date +%s)
   echo "$(date -u +%T) task=$t owner=$o" >> "$LOG"
   if [ "$t" != "$t0" ]; then echo "TASK_CHANGED $t0 -> $t (owner $o)"; exit 0; fi
