@@ -1170,6 +1170,8 @@ def test_product_snapshot_operator_refuses_disabled_profile_without_writes(
         },
     )
     assert status == 4 and response["error"]["code"] == "CONFIGURATION_CONFLICT"
+    assert response["status"] == "ERROR"
+    assert response["data"] == {"refusal": "PROFILE_NOT_ENABLED"}
     assert (root / "configuration.sqlite").read_bytes() == configuration_bytes
     assert (root / "product-catalog.sqlite").read_bytes() == catalog_bytes
     configuration = SQLiteConfigurationStore(root / "configuration.sqlite", existing_only=True)

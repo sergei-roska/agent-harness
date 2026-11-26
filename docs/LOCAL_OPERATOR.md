@@ -272,6 +272,9 @@ repository, Profile and execution-basis eligibility.
 
 ### Building a Product snapshot
 
+Catalog enablement refusals carry `data.refusal` with one of four codes:
+`PROFILE_NOT_ENABLED`, `ROLE_NOT_APPROVED`, `DEFINITION_TEST_ONLY`, or `ENABLEMENT_REFUSED`.
+
 `product-snapshot-build` wraps the existing catalog snapshot builder for an
 already provisioned Product root and an existing Project. The request names
 the exact Project and non-empty Agent ID list, supplies the immutable snapshot
