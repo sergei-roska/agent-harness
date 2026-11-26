@@ -97,15 +97,14 @@ the corrected full run passed. No production source was changed after that full 
 - Overall M2-02 is still open. The account's in-turn Spending Guard and actual billing behavior
   are not verified. The provider capability `billing.metered_controls` remains UNKNOWN, and
   METERED or UNKNOWN billing is refused.
-- The Developer definition is approved, but it has not been activated in a product catalog. The
-  expected path `/home/sr/.local/share/agent-harness/product-catalog.sqlite` was absent at last
-  inspection. The parent directory is owned by the user with mode 0700.
-- The explicit catalog activation command was rejected by the automatic approval reviewer because
-  it classifies the persistent Role activation as a permission-boundary change. No catalog file
-  or Role state was written. Do not retry through another path; obtain approval through the
-  supported user-facing action flow.
-- No new live model turn, account mutation, paid use or real Task was performed. The prior bounded
-  live-turn allowance is exhausted.
+- On 2026-11-25, the owner activated Developer v1 in the Product catalog at
+  `/home/sr/.local/share/agent-harness/product/product-catalog.sqlite`.
+- The automatic approval reviewer initially rejected the catalog activation command because it
+  classified persistent Role activation as a permission-boundary change. The activation CLI later
+  ran with the owner's explicit authorization on 2026-11-25.
+- With the owner's authorization to use the Codex profile `codex-home` live, the Developer Role ran
+  live Product Tasks. One Task, which changed `docs/roles/developer.md`, completed and was approved.
+  See [Master Plan section 371](MASTER_PLAN.md#:~:text=371.).
 - Runtime owner scheduling, Task enumeration and operator visibility; integrated M2-07/08 resume
   and switching evidence; the individually agreed Reviewer/Tester Role and workflow; M2-10 account
   UI; M2-05 release workflows; and M2-06 user review remain open. M3 remains gated on M2 exit.
