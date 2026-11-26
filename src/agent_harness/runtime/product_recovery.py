@@ -29,6 +29,7 @@ from agent_harness.providers import FakeProviderAdapter
 from agent_harness.providers.codex.process_use import TaskAttemptProcessUseIntentV2
 from agent_harness.providers.codex.process_use_recovery import (
     ProcessUseRecoveryResult,
+    recover_profile_process_use_session,
     recover_profile_process_uses,
     validate_process_use_record,
 )
@@ -46,6 +47,7 @@ from agent_harness.runtime.local import (
     read_current_process_identity,
 )
 from agent_harness.runtime.product_process_use_generations import (
+    LocatedProcessUse,
     ProcessUseLookupError,
     boot_change_since,
     locate_task_process_use,
@@ -340,6 +342,10 @@ def recover_abandoned_product_generation(
             owner.provider_recovery_capsule_digest,
         )
 
+        recovery_composition = (
+            offline_composition if type(offline_composition) is ProductOfflineComposition else None
+        )
+
         async def recover_process_profiles() -> dict[str, frozenset[str]]:
             recovered_ids: dict[str, frozenset[str]] = {}
             for profile in process_bound_capsule.profiles:
@@ -354,11 +360,7 @@ def recover_abandoned_product_generation(
                     resources.invocations,
                     recovery_fence=authority.recovery_fence(),
                     stop_guard=authority,
-                    _offline_composition=(
-                        offline_composition
-                        if type(offline_composition) is ProductOfflineComposition
-                        else None
-                    ),
+                    _offline_composition=recovery_composition,
                 )
                 if type(result) is not ProcessUseRecoveryResult:
                     raise ValueError("profile recovery returned an invalid result")
@@ -458,7 +460,9 @@ def recover_abandoned_product_generation(
                         matches.append((profile_id, process_use_id, parent.unit_name))
                 if not matches:
                     authority._validate()
-                    return _older_generation_boundary_proof(resources, context, request)
+                    return await _older_generation_boundary_proof(
+                        resources, context, request, authority, recovery_composition
+                    )
                 if len(matches) != 1:
                     raise ValueError("exactly one current-pass Task process-use record is required")
                 matched_profile_id, matched_process_use_id, matched_unit_name = matches[0]
@@ -543,15 +547,25 @@ def recover_abandoned_product_generation(
     return assessment
 
 
-def _older_generation_boundary_proof(
+class _NoStopGuard:
+    """Older-generation proofs never stop a unit; an active one stays unproven."""
+
+    def hold_stop(self, **_identity: Any) -> Any:
+        raise ValueError("an older-generation process scope is active; recovery did not stop it")
+
+
+async def _older_generation_boundary_proof(
     resources: ProductRuntimeResources,
     context: ProcessBoundaryContext,
     request: ProcessBoundaryRequest,
+    authority: _ProductProcessRecoveryAuthority,
+    offline_composition: object | None,
 ) -> ProcessBoundaryProofV2:
-    """Prove an Attempt from an earlier owner generation empty by a host boot change.
+    """Prove an Attempt from an earlier owner generation empty.
 
-    Without a boot change nothing here observes that generation's process scope, so it stays
-    unproven.
+    A different recorded host boot proves it without observation. In the same boot the exact
+    unit and cgroup are observed fresh under that generation's capsule, the same proof the
+    reconcile command uses; an active, unknown or mismatched scope raises and stays unproven.
     """
 
     def capsule_for(generation: int) -> RecoveryCapsuleV2 | None:
@@ -575,26 +589,83 @@ def _older_generation_boundary_proof(
         )
     except ProcessUseLookupError as error:
         raise ValueError(str(error)) from error
-    if boot is None:
-        raise ValueError("the Attempt belongs to an earlier generation of the same host boot")
     if located.intent.profile_id != request.profile_id or request.profile_id not in {
         item.profile_id for item in located.capsule.profiles
     }:
         raise ValueError("the older-generation process use belongs to a different profile")
-    validate_process_use_record(
-        located.record,
-        located.capsule,
-        context.runtime_id,
-        located.generation,
-        request.profile_id,
-    )
+    if boot is not None:
+        validate_process_use_record(
+            located.record,
+            located.capsule,
+            context.runtime_id,
+            located.generation,
+            request.profile_id,
+        )
+        detail = f"BOOT_CHANGED:{boot[0]}:{boot[1]}"
+    else:
+        detail = await _observe_older_generation_empty(
+            resources, context, request, located, authority, offline_composition
+        )
     return ProcessBoundaryProofV2(
         request=request,
         process_use_id=located.intent.process_use_id,
         unit_name=located.intent.unit_name,
         empty=True,
-        detail=f"BOOT_CHANGED:{boot[0]}:{boot[1]}",
+        detail=detail,
     )
+
+
+async def _observe_older_generation_empty(
+    resources: ProductRuntimeResources,
+    context: ProcessBoundaryContext,
+    request: ProcessBoundaryRequest,
+    located: LocatedProcessUse,
+    authority: _ProductProcessRecoveryAuthority,
+    offline_composition: object | None,
+) -> str:
+    """Fresh exact-unit proof for one Attempt, under the owning generation's capsule.
+
+    No profile lock is held by the recovery scan at this point: the abandoned generation's own
+    coordinator pass released its lock, so the session takes and releases it here.
+    """
+    retained: list[bool] = []
+
+    async def retain_proof(result: ProcessUseRecoveryResult, profile_lock: Any) -> bool:
+        authority._validate()
+        profile_lock.revalidate()
+        retained.append(
+            len((*result.recovered_process_use_ids, *result.already_proven_empty_ids)) == 1
+        )
+        return retained[-1]
+
+    session_context = recover_profile_process_use_session(
+        context.runtime_id,
+        located.generation,
+        request.profile_id,
+        located.capsule,
+        resources.invocations,
+        recovery_fence=authority.recovery_fence(),
+        stop_guard=_NoStopGuard(),
+        target_invocation_key=request.invocation_key,
+        _locked_result_consumer=retain_proof,
+        _authority_check=authority._validate,
+        _offline_composition=offline_composition,
+    )
+    async with session_context as session:
+        if not retained or not retained[-1]:
+            raise ValueError("the older-generation process-use proof was not retained")
+        matches = [
+            record
+            for record in session.journal_records
+            if record.intent.process_use_id == located.intent.process_use_id
+        ]
+        if len(matches) != 1 or not matches[0].events:
+            raise ValueError("the older-generation Attempt does not select one process-use record")
+        last = matches[0].events[-1]
+        if last.event_kind != "PROVEN_EMPTY":
+            raise ValueError("the older-generation process-use record is not proven empty")
+        authority._validate()
+        return f"PROVEN_EMPTY:{last.sequence}:{last.event_digest}"
 
 
 async def _scan_projects(
