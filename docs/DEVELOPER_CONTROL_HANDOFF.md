@@ -104,7 +104,7 @@ the corrected full run passed. No production source was changed after that full 
   ran with the owner's explicit authorization on 2026-11-25.
 - With the owner's authorization to use the Codex profile `codex-home` live, the Developer Role ran
   live Product Tasks. One Task, which changed `docs/roles/developer.md`, completed and was approved.
-  See [Master Plan section 371](MASTER_PLAN.md#:~:text=371.).
+  See [Master Plan section 371](MASTER_PLAN.md#371-first-live-developer-task-on-the-product-path-2026-11-25).
 - Runtime owner scheduling, Task enumeration and operator visibility; integrated M2-07/08 resume
   and switching evidence; the individually agreed Reviewer/Tester Role and workflow; M2-10 account
   UI; M2-05 release workflows; and M2-06 user review remain open. M3 remains gated on M2 exit.
