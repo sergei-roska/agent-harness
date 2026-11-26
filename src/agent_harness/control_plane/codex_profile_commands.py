@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from agent_harness.control_plane.codex_quota_observation import (
+    observed_billing_of,
     observed_version_of,
     record_check_observation,
 )
@@ -153,6 +154,7 @@ def run(argv: list[str], verifier_factory: VerifierFactory | None = None) -> int
             data = {"outcome": result.outcome, "state": result.state, "revision": result.revision}
             data["reason_code"] = result.reason_code
             data["observed_cli_version"] = observed_version_of(verifier)
+            data["observed_billing"] = observed_billing_of(verifier)
             _emit(command, "OK", data)
             return 0
         finally:
