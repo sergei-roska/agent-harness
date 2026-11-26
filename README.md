@@ -1216,6 +1216,16 @@ Product routes under `/api/v1/product`:
 
 The Tasks page in `/ui/?mode=product` offers the same actions, including the review report and approve or reject. A queued Product submission is not dispatched until an operator explicitly starts the Product owner. Fixture Tasks (`POST /api/v1/projects/{project_id}/tasks` with a `scenario`) need an explicit fixture START and use only the fake provider.
 
+### Owner walkthrough: one live Task with review
+
+1. Get `<last_generation>` from `product-runtime-inspect`. Create the START request with `scripts/live/make_command.py START runtime.main <command_id> <last_generation> start.json`, then start the live owner with `python -I -m agent_harness.control_plane.operator --state-root <root> --runtime-id runtime.main product-runtime-start --live-codex --input start.json`.
+2. Run `./launcher.sh --port <free port> --product-state-root <root> --product-runtime-id runtime.main --product-snapshot-binding <project>:<revision>:<snapshot>` and open `/ui/?mode=product`. The binding must name the current Project revision and a snapshot that pins a Developer Agent and a Reviewer/Tester Agent.
+3. On the Tasks page, queue a Task with a goal, acceptance criteria, and optional constraints.
+4. The owner dispatches the Task: the Developer edits the Task workspace and runs the pinned checks, then the Reviewer/Tester reviews the result read-only and runs the checks itself. After the review rounds, the Task shows WAITING FOR APPROVAL.
+5. In Task details, select **Show verdict** under **Reviewer/Tester verdicts** to see the verdict for each round. A `REJECT` returns the Task to the Developer for a bounded rework round before owner review.
+6. Open the published report and approve or reject it. Approval completes the Task, and the operator can then merge the result branch.
+7. Create a STOP request for the current owner generation with `scripts/live/make_command.py STOP runtime.main <command_id> <owner_generation> stop.json`, then stop the owner with `python -I -m agent_harness.control_plane.operator --state-root <root> --runtime-id runtime.main product-runtime-stop --input stop.json`. See the [live helper scripts](scripts/live/README.md).
+
 ### Unknown effects and RECOVERING
 
 - If a provider effect's outcome is unknown (an invocation was dispatched without a receipt), the Attempt is parked UNKNOWN and the Task is RECOVERING. The runner never replays a dispatched invocation.
