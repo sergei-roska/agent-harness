@@ -76,6 +76,10 @@ only `CODEX_HOME` in the environment:
 
 Then `observe`, then `verify`.
 
+The operator CLI and Product API verify responses include `observed_billing` alongside
+`observed_cli_version`, reporting `SUBSCRIPTION_INCLUDED`, `METERED`, or `UNKNOWN` from the read-only
+quota observation, or `NOT_OBSERVED` when no observation completed.
+
 Own token refresh (engineering decision of the lead, 2026-11-24, owner delegated technical
 decisions): when a Task, quota or verifier child exits while the Harness still holds the profile
 lock, `reconcile_own_refresh` re-inspects `auth.json` metadata. If it changed but is still safe

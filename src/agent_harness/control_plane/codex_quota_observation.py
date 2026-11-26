@@ -106,6 +106,16 @@ def observed_version_of(verifier: object) -> str:
     return "unknown"
 
 
+def observed_billing_of(
+    verifier: object,
+) -> Literal["SUBSCRIPTION_INCLUDED", "METERED", "UNKNOWN", "NOT_OBSERVED"]:
+    """Return the billing classification from the verification observation."""
+    result = getattr(verifier, "observed_quota", None)
+    if isinstance(result, CodexQuotaResult):
+        return result.observation.billing
+    return "NOT_OBSERVED"
+
+
 def record_check_observation(profile_dir: Path, verifier: object) -> bool:
     """Persist the read-only rate-limit snapshot of a Check login, if one completed.
 
@@ -198,6 +208,7 @@ __all__ = [
     "QuotaObservationRecord",
     "WindowUsage",
     "freshness",
+    "observed_billing_of",
     "observed_version_of",
     "read_quota_observation",
     "record_check_observation",

@@ -1187,7 +1187,7 @@ Each command prints one JSON line. Exit 0 is OK, 7 is REFUSED (including PROFILE
 States: ABSENT (no auth file), PRESENT_UNVERIFIED (file observed, not verified), ELIGIBLE (verified; the only state the use gate accepts), QUARANTINED (use refused until `observe` clears it).
 
 - `observe` never sets ELIGIBLE and refuses an ELIGIBLE profile. It moves QUARANTINED to ABSENT or PRESENT_UNVERIFIED.
-- `verify` runs only from PRESENT_UNVERIFIED or ELIGIBLE. SUCCESS gives ELIGIBLE. UNAUTHORIZED, MALFORMED, BILLING_UNKNOWN and AMBIGUOUS quarantine. FAILED and UNSUPPORTED leave PRESENT_UNVERIFIED.
+- `verify` runs only from PRESENT_UNVERIFIED or ELIGIBLE. SUCCESS gives ELIGIBLE. UNAUTHORIZED, MALFORMED, BILLING_UNKNOWN and AMBIGUOUS quarantine. FAILED and UNSUPPORTED leave PRESENT_UNVERIFIED. The CLI and Product API verify responses report `observed_billing` alongside `observed_cli_version` as `SUBSCRIPTION_INCLUDED`, `METERED`, `UNKNOWN`, or `NOT_OBSERVED` when no quota observation completed.
 - A token refresh made by the Harness's own use (Task, quota or `verify`) keeps an ELIGIBLE profile ELIGIBLE with the new auth-file identity. A foreign or unsafe change to auth.json, or an account-hash mismatch, quarantines it.
 
 ### Owner START, STOP and recovery

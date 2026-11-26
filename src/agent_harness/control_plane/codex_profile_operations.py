@@ -42,6 +42,7 @@ from agent_harness.control_plane.codex_profile_commands import (
 )
 from agent_harness.control_plane.codex_profile_status import login_command
 from agent_harness.control_plane.codex_quota_observation import (
+    observed_billing_of,
     observed_version_of,
     record_check_observation,
 )
@@ -243,6 +244,7 @@ class CodexProfileOperations:
                 )
                 recorded = record_check_observation(root / profile_id, verifier)
                 observed_version = observed_version_of(verifier)
+                observed_billing = observed_billing_of(verifier)
             return {
                 "profile_id": profile_id,
                 "action": "verify",
@@ -250,6 +252,7 @@ class CodexProfileOperations:
                 "credential": _credential(result.state, result.reason_code, result.revision),
                 "quota_observation_recorded": recorded,
                 "observed_cli_version": observed_version,
+                "observed_billing": observed_billing,
             }
         except CodexProfileOperationRefused:
             raise

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +88,20 @@ def test_observe_then_verify_restores_quarantined_profile_to_eligible(
     layout = prepare_profile_home(root, "p1")
     assert CodexCredentialStore.open_existing(layout.profile_dir, "p1").read().state == "ELIGIBLE"
     require_eligible_credential(root, "p1", operation="TASK")
+
+
+def test_verify_reports_metered_billing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    seed_eligible(root, "p1")
+    break_eligibility(root, "p1", "PRESENT_UNVERIFIED")
+    scenario = deepcopy(SCENARIO)
+    scenario["rateLimits"]["rateLimits"]["credits"]["hasCredits"] = True
+
+    out = _run(capsys, root, "verify", _factory(tmp_path, scenario))
+
+    assert out["data"]["outcome"] == "BILLING_UNKNOWN"
+    assert out["data"]["observed_billing"] == "METERED"
 
 
 def test_verify_accepts_any_cli_version_and_refuses_unauthorized(
