@@ -1155,20 +1155,41 @@ def test_response_action_absent_from_the_bundle_is_inconsistent_evidence(tmp_pat
 def _add_second_step(env: Env) -> None:
     def mutate(data: dict[str, Any]) -> None:
         step = dict(data["steps"][0])
-        step["step_id"] = "step.second"
+        step.update(step_id="step.second", created_at=T_FINISH, updated_at=T_FINISH)
+        data["steps"][0].update(state="COMPLETED", updated_at=T_FINISH, finished_at=T_FINISH)
+        data["attempts"][0].update(
+            outcome="SUCCEEDED", started_at=T_START, updated_at=T_FINISH, finished_at=T_FINISH
+        )
         data["steps"] = [*data["steps"], step]
+        data["run"]["updated_at"] = T_FINISH
+        data["task"]["updated_at"] = T_FINISH
 
     rewrite_run(env, mutate)
 
 
 def _add_second_attempt(env: Env) -> None:
-    def mutate(data: dict[str, Any]) -> None:
+    def settle(data: dict[str, Any]) -> None:
+        data["steps"][0]["updated_at"] = T_FINISH
+        data["attempts"][0].update(
+            outcome="SUCCEEDED", started_at=T_START, updated_at=T_FINISH, finished_at=T_FINISH
+        )
+        data["run"]["updated_at"] = T_FINISH
+        data["task"]["updated_at"] = T_FINISH
+
+    def append(data: dict[str, Any]) -> None:
         attempt = dict(data["attempts"][0])
-        attempt["attempt_id"] = "attempt.second"
-        attempt["attempt_number"] = 2
+        attempt.update(
+            attempt_id="attempt.second",
+            attempt_number=2,
+            outcome="PENDING",
+            created_at=T_FINISH,
+            started_at=None,
+            finished_at=None,
+        )
         data["attempts"] = [*data["attempts"], attempt]
 
-    rewrite_run(env, mutate)
+    rewrite_run(env, settle)
+    rewrite_run(env, append)
 
 
 def _undeclared_artifact(env: Env) -> None:
