@@ -115,9 +115,9 @@ def make_handler(self, session, authorizer):
     return handler
 A.CodexAppServerAdapter._make_handler = make_handler
 
-def emit():
+def emit(**kwargs):
     traceback.print_exc()
-    print("child failure", file=sys.stderr, flush=True)
+    print("child failure", kwargs, file=sys.stderr, flush=True)
     return 2
 p._emit_failure = emit
 sys.exit(p._live_main(sys.argv[1:]))
