@@ -1,9 +1,9 @@
 # Role: Reviewer/Tester
 
 Status: Definition v1 approved by the user on 2026-11-09; the accepted source is recorded at
-`4c95999`. Its passive source implementation is independently reviewed offline. Catalog registration
-and activation remain pending. This Role is not active and is not a permission grant. Do not use it
-for a real Task.
+`4c95999`. Activated in the local Product catalog on 2026-11-26 by owner-delegated decision and run
+live after Developer results through a read-only mediated Codex session (see "Accepted tools,
+permissions, and skills" below and [MASTER_PLAN section 376](../MASTER_PLAN.md#376-reviewertester-v1-activated-and-running-live-2026-11-26)).
 
 ## Purpose
 
